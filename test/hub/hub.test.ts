@@ -1225,3 +1225,53 @@ test('legacy foreground-looking shell snapshots stay in runtime guards without c
   assert.equal(hub.subagents.list(taskId)[0].status,'ended');
   hub.dispose();
 });
+
+test('pi settings apply to the next input of existing and resumed conversations, not the active turn', () => {
+  const {hub,runner,dir}=setup();
+  try {
+    runner.engines.add('pi');runner.hello();
+    runner.say({type:'hello',runnerId:'fake',host:'test',sessions:[],capabilities:{engines:[...runner.engines],modelCatalogs:{pi:{engine:'pi',updatedAt:new Date().toISOString(),checkedAt:new Date().toISOString(),models:['small','large'].map(id=>({id:'lmstudio/'+id,label:id,efforts:[]}))}}}});
+    hub.store.setSetting('pi_model','model:pi:lmstudio/small');
+    const task=hub.compose(`@pi:${dir} #pi first`), first=runner.last('start')!;
+    assert.equal(first.model,'model:pi:lmstudio/small');
+    runner.say({type:'busy',sessionId:first.sessionId,busy:true});
+    hub.setSettings({pi:{model:'model:pi:lmstudio/large'}});
+    assert.equal(runner.last('set_model'),undefined,'saving never interrupts an active model');
+    hub.sendMessage(task.id,'next');
+    assert.equal(runner.last('set_model'),undefined,'queued input waits for the active turn');
+    runner.say({type:'busy',sessionId:first.sessionId,busy:false});
+    assert.equal(runner.last('set_model')?.model,'model:pi:lmstudio/large');
+    assert.equal(runner.last('send')?.text,'next');
+    runner.say({type:'engine_session',sessionId:first.sessionId,engineSessionId:'native-conversation'});
+    runner.say({type:'closed',sessionId:first.sessionId,busy:false});
+    hub.setSettings({pi:{model:'model:pi:lmstudio/small'}});
+    hub.sendMessage(task.id,'resume');
+    assert.equal(runner.last('start')?.resume,'native-conversation');
+    assert.equal(runner.last('start')?.model,'model:pi:lmstudio/small');
+  } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+for(const operation of ['fork','reset'])for(const cleared of [false,true])test(`Pi settings govern ${operation} input (cleared=${cleared})`,()=>{
+ const {hub,runner,dir}=setup();
+ try {
+ runner.engines.add('pi');runner.hello();
+ runner.say({type:'hello',runnerId:'fake',host:'test',sessions:[],capabilities:{engines:[...runner.engines],modelCatalogs:{pi:{engine:'pi',updatedAt:new Date().toISOString(),checkedAt:new Date().toISOString(),models:['small','large'].map(id=>({id:'lmstudio/'+id,label:id,efforts:[]}))}}}});
+ hub.store.setSetting('pi_model','model:pi:lmstudio/small');
+ const task=hub.compose(`@pi:${dir} #pi first`), first=runner.last('start')!;
+ runner.say({type:'engine_session',sessionId:first.sessionId,engineSessionId:'native-conversation'});
+ runner.say({type:'busy',sessionId:first.sessionId,busy:false});
+ hub.setSettings({pi:{model:cleared?null:'model:pi:lmstudio/large'}});
+ if(cleared){
+  const count=runner.sent.length;
+  assert.throws(()=>operation==='fork'?hub.sendMessage(task.id,'#fork next'):hub.resetContext(task.id,'next'),/모델을 먼저 선택/);
+  assert.equal(runner.sent.length,count,'invalid settings cannot close or restart the conversation');
+  assert.equal(hub.store.latestSession(task.id)?.id,first.sessionId);
+  return;
+ }
+ if(operation==='fork'){hub.sendMessage(task.id,'#fork next');assert.equal(runner.last('start')?.fork,true);}
+ else hub.resetContext(task.id,'next');
+ assert.equal(runner.last('start')?.model,'model:pi:lmstudio/large');
+ assert.equal(hub.store.getSession(runner.last('start')!.sessionId)?.model,'model:pi:lmstudio/large');
+ if(operation==='fork')assert.equal(hub.store.getSession(first.sessionId)?.model,'model:pi:lmstudio/small');
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});

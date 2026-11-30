@@ -339,7 +339,8 @@ test('shared runtime waits for its MCP listener before dispatching queued starts
  }finally{await stop(server);runtime.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-for (const engine of ENGINES) test(`${engine}: two ordinary hub APIs share history, commands, approvals, offline input and restart`,async()=>{
+// Pi targets local LM Studio; HTTP shared runners do not advertise this engine.
+for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: two ordinary hub APIs share history, commands, approvals, offline input and restart`,async()=>{
  const f=fixture(),authority=f.runtime.workspace.server();const runnerUrl=await listen(authority);const port=Number(new URL(runnerUrl).port);
  const gateways:{store:Store;hub:Hub;server:Server;url:string;id:string;dir:string}[]=[];
  const make=async(name:string,existing?:string)=>{
@@ -659,7 +660,8 @@ test('shutdown leaves an undispatched start for exactly one execution after runt
  }finally{restarted?.close();f.close();}
 });
 
-for (const engine of ENGINES) test(`${engine}: runtime restart reports interrupted turn and resumes queued input once in order`,()=>{
+// Pi targets local LM Studio; HTTP shared runners do not advertise this engine.
+for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: runtime restart reports interrupted turn and resumes queued input once in order`,()=>{
  const f=fixture();let restarted:SharedRuntime|undefined;
  const resumed:StartOptions[]=[],sent:string[]=[];
  try{

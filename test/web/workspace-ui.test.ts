@@ -1190,18 +1190,18 @@ test('model usage switches runners without letting the former response overwrite
   let tree = render();
   const selector = find(tree, node => node.type === 'select' && node.props.value === '/local');
   assert.ok(selector);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
   selector.props.onChange({ target: { value: 'shared-source/default' } });
   tree = render();
-  assert.ok(requests.slice(0, 3).every(request => request.signal.aborted));
-  assert.ok(requests.slice(3).every(request => request.params.get('source') === remote.source));
-  assert.equal(requests.length, 6);
+  assert.ok(requests.slice(0, 4).every(request => request.signal.aborted));
+  assert.ok(requests.slice(4).every(request => request.params.get('source') === remote.source));
+  assert.equal(requests.length, 8);
   const reply = (request: typeof requests[number], usedPercent: number, status: string) => request.resolve(Response.json({
     status, value: { engine: request.params.get('engine'), plan: null, fetchedAt: '2026-11-19T03:00:00Z',
       windows: [{ label: '5시간', usedPercent, resetsAt: null }] },
   }));
-  requests.slice(3).forEach(request => reply(request, 60, 'offline'));
-  requests.slice(0, 3).forEach(request => reply(request, 9, 'ready'));
+  requests.slice(4).forEach(request => reply(request, 60, 'offline'));
+  requests.slice(0, 4).forEach(request => reply(request, 9, 'ready'));
   await new Promise(resolve => setImmediate(resolve));
   tree = render();
   const row = find(tree, node => node.type?.name === 'UsageRows' && node.props.reading?.value?.engine === 'codex');

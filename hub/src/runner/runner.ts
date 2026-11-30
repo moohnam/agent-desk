@@ -8,6 +8,7 @@ import { config } from '../config.ts';
 import { requireAdmission } from '../runtime-control.ts';
 import { startClaude } from './claude.ts';
 import type { StartEngine } from './engine.ts';
+import { startPi } from './pi.ts';
 import { AgyModeError, startAgy } from './agy.ts';
 import { startCodex } from './codex.ts';
 import { materializeSkillSnapshot, pruneSkillSnapshots } from './skill-input.ts';
@@ -16,7 +17,7 @@ import { checkUsageRequest, type UsageReport, type UsageRequest } from '../../..
 import { readRunnerUsage } from '../usage.ts';
 
 
-const ENGINES: Record<Engine, StartEngine> = { claude: startClaude, codex: startCodex, agy: startAgy };
+const ENGINES: Record<Engine, StartEngine> = { claude: startClaude, codex: startCodex, agy: startAgy, pi: startPi };
 
 interface Entry {
   adapter: EngineAdapter | null;
@@ -45,10 +46,12 @@ export class Runner {
   private mcp?: RunnerMcp;
   private catalogListener?: () => void;
   private catalogSignature = '';
+  private piEnabled:boolean;
   private usage = new Map<Engine, { requestId: string; report?: UsageReport }>();
 
-  constructor(id: string, emit: (m: RunnerToHub) => void, opts: { idleMs?: number; start?: StartEngine; mcp?: RunnerMcp; receiptPath?: string } = {}) {
+  constructor(id: string, emit: (m: RunnerToHub) => void, opts: { idleMs?: number; start?: StartEngine; mcp?: RunnerMcp; receiptPath?: string; pi?:boolean } = {}) {
     this.id = id;
+    this.piEnabled=opts.pi!==false;
     this.receiptPath = opts.receiptPath ?? join(dirname(config.dbPath),'request-receipts.db');
     this.emit = emit;
     this.idleMs = opts.idleMs ?? config.runner.idleMs;
@@ -57,7 +60,7 @@ export class Runner {
   }
 
   /** `close`: understands the close command (older runners ignore it). */
-  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES), close: true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: runnerModelCatalogs.snapshot(), usage: true }; }
+  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true }; }
 
   usageReports() {
     return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []);
@@ -89,7 +92,7 @@ export class Runner {
     this.refreshModels();
   }
   refreshModels(force=false) {
-    for (const engine of Object.keys(ENGINES) as Engine[]) void runnerModelCatalogs.read(engine,force).then(() => {
+    for (const engine of this.capabilities.engines as Engine[]) void runnerModelCatalogs.read(engine,force).then(() => {
       const signature = JSON.stringify(runnerModelCatalogs.snapshot());
       if (signature !== this.catalogSignature) { this.catalogSignature = signature; this.catalogListener?.(); }
     });
@@ -222,6 +225,7 @@ export class Runner {
         // An engine this runner doesn't know (a newer hub talking to an older daemon) must not run as another engine.
         const start = this.start ?? (Object.hasOwn(ENGINES, cmd.engine) ? ENGINES[cmd.engine] : null);
         try {
+          if(cmd.engine==='pi'&&!this.piEnabled)throw new Error('Pi · LM Studio는 로컬 러너에서만 지원합니다');
           if (!start) throw new Error(`이 러너는 ${cmd.engine} 엔진을 모릅니다. 러너를 다시 시작하세요`);
           const skillSnapshotHome = cmd.skillSnapshot
             ? materializeSkillSnapshot(cmd.skillsHome ?? config.skillsHome, cmd.skillSnapshot, this.protectedHomes()) : undefined;

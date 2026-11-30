@@ -30,7 +30,7 @@ export const DEFAULT_MODE: PermissionMode = 'auto';
 export const MODE_TAGS: Record<string, PermissionMode> = { auto: 'auto', ask: 'default' };
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: '#auto', default: '#ask' };
 
-export type EngineName = 'claude' | 'codex' | 'agy';
+export type EngineName = 'claude' | 'codex' | 'agy' | 'pi';
 export type ModelAlias = 'opus' | 'sonnet' | 'haiku' | 'sol' | 'astra' | 'terra' | 'luna' | 'argon' | 'flash';
 export type CatalogModelName = `model:${EngineName}:${string}`;
 /** Catalog references keep the owning engine explicit; membership is checked on the runner. */
@@ -40,7 +40,7 @@ export const catalogModelName = (engine: EngineName, id: string): CatalogModelNa
 export const variantModelName = (base: string): VariantModelName => `variants:agy:${base}`;
 export function modelReference(value: unknown): { engine: EngineName; id: string; variants?: true } | null {
   if (typeof value !== 'string') return null;
-  const match = /^(model|variants):(claude|codex|agy):([a-zA-Z0-9][a-zA-Z0-9._/\[\]-]{0,199})$/.exec(value);
+  const match = /^(model|variants):(claude|codex|agy|pi):([a-zA-Z0-9][a-zA-Z0-9._/\[\]-]{0,199})$/.exec(value);
   if (!match || (match[1] === 'variants' && match[2] !== 'agy')) return null;
   return { engine: match[2] as EngineName, id: match[3], ...(match[1] === 'variants' ? {variants:true as const} : {}) };
 }
@@ -63,6 +63,7 @@ export const ENGINE_INFO: Record<EngineName, {
     efforts: EFFORT_TAGS, modelOwner: 'Codex', family: true },
   agy: { label: 'Antigravity', tagLabel: 'Antigravity(agy)', short: 'Ag', models: ['argon', 'flash'],
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'], modelOwner: 'agy(Gemini)', family: true },
+  pi: { label: 'Pi · LM Studio', tagLabel: 'Pi', short: 'Pi', models: [], efforts: ['low','medium','high'], modelOwner: 'LM Studio', family: false },
 };
 export const DEFAULT_ENGINE: EngineName = 'claude';
 export const ENGINES = Object.keys(ENGINE_INFO) as EngineName[];

@@ -56,7 +56,7 @@ test('a hub with the token gets the hello with the version and engines', async (
   await s.wait();
   assert.equal(s.lines[0]?.type, 'hello');
   assert.equal(s.lines[0].protocolVersion, PROTOCOL_VERSION);
-  assert.deepEqual(s.lines[0].capabilities.engines, ['claude', 'codex', 'agy']);
+  assert.deepEqual(s.lines[0].capabilities.engines, ['claude', 'codex', 'agy', 'pi']);
   s.socket.destroy();
 });
 
