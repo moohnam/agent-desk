@@ -480,3 +480,39 @@ test('cross-account mode and model tags cannot change a running grant before que
     assert.equal(f.store.getSession(f.start.sessionId)?.permission_mode,mode);
   } finally {f.close();}
 });
+
+test('a desk_request card asked in a connector context ends with its session instead of waiting forever',()=>{
+  const f=fixture();
+  try {
+    const request=f.hub.requests.requestCross('outgoing-request',{text:'다른 작업에 문의',fromTaskId:f.task.id,explicitMention:false,
+      target:{task_id:'other-task',session_id:'other-session',project_name:'other',seq:1,title:'대상',cwd:'/tmp'}});
+    f.say({type:'busy',sessionId:f.start.sessionId,busy:false});
+    f.say({type:'closed',sessionId:f.start.sessionId,reason:'idle',busy:false});
+    assert.equal(f.store.getApproval(request.approval_id!)?.status,'cancelled');
+    assert.equal(f.hub.state().approvals.length,0);
+    assert.equal(f.store.getRequest(request.id)?.status,'failed');
+    assert.match(f.store.getRequest(request.id)?.answer??'',/세션이 끝나/);
+  } finally { f.close(); }
+});
+
+test('ending a connector-bound desk_request card does not start the asker that just closed',async()=>{
+  const f=fixture();
+  try {
+    const other=f.hub.withConnectorContext(null,()=>f.hub.compose(`@other:${mkdtempSync(join(tmpdir(),'desk-other-'))} #codex 대상`));
+    f.say({type:'busy',sessionId:(f.sent.filter(c=>c.type==='start').at(-1) as Extract<HubToRunner,{type:'start'}>).sessionId,busy:false});
+    f.store.updateSession(f.start.sessionId,{engine_session_id:'origin-engine'});
+    const {signRequest,toolFields}=await import('../../hub/src/request-proof.ts');
+    const fields={session_id:'origin-engine',to:other.id,question:'질문'};
+    const request=f.hub.withConnectorContext(f.context(),()=>f.hub.requests.request({sessionId:'origin-engine',to:other.id,text:'질문',
+      resumeProof:signRequest(f.start.requestCredential!,toolFields('desk_request',fields))}));
+    assert.equal(f.hub.requests.resumeState(request.id),'waiting');
+    f.say({type:'busy',sessionId:f.start.sessionId,busy:false});
+    const before=f.sent.length;
+    f.say({type:'closed',sessionId:f.start.sessionId,reason:'idle',busy:false});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.store.getRequest(request.id)?.status,'failed');
+    assert.equal(f.hub.requests.resumeState(request.id),'cancelled');
+    assert.deepEqual(f.sent.slice(before).filter(c=>'sessionId' in c&&c.sessionId===f.start.sessionId).map(c=>c.type),[],'the closed asker is not started again');
+    assert.equal(f.store.getTask(f.task.id)?.status,'done','no card is left to wait on');
+  } finally { f.close(); }
+});

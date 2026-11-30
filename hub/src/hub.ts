@@ -1235,6 +1235,8 @@ export class Hub extends DeskCore {
     }
     const gone = new Set(taskIds);
     const linkedChannels = this.channels.list().filter((channel) => channel.conversation_task_id && gone.has(channel.conversation_task_id));
+    // The deleted tasks' cards go with them, before their requests settle: nothing queued of theirs runs on.
+    for (const a of this.store.pendingApprovals()) if (gone.has(a.task_id)) this.store.setApprovalStatus(a.id, 'cancelled');
     for (const r of this.store.openRequests()) {
       if (gone.has(r.to_task_id) && !gone.has(r.from_task_id)) this.requests.settleRequest(r, 'failed', '대상 작업이 삭제되었습니다.');
       else if (gone.has(r.from_task_id) && !gone.has(r.to_task_id)) {
@@ -1428,13 +1430,25 @@ export class Hub extends DeskCore {
         this.subagents.stopped(session, this.eventTime);
         if (session.source !== 'app') break;
         this.requests.answerRequests(session.id, '대상 작업의 세션이 끝나');
-        // Approvals the closed session was waiting on can no longer be answered.
+        // Approvals the closed session was waiting on can no longer be answered. A desk_request card is the
+        // hub's own, as in reconcile: while its request still waits on it, it stays, and allowing it later
+        // delivers the request and resumes the asker. A card bound to a connector context cannot be answered
+        // once that context closes with the session, so it and its request end here instead of waiting forever.
+        const kept = new Set<string>();
         for (const approval of this.store.pendingApprovals().filter((x) => x.session_id === session.id)) {
+          const request = approval.tool_name === REQUEST_TOOL
+            ? this.store.openRequests().find((r) => r.approval_id === approval.id && r.status === 'approval') : undefined;
+          if (request && !this.connectorBroker?.boundApproval(approval.id)) { kept.add(approval.id); continue; }
           this.store.setApprovalStatus(approval.id, 'cancelled');
           this.publish({ type: 'approval', approval: { ...approval, status: 'cancelled' } });
           this.addEvent(session.id,taskId,'approval',{approvalId:approval.id,toolName:approval.tool_name,decision:'cancelled'});
+          // The session just closed idle: the result stays in its thread instead of starting it again.
+          if (request) {
+            this.requests.markResume(request.id, 'cancelled', session.id);
+            this.requests.settleRequest(request, 'failed', '묻는 작업의 세션이 끝나 외부 연결 문맥에서 받은 승인 요청을 처리할 수 없게 되었습니다.');
+          }
         }
-        this.store.reconcileApprovalDeliveries(session.id,new Set());
+        this.store.reconcileApprovalDeliveries(session.id,kept);
         // A session a context reset replaced: the task goes on in the new one.
         if (this.store.latestSession(taskId)?.id !== session.id) { this.publishTask(taskId); break; }
         // Older runners do not report `busy`; then the task still running/waiting means mid-turn.
@@ -1464,8 +1478,11 @@ export class Hub extends DeskCore {
           } });
           this.transition(taskId, session.id, 'failed');
         } else {
-          // Idle close or a finished session: status stays, the task just stops being live.
-          this.publishTask(taskId);
+          // Idle close or a finished session: status stays, the task just stops being live. A task left
+          // waiting with no card or question to answer (one ended just above) is done instead.
+          if (status === 'waiting' && this.store.pendingApprovals().every((a) => a.task_id !== taskId)
+            && this.store.pendingQuestions().every((q) => q.task_id !== taskId)) this.setStatus(taskId, session.id, 'done');
+          else this.publishTask(taskId);
         }
         break;
       }

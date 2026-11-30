@@ -132,6 +132,10 @@ export class ConnectorBroker {
     this.db.prepare('INSERT OR IGNORE INTO connector_approval VALUES (?,?,?,?,?)')
       .run(approvalId, sessionId, context.sourcePeerId, row!.epoch, policy(context));
   }
+  /** Whether answering the approval needs the connector context it was asked in. */
+  boundApproval(approvalId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM connector_approval WHERE approval_id=?').get(approvalId);
+  }
   assertApprovalReply(approvalId: string, sessionId: string, peerId?: string, context?: ConnectorRequestContext | null, identity?:ConnectorIdentity): void {
     const binding = this.db.prepare('SELECT * FROM connector_approval WHERE approval_id=?').get(approvalId) as
       { session_id: string; peer_id: string; epoch: string; policy: string } | undefined;
