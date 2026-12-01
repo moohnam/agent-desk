@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { ENGINE_EFFORTS, ENGINE_INFO, ENGINE_LABEL, ENGINE_MODELS, ENGINES, MODEL_LABEL, catalogModelName, modelReference, modelEngine, modelLabel, type EngineName, type ModelName } from '../../shared/compose.ts';
 import { SettingsEditor, useSettingsPanel } from './settingsPanel.tsx';
-import { saveSettings } from './settings.ts';
+import { normalizeSettings, saveSettings } from './settings.ts';
 import { resetTime } from './format.ts';
 import type { Settings } from './types.ts';
 import { checkUsageReading, checkUsageTargets, type UsageReading, type UsageTarget } from '../../shared/runner-usage.ts';
@@ -17,7 +17,7 @@ const errorMessage = (error: unknown) => error instanceof Error && error.name ==
 
 
 function checkedSettings(value: Settings): Settings {
-  if(value && !value.pi)value={...value,pi:{model:null,effort:null}};
+  if(value)value=normalizeSettings(value);
   if (!value || !ENGINES.every(engine => value[engine]
     && (value[engine].model === null || modelEngine(value[engine].model!) === engine)
     && (value[engine].effort === null || ENGINE_EFFORTS[engine].includes(value[engine].effort!))))
