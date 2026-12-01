@@ -528,8 +528,21 @@ export class AgentRequests {
     for (const r of this.core.store.openRequests()) {
       if (r.status !== 'approval') continue;
       if (r.approval_id && this.core.store.getApproval(r.approval_id)?.status === 'pending') continue;
-      this.markResume(r.id, 'cancelled', r.from_session_id);
-      this.settleRequest(r, 'failed', '승인 카드가 취소되어 이 문의를 전달하지 못했습니다. 필요하면 다시 요청하세요.');
+      this.core.atomic(() => {
+        this.markResume(r.id, 'cancelled', r.from_session_id);
+        const store = this.core.store;
+        const session = store.getSession(r.from_session_id);
+        const pending = [...store.pendingApprovals(), ...store.pendingQuestions()];
+        if (session?.status === 'waiting' && !pending.some(p => p.session_id === session.id)) {
+          // Reconcile treats a missing waiting session as a crash. Clear the old session even if a newer one owns the task.
+          store.updateSession(session.id, { status: 'done' });
+          if (store.latestSession(session.task_id)?.id === session.id && store.getTask(session.task_id)?.status === 'waiting'
+            && !pending.some(p => p.task_id === session.task_id)) {
+            store.setTaskStatus(session.task_id, 'done');
+          }
+        }
+        this.settleRequest(r, 'failed', '승인 카드가 취소되어 이 문의를 전달하지 못했습니다. 필요하면 다시 요청하세요.');
+      });
     }
   }
 

@@ -687,7 +687,38 @@ test('a request whose card was cancelled before cards outlived the asker is sett
   assert.match(hub.store.getRequest(request.id)?.answer ?? '', /승인 카드가 취소되어/);
   assert.equal(hub.requests.resumeState(request.id), 'cancelled', 'the old asker is not started again');
   assert.equal(hub.store.latestSessionWithRunnerLabel(asker.taskId)?.request_wait ?? null, null, 'no longer shown as waiting on a reply');
+  assert.equal(status(hub, asker.taskId), 'done');
+  t.runner.hello([]);
+  assert.equal(status(hub, asker.taskId), 'done', 'an idle close is not reported as a crash on reconnect');
   hub.dispose();
+});
+
+test('settling an orphaned card preserves other waits, errors and replacement sessions', () => {
+  for (const reason of ['approval', 'question', 'error', 'replaced'] as const) {
+    const t = setup();
+    const target = started(t, '대상 작업');
+    const asker = started(t, '묻는 작업');
+    const { store } = t.hub;
+    const r = t.hub.requests.request({ to: target.taskId, fromTaskId: asker.taskId, text: '기존 문의' });
+    store.setApprovalStatus(r.approval_id!, 'cancelled');
+    if (reason === 'approval') t.hub.requests.request({ to: target.taskId, fromTaskId: asker.taskId, text: '다른 문의' });
+    if (reason === 'question') store.createQuestion({ id: 'other', task_id: asker.taskId, session_id: asker.sessionId,
+      text: '다른 질문', status: 'pending', answer: null, created_at: new Date().toISOString(), answered_at: null });
+    if (reason === 'error') t.hub.setStatus(asker.taskId, asker.sessionId, 'error');
+    if (reason === 'replaced') {
+      store.createSession({ ...store.getSession(asker.sessionId)!, id: 'replacement', created_at: '2099-01-01', status: 'running' });
+      store.setTaskStatus(asker.taskId, 'running');
+    }
+    t.hub.dispose();
+    const hub = new Hub(store, { skills: t.hub.skills, runner: (m, c) => (t.runner = new FakeRunner(m, c)) });
+    try {
+      assert.equal(store.getRequest(r.id)?.status, 'failed');
+      const expected = reason === 'error' ? 'error' : reason === 'replaced' ? 'running' : 'waiting';
+      assert.equal(status(hub, asker.taskId), expected, reason);
+      assert.equal(store.latestSession(asker.taskId)?.status, expected, reason);
+      if (reason === 'replaced') assert.equal(store.getSession(asker.sessionId)?.status, 'done');
+    } finally { hub.dispose(); }
+  }
 });
 
 test('an approved request steers a busy target and only its receiving session can reply', () => {
