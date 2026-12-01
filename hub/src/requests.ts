@@ -549,6 +549,12 @@ export class AgentRequests {
 
   /** After a card ends: the task stops waiting once none is left, and what the user sent meanwhile goes out. */
   private cardsCleared(approval: Approval, r?: AgentRequest) {
+    // A card kept past a failed close (an engine error, a runner shutdown mid-turn) must not hide that failure:
+    // the request still goes out, the task stays in error until the user goes on with it.
+    if (this.core.store.getTask(approval.task_id)?.status === 'error' && !this.core.runner.has(approval.session_id)) {
+      this.delivery.drain(approval.session_id);
+      return;
+    }
     // Without a request and a live session there is no turn to go on with: the task only stops waiting.
     if (!r && !this.core.runner.has(approval.session_id)) {
       if (this.core.store.pendingApprovals().every((a) => a.task_id !== approval.task_id)
