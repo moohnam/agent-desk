@@ -216,6 +216,36 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       } finally { await context.close(); }
     };
 
+    for(const source of ['', 'legacy'])await t.test(`legacy settings without Pi preserve compose and draft (source=${source||'local'})`,()=>withPage(async page=>{
+      const errors=[];page.on('pageerror',e=>errors.push(e.message));
+      let settingsReads=0;
+      if(source){
+        await page.setRequestInterception(true);
+        page.on('request',request=>{
+          const url=new URL(request.url());let body;
+          if(url.pathname==='/api/workspaces')body=[{id:source,name:'구형 허브',view_index:1}];
+          else if(url.pathname.startsWith('/api/workspaces/'+source+'/')){
+            url.pathname=url.pathname.replace('/workspaces/'+source,'');
+            if(url.pathname==='/api/settings')settingsReads++;
+            body=interactionData(24)(url)??[];
+          }
+          if(body!==undefined)return void request.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+          void request.continue();
+        });
+      }
+      await page.goto(origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.column');
+      await page.keyboard.press('i');await page.waitForSelector('.compose textarea');
+      if(source)await page.select('[aria-label="새 지시의 실행 대상"]',source);
+      await page.type('.compose textarea','#pi 안녕');
+      await page.waitForFunction(()=>document.querySelector('.compose')?.textContent.includes('Pi 모델 설정 안 됨'));
+      assert.equal(await page.$eval('.compose textarea',e=>e.value),'#pi 안녕');
+      await page.reload({waitUntil:'domcontentloaded'});await page.waitForSelector('.column');
+      if(!await page.$('.compose textarea'))await page.keyboard.press('i');
+      await page.waitForSelector('.compose textarea');
+      assert.equal(await page.$eval('.compose textarea',e=>e.value),'#pi 안녕');assert.deepEqual(errors,[]);
+      if(source)assert.ok(settingsReads>0,'settings came from the selected legacy hub');
+    },false,'emacs'));
+
     for(const width of [1440,390])await t.test(`R edits only the active thread title (${width})`,()=>withPage(async page=>{
       await page.setViewport({width,height:844});
       const saves=[];
@@ -530,6 +560,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(content.includes('실제 백그라운드 명령'));assert.ok(content.includes('보존된 명령 출력'));assert.ok(content.includes('완료된 하위 작업'));
       assert.ok(!content.includes('과거 전체 기록은 제공되지 않았습니다.'));
       const statusLine='[data-column="history"] .sa-history-line';
+      await page.focus('[aria-label="서브 에이전트 창 닫기"]');
+      for(let i=0;i<12&&!await page.$eval(statusLine,e=>e===document.activeElement);i++)await page.keyboard.press('Tab');
+      assert.ok(await page.$eval(statusLine,e=>e===document.activeElement));
+      await page.keyboard.down('Shift');await page.keyboard.press('KeyR');await page.keyboard.up('Shift');
+      assert.equal(await page.$('.thread-title-input'),null);
+      assert.ok(await page.$eval(statusLine,e=>e===document.activeElement));
       await page.click(statusLine);
       assert.ok((await page.$eval('[data-column="history"]',e=>e.textContent)).includes('과거 전체 기록은 제공되지 않았습니다.'));
       await page.focus(statusLine);

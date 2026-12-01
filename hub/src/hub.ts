@@ -413,7 +413,14 @@ export class Hub extends DeskCore {
       if (s[e]!.model !== undefined) this.store.setSetting(`${e}_model`, s[e]!.model);
       if (s[e]!.effort !== undefined) this.store.setSetting(`${e}_effort`, s[e]!.effort);
     }
-    return this.settings();
+    const saved = this.settings();
+    if (engines.includes('pi') && saved.pi.model) {
+      // Retry retained Pi input through the normal busy/approval/ownership guards.
+      for (const sessionId of new Set(this.store.queued().map(q => q.session_id))) {
+        if (this.store.getSession(sessionId)?.engine === 'pi') this.drain(sessionId);
+      }
+    }
+    return saved;
   }
 
   private projectPath(path: string) {

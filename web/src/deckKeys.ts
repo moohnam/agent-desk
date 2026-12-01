@@ -302,7 +302,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       // Like J / K / X, the capital letter itself: Shift or Caps Lock.
       case 'R':
         if (ev.repeat || (drawer && (isNarrow() || (ev.target instanceof Element && !!ev.target.closest('.compose')))) || queueFocus != null
-          || pane?.focused() || (ev.target instanceof Element && ev.target.closest('.code-panel'))) { handled = false; break; }
+          || pane?.focused() || (ev.target instanceof Element && ev.target.closest('.code-panel, .subagent-panel'))) { handled = false; break; }
         if (!threadTask || !c.renameThread) setToast('열린 스레드가 없습니다.');
         else if (activeCol?.id !== THREAD) handled = false;
         else c.renameThread();

@@ -1394,3 +1394,26 @@ test('Pi effort tags reject new, queued, immediate, fork and resumed input befor
   assert.throws(()=>hub.sendMessage(task.id,'#high resume'),/설정/);
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+for (const busy of [false,true]) test(`saving a Pi model resumes retained input once, respecting busy=${busy}`,()=>{
+ const {hub,runner,dir}=setup();
+ try {
+  runner.engines.add('pi');runner.hello();
+  const at=new Date().toISOString();
+  runner.say({type:'hello',runnerId:'fake',host:'test',sessions:[],capabilities:{engines:[...runner.engines],modelCatalogs:{pi:{engine:'pi',updatedAt:at,checkedAt:at,models:[{id:'lmstudio/small',label:'small',efforts:[]}]}}}});
+  hub.setSettings({pi:{model:'model:pi:lmstudio/small'}});
+  const task=hub.compose(`@pi:${dir} #pi first`), sessionId=runner.last('start')!.sessionId;
+  hub.sendMessage(task.id,'retained');
+  hub.setSettings({pi:{model:null}});
+  runner.say({type:'busy',sessionId,busy:false});
+  assert.equal(hub.store.queued().length,1);assert.equal(runner.last('send'),undefined);
+  hub.setSettings({claude:{effort:null}});
+  assert.equal(hub.store.queued().length,1);
+  if(busy)runner.say({type:'busy',sessionId,busy:true});
+  hub.setSettings({pi:{model:'model:pi:lmstudio/small'}});
+  if(busy){assert.equal(runner.last('send'),undefined);assert.equal(hub.store.queued().length,1);runner.say({type:'busy',sessionId,busy:false});}
+  assert.equal(hub.store.queued().length,0);assert.equal(runner.last('send')?.text,'retained');
+  hub.setSettings({pi:{model:'model:pi:lmstudio/small'}});
+  assert.equal(runner.sent.filter(c=>c.type==='send').length,1);
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});

@@ -307,7 +307,7 @@ const effortName = (e: Effort | null | undefined) => e ? `effort ${e}` : 'effort
 
 /** "Opus (태그) · effort high (기본 설정)": where the model and effort of a message come from. */
 function modelRow(engine: EngineName, c: { model?: ModelName; effort?: Effort }, task: TaskView | undefined, s: Settings): string {
-  const modelName = (m: ModelName | null) => m ? modelLabel(m) : `${ENGINE_LABEL[engine]} 기본`;
+  const modelName = (m: ModelName | null) => m ? modelLabel(m) : engine === 'pi' ? 'Pi 모델 설정 안 됨' : `${ENGINE_LABEL[engine]} 기본`;
   const part = <T,>(tag: T | undefined, kept: T | null | undefined, def: T | null, name: (v: T | null) => string) =>
     tag ? `${name(tag)} (태그)` : task ? `${name(kept ?? null)}${kept ? ' (작업 유지)' : ''}`
       : def ? `${name(def)} (기본 설정)` : name(null);
