@@ -1237,13 +1237,16 @@ export class Hub extends DeskCore {
     const linkedChannels = this.channels.list().filter((channel) => channel.conversation_task_id && gone.has(channel.conversation_task_id));
     // The deleted tasks' cards go with them, before their requests settle: nothing queued of theirs runs on.
     for (const a of this.store.pendingApprovals()) if (gone.has(a.task_id)) this.store.setApprovalStatus(a.id, 'cancelled');
+    // Deleted askers first: settling a request to a deleted target releases its asker's card and queue, which
+    // must no longer hold a question from another deleted task.
+    for (const r of this.store.openRequests()) {
+      if (!gone.has(r.from_task_id) || gone.has(r.to_task_id)) continue;
+      // The asker is gone: its question waiting in the target must not be sent as if from the user.
+      if (r.queued_id && this.store.dequeue(r.queued_id)) this.publishTask(r.to_task_id);
+      this.requests.settleRequest(r, 'failed', '질문한 작업이 삭제되었습니다.');
+    }
     for (const r of this.store.openRequests()) {
       if (gone.has(r.to_task_id) && !gone.has(r.from_task_id)) this.requests.settleRequest(r, 'failed', '대상 작업이 삭제되었습니다.');
-      else if (gone.has(r.from_task_id) && !gone.has(r.to_task_id)) {
-        // The asker is gone: its question waiting in the target must not be sent as if from the user.
-        if (r.queued_id && this.store.dequeue(r.queued_id)) this.publishTask(r.to_task_id);
-        this.requests.settleRequest(r, 'failed', '질문한 작업이 삭제되었습니다.');
-      }
     }
     for (const q of this.store.pendingQuestions()) if (gone.has(q.task_id)) this.external.settleQuestion(q, 'cancelled', null);
     this.store.deleteTasks(taskIds);

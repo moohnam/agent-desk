@@ -628,6 +628,33 @@ test('deleting either side of a request with a waiting card neither runs the del
   }
 });
 
+test('bulk deletion delivers only the user input left behind a card, in either deletion order', () => {
+  for (const order of ['forward', 'reverse'] as const) {
+    const t = setup();
+    try {
+      const a = started(t, 'A');
+      const b = started(t, 'B');
+      const c = started(t, 'C');
+      const d = started(t, 'D');
+      t.runner.say({ type: 'busy', sessionId: a.sessionId, busy: false });
+      t.hub.requests.request({ to: b.taskId, text: 'A asks B', fromTaskId: a.taskId });
+      for (const from of [c, d]) {
+        const r = t.hub.requests.request({ to: a.taskId, text: `${from === c ? 'C' : 'D'} asks A`, fromTaskId: from.taskId });
+        t.hub.resolveApproval(r.approval_id!, true);
+        assert.equal(t.hub.store.getRequest(r.id)?.status, 'queued', "A's card holds the question");
+      }
+      t.hub.sendMessage(a.taskId, '사용자 입력');
+      const before = t.runner.sent.length;
+      const deleted = [b.taskId, c.taskId, d.taskId];
+      t.hub.deleteTasks(order === 'forward' ? deleted : deleted.reverse());
+      const work = t.runner.sent.slice(before).filter((m) => m.type === 'send' || m.type === 'start');
+      assert.deepEqual(work.map((m) => m.sessionId), [a.sessionId], `${order}: only A runs, once`);
+      assert.match(JSON.stringify(work[0]), /사용자 입력/);
+      assert.doesNotMatch(JSON.stringify(work[0]), /[CD] asks A/, `${order}: no deleted asker's question`);
+    } finally { t.hub.dispose(); }
+  }
+});
+
 test('an approved request steers a busy target and only its receiving session can reply', () => {
   const { hub, runner, taskId: target, sessionId, dir } = started();
   hub.store.updateSession(sessionId, { engine_session_id: 'receiving-thread' });
