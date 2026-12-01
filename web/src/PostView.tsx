@@ -1,3 +1,4 @@
+import { MessageLinkButtons } from './MessageLinkButtons.tsx';
 import { imeKey } from './keys.ts';
 import { useAnswerWriter, answerOperation } from './answerComposer.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
@@ -182,6 +183,8 @@ function PostViewInner(props: Props) {
           <time className="time" dateTime={postTime} title={`${post.event.edited_at ? '수정 ' : ''}${new Date(postTime).toLocaleString('ko-KR')}`}>
             <RelTime iso={postTime} />
           </time>
+          {task && task.kind !== 'note' && !props.speaker && (post.kind === 'user' || post.kind === 'assistant') &&
+            <MessageLinkButtons taskId={post.taskId} eventId={post.id} onNotice={props.onError} />}
           {copyText && <CopyButton text={copyText} label="메시지 Markdown 원문 복사" className="reference-button" onNotice={props.onError} />}
           {canEditNote && !editing && <>
             {props.onAttachNote && <button type="button" className="icon-btn reference-button" title="에이전트 지시에 첨부" aria-label="에이전트 지시에 첨부"

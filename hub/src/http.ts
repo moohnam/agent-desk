@@ -466,6 +466,12 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if (req.headers['if-none-match'] === etag) { res.writeHead(304);res.end();return; }
         return send(res,200,workspaces.removals(localAuthorityId));
       }
+      if (parts[1] === 'message-sources' && parts.length === 2 && req.method === 'GET') {
+        const links = workspaces.list();
+        const localId = directWorkspace?.id ?? links.find(link => link.id === localAuthorityId)?.workspace_id;
+        return send(res, 200, [ ...(localId ? [{ sourceId: '', workspaceId: localId }] : []),
+          ...links.filter(link => link.id !== localAuthorityId).map(link => ({ sourceId: link.id, workspaceId: link.workspace_id })) ]);
+      }
       if (parts[1] === 'workspaces') {
         if (parts.length === 2 && req.method === 'GET') return send(res,200,workspaces.list().filter(link=>link.id!==localAuthorityId));
         if (parts.length === 3 && ['ssh-keys','ssh-requests','ssh-outgoing'].includes(id)) {

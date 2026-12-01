@@ -40,7 +40,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   if(source) {
     await discoverSources();
     sourceIndex(source);
-    for(const key of ['before','since','after','ids']) {
+    for(const key of ['before','since','after','around','ids']) {
       const value=url.searchParams.get(key);if(value)url.searchParams.set(key,value.split(',').map(v=>String(nativeEventId(Number(v)))).join(','));
     }
   }
@@ -296,19 +296,20 @@ export const api = {
    * A page of a task's history, oldest first: its newest events (below `before`, when given), and
    * every event from `since` on. `more`: older events exist before the page.
    */
-  events: (taskId: string, at: { since?: number; before?: number; after?: number; ids?: number[] } = {}, signal?: AbortSignal) => {
+  events: (taskId: string, at: { since?: number; before?: number; after?: number; around?: number; bounded?: boolean; ids?: number[] } = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     if (at.ids?.length) q.set('ids', at.ids.join(','));
+    if (at.around) q.set('around', String(at.around));
     if (at.since) q.set('since', String(at.since));
     if (at.before) q.set('before', String(at.before));
-    if (at.after) { q.set('after', String(at.after)); q.set('since', String(at.after)); }
+    if (at.after) { q.set('after', String(at.after)); if (!at.bounded) q.set('since', String(at.after)); }
     const qs = q.toString();
     const edits = new Map<number, HubEvent>();
     const offNotes = onNoteChange(change => {
       if (change.type === 'event_updated' && change.event.task_id === taskId) edits.set(change.event.id, change.event);
     });
     // A hub not yet restarted answers with the bare array (newest 500, no paging).
-    return call<{ events: HubEvent[]; more: boolean; incremental?: true; moved?: HubEvent[] } | HubEvent[]>('GET', `/tasks/${taskId}/events${qs ? `?${qs}` : ''}`, undefined, signal)
+    return call<{ events: HubEvent[]; more: boolean; incremental?: true; newer?: boolean; moved?: HubEvent[] } | HubEvent[]>('GET', `/tasks/${taskId}/events${qs ? `?${qs}` : ''}`, undefined, signal)
       .then((r) => {
         const page = Array.isArray(r) ? { events: r, more: false } : r;
         if (!edits.size) return page;

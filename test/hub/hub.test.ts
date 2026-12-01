@@ -1433,3 +1433,40 @@ for (const busy of [false,true]) test(`saving a Pi model resumes retained input 
   assert.equal(runner.sent.filter(c=>c.type==='send').length,1);
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('message windows remain bounded around old cards and page every intervening event', () => {
+  const { hub, dir } = setup();
+  const task = hub.compose(`@links:${dir} first`);
+  const initial = hub.store.listEvents(task.id)[0];
+  for (let i = 0; i < 1600; i++) hub.addEvent(initial.session_id, task.id, 'assistant', { text: `message ${i}` });
+  const read = (query: string) => workspaceApi(hub, 'GET', new URL(`/tasks/${task.id}/events?${query}`, 'http://workspace'));
+  const all = hub.store.listEvents(task.id, 2000);
+  const target = all[20];
+  const page = read(`around=${target.id}`);
+  assert.equal(page.status, 200);
+  assert.ok(page.body.events.length <= 201);
+  assert.ok(page.body.events.some((event: { id: number }) => event.id === target.id));
+  assert.equal(page.body.newer, true);
+  const seen = [...page.body.events];
+  let more = page.body.newer;
+  while (more) {
+    const next = read(`after=${seen.at(-1).id}`);
+    assert.ok(next.body.events.length <= 500);
+    seen.push(...next.body.events);
+    more = next.body.more;
+  }
+  assert.deepEqual(seen.map(event => event.id), all.map(event => event.id));
+  assert.equal(read('around=0').status, 400);
+  assert.equal(read('around=99999999').status, 404);
+  const status = all.find(event => event.kind === 'status');
+  if (status) assert.equal(read(`around=${status.id}`).status, 404);
+  const other = hub.compose('@links #new other');
+  const otherEvent = hub.store.listEvents(other.id)[0];
+  assert.equal(read(`around=${otherEvent.id}`).status, 404);
+  const note = workspaceApi(hub, 'POST', new URL('/compose', 'http://workspace'), { text: '@links #note memo' }).body;
+  assert.equal(note.kind, 'note', JSON.stringify(note));
+  const noteEvent = hub.store.addEvent(note.id, note.id, 'user', { text: 'memo', revision: 0 });
+  assert.equal(workspaceApi(hub, 'GET', new URL(`/tasks/${note.id}/events?around=${noteEvent.id}`, 'http://workspace')).status, 404);
+  hub.dispose();
+  hub.store.database.close();
+});

@@ -1,3 +1,5 @@
+import { useMessageNavigation } from './useMessageNavigation.ts';
+import { MESSAGE_OPEN, parseMessageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
 import { sendCode } from './codeSend.ts';
@@ -262,10 +264,17 @@ export function App() {
     if (input && 'value' in input) input.setSelectionRange(input.value.length, input.value.length);
   }, [drawer]);
 
+  const messageNavigation = useMessageNavigation();
+  const messageWindow = messageNavigation.window;
   const threadIsNote = !!threadTask && hub.tasks.get(threadTask)?.kind === 'note';
-  const { events: threadEvents, loaded: threadLoaded, more: threadMore, loadingEarlier: threadLoadingEarlier, beforeCursor: threadHistoryStart, loadEarlier }
-    = useTaskEvents(threadTask, hub.onEvent, threadFocus ?? undefined, hub.synced,
+  const liveThread = useTaskEvents(messageWindow ? null : threadTask, hub.onEvent, threadFocus ?? undefined, hub.synced,
       threadTask ? hub.sourceSynced.get(splitId(threadTask)[0]) : undefined, threadIsNote);
+  const threadEvents = messageWindow?.events ?? liveThread.events;
+  const threadLoaded = !!messageWindow || liveThread.loaded;
+  const threadMore = messageWindow?.more ?? liveThread.more;
+  const threadLoadingEarlier = messageWindow ? messageNavigation.state.status === 'ready' && messageNavigation.state.paging === 'older' : liveThread.loadingEarlier;
+  const threadHistoryStart = messageWindow?.events[0]?.id ?? liveThread.beforeCursor;
+  const loadEarlier = messageWindow ? () => { void messageNavigation.page('older'); } : liveThread.loadEarlier;
   const threadPosts = useMemo(() => buildPosts(threadIsNote ? [...threadEvents].sort(compareEvents) : threadEvents), [threadEvents, threadIsNote]);
   const threadTaskInfo = threadTask ? hub.tasks.get(threadTask) : undefined;
   /** Only engine sessions the desk runs have subagents to show. */
@@ -800,8 +809,9 @@ export function App() {
    * it (otherwise it stays where it is). `post`: start reading at that post's top; otherwise the
    * thread lands on its newest post. Reopening the open thread lands again.
    */
-  const openThread = (taskId: string, at: { from?: string; post?: number } = {}) => {
+  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean } = {}) => {
     if (hub.gone.has(taskId)) return;
+    if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
     threadInteracted.current = false;
     readerSelection.current = null;
@@ -817,6 +827,30 @@ export function App() {
     // On a phone the thread fills the screen, so the system back gesture should close it.
     if (phone && !history.state?.thread) history.pushState({ thread: true }, '');
   };
+  const messageReceiver = useRef<(href: string) => void>(() => {});
+  messageReceiver.current = href => {
+    const target = parseMessageLink(href, location.href);
+    if (!target) { setToast('잘못된 메시지 링크이거나 다른 허브의 링크입니다'); return; }
+    void messageNavigation.open(target).then(resolved => {
+      if (resolved) openThread(resolved.taskId, { post: resolved.eventId, message: true });
+    });
+  };
+  useEffect(() => {
+    const receive = (event: Event) => messageReceiver.current((event as CustomEvent<string>).detail);
+    const native = async () => {
+      const invoke = (window as unknown as { __TAURI__?: { core?: { invoke: (command: string) => Promise<string | null> } } }).__TAURI__?.core?.invoke;
+      const href = await invoke?.('desk_message_take').catch(() => null);
+      if (href) messageReceiver.current(href);
+    };
+    window.addEventListener(MESSAGE_OPEN, receive);
+    window.addEventListener('desk-message-pending', native);
+    if (new URL(location.href).searchParams.has('message')) messageReceiver.current(location.href);
+    void native();
+    return () => { window.removeEventListener(MESSAGE_OPEN, receive); window.removeEventListener('desk-message-pending', native); };
+  }, []);
+  useEffect(() => {
+    if (messageNavigation.state.status === 'error') setToast(messageNavigation.state.message);
+  }, [messageNavigation.state]);
   useEffect(()=>{
     const receive=(event:Event)=>{
       const {taskId,href}=(event as CustomEvent<{taskId:string;href:string}>).detail;
@@ -836,6 +870,7 @@ export function App() {
     setDrawer(false);openThread(taskId);closeCode(); references.addFile(taskId,href);
   },[hub.tasks]);
   const dropThread = () => {
+    messageNavigation.reset();
     closeCode();
     setThreadTask(null);
     if (activeCol?.id === THREAD) setActive(Math.max(threadSlot(threadAfter) - 1, 0));
@@ -923,6 +958,7 @@ export function App() {
     if (threadFocus != null && !target && !threadLoaded) return;
     if (!target) readerSelection.current = last.id;
     select(THREAD, (target ?? last).id);
+    if (target && messageWindow) setFlash(target.id);
     openedThreadFrame.current = requestAnimationFrame(() => {
       openedThreadFrame.current = null;
       const feed = threadFeed();
@@ -1008,6 +1044,7 @@ export function App() {
     threadAtBottom.current = atThreadBottom(feed);
   }, [floatThread]);
   const onThreadSend = () => {
+    if (messageWindow && threadTask) openThread(threadTask);
     sentFrom.current = (threadIsNote ? threadEvents.at(-1) : threadPosts.at(-1))?.id ?? 0;
     threadAtBottom.current = true;
     stickThread();
@@ -1550,6 +1587,11 @@ export function App() {
               selected={i === activeIdx ? selection[col.id] : undefined} flash={flash} expanded={expanded}
               picked={handoff?.open ? handoff.picked : undefined} referenced={canReference ? referencedIds : undefined}
               taskId={threadTask} actions={threadActions} onError={setToast} subagents={subagentsByPost} />
+            {messageWindow && <div className="older-posts">
+              {messageWindow.newer && <button disabled={messageNavigation.state.status === 'loading' || messageNavigation.state.status === 'ready' && messageNavigation.state.paging !== null}
+                onClick={() => { void messageNavigation.page('newer'); }}>다음 기록 더 보기</button>}
+              <button onClick={() => openThread(messageWindow.taskId)}>최신으로</button>
+            </div>}
             {col.posts.length === 0 && (
               <p className="empty">{threadLoaded && !threadMore && !threadLoadingEarlier ? '글이 없습니다.' : '불러오는 중…'}</p>
             )}

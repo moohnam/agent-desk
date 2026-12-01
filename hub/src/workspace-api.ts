@@ -1,3 +1,4 @@
+import { isMessageEvent } from '../../shared/message-links.ts';
 import { SUBAGENT_PAGE_SIZE } from './subagents.ts';
 import { readPromptTemplates, savePromptTemplates } from './prompt-templates.ts';
 // Shared by the local HTTP API and the runner-owned workspace. Synchronous so the
@@ -190,6 +191,18 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           // `since`: a thread opened at an older post loads from that post on. `before`: the page of
           // history before a client's oldest event; `more`: still older events exist. `ids`: just
           // those events, whole (live events come cut, like the feed's).
+          if (url.searchParams.has('around')) {
+            const targetId = Number(url.searchParams.get('around'));
+            if (!Number.isSafeInteger(targetId) || targetId < 1) return reply(400, { error: '잘못된 메시지 식별자입니다' });
+            const task = hub.store.getTask(id);
+            const target = hub.store.eventsByIds(id, [targetId])[0];
+            if (!task || task.kind === 'note' || !target || !isMessageEvent(target))
+              return reply(404, { error: '메시지가 없거나 링크로 열 수 없는 카드입니다' });
+            const older = hub.store.listEvents(id, 100, undefined, targetId);
+            const newer = hub.store.eventsAfter(id, targetId, 101);
+            return reply(200, { events: [...older, target, ...newer.slice(0, 100)],
+              more: hub.store.hasEventsBefore(id, older[0]?.id ?? targetId), newer: newer.length > 100 });
+          }
           const ids = url.searchParams.get('ids');
           if (ids) {
             const list = ids.split(',').map(Number).filter(Number.isInteger).slice(0, 500);

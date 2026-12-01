@@ -1,3 +1,4 @@
+import { parseMessageLink, openMessageLink } from './messageLinks.ts';
 import { rehypeMentions } from './markdownMentions.ts';
 import { scheduleLayoutRead } from './layoutBatch.ts';
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
@@ -14,7 +15,7 @@ import { MarkdownImage } from './MarkdownImage.tsx';
 
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
 const APP_LINK = /^(akb|lectern|file):/i;
-const transformUrl = (url: string) => APP_LINK.test(url) ? url : defaultUrlTransform(url);
+const transformUrl = (url: string) => (APP_LINK.test(url) || /^agent-desk:/i.test(url)) ? url : defaultUrlTransform(url);
 
 export const isLocalLink = (href: string | undefined) =>
   !!href && (APP_LINK.test(href) || (!/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith('#') && !href.startsWith('//')));
@@ -58,6 +59,9 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
         table: Table,
         img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={resourceBase}/>,
         a: ({ node: _, ...props }) => {
+          if (props.href && parseMessageLink(props.href, location.href)) return <a {...props} onClick={event => {
+            event.preventDefault(); openMessageLink(props.href!);
+          }} />;
           if (!onLocalLink || !isLocalLink(props.href)) return <a {...props} target="_blank" rel="noreferrer" />;
           const path=documentPath(props.href!,linkBase), document=!!taskId&&isDocumentLink(path);
           if (document) return <DocumentLink {...props} path={path} taskId={taskId!} previewId={resourceBase?.match(/^\/_preview\/([^/]+)\//)?.[1]} onPreview={()=>onLocalLink(path)} />;

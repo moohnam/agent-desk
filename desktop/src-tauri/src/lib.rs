@@ -7,7 +7,8 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+mod message_links;
 
 use tauri::{DragDropEvent, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
@@ -34,6 +35,14 @@ async fn desk_notify_permission() -> bool {
     return tauri::async_runtime::spawn_blocking(notify::authorize).await.unwrap_or(false);
     #[cfg(not(target_os = "macos"))]
     false
+}
+
+#[derive(Default)]
+struct PendingMessage(Mutex<Option<String>>);
+
+#[tauri::command]
+fn desk_message_take(pending: tauri::State<'_, PendingMessage>) -> Option<String> {
+    pending.0.lock().ok()?.take()
 }
 
 fn same_origin(a: &Url, b: &Url) -> bool {
@@ -200,7 +209,8 @@ pub fn run() {
     });
     builder
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![desk_notify, desk_notify_permission, hub_startup::desk_startup])
+        .manage(PendingMessage::default())
+        .invoke_handler(tauri::generate_handler![desk_notify, desk_notify_permission, desk_message_take, hub_startup::desk_startup])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             notify::init(app.handle());
@@ -218,6 +228,7 @@ pub fn run() {
                         .local(false)
                         .window("main")
                         .permission("allow-desk-notify")
+                        .permission("allow-desk-message-take")
                         .permission("allow-desk-notify-permission")
                         .permission("core:webview:allow-set-webview-zoom"),
                 )?;
@@ -292,6 +303,26 @@ pub fn run() {
             let _ = app.get_webview_window("main").map(|w| w.set_focus());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Agent Desk");
+        .build(tauri::generate_context!())
+        .expect("error while building Agent Desk")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = event {
+                for url in urls {
+                    let href = if message_links::accepted_link(&url) {
+                        url.to_string()
+                    } else {
+                        "agent-desk://invalid".to_string()
+                    };
+                    if let Ok(mut pending) = app.state::<PendingMessage>().0.lock() {
+                        *pending = Some(href);
+                    }
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                        let _ = window.eval("window.dispatchEvent(new Event('desk-message-pending'));");
+                    }
+                }
+            }
+        });
 }
