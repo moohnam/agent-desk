@@ -40,6 +40,8 @@ interface Props {
   working: boolean;
   flash: boolean;
   inThread?: boolean;
+  /** The post sits in a message window that ends before its thread does: what followed it is unknown. */
+  unsettled?: boolean;
   /** Draw the conversation line to the post above / below. */
   up?: boolean;
   down?: boolean;
@@ -104,7 +106,8 @@ function samePost(a: Props, b: Props): boolean {
   if (a.task?.kind !== b.task?.kind) return false;
   if (a.speaker?.name !== b.speaker?.name || a.speaker?.avatar !== b.speaker?.avatar || a.speaker?.tag !== b.speaker?.tag) return false;
   if ((a.task?.status === 'running') !== (b.task?.status === 'running')) return false;
-  for (const k of ['model', 'approval', 'question', 'colId', 'selected', 'expanded', 'working', 'flash', 'inThread', 'up', 'down', 'draft', 'picked', 'referenced', 'cuttingNote', 'subagents'] as const) {
+  if ((a.task?.pending_ask?.event_id === x.id) !== (b.task?.pending_ask?.event_id === y.id)) return false;
+  for (const k of ['model', 'approval', 'question', 'colId', 'selected', 'expanded', 'working', 'flash', 'inThread', 'unsettled', 'up', 'down', 'draft', 'picked', 'referenced', 'cuttingNote', 'subagents'] as const) {
     if (a[k] !== b[k]) return false;
   }
   return !a.onOpenThread === !b.onOpenThread && !a.onAttachNote === !b.onAttachNote && !a.onCutNote === !b.onCutNote;
@@ -207,7 +210,7 @@ function PostViewInner(props: Props) {
         {canEditNote && editing ? <NoteEditor post={post} onClose={() => setEditing(false)} onError={props.onError} /> : post.kind === 'approval' && isAsk(p.toolName) ? (
           <AskCard post={post} approval={approval} onError={props.onError} />
         ) : post.kind === 'approval' ? (
-          <ApprovalCard onError={props.onError} post={post} approval={approval} expanded={expanded} onAllow={props.onAllow} onDeny={props.onDeny} />
+          <ApprovalCard onError={props.onError} post={post} approval={approval} unsettled={props.unsettled} expanded={expanded} onAllow={props.onAllow} onDeny={props.onDeny} />
         ) : post.kind === 'question' ? (
           <QuestionCard post={post} question={question} full={!!inThread || expanded}
             onToggle={inThread ? undefined : props.onToggle} onError={props.onError} />
@@ -222,7 +225,7 @@ function PostViewInner(props: Props) {
         {post.kind === 'user' && (p.note_context as NoteContext | undefined)?.map((note, index) =>
           <NotePreview key={index} note={note} clipped={!!p.clipped} />)}
         {post.kind === 'assistant' && p.questions?.length > 0 && (
-          <AsyncChoices post={post} running={task?.status === 'running'} open={task?.pending_ask?.event_id === post.id} onError={props.onError} />
+          <AsyncChoices post={post} running={task?.status === 'running'} open={!props.unsettled || task?.pending_ask?.event_id === post.id} onError={props.onError} />
         )}
 
         <Activity events={post.activity} expanded={expanded} onToggle={props.onToggle} />
@@ -233,14 +236,15 @@ function PostViewInner(props: Props) {
   );
 }
 
-function ApprovalCard({ post, approval, expanded, onAllow, onDeny, onError }: {
+function ApprovalCard({ post, approval, unsettled, expanded, onAllow, onDeny, onError }: {
   onError?: (message: string) => void;
-  post: Post; approval: Approval | undefined; expanded: boolean; onAllow: () => void; onDeny: () => void;
+  post: Post; approval: Approval | undefined; unsettled?: boolean; expanded: boolean; onAllow: () => void; onDeny: () => void;
 }) {
   const p = post.event.payload;
   const r = post.resolution?.payload;
   const outcome = approval ? null : r ? (r.decision === 'allowed' ? '✓ 승인함' : r.decision === 'cancelled' ? (r.reason==='expired'?'만료됨':r.reason==='session_lost'?'세션 유실':'취소됨') : '✕ 거절함')
-    : '만료됨';
+    // No longer pending, decided past the end of a cut message window or expired without a word.
+    : unsettled ? '처리됨' : '만료됨';
   return (
     <div className={`approve-card${outcome ? ' resolved' : ''}`}>
       {p.toolName === REQUEST_TOOL ? (<>
@@ -283,8 +287,8 @@ function AsyncChoices({ post, running, open, onError }: { post: Post; running: b
   const [sent, setSent] = useState<string>();
   const sending = useRef(false);
   const answer = post.resolution?.payload.text as string | undefined;
-  // Only the question the hub reports as still open takes an answer: a message window cut before the answer
-  // has no resolution for an answered question, and its choices must not send a second reply.
+  // A message window cut before the answer has no resolution for an answered question: there only the question
+  // the hub reports as still open takes an answer, so its choices cannot send a second reply.
   const done = sent ?? answer;
   const locked = done !== undefined || !open;
   const send = async (text: string) => {

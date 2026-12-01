@@ -12,16 +12,17 @@ async function fixture(opts={}){
   const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[];
   const all=Array.from({length:50},(_,i)=>i+1);
   const text={};
-  const special={},sends=[];
+  const special={},sends=[],taskPatch={};
   const event=id=>({id,task_id:'t0',session_id:'s0',kind:special[id]?.kind??'assistant',ts:'2026-11-25T00:00:00Z',payload:special[id]?.payload??{text:text[id]??`메시지 ${id}`}});
   const push=id=>{all.push(id);for(const s of streams)s.write(`data: ${JSON.stringify({source:'',message:{type:'event',event:event(id)}})}\n\n`);};
   const ctl={aroundDelay:0,afterDelay:0,onAround:null,onAfter:null,aroundStatus:{}};
   const server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
-    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');streams.push(res);return;}
+    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('retry: 200\n\ndata: {"source":"","connected":true}\n\n');streams.push(res);req.on('close',()=>streams.splice(streams.indexOf(res),1));return;}
     if(req.method==='POST'&&/\/tasks\/[^/]+\/messages$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'}).end('{"task_id":"t0"}');return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
+      if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,...taskPatch[task.id]}))};
       if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
         if(url.searchParams.has('around')){
@@ -50,7 +51,7 @@ async function fixture(opts={}){
   const origin=`http://127.0.0.1:${server.address().port}`;
   const buttons=()=>page.$$eval('.thread-content .older-posts button',n=>n.map(x=>x.textContent));
   const close=async()=>{await browser.close();server.closeAllConnections();await new Promise(r=>server.close(r));};
-  return {page,origin,push,ctl,all,text,special,sends,buttons,close,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
+  return {page,origin,push,ctl,all,text,special,sends,taskPatch,streams,buttons,close,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
 }
 
 test('an event that arrives while the first message window loads is still offered', {timeout:30000}, async()=>{
@@ -129,5 +130,48 @@ test('a window cut before the answer keeps an answered Codex question from takin
     await f.page.$eval('.thread-content [data-post="10"] .ask-opt',button=>button.click());
     await sleep(300);
     assert.deepEqual(f.sends,[],'no second reply is sent');
+  }finally{await f.close();}
+});
+
+test('events recorded while the stream is down are offered once it reconnects', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="48"].flash');
+    assert.ok(!(await f.buttons()).includes('다음 기록 더 보기'));
+    // The stream drops, 51..55 are recorded meanwhile, and the reconnect snapshot reports the newest of them.
+    for(const stream of [...f.streams])stream.end();
+    for(let id=51;id<=55;id++)f.all.push(id);
+    f.taskPatch.t0={last_event:{id:55,task_id:'t0',session_id:'s0',kind:'assistant',ts:'2026-11-25T00:00:01Z',payload:null}};
+    await f.page.waitForFunction(()=>[...document.querySelectorAll('.thread-content button')].some(button=>button.textContent==='다음 기록 더 보기'),{timeout:5000});
+  }finally{await f.close();}
+});
+
+test('an approval decided past the end of the window is not called expired', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    for(let id=51;id<=200;id++)f.all.push(id);
+    f.special[12]={kind:'approval',payload:{approvalId:'ap1',toolName:'Bash',input:{command:'ls'},decision:'pending'}};
+    f.special[150]={kind:'approval',payload:{approvalId:'ap1',decision:'allowed'}};
+    await f.page.goto(f.link(9),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="12"] .resolution');
+    assert.equal(await f.page.$eval('.thread-content [data-post="12"] .resolution',node=>node.textContent),'처리됨');
+  }finally{await f.close();}
+});
+
+test('in the live thread an earlier unanswered Codex question still takes an answer', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    f.special[44]={kind:'assistant',payload:{text:'질문 1',questions:[{title:'DB',options:['sqlite','pg']}]}};
+    f.special[46]={kind:'assistant',payload:{text:'질문 2',questions:[{title:'언어',options:['ts','rust']}]}};
+    // Like the hub, only the newest question after my last message is reported open.
+    f.taskPatch.t0={pending_ask:{event_id:46,text:'질문 2',ts:'2026-11-25T00:00:00Z'}};
+    await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="44"].flash');
+    await f.page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].find(button=>button.textContent==='최신으로').click());
+    await f.page.waitForFunction(()=>!document.querySelector('.thread-content .older-posts'));
+    await f.page.waitForSelector('.thread-content [data-post="44"] .ask-card');
+    const locked=await f.page.$eval('.thread-content [data-post="44"] .ask-card',card=>[...card.querySelectorAll('.ask-opt')].every(button=>button.disabled));
+    assert.equal(locked,false);
   }finally{await f.close();}
 });

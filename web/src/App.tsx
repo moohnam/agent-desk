@@ -274,6 +274,10 @@ export function App() {
   const noteLive = messageNavigation.noteLive;
   const navigating = messageNavigation.active;
   useEffect(() => navigating ? hub.onEvent(event => noteLive(event.task_id, event.id)) : undefined, [navigating, hub.onEvent, noteLive]);
+  // Events missed while the stream was down show up as the tasks' latest events once it reconnects.
+  useEffect(() => {
+    if (navigating) for (const task of hub.tasks.values()) if (task.last_event) noteLive(task.id, task.last_event.id);
+  }, [navigating, hub.tasks, noteLive]);
   const threadEvents = messageWindow?.events ?? liveThread.events;
   const threadLoaded = !!messageWindow || liveThread.loaded;
   const threadMore = messageWindow?.more ?? liveThread.more;
@@ -1593,7 +1597,7 @@ export function App() {
               </div>
             )}
             <ThreadPosts key={threadTask} col={col} ctx={columnCtx.get(col.id)!} feed={threadFeedRef} atBottom={threadAtBottom}
-              cuttingNoteId={cuttingNoteId} noteOrder={threadIsNote}
+              cuttingNoteId={cuttingNoteId} noteOrder={threadIsNote} unsettled={!!messageWindow?.newer}
               target={selection[THREAD] ?? threadFocus ?? (!threadInteracted.current ? threadPosts.at(-1)?.id : undefined)}
               onPostsMounted={tryFocusQuestion}
               selected={i === activeIdx ? selection[col.id] : undefined} flash={flash} expanded={expanded}
