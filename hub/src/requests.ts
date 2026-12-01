@@ -515,7 +515,18 @@ export class AgentRequests {
       });
       if (changed) this.delivery.scheduleResume(r.from_session_id);
     });
+    this.dropCard(r);
     this.core.wake(r.id);
+  }
+
+  /** A card left behind once its request ended (target deleted, peer revoked) can no longer be answered. */
+  private dropCard(r: AgentRequest) {
+    const card = r.approval_id ? this.core.store.getApproval(r.approval_id) : undefined;
+    if (card?.status !== 'pending') return;
+    this.core.store.setApprovalStatus(card.id, 'cancelled');
+    this.core.publish({ type: 'approval', approval: { ...card, status: 'cancelled' } });
+    this.core.addEvent(card.session_id, card.task_id, 'approval', { approvalId: card.id, toolName: card.tool_name, decision: 'cancelled' });
+    this.cardsCleared(card, r);
   }
 
   /** The user allowed or denied a request's card. */
@@ -533,6 +544,18 @@ export class AgentRequests {
       try { this.deliverRequest(r); }
       catch (err) { this.settleRequest(r, 'failed', `전달하지 못했습니다: ${err instanceof Error ? err.message : String(err)}`); }
     } else if (r) this.settleRequest(r, 'denied', message ? `사용자가 거절했습니다: ${message}` : '사용자가 거절했습니다.');
+    this.cardsCleared(approval, r);
+  }
+
+  /** After a card ends: the task stops waiting once none is left, and what the user sent meanwhile goes out. */
+  private cardsCleared(approval: Approval, r?: AgentRequest) {
+    // Without a request and a live session there is no turn to go on with: the task only stops waiting.
+    if (!r && !this.core.runner.has(approval.session_id)) {
+      if (this.core.store.pendingApprovals().every((a) => a.task_id !== approval.task_id)
+        && this.core.store.getTask(approval.task_id)?.status === 'waiting') this.core.setStatus(approval.task_id, approval.session_id, 'done');
+      this.delivery.drain(approval.session_id);
+      return;
+    }
     if (this.core.store.pendingApprovals().every((a) => a.task_id !== approval.task_id)) {
       if (r && !this.core.busy.has(approval.session_id)) this.core.setStatus(approval.task_id,approval.session_id,'done');
       else this.core.transition(approval.task_id, approval.session_id, 'approvals_cleared');
