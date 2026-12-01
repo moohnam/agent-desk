@@ -128,7 +128,7 @@ fn save_image(bytes: &[u8], ext: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Only the app page gets native capabilities; document preview URLs must never
+/// Only app entry paths get native capabilities; document preview URLs must never
 /// inherit them just because they share the hub's origin. Query strings may vary.
 fn notification_origin(hub: &Url) -> Option<String> {
     let host = match hub.host()? {
@@ -141,10 +141,11 @@ fn notification_origin(hub: &Url) -> Option<String> {
         return None;
     }
     let port = hub.port().map(|p| format!(":{p}")).unwrap_or_default();
-    // Tauri's RemoteUrlPattern expands a bare `/` pathname to `*`.
-    // An optional literal group keeps the root and index page exact.
-    let path = if hub.path() == "/" { "/{index.html}?" } else { hub.path() };
-    Some(format!("{}://{host}{port}{path}", hub.scheme()))
+    // Fetch IPC checks the Origin (root); postMessage IPC checks the page URL.
+    // Tauri expands a bare `/` to `*`, so keep both paths in an optional literal group.
+    let page = hub.path().strip_prefix('/')?;
+    let page = if page.is_empty() { "index.html" } else { page };
+    Some(format!("{}://{host}{port}/{{{page}}}?", hub.scheme()))
 }
 
 #[cfg(test)]
@@ -164,6 +165,22 @@ mod preview_capability_tests {
         }
         assert!(!pattern.test(&Url::parse("http://127.0.0.1:4318/").unwrap()));
         assert!(!pattern.test(&Url::parse("http://example.com:4317/").unwrap()));
+    }
+
+    #[test]
+    fn nonroot_app_capability_accepts_fetch_ipc_origin_without_preview_access() {
+        for path in ["/index.html", "/desk/", "/desk/index.html?openTask=t0"] {
+            let hub = Url::parse(&format!("http://127.0.0.1:4317{path}")).unwrap();
+            let pattern: RemoteUrlPattern = notification_origin(&hub).unwrap().parse().unwrap();
+            assert!(pattern.test(&hub), "app URL {path}");
+            let ipc_origin = Url::parse(&hub.origin().ascii_serialization()).unwrap();
+            assert!(pattern.test(&ipc_origin), "fetch IPC Origin for {path}");
+            for denied in ["/_preview/id/report.html", "/api/state", "/other.html", "/desk/other.html"] {
+                assert!(!pattern.test(&hub.join(denied).unwrap()), "untrusted {denied} for {path}");
+            }
+            assert!(!pattern.test(&Url::parse("http://127.0.0.1:4318/").unwrap()));
+            assert!(!pattern.test(&Url::parse("http://example.com:4317/").unwrap()));
+        }
     }
 }
 
@@ -190,7 +207,7 @@ pub fn run() {
             let startup = Arc::new(DesktopHub::new());
             let hub = startup.url.clone();
             app.manage(startup.clone());
-            // Only the configured app page can show notifications or change this window's zoom.
+            // App entry paths can show notifications or change this window's zoom.
             // The local "hub not running" page gets zoom only, never notification permissions.
             // Tauri panics on a pattern it can't parse, and an IPv6 host ([::1]) is one: such a
             // hub gets no notifications rather than an app that won't start.
