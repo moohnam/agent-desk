@@ -1,9 +1,8 @@
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
+import { startCodeOpening } from './codeOpening.ts';
 import { sendCode } from './codeSend.ts';
-import { lazy, Suspense } from 'react';
-import { CodePanelBoundary } from './CodePanelBoundary.tsx';
+import { CodePanelBoundary, DeferredCodePanel } from './CodePanelBoundary.tsx';
 import { useRemovalView } from './useRemovalView.ts';
-const CodePanel = lazy(() => import('./CodePanel.tsx').then(module => ({default: module.CodePanel})));
 import { feedCursor } from './feedCache.ts';
 import { ThreadPosts, type ThreadPostActions } from './ThreadPosts.tsx';
 import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
@@ -95,8 +94,10 @@ const ColumnDeck = memo(function ColumnDeck({ inactive, phone, elementRef, child
 
 export function App() {
   const editorMode = useEditorMode();
-  const [codeTask, setCodeTask] = useState<string | null>(null);
-  const closeCode = useCallback(()=>setCodeTask(null),[]);
+  const [codeRequest,setCodeRequest]=useState<ReturnType<typeof startCodeOpening> | null>(null);
+  const codeTask=codeRequest?.taskId;
+  const closeCode=useCallback(()=>setCodeRequest(null),[]);
+  useEffect(()=>()=>codeRequest?.controller.abort(),[codeRequest]);
   /** The task whose subagent pane is open; it shows only beside that task's thread. */
   const [subagentTask, setSubagentTask] = useState<string | null>(null);
   /** The subagent a chip asked the pane to show. */
@@ -215,6 +216,7 @@ export function App() {
   const setColumns: typeof setCustom = editable ? setCustom : () => setToast(FIXED_NOTE);
   const switchView = (v: View) => {
     if (v === view) return;
+    closeCode();
     setView(v);
     setCountSnap({});
     setViewLimit(VIEW_MAX);
@@ -807,7 +809,7 @@ export function App() {
     const searchFrom = deckDefs.find((c) => c.id === searchOrigin.current && c.id !== SEARCH)?.id;
     const after = at.from === SEARCH ? searchFrom ?? threadAfter
       : at.from && at.from !== THREAD ? at.from : threadAfter;
-    if (threadTask !== taskId) { setCodeTask(null); references.enter(taskId); setThreadTask(taskId); }
+    if (threadTask !== taskId) { closeCode(); references.enter(taskId); setThreadTask(taskId); }
     setThreadAfter(after);
     setThreadFocus(at.post ?? null);
     setSelection((s) => { const { [THREAD]: _, ...rest } = s; return rest; });
@@ -821,7 +823,7 @@ export function App() {
       if(!hub.tasks.has(taskId))return;
       setDrawer(false);
       if(threadTask!==taskId)openThread(taskId);
-      setCodeTask(null); references.addFile(taskId,href);
+      closeCode(); references.addFile(taskId,href);
     };
     window.addEventListener(DOCUMENT_OPEN,receive);
     return()=>window.removeEventListener(DOCUMENT_OPEN,receive);
@@ -831,10 +833,10 @@ export function App() {
     if(!taskId||!href||!hub.tasks.has(taskId)||!isDocumentLink(href))return;
     url.searchParams.delete('documentTask');url.searchParams.delete('documentPath');
     history.replaceState(history.state,'',url);
-    setDrawer(false);openThread(taskId);setCodeTask(null); references.addFile(taskId,href);
+    setDrawer(false);openThread(taskId);closeCode(); references.addFile(taskId,href);
   },[hub.tasks]);
   const dropThread = () => {
-    setCodeTask(null);
+    closeCode();
     setThreadTask(null);
     if (activeCol?.id === THREAD) setActive(Math.max(threadSlot(threadAfter) - 1, 0));
   };
@@ -1161,6 +1163,7 @@ export function App() {
   const openChannel = (channel: Channel) => {
     setChannelsOpen(false);
     setSettingsOpen(false);
+    closeCode();
     setThreadTask(null);
     if (phone) { setPhoneChannel(channel.id); setActive(0); return; }
     switchView('custom');
@@ -1328,7 +1331,7 @@ export function App() {
   const togglePostReference = (post: Post) => {
     if (!canReference || threadTask !== post.taskId) return;
     if (!references.ids.includes(post.id)) setDrawer(false);
-    setCodeTask(null); references.toggle(post.id);
+    closeCode(); references.toggle(post.id);
   };
   const cutNote = async (post: Post, control: HTMLButtonElement) => {
     const { text, clipped } = post.event.payload;
@@ -1514,7 +1517,7 @@ export function App() {
           subagents={threadTaskView && subagentsShown ? { open: subagentsVisible,
             running: subagents.length ? subagents.filter(s => isCommand(s) ? isCurrentCommand(s) : isActive(s)).length : backgroundRunningCount(threadTaskView.background) } : undefined}
           onSubagents={toggleSubagents}
-          codeOpen={codeTask===threadTask} onCode={()=>setCodeTask(codeTask===threadTask?null:threadTask)}
+          codeOpen={codeTask===threadTask} onCode={()=>{if(codeTask===threadTask)closeCode();else if(threadTask)setCodeRequest(startCodeOpening(threadTask));}}
           onMenu={(r) => setMenu({ colId: col.id, x: r.right, y: r.bottom })} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
           onPointerDown={() => { threadInteracted.current = true; }}
@@ -1650,8 +1653,8 @@ export function App() {
           ids={references.ids} files={references.files} order={references.order} fileFocus={references.fileFocus} onMove={references.move} onResolveFile={references.resolveFile}
           onRemoveFile={references.removeFile} events={threadEvents} reload={hub.synced} onRemove={references.toggle} onClear={references.clear}
           onClose={() => references.show(false)} onReveal={(id) => openThread(threadTaskView.id, { post: id })} onError={setToast} />}
-        {codeVisible && codeTask && <CodePanelBoundary key={codeTask} onClose={closeCode}><Suspense fallback={<aside className="code-panel" role="status">코드 뷰 준비 중…</aside>}>
-          <CodePanel key={codeTask} taskId={codeTask} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeCode}
+        {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeCode}>
+          <DeferredCodePanel key={codeTask} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeCode}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{
               const key='reply:'+codeTask;
@@ -1661,7 +1664,7 @@ export function App() {
               if(documentOverlay)closeCode();
               requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
             }:undefined} />
-        </Suspense></CodePanelBoundary>}
+        </CodePanelBoundary>}
         {subagentsVisible && threadTaskView && <SubagentPanel key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}
           threadFeed={threadFeedRef} projectColor={projectColor(threadTaskView.project_id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
         <ColumnDeck inactive={referencesVisible || codeVisible || subagentsVisible} phone={phone} elementRef={deckRef}>

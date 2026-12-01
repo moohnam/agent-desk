@@ -6,9 +6,13 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { resolve, relative, sep } from 'node:path';
 import type { Hub } from './hub.ts';
 import { HttpError } from './errors.ts';
-import { REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
+import { firstCodeFile, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
 const exec = promisify(execFile);
 const MAX = 512 * 1024;
+const INLINE_BYTES = 32 * 1024;
+const INLINE_GIT_MS = 120;
+// History is scoped to the authorized directory and the exact Git tips used by log.
+const histories = new Map<string, NonNullable<CodeViewResult['commits']>>();
 // Bound both individual previews and the aggregate work of untracked list statistics.
 async function readUntracked(target: string, limit = MAX, reserve?: (size:number)=>void) {
   if(await realpath(target)!==target)throw new HttpError(409,'심볼릭 링크 파일은 미리 볼 수 없습니다');
@@ -39,39 +43,70 @@ async function readUntracked(target: string, limit = MAX, reserve?: (size:number
 function textLines(bytes: Buffer) {
   const lines=bytes.toString('utf8').split('\n');if(lines.at(-1)==='')lines.pop();return lines;
 }
-export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' | 'untracked', commit?: string, options: {base?:string;target?:string;worktree?:string} = {}): Promise<CodeViewResult> {
+export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' | 'untracked', commit?: string, options: {base?:string;target?:string;worktree?:string;refreshMetadata?:boolean;metadataOnly?:boolean;firstPreview?:boolean} = {}): Promise<CodeViewResult> {
   let root = await realpath(cwd);
   let target=resolve(root,path??'.'),rel=relative(root,target);
   if(path!==undefined&&(!rel||rel==='..'||rel.startsWith(`..${sep}`)||path.includes('\0')))
     throw new HttpError(400,'작업 폴더 밖의 파일은 볼 수 없습니다');
   const overrides = ['-c','core.fsmonitor=false'];
-  const git = async (args: string[]) => {
+  const git = async (args: string[], inline = false) => {
     const running=exec('git', ['--no-optional-locks', ...overrides, '-C', root, ...args],
-      {timeout:5000,maxBuffer:2*1024*1024,env:{...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_TERMINAL_PROMPT:'0',GIT_LITERAL_PATHSPECS:'1'}});
+      {...(inline?{signal:AbortSignal.timeout(INLINE_GIT_MS)}:{timeout:5000}),maxBuffer:inline?INLINE_BYTES:2*1024*1024,env:{...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_TERMINAL_PROMPT:'0',GIT_LITERAL_PATHSPECS:'1'}});
     running.child.stdin?.end();
     return (await running).stdout;
   };
-  try { await git(['rev-parse','--show-toplevel']); } catch { throw new HttpError(409,'이 작업 폴더는 Git 저장소가 아닙니다'); }
-  const worktrees=await registeredWorktrees(root);
+  let shallow:boolean;
+  try {
+    const repository=await git(['rev-parse','--show-toplevel','--is-shallow-repository']);
+    shallow=repository.endsWith('\ntrue\n');
+  } catch { throw new HttpError(409,'이 작업 폴더는 Git 저장소가 아닙니다'); }
+  const worktrees=path===undefined || options.worktree!==undefined ? await registeredWorktrees(root) : [];
   if(options.worktree!==undefined){
     if(typeof options.worktree!=='string'||!worktrees.some(item=>item.path===options.worktree))throw new HttpError(403,'이 저장소에 등록된 worktree만 선택할 수 있습니다');
     root=await resolveRegisteredWorktree(root,options.worktree);target=resolve(root,path??'.');rel=relative(root,target);
     if(path!==undefined&&(!rel||rel==='..'||rel.startsWith(`..${sep}`)))throw new HttpError(400,'작업 폴더 밖의 파일은 볼 수 없습니다');
   }
-  // Repository-configured clean/process filters can execute even during git diff.
-  const filters=await git(['config','--null','--name-only','--get-regexp','^filter\\..*\\.(clean|process|required)$']).catch(error=>{
-    if(error.code===1)return '';throw error;
-  });
+  // Gather independent Git metadata before diff; configured filters stay disabled for every diff.
+  const needsTips=!!commit || path===undefined;
+  const needsRefs=path===undefined || options.base!==undefined || options.target!==undefined;
+  const [filters,head,upstream,refs]=await Promise.all([
+    git(['config','--null','--name-only','--get-regexp','^filter\\..*\\.(clean|process|required)$']).catch(error=>{
+      if(error.code===1)return '';throw error;
+    }),
+    git(['rev-parse','--verify','HEAD']).then(s=>s.trim(),()=>null),
+    needsTips ? git(['rev-parse','--verify','@{upstream}^{commit}']).then(s=>s.trim(),()=>null) : null,
+    needsRefs ? git(['for-each-ref','--format=%(refname)%09%(objectname)','refs/heads/','refs/remotes/','refs/replace/']) : '',
+  ]);
   for(const key of filters.split('\0').filter(Boolean))overrides.push('-c',`${key}=${key.endsWith('.required')?'false':''}`);
-  const head = await git(['rev-parse','--verify','HEAD']).then(s=>s.trim()).catch(()=>null);
-  // The Desk checkout can lag behind its deployed upstream. Use locally known refs only.
-  const upstream=(commit || path===undefined) && head
-    ? await git(['rev-parse','--verify','@{upstream}^{commit}']).then(value=>value.trim(),()=>null) : null;
-  const tips=[...new Set([head,upstream].filter((id): id is string=>!!id))];
+  const tips=head ? [...new Set(upstream?[head,upstream]:[head])] : [];
   const emptyTree = async () => (await git(['hash-object','-t','tree','--stdin'])).trim();
   let comparison: string[];
-  const refs=await git(['for-each-ref','--format=%(refname)%09%(objectname)','refs/heads/','refs/remotes/']);
-  const branches=refs.trimEnd().split('\n').filter(Boolean).map(line=>{const [ref,id]=line.split('\t');return {ref,id};});
+  const allRefs=refs.trimEnd().split('\n').filter(Boolean).map(line=>{const [ref,id]=line.split('\t');return {ref,id};});
+  const branches=allRefs.filter(item=>!item.ref.startsWith('refs/replace/'));
+  // Deepening a shallow clone or replacing an object changes history without changing a tip.
+  const cacheHistory=!shallow && branches.length===allRefs.length;
+  async function history(starts:string[]) {
+    const key=JSON.stringify([root,...starts]);
+    const cached=cacheHistory && !options.refreshMetadata ? histories.get(key) : undefined;
+    if(cached) {
+      histories.delete(key);
+      histories.set(key,cached);
+      return cached;
+    }
+    const log=starts.length?await git(['log','--full-history','--no-show-signature','--format=%H%x09%s','-50',...starts,'--','.']):'';
+    const commits=log.trimEnd().split('\n').filter(Boolean).map(line=>{
+      const [id,...subject]=line.split('\t');
+      return {id,subject:subject.join(' ')};
+    });
+    histories.delete(key);
+    if(cacheHistory && log.length<=65536){
+      histories.set(key,commits);
+      if(histories.size>32)histories.delete(histories.keys().next().value!);
+    }
+    return commits;
+  }
+  if(options.metadataOnly && path===undefined && !commit && !options.base && !options.target)
+    return {root,head,files:[],branches,worktrees,commits:await history(tips)};
   let baseId:string|undefined,targetId:string|undefined;
   if(options.base!==undefined||options.target!==undefined){
     if(commit!==undefined||typeof options.base!=='string'||typeof options.target!=='string')throw new HttpError(400,'비교할 기준과 대상 브랜치가 필요합니다');
@@ -98,20 +133,35 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
   if(changed.length+untracked.length>1000) throw new HttpError(413,'변경 파일이 1,000개를 넘습니다. 작업 범위를 줄여 주세요');
   const files: CodeViewResult['files'] = [...changed,...untracked.map(path=>({path,status:'untracked' as const}))];
   const numstat=await git(['diff','--no-ext-diff','--no-textconv','--no-renames','--numstat','-z','--relative',...comparison,'--',path??'.']);
+  const byPath=new Map(changed.map(file=>[file.path,file]));
   for(const record of numstat.split('\0').filter(Boolean)) {
     // Only the first two tabs delimit counts: paths may contain tabs and newlines.
     const first=record.indexOf('\t'),second=record.indexOf('\t',first+1);
     const added=record.slice(0,first),deleted=record.slice(first+1,second);
-    const file=changed.find(file=>file.path===record.slice(second+1));
+    const file=byPath.get(record.slice(second+1));
     if(file)Object.assign(file,added==='-'||deleted==='-'?{binary:true}:{additions:Number(added),deletions:Number(deleted)});
   }
+  const first=path===undefined && options.firstPreview ? firstCodeFile(files) : undefined;
+  let firstBytes:Buffer | undefined;
+  let firstError:HttpError | undefined;
   if(path===undefined) {
     let budget=8*1024*1024;
-    for(const file of files)if(file.status==='untracked'&&budget>0) {
+    async function count(file:CodeViewResult['files'][number]) {
       try {
         const bytes=await readUntracked(resolve(root,file.path),Math.min(MAX,budget),size=>{budget-=size;});
+        if(file===first && bytes.length<=INLINE_BYTES)firstBytes=bytes;
         Object.assign(file,bytes.includes(0)?{binary:true}:{additions:textLines(bytes).length,deletions:0});
-      }catch{/* Unsafe, oversized or changing files remain explicitly uncounted. */}
+      }catch(error){if(file===first && error instanceof HttpError && budget>=MAX)firstError=error;}
+    }
+    for(let index=changed.length;index<files.length && budget>0;) {
+      const batch=files.slice(index,index+8);
+      // Preserve per-file budget and first-preview error decisions in listing order.
+      if(batch.length>1 && budget>=batch.length*MAX && (!first || !batch.includes(first))) {
+        await Promise.all(batch.map(count));
+        index+=batch.length;
+      }else{
+        await count(files[index++]);
+      }
     }
   }
   const result: CodeViewResult = {root,head,files,...(baseId?{base:options.base,target:options.target,baseId,targetId}:{})};
@@ -119,25 +169,38 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
   if(path===undefined) {
     result.branches=branches;result.worktrees=worktrees;
     const starts=commit?[commit]:tips;
-    const log=starts.length?await git(['log','--full-history','--no-show-signature','--format=%H%x09%s','-50',...starts,'--','.']):'';
-    result.commits=log.trimEnd().split('\n').filter(Boolean).map(line=>{
-      const [id,...subject]=line.split('\t');
-      return {id,subject:subject.join(' ')};
-    });
+    result.commits=await history(starts);
+
+    if(first){
+      const kind=first.status==='untracked'?'untracked':'tracked';
+      if(firstError)result.firstPreview={path:first.path,kind,error:firstError.message};
+      else if(kind==='tracked' || firstBytes){
+        // Slow or large first files use the normal detail request, leaving the list usable.
+        try {
+          const detail=await preview(first,true,firstBytes);
+          if(Buffer.byteLength(detail.diff??'')<=INLINE_BYTES)result.firstPreview={path:first.path,kind,...detail};
+        }catch{/* The full read has its own size limit, timeout and error reporting. */}
+      }
+    }
     return result;
   }
   const selected=files.find(file=>file.path===path && (kind===undefined || (file.status==='untracked')===(kind==='untracked')));
   if(!selected)throw new HttpError(404,'변경 파일 목록에 없는 경로입니다');
-  let diff: string;
-  if(selected.status==='untracked') {
-    const bytes=await readUntracked(target);
-    if(bytes.includes(0)){selected.binary=true;return {...result,path,binary:true};}
-    const lines=textLines(bytes);
-    Object.assign(selected,{additions:lines.length,deletions:0});
-    diff=`--- /dev/null\n+++ ${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line=>'+'+line).join('\n')}\n`;
-  }else diff=await git(['diff','--no-ext-diff','--no-textconv','--no-color','--no-renames','--relative','--unified=3',...comparison,'--',path]);
-  if(Buffer.byteLength(diff)>MAX)throw new HttpError(413,'diff가 너무 큽니다 (최대 512 KiB)');
-  return {...result,path,diff,binary:/^Binary files .* differ$/m.test(diff)};
+  return {...result,path,...await preview(selected)};
+
+  async function preview(selected:CodeViewResult['files'][number],inline=false,knownBytes?:Buffer){
+    const path=selected.path;
+    let diff: string;
+    if(selected.status==='untracked') {
+      const bytes=knownBytes??await readUntracked(resolve(root,path));
+      if(bytes.includes(0)){selected.binary=true;return {binary:true};}
+      const lines=textLines(bytes);
+      Object.assign(selected,{additions:lines.length,deletions:0});
+      diff=`--- /dev/null\n+++ ${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line=>'+'+line).join('\n')}\n`;
+    }else diff=await git(['diff','--no-ext-diff','--no-textconv','--no-color','--no-renames','--relative','--unified=3',...comparison,'--',path],inline);
+    if(Buffer.byteLength(diff)>MAX)throw new HttpError(413,'diff가 너무 큽니다 (최대 512 KiB)');
+    return {diff,binary:/^Binary files .* differ$/m.test(diff)};
+  }
 }
 export async function taskCodeView(hub: Hub, input: Record<string,unknown>, shared = false) {
   if(!input||typeof input!=='object'||typeof input.task_id!=='string'||!input.task_id||input.path!==undefined&&(typeof input.path!=='string'||input.path.length>4096))
@@ -146,7 +209,7 @@ export async function taskCodeView(hub: Hub, input: Record<string,unknown>, shar
   const cwd=taskCodeRoot(hub,input.task_id,shared);
   const context=storedCodeContext(hub,input.task_id);
   const chosen=input.worktree===undefined?context.worktree:input.worktree;
-  const result=await readCodeView(cwd,input.path as string|undefined,input.kind as 'tracked'|'untracked'|undefined,input.commit as string|undefined,{base:input.base as string|undefined,target:input.target as string|undefined,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error => {
+  const result=await readCodeView(cwd,input.path as string|undefined,input.kind as 'tracked'|'untracked'|undefined,input.commit as string|undefined,{firstPreview:input.firstPreview===true,metadataOnly:input.metadataOnly===true,refreshMetadata:input.refreshMetadata===true,base:input.base as string|undefined,target:input.target as string|undefined,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error => {
     if (input.worktree === undefined && context.worktree && error instanceof HttpError && error.status === 403)
       throw new HttpError(403,REGISTERED_WORKTREE_UNAVAILABLE);
     throw error;

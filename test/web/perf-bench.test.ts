@@ -48,3 +48,12 @@ test('a subagent pane regression fails in its own phase, and only the same input
   assert.equal(compareSummaries('subagents', baseline, { ...baseline, phases: { open, visit, older, live: { ...live, latencySamples: 5, framesOver50ms: 90 } } }).passed, false);
   assert.throws(() => compareSummaries('subagents', baseline, { ...baseline, phases: { open, visit, older: { ...older, posts: 139 }, live } }), /입력량/);
 });
+
+for (const scenario of ['code-panel', 'code-panel-settled']) test(`${scenario} compares each window operation separately`, () => {
+  const baseline = { current: { openMs: 300, fileMs: 100, resizeMs: 80, templatesMs: 70 } };
+  assert.equal(compareSummaries(scenario, baseline, baseline).passed, true);
+  for (const metric of Object.keys(baseline.current) as (keyof typeof baseline.current)[]) {
+    const result = compareSummaries(scenario, baseline, { current: { ...baseline.current, [metric]: baseline.current[metric] * 2 } });
+    assert.deepEqual(result.checks.filter(check => !check.passed).map(check => check.metric), [metric]);
+  }
+});
