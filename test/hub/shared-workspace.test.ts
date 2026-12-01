@@ -1,3 +1,4 @@
+import { DocumentPreviews } from '../../hub/src/document-previews.ts';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -170,6 +171,8 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
   assert.equal((await fetch(url+unopenedBase+'assets/style.css')).status,200);
   assert.equal((await fetch(url+unopenedBase+'escape.js')).status,403);
   const html=await prepare('docs/index.html');assert.equal(html.status,200,JSON.stringify(html.body));
+  assert.equal((await fetch(url+'/')).headers.get('x-frame-options'),'DENY');
+  assert.equal((await fetch(url+'/mermaid-renderer.html')).headers.get('x-frame-options'),'SAMEORIGIN');
   symlinkSync('/etc/hosts',join(f.project,'docs','outside.md'));
   const denied=await prepare('docs/outside.md');assert.equal(denied.status,403);
   assert.equal((await prepare('docs/outside.md',false,{},withoutSession.id)).status,403);
@@ -180,6 +183,22 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
   assert.ok(!content.headers.get('content-security-policy')!.includes('allow-same-origin'));
   assert.equal(content.headers.get('referrer-policy'),'no-referrer');
   const staticHtml=await content.text();assert.match(staticHtml,/<h1>preview<\/h1>/);assert.doesNotMatch(staticHtml,/<script\b/i);
+  const activate=(body:unknown,headers:Record<string,string>={})=>fetch(url+'/api/preview/interactive',{
+   method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body),
+  });
+  const activation={id:html.body.url.split('/')[2],version:html.body.scriptVersion};
+  assert.equal((await activate(activation,{origin:'null'})).status,403);
+  assert.equal((await activate({id:activation.id})).status,400);
+  const activeResponse=await activate(activation);assert.equal(activeResponse.status,200);
+  const active=await activeResponse.json() as {url:string};assert.notEqual(active.url,html.body.url);
+  const scripted=await fetch(url+active.url);
+  assert.match(scripted.headers.get('content-security-policy')!,/^sandbox allow-scripts;/);
+  assert.match(scripted.headers.get('content-security-policy')!,/script-src 'unsafe-inline';/);
+  assert.match(await scripted.text(),/<script src="assets\/app.js">/);
+  assert.equal((await fetch(url+'/api/preview/input',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,404);
+  await fetch(url+'/api/preview',{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({id:active.url.split('/')[2]})});
+  assert.equal((await fetch(url+active.url)).status,404);
+  assert.equal((await fetch(url+html.body.url)).status,200,'turning JS off keeps the static capability');
   const base=html.body.url.replace(/[^/]*$/,'');
   const resources=await Promise.all(['assets/style.css','assets/app.js','assets/style.css'].map(p=>fetch(url+base+p)));
   assert.deepEqual(resources.map(r=>r.status),[200,200,200]);
@@ -550,7 +569,7 @@ test('the shipped shared CLI starts without a model turn and accepts independent
  const run=promisify(execFile);const dir=mkdtempSync(join(tmpdir(),'desk-shared-cli-'));
  const reservation=createServer();await new Promise<void>(r=>reservation.listen(0,'127.0.0.1',r));const port=(reservation.address() as {port:number}).port;await new Promise<void>(r=>reservation.close(()=>r()));
  const script=new URL('../../hub/src/runner/shared.ts',import.meta.url).pathname;
- const env={...process.env,AGENT_DESK_SHARED_DIR:dir,AGENT_DESK_SHARED_ADDRESS:'test@worker',AGENT_DESK_SHARED_PORT:String(port)};
+ const env={...process.env,AGENT_DESK_UPDATE_SOCKET:'',AGENT_DESK_SHARED_DIR:dir,AGENT_DESK_SHARED_ADDRESS:'test@worker',AGENT_DESK_SHARED_PORT:String(port)};
  const processChild=spawn(process.execPath,[script],{env,stdio:['ignore','pipe','pipe']});let output='';processChild.stdout.on('data',b=>output+=b.toString());
  const exit=new Promise<void>(r=>processChild.once('exit',()=>r()));
  try{
@@ -814,4 +833,43 @@ test('code view reads on the owning shared runner through the authenticated gate
    assert.equal(result.status,200);assert.match((await result.json() as any).diff,/const greeting/);
    assert.equal((await fetch(origin+'/v1/code-view',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({task_id:task.id})})).status,401);
  }finally{await stop(server);await stop(authority);await links.close();hub.dispose();store.database.close();f.close();}
+});
+
+test('aborted interactive POST must revoke its unreturned script capability',{timeout:15_000},async t=>{
+ const f=fixture(),runner=f.runtime.workspace.server(),runnerUrl=await listen(runner);
+ const store=new Store(join(f.dir,'preview-gateway.db')),links=new WorkspaceLinks(store);
+ const hub=new Hub(store,{skills:new SkillStore(join(f.dir,'preview-skills')),runner:()=>({connected:true,id:'gateway',engines:new Set(),has:()=>false,handle:()=>{throw Error('unexpected execution');}})});
+ const access=new Access(join(f.dir,'preview-access-token'),4317);
+ const server=createHttpServer(hub,access,join(f.dir,'uploads'),{workspaces:links});
+ const url=await listen(server);
+ try {
+  const peer=f.runtime.workspace.grant('preview');const source=await links.attach({name:'runner',url:runnerUrl,token:peer.token});
+  const task=f.runtime.workspace.execute(peer.id,{id:randomUUID(),method:'POST',path:'/compose',body:{text:`@preview:shared@worker:${f.project} #claude view`}}).body;
+  writeFileSync(join(f.project,'report.html'),'<script>window.ran=true</script>');
+  const initial=await fetch(url+'/api/preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({source:source.id,task_id:task.id,href:'report.html'})});
+  assert.equal(initial.status,200);
+  const html=await initial.json() as {url:string;scriptVersion:string};
+  const activation={id:html.url.split('/')[2],version:html.scriptVersion};
+  const originalInteractive=DocumentPreviews.prototype.interactive;
+  const minted=Promise.withResolvers<{url:string}>();
+  const finishActivation=Promise.withResolvers<void>();
+  const returned=Promise.withResolvers<void>();
+  t.mock.method(DocumentPreviews.prototype,'interactive',async function(this:DocumentPreviews,...args:Parameters<DocumentPreviews['interactive']>){
+    const result=await originalInteractive.apply(this,args);
+    minted.resolve(result);
+    await finishActivation.promise;
+    returned.resolve();
+    return result;
+  });
+  const disconnected=Promise.withResolvers<void>();
+  server.once('request',(_req,res)=>res.once('close',()=>disconnected.resolve()));
+  const aborted=request(url+'/api/preview/interactive',{method:'POST',headers:{'content-type':'application/json'}});
+  aborted.on('error',()=>{});
+  aborted.end(JSON.stringify(activation));
+  const leaked=await minted.promise;
+  aborted.destroy();await disconnected.promise;
+  finishActivation.resolve();await returned.promise;await new Promise<void>(resolve=>setImmediate(resolve));
+  const stillLive=await fetch(url+leaked.url);
+  assert.equal(stillLive.status,404,'an aborted activation must release the capability that the client never received');
+ } finally {await stop(server);await links.close();hub.remotes.close();store.database.close();await stop(runner);f.close();}
 });

@@ -81,7 +81,7 @@ export function documentPath(href:string) {
   return posix.normalize(path);
 }
 type Entry = { approvedPath?:string; identity?:string; source:string; task:string; href:string; name:string; at:number; busy:number; files:Map<string,Promise<string>> };
-type Grant = { entry:Entry; until:number; allowed:()=>boolean; owner?:string };
+type Grant = { entry:Entry; until:number; allowed:()=>boolean; owner?:string; scripts?:string };
 export type PreviewReader = (source:string,task:string,href:string,base:string|undefined,receive:(r:Response)=>Promise<string>,approvedPath?:string)=>Promise<string>;
 
 /** Private copies with document-scoped, revocable read capabilities for sandboxed frames. */
@@ -233,8 +233,13 @@ export class DocumentPreviews {
       const bytes=await readFile(await this.file(entry,entry.name));
       if(!grant.allowed()||!this.grants.has(id))throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
       if(versionOf(entry.identity,bytes)!==version)throw new HttpError(409,'문서가 변경되었습니다. 다시 확인한 뒤 JavaScript를 허용하세요.');
-      return { html:bytes.toString('utf8'), allowed:()=>this.grants.get(id)===grant&&grant.until>Date.now()&&grant.allowed() };
-    } finally { await this.release(nextId); }
+      const active=this.grants.get(nextId)!;
+      active.scripts=version;
+      // A separate capability never upgrades the static URL. Closing/revoking the
+      // original preview also revokes this document and all its relative assets.
+      active.allowed=()=>this.grants.get(id)===grant&&grant.until>Date.now()&&grant.allowed();
+      return {url:refreshed.url};
+    } catch(error) { await this.release(nextId); throw error; }
   }
   async release(id:string) {
     const grant=this.grants.get(id);if(!grant)return;
@@ -259,15 +264,28 @@ export class DocumentPreviews {
     const entry=grant.entry;entry.busy++;entry.at=Date.now();
     try {
     const file=await this.file(entry,path);
-    if(!grant.allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
+    if(this.grants.get(id)!==grant||grant.until<=Date.now()||!grant.allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
     const ext=posix.extname(path).toLowerCase();
-    const body=['.html','.htm','.svg'].includes(ext)?Buffer.from(staticDocument(await readFile(file,'utf8'),ext==='.svg')):undefined;
+    // Only the explicitly approved top-level HTML gets scripts. Other HTML/SVG
+    // files in the document directory remain static, including direct navigation.
+    const scripts=typeof grant.scripts==='string'&&path===entry.name;
+    let body:Buffer|undefined;
+    if(['.html','.htm','.svg'].includes(ext)) {
+      const bytes=await readFile(file);
+      // A temporary copy can disappear during suspension and be fetched again.
+      if(scripts&&versionOf(entry.identity,bytes)!==grant.scripts)throw new HttpError(409,'문서가 변경되었습니다. 다시 확인한 뒤 JavaScript를 허용하세요.');
+      body=scripts?bytes:Buffer.from(staticDocument(bytes.toString('utf8'),ext==='.svg'));
+    }
     const size=body?.length??(await stat(file)).size;
     const root=`${origin}/_preview/${id}/ ${origin.replace(/^http:/,'https:')}/_preview/${id}/`;
     // Header sandbox also protects direct navigation, not just the UI's iframe.
-    const policy=`sandbox; default-src 'none'; script-src 'none'; style-src 'unsafe-inline' ${root}; img-src data: ${root}; font-src data: ${root}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+    const policy=`sandbox${scripts?' allow-scripts':''}; default-src 'none'; script-src ${scripts?"'unsafe-inline'":"'none'"}; style-src 'unsafe-inline' ${root}; img-src data: ${root}; font-src data: ${root}; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
+    if(this.grants.get(id)!==grant||grant.until<=Date.now()||!grant.allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
     res.writeHead(200,{'content-type':mime,'content-length':size,'cache-control':'no-store','referrer-policy':'no-referrer',
-      'x-content-type-options':'nosniff','content-security-policy':policy,'access-control-allow-origin':'*'});
+      'x-content-type-options':'nosniff','content-security-policy':policy,'access-control-allow-origin':'*',
+      // Defense in depth on supporting browsers, not a cross-browser guarantee.
+      'connection-allowlist':`("${origin}/_preview/${id}/*" "${origin.replace(/^http:/,'https:')}/_preview/${id}/*")`,
+      'permissions-policy':'camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), payment=()'});
     if(body)res.end(body);else await pipeline(createReadStream(file),res);
     } finally {entry.busy--;void this.collect().catch(()=>{});}
   }

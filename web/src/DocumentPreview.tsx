@@ -12,7 +12,8 @@ import { InteractiveDocument } from './InteractiveDocument.tsx';
 const releasePreview=(url:string)=>fetch('/api/preview',{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({id:url.split('/')[2]}),keepalive:true}).catch(()=>{});
 class PermissionRequired extends Error { constructor(readonly path:string) { super('문서 접근 확인이 필요합니다'); } }
 type Preview = {name:string;url:string;kind:'html'|'markdown';text?:string;identity?:string;scriptVersion?:string};
-const scriptKey = (scope:string) => 'agent-desk.document-script.v1:' + scope;
+// Raster-preview approvals did not cover running code on this device.
+const scriptKey = (scope:string) => 'agent-desk.document-script.v2:' + scope;
 function savedScript(scope:string) {
   try { return localStorage.getItem(scriptKey(scope)); } catch { return null; }
 }
@@ -30,6 +31,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   const scope=JSON.stringify([taskId,href]);
   const [script,setScript]=useState<{scope:string;version:string}|null>(null);
   const [scriptError,setScriptError]=useState('');
+  const [scriptApproval,setScriptApproval]=useState<{scope:string;version:string}|null>(null);
   const [approval,setApproval]=useState<{scope:string;path:string}|null>(null);
   const [permission,setPermission]=useState<{scope:string;path:string}|null>(null);
   const approvedPath=approval?.scope===scope?approval.path:undefined;
@@ -41,7 +43,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   useLayoutEffect(()=>{latestRequest.current=request;},[request]);
   const ref=useRef<HTMLElement>(null);
   const revealed=useRef('');
-  useLayoutEffect(()=>{setApproval(null);setPermission(null);setPreview(null);setScript(null);setScriptError('');},[scope]);
+  useLayoutEffect(()=>{setApproval(null);setPermission(null);setPreview(null);setScript(null);setScriptError('');setScriptApproval(null);},[scope]);
   // Explicit opens read the source again. Passive mounts and expired leases reuse the hub copy.
   useLayoutEffect(()=>{
     const choice=JSON.stringify([scope,focusRevision]);
@@ -121,8 +123,8 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   const toggleScript=()=>{
     const version=preview?.scriptVersion;
     if(!version||preview.request!==request)return;
-    if(scriptEnabled){saveScript(scope);setScript(null);setScriptError('');return;}
-    saveScript(scope,version);setScript({scope,version});setScriptError('');
+    if(scriptEnabled){saveScript(scope);setScript(null);setScriptError('');setScriptApproval(null);return;}
+    setScriptApproval({scope,version});
   };
   const scriptLabel=scriptEnabled?'이 문서의 JS 실행 허용 취소':'이 문서에서 JS 실행';
   return <section ref={ref} className="reference-card document-card">
@@ -139,6 +141,16 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     {loading&&<p className="muted" role="status">문서를 불러오는 중…</p>}
     {error&&<p className="error" role="alert">{error}</p>}
     {scriptError&&<p className="error" role="status">{scriptError}</p>}
+    {scriptApproval?.scope===scope&&scriptApproval.version===preview?.scriptVersion&&preview.request===request&&!loading&&
+      <div className="document-script-warning" role="group" aria-label="문서 JS 실행 확인">
+        <p>이 문서의 JavaScript를 실행할까요?</p>
+        <p className="muted small">문서가 외부로 데이터를 보내거나 이 기기의 화면을 느려지게 할 수 있습니다. JS를 끄거나 문서를 닫아도 즉시 중단되지 않을 수 있습니다. 신뢰하는 문서만 허용하세요.</p>
+        <p className="muted small">허용은 이 문서의 현재 버전에 저장되며, 내용이 바뀌면 다시 확인합니다.</p>
+        <div className="form-actions">
+          <button type="button" className="btn primary" onClick={()=>{saveScript(scope,scriptApproval.version);setScript(scriptApproval);setScriptError('');setScriptApproval(null);}}>위험을 이해하고 JS 켜기</button>
+          <button type="button" className="btn" onClick={()=>setScriptApproval(null)}>취소</button>
+        </div>
+      </div>}
     {requestedPath&&!loading&&<div role="group" aria-label="문서 접근 확인">
       <p>프로젝트 밖의 문서입니다. 아래 실제 파일 한 개를 이 작업에서 열도록 허용할까요?</p>
       <p><code style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{requestedPath}</code></p>

@@ -73,14 +73,56 @@ test('interactive HTML binds the current file bytes and the preview owner', asyn
     assert.match(version, /^[a-f0-9]{64}$/);
     await assert.rejects(cache.interactive(id, version, 'device/b'), { status: 404 });
     const active = await cache.interactive(id, version, 'device/a');
-    assert.equal(active.html, html);
+    assert.notEqual(active.url,original.url);
+    const response=await capturePreview(cache,active.url);
+    assert.equal(response.body, html);
+    assert.match(String(response.headers['content-security-policy']),/^sandbox allow-scripts;/);
+    assert.match(String(response.headers['content-security-policy']),/script-src 'unsafe-inline';/);
+    assert.doesNotMatch(String(response.headers['content-security-policy']),/allow-same-origin|unsafe-eval/);
+    assert.doesNotMatch((await capturePreview(cache,original.url)).body,/<script/);
     html += '<!-- edit -->';
     await assert.rejects(cache.interactive(id, version, 'device/a'), { status: 409 });
     const edited = await cache.prepare('', 'task', 'test.html', true, () => allowed, undefined, 'device/a');
     assert.notEqual(edited.scriptVersion, version);
     allowed = false;
-    assert.equal(active.allowed(), false);
+    await assert.rejects(capturePreview(cache,active.url),{status:404});
   } finally { await cache.close(); }
+});
+
+test('script approval keeps relative files bounded and revokes with the original preview',async()=>{
+ const html='<script>window.fixture=true</script><h1>report</h1>';
+ const cache=new DocumentPreviews(async(_s,_t,href,_b,receive)=>{
+  const body=href.endsWith('.css')?'h1{color:red}':html;
+  return receive(new Response(body,{headers:{'x-desk-filename':href.split('/').at(-1)!,'content-length':String(Buffer.byteLength(body))}}));
+ });
+ try {
+  const original=await cache.prepare('','t','report.html',true,()=>true,undefined,'device/a');
+  const active=await cache.interactive(original.url.split('/')[2],original.scriptVersion!,'device/a');
+  const style=await capturePreview(cache,active.url,'assets/style.css');assert.equal(style.body,'h1{color:red}');
+  const nested=await capturePreview(cache,active.url,'nested.html');
+  assert.doesNotMatch(nested.body,/<script/);assert.match(String(nested.headers['content-security-policy']),/^sandbox;/);
+  await assert.rejects(capturePreview(cache,active.url,'../outside.css'),{status:403});
+  await cache.release(original.url.split('/')[2]);
+  await assert.rejects(capturePreview(cache,active.url),{status:404});
+  const one=await cache.prepare('','t','report.html',true,()=>true,'/outside/report.html','device/a');
+  const single=await cache.interactive(one.url.split('/')[2],one.scriptVersion!,'device/a');
+  await assert.rejects(capturePreview(cache,single.url,'assets/style.css'),{status:403});
+  await cache.release(single.url.split('/')[2]);
+  assert.match((await capturePreview(cache,one.url)).body,/<h1>report/);
+ }finally{await cache.close();}
+});
+
+test('refetching a missing approved HTML copy cannot execute changed bytes',async()=>{
+ let html='<script>window.version=1</script>',latest='';
+ const cache=new DocumentPreviews(async(_s,_t,_h,_b,receive)=>{
+  latest=await receive(new Response(html,{headers:{'x-desk-filename':'report.html','content-length':String(Buffer.byteLength(html))}}));return latest;
+ });
+ try {
+  const original=await cache.prepare('','t','report.html',true,()=>true,undefined,'owner');
+  const active=await cache.interactive(original.url.split('/')[2],original.scriptVersion!,'owner');
+  await rm(latest);html='<script>window.version=2</script>';
+  await assert.rejects(capturePreview(cache,active.url),{status:409});
+ }finally{await cache.close();}
 });
 
 test('preview reports valid source identity only after the document has been read and authorized', async () => {
