@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api.ts';
 import { checkModelCatalogs, type RunnerModelCatalog } from '../../shared/model-catalog.ts';
 
+const expectedEngines=(r:RunnerModelCatalog)=>r.engines??['claude','codex','agy'];
+const incomplete=(r:RunnerModelCatalog)=>expectedEngines(r).some(engine=>!Object.hasOwn(r.catalogs,engine));
+
 type State = {runners:RunnerModelCatalog[];loading:boolean;error:string};
 type Entry = {state:State;at:number;waitingFor?:number;baseline?:Record<string,string>;flight?:Promise<void>;listeners:Set<(state:State)=>void>;cleanup?:ReturnType<typeof setTimeout>};
 const entries=new Map<string,Entry>();
@@ -22,11 +25,11 @@ function refresh(source:string,force=false,entry=entryFor(source)) {
   publish({...entry.state,loading:true});
   entry.flight=Promise.resolve().then(()=>api.modelCatalogs(source,force,AbortSignal.timeout(35_000))).then(runners=>{
     if(!Array.isArray(runners)||runners.some(r=>!r||typeof r.runnerId!=='string'||typeof r.label!=='string'
-      ||typeof r.connected!=='boolean'||(r.supported!==undefined&&typeof r.supported!=='boolean')||!checkModelCatalogs(r.catalogs)))throw new Error('모델 목록 응답을 확인하지 못했습니다');
+      ||typeof r.connected!=='boolean'||(r.supported!==undefined&&typeof r.supported!=='boolean')||(r.engines!==undefined&&(!Array.isArray(r.engines)||r.engines.some(e=>typeof e!=='string')))||!checkModelCatalogs(r.catalogs)))throw new Error('모델 목록 응답을 확인하지 못했습니다');
     // Runner replies immediately with the last snapshot; collect the requested refresh as it arrives.
     const waiting = entry.waitingFor && Date.now()-entry.waitingFor<35_000
-      && runners.some(r=>r.supported!==false && (Object.keys(r.catalogs).length<3 || Object.entries(r.catalogs).some(([engine,c])=>entry.baseline?.[`${r.runnerId}/${engine}`]===c!.checkedAt)));
-    const initial = !entry.waitingFor && runners.some(r=>r.supported===true && Object.keys(r.catalogs).length<3);
+      && runners.some(r=>r.supported!==false && (incomplete(r) || Object.entries(r.catalogs).some(([engine,c])=>entry.baseline?.[`${r.runnerId}/${engine}`]===c!.checkedAt)));
+    const initial = !entry.waitingFor && runners.some(r=>r.supported===true && incomplete(r));
     const pending = !!(waiting || initial);
     if (!pending) {entry.waitingFor=undefined;entry.baseline=undefined;}
     publish({runners,loading:pending,error:''});

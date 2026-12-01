@@ -1242,12 +1242,15 @@ test('pi settings apply to the next input of existing and resumed conversations,
     runner.say({type:'busy',sessionId:first.sessionId,busy:false});
     assert.equal(runner.last('set_model')?.model,'model:pi:lmstudio/large');
     assert.equal(runner.last('send')?.text,'next');
+    const changes=()=>hub.store.listEvents(task.id).filter(e=>e.kind==='status'&&(e.payload as any).state==='model');
+    assert.equal(changes().length,1);assert.equal((changes()[0].payload as any).detail.model,'model:pi:lmstudio/large');
     runner.say({type:'engine_session',sessionId:first.sessionId,engineSessionId:'native-conversation'});
     runner.say({type:'closed',sessionId:first.sessionId,busy:false});
     hub.setSettings({pi:{model:'model:pi:lmstudio/small'}});
     hub.sendMessage(task.id,'resume');
     assert.equal(runner.last('start')?.resume,'native-conversation');
     assert.equal(runner.last('start')?.model,'model:pi:lmstudio/small');
+    assert.equal(changes().length,2);assert.equal((changes()[1].payload as any).detail.model,'model:pi:lmstudio/small');
   } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -1273,5 +1276,21 @@ for(const operation of ['fork','reset'])for(const cleared of [false,true])test(`
  assert.equal(runner.last('start')?.model,'model:pi:lmstudio/large');
  assert.equal(hub.store.getSession(runner.last('start')!.sessionId)?.model,'model:pi:lmstudio/large');
  if(operation==='fork')assert.equal(hub.store.getSession(first.sessionId)?.model,'model:pi:lmstudio/small');
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('Pi effort tags reject new, queued, immediate, fork and resumed input before side effects',()=>{
+ const {hub,runner,dir}=setup();
+ try{
+  runner.engines.add('pi');runner.hello();
+  runner.say({type:'hello',runnerId:'fake',host:'test',sessions:[],capabilities:{engines:[...runner.engines],modelCatalogs:{pi:{engine:'pi',checkedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),models:[{id:'lmstudio/small',label:'small',efforts:['low','medium','high']}]}}}});
+  hub.store.setSetting('pi_model','model:pi:lmstudio/small');
+  for(const tag of ['#low','#medium','#high','#xhigh','#max','#ultra'])assert.throws(()=>hub.compose(`@pi:${dir} #pi ${tag} first`),/설정/);
+  const task=hub.compose(`@pi:${dir} #pi first`),session=runner.last('start')!;
+  const events=hub.store.listEvents(task.id).length,before=runner.sent.length;
+  for(const prefix of ['','#now ','#fork ','#new '])assert.throws(()=>hub.sendMessage(task.id,prefix+'#high next'),/설정/);
+  assert.equal(runner.sent.length,before);assert.equal(hub.store.listEvents(task.id).length,events);assert.equal(hub.store.queued().length,0);
+  runner.say({type:'closed',sessionId:session.sessionId,busy:false});
+  assert.throws(()=>hub.sendMessage(task.id,'#high resume'),/설정/);
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });

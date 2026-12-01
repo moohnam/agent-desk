@@ -181,7 +181,7 @@ export function ModelDialog({ onClose, prefetchUsage=false }: { onClose: () => v
           return <section key={engine} className="model-engine" aria-label={ENGINE_LABEL[engine]}>
           <fieldset className="model-engine-settings" disabled={!pick || settingsLoading || !!settingsError || saving}>
             <legend>{ENGINE_LABEL[engine]}</legend>
-            {engine==='pi' && <><p className="muted small">#pi로 실행합니다. 모델은 여기에서만 선택하며 기존 대화도 다음 입력부터 적용합니다. 진행 중인 응답은 기존 모델로 마칩니다.</p><button type="button" className="btn" disabled={models.loading} onClick={()=>void models.refresh()}>LM Studio 모델 새로고침</button></>}
+            {engine==='pi' && <><p className="muted small">#pi로 실행합니다. 모델과 추론 강도는 여기에서만 선택하며 기존 대화도 다음 입력부터 적용합니다. 진행 중인 응답은 기존 모델로 마칩니다.</p><button type="button" className="btn" disabled={models.loading} onClick={()=>void models.refresh()}>LM Studio 모델 새로고침</button></>}
             <label className="field"><span className="lbl">기본 모델{ENGINE_INFO[engine].family && <small>기존 태그는 계열 최신, 실제 ID는 선택한 버전</small>}</span>
               <select className="input model-select" aria-label={`${ENGINE_LABEL[engine]} 기본 모델`} value={pick?.[engine].model ?? ''}
                 onChange={event => changeModel(event.target.value ? event.target.value as ModelName : null)}>

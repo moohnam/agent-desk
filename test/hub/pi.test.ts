@@ -24,18 +24,18 @@ test('pi uses exact LM Studio catalog IDs and never switches to another provider
  assert.equal(piTool('bash',{command:'echo ok'}).name,'Bash');
 });
 
-for(const behavior of ['normal','error','handled','interrupt','close','steer','interrupt-resend'] as const)test(`pi RPC lifecycle, approval and isolated config (${behavior})`,()=>{
+for(const behavior of ['normal','error','handled','interrupt','close','steer','interrupt-resend','reuse'] as const)test(`pi RPC lifecycle, approval and isolated config (${behavior})`,()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-pi-test-'));
  try{
   writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{lmstudio:{baseUrl:'http://127.0.0.1:1234/v1',api:'openai-completions',models:[{id:'small',reasoning:false},{id:'large',reasoning:true}]}}}));
   const cli=join(dir,'pi');
   writeFileSync(cli,`#!/usr/bin/env node
-import {createInterface} from 'node:readline';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {join} from 'node:path';
+import {createInterface} from 'node:readline';import assert from 'node:assert/strict';import {readFileSync,statSync} from 'node:fs';import {join} from 'node:path';
 const args=process.argv.slice(2),home=args[args.indexOf('--agent-dir')+1];
 assert.ok(args.includes('--no-approve'));assert.ok(args.includes('--no-extensions'));
 assert.notEqual(home,process.env.TEST_HOME);
 assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(home,'models.json'))).providers),['lmstudio']);
-const send=m=>console.log(JSON.stringify(m));let prompts=0,approvals=0,turn,queued=false,cleared=false,currentModel='small',registry=[],settled=false;
+const send=m=>console.log(JSON.stringify(m));let prompts=0,approvals=0,turn,queued=false,cleared=false,currentModel='small',registry=[],settled=false,refreshes=0,firstMtime;
 process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),300));
 const response=(m,data={})=>send({type:'response',id:m.id,success:true,data});
 send({type:'extension_ui_request',method:'setStatus',statusKey:'agent-desk'});
@@ -44,9 +44,10 @@ for await(const line of createInterface({input:process.stdin})){
  if(m.type==='get_state'){response(m,{sessionId:'native-pi',model:{id:'small'}});continue;}
  if(m.type==='set_model'){assert.ok(registry.includes(m.modelId));currentModel=m.modelId;response(m);continue;}
  if(m.type==='set_thinking_level'){response(m);continue;}
- if(m.type==='prompt'&&m.message==='/desk-refresh-models'){registry=JSON.parse(readFileSync(join(home,'models.json'))).providers.lmstudio.models.map(m=>m.id);response(m,{disposition:'handled'});continue;}
+ if(m.type==='prompt'&&m.message==='/desk-refresh-models'){refreshes++;registry=JSON.parse(readFileSync(join(home,'models.json'))).providers.lmstudio.models.map(m=>m.id);response(m,{disposition:'handled'});continue;}
  if(m.type==='prompt'){
-  prompts++;turn=m;assert.equal(currentModel,prompts===1?'small':'large');
+  prompts++;turn=m;assert.equal(currentModel,prompts===1||process.env.TEST_CASE==='reuse'?'small':'large');
+  if(process.env.TEST_CASE==='reuse'){const stamp=statSync(join(home,'models.json'),{bigint:true}).mtimeNs;if(prompts===1)firstMtime=stamp;else assert.equal(stamp,firstMtime);assert.equal(refreshes,0);}
   if(process.env.TEST_CASE==='handled'){response(m,{disposition:'handled'});continue;}
   if(process.env.TEST_CASE==='interrupt-resend'&&prompts===1)setTimeout(()=>response(m,{disposition:'started'}),100);
   else response(m,{disposition:'started'});
@@ -54,6 +55,7 @@ for await(const line of createInterface({input:process.stdin})){
   send({type:'message_start',message:{role:'user',content:[{type:'text',text:m.message}]}});
   send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'중간 설명'}]}});
   if(process.env.TEST_CASE==='error'){send({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'model unavailable',content:[]}});send({type:'agent_settled'});continue;}
+  if(process.env.TEST_CASE==='reuse'){send({type:'agent_settled'});continue;}
   if(process.env.TEST_CASE==='interrupt-resend'){if(prompts===2)setTimeout(()=>send({type:'agent_settled'}),30);continue;}
   if(['interrupt','close','steer'].includes(process.env.TEST_CASE))continue;
   send({type:'extension_ui_request',method:'confirm',title:'agent-desk:bash',message:JSON.stringify({command:'echo safe'}),id:'ask'+prompts});continue;
@@ -72,10 +74,11 @@ for await(const line of createInterface({input:process.stdin})){
   const driver=`import assert from 'node:assert/strict';import {startPi} from ${JSON.stringify(new URL('../../hub/src/runner/pi.ts',import.meta.url).href)};
 import {createServer} from 'node:http';import {writeFileSync} from 'node:fs';
 import {LmStudio,lmModels} from ${JSON.stringify(new URL('../../hub/src/runner/lmstudio.ts',import.meta.url).href)};
-let loaded='small',largeAvailable=false;
+let loaded='small',largeAvailable=false,lists=0;
 const server=createServer(async(req,res)=>{
  let body='';for await(const chunk of req)body+=chunk;const value=body?JSON.parse(body):{};
  res.setHeader('Content-Type','application/json');
+ if(req.url==='/api/v1/models')lists++;
  if(req.url==='/api/v1/models')res.end(JSON.stringify({models:(largeAvailable?['small','large']:['small']).map(key=>({type:'llm',key,loaded_instances:loaded===key?[{id:key,config:{context_length:32768}}]:[]}))}));
  else if(req.url==='/api/v1/models/unload'){loaded='';res.end('{}');}
  else{loaded=value.model;res.end(JSON.stringify({status:'loaded',instance_id:loaded}));}
@@ -107,9 +110,10 @@ await new Promise((resolve,reject)=>{
       const lease=await lmModels.acquire(api,'other','large',32768);lease.release();done();
     })().catch(reject);
   }
-  if(m.type==='busy'&&!m.busy&&turns>=(${JSON.stringify(behavior)}==='normal'||${JSON.stringify(behavior)}==='interrupt-resend'?2:1))done();
+  if(m.type==='busy'&&!m.busy&&turns>=(${JSON.stringify(behavior)}==='normal'||${JSON.stringify(behavior)}==='interrupt-resend'||${JSON.stringify(behavior)}==='reuse'?2:1))done();
   if(m.type==='event'&&m.event.kind==='status'&&['turn_done','interrupted'].includes(m.event.state)){
-   turns++;if(!(${JSON.stringify(behavior)}==='normal'&&turns===1||${JSON.stringify(behavior)}==='interrupt-resend'&&turns===1))done();
+   turns++;if(${JSON.stringify(behavior)}==='reuse'&&turns===1)engine.send('second',undefined,false,undefined,'request-2');
+   if(!(${JSON.stringify(behavior)}==='normal'&&turns===1||${JSON.stringify(behavior)}==='interrupt-resend'&&turns===1||${JSON.stringify(behavior)}==='reuse'&&turns===1))done();
   }
   if(${JSON.stringify(behavior)}==='error'&&m.type==='event'&&m.event.kind==='status'&&m.event.state==='error'&&m.event.detail?.subtype==='failed')done();
  }});
@@ -120,6 +124,7 @@ if(${JSON.stringify(behavior)}==='normal'){
  assert.equal(events.filter(m=>m.type==='event'&&m.event.kind==='tool_result'&&m.event.isError).length,1);
 }
 if(${JSON.stringify(behavior)}==='interrupt-resend'){assert.equal(turns,2);assert.deepEqual(started,['request-1','request-2']);assert.equal(events.filter(m=>m.type==='event'&&m.event.state==='interrupted').length,1);}
+if(${JSON.stringify(behavior)}==='reuse'){assert.equal(turns,2);assert.equal(lists,5,'one catalog hydration plus two lease checks per turn');}
 server.closeAllConnections();await new Promise(r=>server.close(r));
 if(${JSON.stringify(behavior)}==='error')assert.equal(events.some(m=>m.type==='event'&&m.event.state==='turn_done'),false);
 `;
@@ -151,7 +156,7 @@ test('new LM Studio models receive a valid API regardless of list order and pres
   for(const providerApi of [undefined,'openai-responses'])for(const keys of [['large','small'],['small','large']]){
    writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{lmstudio:{baseUrl:'http://127.0.0.1:1/v1',api:providerApi,models:[{id:'small',api:'openai-completions'}]}}}));
    globalThis.fetch=async()=>Response.json({models:keys.map(key=>({type:'llm',key,loaded_instances:[]})).concat([{type:'embedding',key:'embedding',loaded_instances:[]}])});
-   const provider=await availablePiProvider();
+   const provider=await availablePiProvider(true);
    assert.deepEqual(provider.models.map((m:any)=>m.id),keys);
    const effectiveApi=(id:string)=>provider.models.find((m:any)=>m.id===id).api??provider.api;
    assert.equal(effectiveApi('small'),'openai-completions');
@@ -162,4 +167,24 @@ test('new LM Studio models receive a valid API regardless of list order and pres
   if(oldHome===undefined)delete process.env.PI_CODING_AGENT_DIR;else process.env.PI_CODING_AGENT_DIR=oldHome;
   rmSync(dir,{recursive:true,force:true});
  }
+});
+
+test('Pi provider cache shares reads, refreshes explicitly, and notices config changes',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'desk-pi-cache-')),oldHome=process.env.PI_CODING_AGENT_DIR,oldFetch=globalThis.fetch;
+ let reads=0,keys=['qwen3-8b@q4_k_m','qwen3-8b@q8_0'];
+ try{
+  process.env.PI_CODING_AGENT_DIR=dir;
+  const write=(contextWindow:number)=>writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{lmstudio:{baseUrl:'http://cache.invalid/v1',models:[{id:keys[0],contextWindow}]}}}));
+  write(8192);
+  globalThis.fetch=async()=>{reads++;return Response.json({models:keys.map(key=>({type:'llm',key,loaded_instances:[]}))});};
+  const [one,two]=await Promise.all([availablePiProvider(),availablePiProvider()]);
+  assert.equal(reads,1);assert.equal(one,two);assert.equal(await availablePiProvider(),one);assert.equal(reads,1);
+  const catalog=piCatalog(one);assert.equal(catalog.length,2);
+  assert.equal(selectPiModel(one,'model:pi:lmstudio/qwen3-8b@q4_k_m').id,keys[0]);
+  const stamp=new Date().toISOString();assert.equal(checkModelCatalogs({pi:{engine:'pi',models:catalog,checkedAt:stamp,updatedAt:stamp}}),true);
+  assert.equal(modelReference('model:pi:lmstudio/a;echo'),null);
+  keys=[...keys,'new-model'];await availablePiProvider(true);assert.equal(reads,2);
+  assert.equal((await availablePiProvider()).models.length,3);assert.equal(reads,2);
+  write(4096);assert.equal((await availablePiProvider()).models[0].contextWindow,4096);assert.equal(reads,3);
+ }finally{globalThis.fetch=oldFetch;if(oldHome===undefined)delete process.env.PI_CODING_AGENT_DIR;else process.env.PI_CODING_AGENT_DIR=oldHome;rmSync(dir,{recursive:true,force:true});}
 });

@@ -33,6 +33,7 @@ export const startPi:StartEngine=(opts)=>{
   // A prompt can still be running after its RPC reply, or while its reply is pending.
   let nativeRunning=false;
   let configured:Json;
+  let providerRevision='';
   let lease:{instance:string;release:()=>void}|undefined;
   const owner=randomUUID();
   const release=()=>{lease?.release();lease=undefined;};
@@ -81,9 +82,16 @@ export const startPi:StartEngine=(opts)=>{
     const version=generation;
     configured=await availablePiProvider();
     if(closed||version!==generation)return;
+    // A newly selected model may not have been present in the last catalog snapshot.
+    if(model&&!configured.models.some((m:Json)=>model===`model:pi:lmstudio/${m.id}`))configured=await availablePiProvider(true);
+    if(closed||version!==generation)return;
     const p=configured,selected=selectPiModel(p,model),thinking=level(selected.reasoning,effort);
-    writeFileSync(join(dir!,'models.json'),JSON.stringify({providers:{lmstudio:p}}),{mode:0o600});
-    await request({type:'prompt',message:'/desk-refresh-models'});
+    const revision=JSON.stringify({providers:{lmstudio:p}});
+    if(revision!==providerRevision){
+      writeFileSync(join(dir!,'models.json'),revision,{mode:0o600});
+      await request({type:'prompt',message:'/desk-refresh-models'});
+      providerRevision=revision;
+    }
     if(closed||version!==generation)return;
     lease=await lmModels.acquire(new LmStudio(p),owner,selected.id,p.models.find((m:Json)=>m.id===selected.id).contextWindow,()=>closed||version!==generation,
       text=>event({kind:'status',state:'warning',detail:{message:text}}));
@@ -188,7 +196,8 @@ export const startPi:StartEngine=(opts)=>{
     configured=await availablePiProvider();if(closed)return;
     const p=configured,selected=selectPiModel(p,model);running={id:selected.id,level:level(selected.reasoning,effort),reasoning:selected.reasoning};
     dir=mkdtempSync(join(tmpdir(),'desk-pi-'));
-    writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{lmstudio:p}}),{mode:0o600});
+    providerRevision=JSON.stringify({providers:{lmstudio:p}});
+    writeFileSync(join(dir,'models.json'),providerRevision,{mode:0o600});
     writeFileSync(join(dir,'settings.json'),JSON.stringify({httpIdleTimeoutMs:15*60_000,retry:{enabled:false}}),{mode:0o600});
     const mcp=claudeMcpOptions(opts.mcp,opts.connectorMcp);
     writeFileSync(join(dir,'mcp.json'),JSON.stringify({mcpServers:mcp.mcpServers}),{mode:0o600});

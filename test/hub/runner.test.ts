@@ -195,3 +195,25 @@ test('a runner receipt survives restart without starting the same follow-up twic
     assert.deepEqual(phases,['received','started','started','started']);
   } finally {runner.shutdown();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('remote agents omit Pi engines and catalogs and reject Pi starts',async()=>{
+ const {runnerModelCatalogs}=await import('../../hub/src/runner/model-catalog.ts');
+ const {RemoteAgent}=await import('../../hub/src/runner/remote-agent.ts');
+ const {RemoteJournal}=await import('../../hub/src/runner/remote-journal.ts');
+ const snapshot=runnerModelCatalogs.snapshot;
+ const stamp=new Date().toISOString();
+ runnerModelCatalogs.snapshot=()=>({pi:{engine:'pi',checkedAt:stamp,updatedAt:stamp,models:[]}});
+ const journal=new RemoteJournal(':memory:');let starts=0;
+ const remote=new RemoteAgent(journal,'remote','/tmp/unused-pi-test',()=>{starts++;throw Error('must not start');});
+ try{
+  const local=new Runner('local',()=>{},{receiptPath:':memory:'});
+  assert.ok(local.capabilities.engines.includes('pi'));assert.ok(local.capabilities.modelCatalogs?.pi);
+  assert.equal(remote.runner.capabilities.engines.includes('pi'),false);
+  assert.equal(remote.runner.capabilities.modelCatalogs?.pi,undefined);
+  remote.runner.handle(start('pi-remote','pi'));
+  assert.equal(starts,0);assert.deepEqual(remote.runner.snapshot(),[]);
+  const result=journal.events().map(e=>e.value);
+  assert.equal(result.length,1);assert.equal(result[0].type,'closed');
+  assert.match((result[0] as {error?:string}).error??'',/로컬 러너/);
+ }finally{runnerModelCatalogs.snapshot=snapshot;remote.runner.shutdown();journal.close();}
+});

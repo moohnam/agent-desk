@@ -25,8 +25,20 @@ export function piCatalog(provider:any):CatalogModel[] {
     return [{id,label:String(m.name??m.id),efforts:m.reasoning===true?['low','medium','high']:[],...(seen.size===1?{isDefault:true}:{})}];
   });
 }
-export async function availablePiProvider() {
-  const provider=piProvider(),rows=await new LmStudio(provider).list();
+// One configuration snapshot, shared by active sessions and explicit catalog refreshes.
+let cached:{key:string;value?:any;flight?:Promise<any>}|undefined;
+export async function availablePiProvider(refresh=false) {
+  const provider=piProvider(),key=JSON.stringify(provider);
+  if(cached?.key===key){
+    if(cached.flight)return cached.flight;
+    if(!refresh&&cached.value)return cached.value;
+  }
+  const entry:{key:string;value?:any;flight?:Promise<any>}={key};cached=entry;
+  entry.flight=hydratePiProvider(provider).then(value=>entry.value=value).finally(()=>{entry.flight=undefined;});
+  return entry.flight;
+}
+async function hydratePiProvider(provider:any) {
+  const rows=await new LmStudio(provider).list();
   const models=rows.filter(m=>m.type==='llm').map(m=>{
     const prior=provider.models.find((p:any)=>p.id===m.key)??{};
     const context=Math.min(prior.contextWindow??32768,m.max_context_length??32768);
@@ -36,7 +48,7 @@ export async function availablePiProvider() {
   });
   return {...provider,api:provider.api??'openai-completions',models};
 }
-export const readPiCatalog=async()=>piCatalog(await availablePiProvider());
+export const readPiCatalog=async()=>piCatalog(await availablePiProvider(true));
 export function selectPiModel(provider:any,choice?:ModelName):{id:string;reasoning:boolean} {
   const rows=piCatalog(provider),ref=choice && modelReference(choice);
   const selected=choice?rows.find(m=>ref && ref.engine==='pi' && m.id===ref.id):rows[0];

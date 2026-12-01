@@ -1441,3 +1441,16 @@ for (const stage of ['targets','reading']) for (const failure of ['network',401,
   failed=false;poll();await tick();assert.ok(render(),'a later authorized response can restore the bar');
   h.unmount();
 });
+
+for(const engines of [['claude','codex','agy','pi'],['codex']])test(`catalog polling waits for advertised engines: ${engines.join(',')}`,async()=>{
+ const h=hooks();let now=Date.parse('2026-11-17T00:00:00Z'),poll=()=>{},reads=0;
+ const catalog=(engine:string)=>({engine,checkedAt:'2026-11-17T00:00:00Z',updatedAt:'2026-11-17T00:00:00Z',models:[]});
+ let response:any[]=[{runnerId:'fixture',label:'fixture',connected:true,supported:true,engines,catalogs:Object.fromEntries(engines.filter(e=>e!=='codex').map(e=>[e,catalog(e)]))}];
+ const module=load('modelCatalogs.ts',{react:h.react,'./api.ts':{api:{modelCatalogs:async()=>{reads++;return response;}}}},
+ {Date:{now:()=>now},AbortSignal:{timeout:()=>new AbortController().signal},setInterval:(fn:()=>void)=>{poll=fn;return 1;},clearInterval(){},setTimeout:()=>1,clearTimeout(){}});
+ const render=()=>h.render(()=>module.useModelCatalogs());
+ render();await new Promise(r=>setImmediate(r));assert.equal(render().loading,true);
+ response=[{...response[0],catalogs:{...response[0].catalogs,codex:catalog('codex')}}];now+=2001;poll();
+ await new Promise(r=>setImmediate(r));assert.equal(render().loading,false);assert.equal(reads,2);
+ now+=2001;poll();await new Promise(r=>setImmediate(r));assert.equal(reads,2,'complete catalogs retain the normal cache interval');h.unmount();
+});

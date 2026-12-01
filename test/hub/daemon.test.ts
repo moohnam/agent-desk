@@ -16,10 +16,12 @@ const tokenFile = join(dir, 'runner-token');
 let daemon: ChildProcess;
 
 before(async () => {
+  let errors="";
   daemon = spawn(process.execPath, [resolve(import.meta.dirname, '../../hub/src/runner/daemon.ts')], {
-    env: { ...process.env, AGENT_DESK_DB: join(dir, 'desk.db'), RUNNER_PORT: String(port), RUNNER_TOKEN_FILE: tokenFile, RUNNER_PID_FILE: join(dir, 'pid') },
-    stdio: 'ignore',
+    env: { ...process.env, PI_CODING_AGENT_DIR: join(dir, 'pi'), AGENT_DESK_UPDATE_SOCKET: '', AGENT_DESK_DB: join(dir, 'desk.db'), RUNNER_PORT: String(port), RUNNER_TOKEN_FILE: tokenFile, RUNNER_PID_FILE: join(dir, 'pid') },
+    stdio: ['ignore','ignore','pipe'],
   });
+  daemon.stderr!.on('data',chunk=>{errors=(errors+chunk).slice(-2000);});
   for (let i = 0; i < 50; i++) {
     const up = await new Promise<boolean>((res) => {
       const s = connect(port, '127.0.0.1', () => { s.destroy(); res(true); });
@@ -28,7 +30,7 @@ before(async () => {
     if (up) return;
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error('daemon did not start');
+  throw new Error('daemon did not start: '+errors);
 });
 
 after(() => { daemon.kill(); rmSync(dir, { recursive: true, force: true }); });

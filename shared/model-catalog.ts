@@ -8,8 +8,8 @@ export interface EngineModelCatalog {
   checkedAt: string; updatedAt: string | null; error?: string;
 }
 export type ModelCatalogs = Partial<Record<EngineName, EngineModelCatalog>>;
-export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; supported?: boolean; catalogs: ModelCatalogs }
-export const validModelId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/\[\]-]{0,199}$/.test(value);
+export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; supported?: boolean; engines?: string[]; catalogs: ModelCatalogs }
+export const validModelId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/@\[\]-]{0,199}$/.test(value);
 
 /** The wire is untrusted, including optional fields advertised by old/new remote runners. */
 export function checkModelCatalogs(value: unknown): value is ModelCatalogs {
