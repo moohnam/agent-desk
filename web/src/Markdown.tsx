@@ -15,7 +15,8 @@ import { MarkdownImage } from './MarkdownImage.tsx';
 
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
 const APP_LINK = /^(akb|lectern|file):/i;
-const transformUrl = (url: string) => (APP_LINK.test(url) || (/^agent-desk:/i.test(url) && !!parseMessageLink(url, 'agent-desk://open'))) ? url : defaultUrlTransform(url);
+// agent-desk links reach the anchor below as written, which keeps only well-formed message links as links.
+const transformUrl = (url: string) => (APP_LINK.test(url) || /^agent-desk:/i.test(url)) ? url : defaultUrlTransform(url);
 
 export const isLocalLink = (href: string | undefined) =>
   !!href && (APP_LINK.test(href) || (!/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith('#') && !href.startsWith('//')));
@@ -59,6 +60,8 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
         table: Table,
         img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={resourceBase}/>,
         a: ({ node: _, ...props }) => {
+          // A malformed app link is plain text, not a link that opens the desk itself in a new tab.
+          if (props.href && /^agent-desk:/i.test(props.href) && !parseMessageLink(props.href, 'agent-desk://open')) return <span>{props.children}</span>;
           if (props.href && parseMessageLink(props.href, location.href)) return <a {...props} onClick={event => {
             // Modified clicks keep the browser's new-tab or new-window behaviour, like any other link.
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

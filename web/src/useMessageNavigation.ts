@@ -58,12 +58,13 @@ export function useMessageNavigation() {
       if (!controller.signal.aborted) publish({ status: 'error', previous: window, message: error instanceof Error ? error.message : '기록을 불러오지 못했습니다' });
     }
   };
-  /** A live event of the open window's task means the window no longer reaches the end: offer the next page again. */
+  // The newest live event seen per task, whatever the window was doing then (loading, paging, an error): a window
+  // that ends before it no longer reaches the end, so it offers the next page again.
+  const [live, setLive] = useState<Record<string, number>>({});
   const noteLive = useCallback((taskId: string, eventId: number) => {
-    const held = current.current;
-    if (held.status !== 'ready' || held.window.taskId !== taskId || held.window.newer || eventId <= (held.window.events.at(-1)?.id ?? 0)) return;
-    const value: Navigation = { ...held, window: { ...held.window, newer: true } };
-    current.current = value; setState(value);
+    setLive(previous => (previous[taskId] ?? 0) >= eventId ? previous : { ...previous, [taskId]: eventId });
   }, []);
-  return { state, window: shown(state), open, reset, page, noteLive };
+  const base = shown(state);
+  const behind = !!base && !base.newer && (live[base.taskId] ?? 0) > (base.events.at(-1)?.id ?? 0);
+  return { state, window: behind ? { ...base!, newer: true } : base, open, reset, page, noteLive, active: state.status !== 'idle' };
 }

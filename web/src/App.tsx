@@ -270,10 +270,10 @@ export function App() {
   const threadIsNote = !!threadTask && hub.tasks.get(threadTask)?.kind === 'note';
   const liveThread = useTaskEvents(messageWindow ? null : threadTask, hub.onEvent, threadFocus ?? undefined, hub.synced,
       threadTask ? hub.sourceSynced.get(splitId(threadTask)[0]) : undefined, threadIsNote);
-  // The live subscription is off while a message window shows; a new event of that task still offers the next page.
+  // The live subscription is off while a message window is open or opening; new events still offer the next page.
   const noteLive = messageNavigation.noteLive;
-  const windowOpen = !!messageWindow;
-  useEffect(() => windowOpen ? hub.onEvent(event => noteLive(event.task_id, event.id)) : undefined, [windowOpen, hub.onEvent, noteLive]);
+  const navigating = messageNavigation.active;
+  useEffect(() => navigating ? hub.onEvent(event => noteLive(event.task_id, event.id)) : undefined, [navigating, hub.onEvent, noteLive]);
   const threadEvents = messageWindow?.events ?? liveThread.events;
   const threadLoaded = !!messageWindow || liveThread.loaded;
   const threadMore = messageWindow?.more ?? liveThread.more;

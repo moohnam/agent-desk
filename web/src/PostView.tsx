@@ -222,7 +222,7 @@ function PostViewInner(props: Props) {
         {post.kind === 'user' && (p.note_context as NoteContext | undefined)?.map((note, index) =>
           <NotePreview key={index} note={note} clipped={!!p.clipped} />)}
         {post.kind === 'assistant' && p.questions?.length > 0 && (
-          <AsyncChoices post={post} running={task?.status === 'running'} onError={props.onError} />
+          <AsyncChoices post={post} running={task?.status === 'running'} open={task?.pending_ask?.event_id === post.id} onError={props.onError} />
         )}
 
         <Activity events={post.activity} expanded={expanded} onToggle={props.onToggle} />
@@ -271,7 +271,7 @@ function ApprovalCard({ post, approval, expanded, onAllow, onDeny, onError }: {
  * A Codex async question (request_user_input_async): its turn goes on, and the answer is just the
  * next message. Collect a batch's answers before sending; a single option still sends at once.
  */
-function AsyncChoices({ post, running, onError }: { post: Post; running: boolean; onError?: (msg: string) => void }) {
+function AsyncChoices({ post, running, open, onError }: { post: Post; running: boolean; open: boolean; onError?: (msg: string) => void }) {
   const questions = post.event.payload.questions as AsyncQuestion[];
   const inReply = usesReplyComposer(questions);
   const draftKey = `async-answer:${post.taskId}:${post.id}`;
@@ -283,22 +283,25 @@ function AsyncChoices({ post, running, onError }: { post: Post; running: boolean
   const [sent, setSent] = useState<string>();
   const sending = useRef(false);
   const answer = post.resolution?.payload.text as string | undefined;
+  // Only the question the hub reports as still open takes an answer: a message window cut before the answer
+  // has no resolution for an answered question, and its choices must not send a second reply.
   const done = sent ?? answer;
+  const locked = done !== undefined || !open;
   const send = async (text: string) => {
-    if (done || sending.current) throw new Error('이미 답했거나 답변을 전송 중입니다.');
+    if (locked || sending.current) throw new Error('이미 답했거나 답변을 전송 중입니다.');
     sending.current = true;
     try { await answerOperation(`${post.taskId}:async:${post.id}`, async () => { await api.send(post.taskId, running ? `${text} #now` : text); }); setSent(text); setSharedDraft(draftKey, null, { empty: true }); }
     catch (err) { setSent(undefined); throw err; }
     finally { sending.current = false; }
   };
-  const write = useAnswerWriter(post.taskId, `async:${post.id}`, inReply && !done, send);
+  const write = useAnswerWriter(post.taskId, `async:${post.id}`, inReply && !locked, send);
   const deliver = (value: string) => { void send(value).catch(err => onError?.(`답을 보내지 못했습니다: ${err instanceof Error ? err.message : err}`)); };
   const pick = (i: number, text: string) => savePicks(picks.map((p, k) => k === i ? text : p));
   const usesOther = (q: AsyncQuestion, i: number) => other.has(i) || (!!picks[i] && !q.options.includes(picks[i]));
   const text = asyncAnswerText(questions, picks);
   const submit = () => { if (text) deliver(text); };
   return (
-    <div className={`ask-card async${done ? ' resolved' : ''}`} onClick={(e) => e.stopPropagation()}
+    <div className={`ask-card async${locked ? ' resolved' : ''}`} onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => { if (!imeKey(e.nativeEvent) && !e.defaultPrevented && !e.repeat && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } }}>
       {questions.map((q, i) => {
         const custom = usesOther(q, i);
@@ -308,12 +311,12 @@ function AsyncChoices({ post, running, onError }: { post: Post; running: boolean
           {!!q.options.length && <div className="ask-opts" role="radiogroup" aria-label={q.title}>
             {q.options.map((o) => (
               <button key={o} type="button" role="radio" aria-checked={!custom && picks[i] === o}
-                className={`ask-opt${!custom && picks[i] === o ? ' on' : ''}`} disabled={!!done}
+                className={`ask-opt${!custom && picks[i] === o ? ' on' : ''}`} disabled={locked}
                 onClick={() => { setOther(prev => new Set([...prev].filter(index => index !== i))); pick(i, o); if (questions.length === 1) deliver(o); }}>
                 <span className="mark">{!custom && picks[i] === o ? '●' : '○'}</span><span>{o}</span>
               </button>
             ))}
-            {!done && <button type="button" role="radio" aria-checked={custom} className={`ask-opt${custom ? ' on' : ''}`}
+            {!locked && <button type="button" role="radio" aria-checked={custom} className={`ask-opt${custom ? ' on' : ''}`}
               onClick={() => {
                 if (custom) return;
                 focusOther.current = i;
@@ -321,20 +324,20 @@ function AsyncChoices({ post, running, onError }: { post: Post; running: boolean
                 pick(i, '');
               }}><span className="mark">{custom ? '●' : '○'}</span><span>기타</span></button>}
           </div>}
-          {!done && (inReply ? <button className="link" onClick={() => write(q.title)}>답글창에서 답하기</button>
+          {!locked && (inReply ? <button className="link" onClick={() => write(q.title)}>답글창에서 답하기</button>
             : (!q.options.length || custom) && <textarea className="input" rows={2} aria-label={q.title} placeholder="답 입력…" value={picks[i] ?? ''}
               ref={element => { if (element && focusOther.current === i) { focusOther.current = undefined; element.focus(); } }}
               onChange={event => pick(i, event.target.value)} />)}
         </div>
         );
       })}
-      {!done && !inReply && (questions.length > 1 || questions.some(usesOther)) && (
+      {!locked && !inReply && (questions.length > 1 || questions.some(usesOther)) && (
         <div className="approve-actions">
           {questions.length > 1 && <span className="muted small">질문마다 답한 뒤 한 번에 보냅니다</span>}<span className="spacer" />
           <button className="yes" disabled={!text} onClick={submit}>답하기</button>
         </div>
       )}
-      {done && <div className="resolution muted">{sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : '답함'}</div>}
+      {locked && <div className="resolution muted">{sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : answer !== undefined ? '답함' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
     </div>
   );
 }

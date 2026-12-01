@@ -109,6 +109,9 @@ function fixtureServer() {
         }
 
         if (note && url.pathname === '/api/state') body.tasks = body.tasks.map(task => ({ ...task, kind: 'note' }));
+        // Like the hub, the task reports the question it still waits on.
+        if (layout?.startsWith('async-') && url.pathname === '/api/state')
+          body.tasks = body.tasks.map(task => ({ ...task, pending_ask: { event_id: 300, text: '에이전트의 질문', ts: '2026-01-01T00:00:00Z' } }));
         if (layout === 'channel' || layout === 'feed-channel') {
           const channel = { id: 'news', name: '테스트 채널', source: layout === 'feed-channel' ? 'feed' : 'push', enabled: true, read_through_id: 0, latest_entry_id: 1, unread_count: 1 };
           if (url.pathname === '/api/state') body.channels = [channel];
@@ -2130,7 +2133,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const card = '.thread .ask-card.async';
       await page.waitForSelector(`${card} button.link`);
       assert.equal(await page.$(`${card} textarea`), null);
-      await page.click(`${card} button.link`);
+      // The open question also lists in the queue panel, which covers the card in this small window.
+      await page.$eval(`${card} button.link`, button => button.click());
       await page.waitForFunction(() => document.querySelector('.thread .reply-note')?.textContent.includes('의견은?'));
       assert.equal(await page.$eval(textarea, element => element === document.activeElement), true);
     }, false, 'emacs'));
