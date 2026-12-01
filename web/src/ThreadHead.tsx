@@ -40,8 +40,21 @@ export function ThreadHead({ task, project, model, events, now, draft, handoff, 
     return () => { activeTask.current = undefined; attempt.current++; };
   }, [task?.id]);
   const editing = titleEdit?.taskId === task?.id ? titleEdit : undefined;
+  // Editing ends where it began (the feed after R, the title button after a click), unless the user moved focus meanwhile.
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (editing) return;
+    const back = returnFocus.current;
+    returnFocus.current = null;
+    const active = globalThis.document?.activeElement;
+    if (!back || (active && active !== globalThis.document.body)) return;
+    if (back.isConnected) back.focus({ preventScroll: true }); else titleButton.current?.focus({ preventScroll: true });
+  }, [!!editing]);
   const beginTitleEdit = () => {
     if (!task) return;
+    const active = globalThis.document?.activeElement as HTMLElement | null | undefined;
+    returnFocus.current = active && active !== globalThis.document.body ? active : null;
     attempt.current++;
     skipBlur.current = false;
     setTitleEdit({ taskId: task.id, value: task.title });
@@ -106,7 +119,7 @@ export function ThreadHead({ task, project, model, events, now, draft, handoff, 
               if (e.key === 'Enter') { e.preventDefault(); void saveTitle(); }
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelTitleEdit(); }
             }} />
-            : task ? <button className="thread-title-button" title="제목 바꾸기" aria-label={`작업 제목 바꾸기: ${task.title}`} onClick={beginTitleEdit}>{task.title}</button>
+            : task ? <button ref={titleButton} className="thread-title-button" title="제목 바꾸기 (R)" aria-keyshortcuts="Shift+R" aria-label={`작업 제목 바꾸기: ${task.title}`} onClick={beginTitleEdit}>{task.title}</button>
               : '스레드'}
         </h2>
         {task?.source === 'external' && <TerminalBadge />}

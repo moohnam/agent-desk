@@ -216,6 +216,51 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       } finally { await context.close(); }
     };
 
+    for(const width of [1440,390])await t.test(`R edits only the active thread title (${width})`,()=>withPage(async page=>{
+      await page.setViewport({width,height:844});
+      const saves=[];
+      await page.setRequestInterception(true);
+      page.on('request',request=>{
+        const path=new URL(request.url()).pathname;
+        if(request.method()==='PATCH'&&/^\/api\/tasks\/[^/]+$/.test(path)){
+          const {title}=JSON.parse(request.postData());saves.push({id:path.split('/').at(-1),title});
+          return void request.respond({status:200,contentType:'application/json',body:JSON.stringify({id:path.split('/').at(-1),title,title_revision:saves.length})});
+        }
+        void request.continue();
+      });
+      const rename=async()=>{await page.keyboard.down('Shift');await page.keyboard.press('KeyR');await page.keyboard.up('Shift');};
+      await openReply(page,origin);
+      await page.focus(textarea);await rename();
+      assert.equal(await page.$('.thread-title-input'),null,'typing R must not rename');
+      assert.equal(await page.$eval(textarea,e=>e.value),'R');
+      await page.keyboard.press('Escape');
+      await page.focus('.thread .feed');
+      for(const props of [{repeat:true,shiftKey:true},{isComposing:true,shiftKey:true},{keyCode:229,shiftKey:true},{shiftKey:true,ctrlKey:true},{shiftKey:true,altKey:true},{shiftKey:true,metaKey:true}]){
+        await page.$eval('.thread .feed',(e,props)=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'R',code:'KeyR',bubbles:true,...props})),props);
+        assert.equal(await page.$('.thread-title-input'),null);
+      }
+      // Caps Lock: the capital R without Shift, like J / K / X.
+      await page.$eval('.thread .feed',e=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'R',code:'KeyR',bubbles:true})));
+      await page.waitForSelector('.thread-title-input');await page.keyboard.press('Escape');
+      await page.waitForSelector('.thread-title-input',{hidden:true});
+      assert.ok(await page.$eval('.thread .feed',e=>document.activeElement===e),'cancelling returns focus to the feed');
+      const original=await page.$eval('.thread-title-button',e=>e.textContent);
+      await rename();await page.waitForSelector('.thread-title-input');
+      assert.ok(await page.$eval('.thread-title-input',e=>document.activeElement===e&&e.selectionStart===0&&e.selectionEnd===e.value.length));
+      await page.type('.thread-title-input','취소할 제목');await page.keyboard.press('Escape');
+      await page.waitForSelector('.thread-title-input',{hidden:true});
+      assert.equal(await page.$eval('.thread-title-button',e=>e.textContent),original);assert.equal(saves.length,0);
+      await page.focus('.thread .feed');await rename();await page.waitForSelector('.thread-title-input');
+      await page.type('.thread-title-input','바꾼 스레드 제목');await page.keyboard.press('Enter');
+      await page.waitForFunction(()=>document.querySelector('.thread-title-button')?.textContent==='바꾼 스레드 제목');
+      assert.equal(saves.length,1);assert.equal(saves[0].id,await page.$eval('.thread',e=>e.dataset.task));
+      assert.ok(await page.$eval('.thread .feed',e=>document.activeElement===e),'saving returns focus to the feed');
+      await page.focus('.thread .feed');await page.keyboard.press('?');await rename();
+      assert.equal(await page.$('.thread-title-input'),null,'help takes precedence');await page.keyboard.press('Escape');
+      await page.click('[aria-label="코드 변경 보기"]');await page.waitForSelector('.code-panel button');await page.focus('.code-panel button');await rename();
+      assert.equal(await page.$('.thread-title-input'),null,'code panel keeps its focus');
+    },false,'emacs'));
+
     await t.test('a missing diff bundle leaves the thread and draft usable', () => withPage(async page => {
       await page.setRequestInterception(true);
       page.on('request', request => {
