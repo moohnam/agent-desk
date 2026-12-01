@@ -693,6 +693,30 @@ test('a request whose card was cancelled before cards outlived the asker is sett
   hub.dispose();
 });
 
+test('startup distinguishes missing and expired cards and reads pending items once for both', t => {
+  const fixture = setup();
+  const target = started(fixture, '대상 작업');
+  const asker = started(fixture, '묻는 작업');
+  const { store } = fixture.hub;
+  const ask = (text: string) => fixture.hub.requests.request({ to: target.taskId, fromTaskId: asker.taskId, text });
+  const missing = ask('첫 문의'), expired = ask('다음 문의');
+  store.database.prepare('DELETE FROM approval WHERE id=?').run(missing.approval_id!);
+  store.setApprovalStatus(expired.approval_id!, 'expired');
+  fixture.hub.dispose();
+  const approvals = t.mock.method(store, 'pendingApprovals');
+  const questions = t.mock.method(store, 'pendingQuestions');
+  const hub = new Hub(store, { skills: fixture.hub.skills, runner: (m, c) => new FakeRunner(m, c) });
+  try {
+    assert.match(store.getRequest(missing.id)?.answer ?? '', /승인 카드 기록을 찾을 수 없어/);
+    assert.match(store.getRequest(expired.id)?.answer ?? '', /승인 대기가 종료되어/);
+    assert.equal(approvals.mock.callCount(), 1);
+    assert.equal(questions.mock.callCount(), 1);
+    hub.requests.settleOrphanedCards();
+    assert.equal(approvals.mock.callCount(), 1);
+    assert.equal(questions.mock.callCount(), 1);
+  } finally { hub.dispose(); }
+});
+
 test('settling an orphaned card preserves other waits, errors and replacement sessions', () => {
   for (const reason of ['approval', 'question', 'error', 'replaced'] as const) {
     const t = setup();

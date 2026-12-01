@@ -93,8 +93,7 @@ export class DeskCore {
       live: session ? (session.source === 'external' ? task.status !== 'done' : this.runner.has(session.id)) : false,
       source: session?.source ?? null,
       last_event: this.store.lastEvent(task.id, task.kind === 'note') ?? null,
-      pending_approvals: this.store.pendingApprovals().filter((a) => a.task_id === task.id).length,
-      pending_questions: this.store.pendingQuestions().filter((q) => q.task_id === task.id).length,
+      ...this.store.pendingCounts(task.id),
       pending_ask: this.store.openAsyncQuestion(task.id),
       queued: [...this.store.queued({ taskId: task.id }).map((q) => ({
         id: q.id, text: q.text, created_at: q.created_at, ...(q.kind && q.kind !== 'scheduled' && { kind: q.kind }),

@@ -632,6 +632,12 @@ export class Store {
     const { input_json, ...a } = row;
     return { ...a, input: JSON.parse(input_json) };
   }
+  pendingCounts(taskId: string) {
+    return this.db.prepare(`SELECT
+      (SELECT count(*) FROM approval WHERE task_id = ? AND status = 'pending') AS pending_approvals,
+      (SELECT count(*) FROM question WHERE task_id = ? AND status = 'pending') AS pending_questions`)
+      .get(taskId, taskId) as { pending_approvals: number; pending_questions: number };
+  }
   pendingApprovals(): Approval[] {
     const rows = this.db.prepare("SELECT * FROM approval WHERE status = 'pending' ORDER BY created_at").all() as
       unknown as (Omit<Approval, 'input'> & { input_json: string })[];

@@ -65,14 +65,14 @@ test('maintenance control refreshes only an active owned lease and expires aband
   assert.doesNotThrow(requireAdmission);
 });
 
-// Keep real npm installation and run the fixture scripts directly to avoid repeated CLI startup.
+// Use npm for installation and script failures; the fixture’s always-successful checks need no npm startup.
 function fixtureNpmPath(dir: string) {
   const bin = join(dir, 'bin');
   mkdirSync(bin);
   writeFileSync(join(bin, 'npm'), `#!/bin/sh
 case "$*" in
-  "ci --ignore-scripts --no-audit --no-fund") PATH="\${PATH#*:}" exec npm "$@" ;;
-  "run typecheck"|"run build") exec node --run "$2" ;;
+  "ci --ignore-scripts --no-audit --no-fund"|"run build") PATH="\${PATH#*:}" exec npm "$@" ;;
+  "run typecheck") exec node --run "$2" ;;
   test) exec node --run test ;;
   *) exit 1 ;;
 esac
@@ -139,7 +139,7 @@ await registerRuntimeControl({role:'shared',ready:()=>true,blockers:()=>existsSy
     assert.equal(readFileSync(join(data, 'starts.txt'), 'utf8'), 'one\ntwo\n');
     assert.equal(worker.state().candidate, newer);
     pkg.scripts.build = 'node -e "process.exit(7)"'; writeFileSync(join(source, 'package.json'), JSON.stringify(pkg));
-    const bad = commit('bad-build'); await assert.rejects(worker.cycle());
+    const bad = commit('bad-build'); await assert.rejects(worker.cycle(), { code: 7 });
     assert.equal((await worker.status())[0].runtime!.commit, v2); assert.equal(worker.state().current, v2);
     assert.equal(existsSync(join(deploy, 'verified', bad + '.json')), false);
     assert.equal(git('rev-parse', 'HEAD'), bad); assert.equal(git('status', '--porcelain'), '');
