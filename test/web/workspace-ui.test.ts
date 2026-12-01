@@ -264,7 +264,7 @@ function threadTitleHarness() {
     if (match(node)) return node;
     for (const child of [node.props?.children].flat(Infinity)) { const found = find(child, match); if (found) return found; }
   };
-  const titleButton = (tree: any) => find(tree, node => node.type === 'button' && node.props?.title === '제목 바꾸기');
+  const titleButton = (tree: any) => find(tree, node => node.type === 'button' && node.props?.className === 'thread-title-button');
   const input = (tree: any) => find(tree, node => node.type === 'input' && node.props?.['aria-label'] === '작업 제목');
   const alert = (tree: any) => find(tree, node => node.props?.role === 'alert');
   const key = (name: string, composing = false) => ({ key: name, nativeEvent: { isComposing: composing }, preventDefault() {}, stopPropagation() {} });

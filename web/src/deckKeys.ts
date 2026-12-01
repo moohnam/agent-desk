@@ -34,7 +34,7 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     [';', '컬럼 찾기', '아직 표시하지 않은 컬럼도 검색합니다. ↑↓ 또는 Ctrl N/P로 고르고 Enter로 이동합니다.'],
     ['/', '내용 검색', '스레드 선택 시 해당 작업만 검색합니다. #task: 필터를 지우면 전체 검색으로 바뀝니다. PC 화면에서 사용합니다.'],
     ['Enter', '선택한 글의 스레드 열기'],
-    ['Shift R', '현재 스레드 제목 바꾸기', '스레드 컬럼을 선택한 상태에서 사용합니다. Enter로 저장하고 Esc로 취소합니다.'],
+    ['R', '현재 스레드 제목 바꾸기', '스레드 컬럼을 선택한 상태에서 사용합니다. Enter로 저장하고 Esc로 취소합니다. 좁은 화면에서 작성 서랍이 열려 있으면 서랍을 닫은 뒤 사용합니다.'],
     ['Ctrl ;', '고정 글·문서 창 열기 / 닫기', '스레드에 입력하는 중에도 사용할 수 있습니다.'],
     ['[ / ] · n / p', '코드 변경 창: 이전 / 다음 파일 · 변경 구간', '코드 변경 창에 포커스가 있을 때 덱의 n(거절)·p(고정)보다 우선합니다. 줄은 드래그나 줄 앞 기호에서 Enter로 고르고 Shift로 범위를 늘립니다.'],
     ['b', '서브 에이전트·백그라운드 창 열기 / 닫기', '스레드에서 h로 창의 컬럼에 들어가 덱처럼 h/l·j/k·o·</>를 씁니다.'],
@@ -299,10 +299,13 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         else setToast('답글을 보낼 작업이 없습니다.');
         break;
       }
+      // Like J / K / X, the capital letter itself: Shift or Caps Lock.
       case 'R':
-        if (!ev.shiftKey || ev.repeat || (drawer && (isNarrow() || (ev.target instanceof Element && !!ev.target.closest('.compose')))) || queueFocus != null || activeCol?.id !== THREAD || !threadTask
-          || pane?.focused() || !c.renameThread || (ev.target instanceof Element && ev.target.closest('.code-panel'))) { handled = false; break; }
-        c.renameThread();
+        if (ev.repeat || (drawer && (isNarrow() || (ev.target instanceof Element && !!ev.target.closest('.compose')))) || queueFocus != null
+          || pane?.focused() || (ev.target instanceof Element && ev.target.closest('.code-panel'))) { handled = false; break; }
+        if (!threadTask || !c.renameThread) setToast('열린 스레드가 없습니다.');
+        else if (activeCol?.id !== THREAD) handled = false;
+        else c.renameThread();
         break;
       case 'i': openDrawer(); break;
       case 'y': { const a = approvalFor(selectedPost); if (a) allow(a); break; }
