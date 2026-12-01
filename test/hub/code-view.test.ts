@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir, symlink, rm, chmod, access, realpath, open, appendFile } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, symlink, rm, chmod, access, realpath, open, appendFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -181,10 +181,32 @@ test('untracked reads finish partial reads and reject growth or truncation',asyn
  assert.match((await readCodeView(root,'new.txt','untracked')).diff!,/\+one\n\+two/);
  for(const mutation of ['grow','shrink']) {
   await writeFile(path,'one\ntwo\n');mode=mutation;changed=false;
-  assert.equal((await readCodeView(root)).files[0].additions,undefined);
+  const list=await readCodeView(root,undefined,undefined,undefined,{firstPreview:true});
+  assert.equal(list.files[0].additions,undefined);
+  assert.equal(list.firstPreview,undefined);
+  const fallback=await readCodeView(root,'new.txt','untracked');
+  assert.match(fallback.diff!,mutation==='grow'?/\+more/:/\+x/);
   await writeFile(path,'one\ntwo\n');changed=false;
   await assert.rejects(readCodeView(root,'new.txt','untracked'),/内容|내용이 바뀌었습니다/);
  }
+}));
+
+test('a replaced untracked path retries in detail while an oversized file reports its error inline',async t=>repo(async(root)=>{
+ const path=join(root,'new.txt');await writeFile(path,'old');
+ const handle=await open(path,'r');const prototype=Object.getPrototypeOf(handle);await handle.close();
+ const stat=prototype.stat;
+ t.mock.method(prototype,'stat',async function(this:typeof handle){
+  const result=await stat.call(this);
+  await writeFile(path+'.tmp','replacement');await rename(path+'.tmp',path);
+  return result;
+ },{times:1});
+ const list=await readCodeView(root,undefined,undefined,undefined,{firstPreview:true});
+ assert.equal(list.files[0].additions,undefined);
+ assert.equal(list.firstPreview,undefined);
+ assert.match((await readCodeView(root,'new.txt','untracked')).diff!,/\+replacement/);
+ await writeFile(path,'x'.repeat(512*1024+1));
+ const large=await readCodeView(root,undefined,undefined,undefined,{firstPreview:true});
+ assert.match((large.firstPreview as {error:string}).error,/파일이 너무 큽니다/);
 }));
 
 test('one thousand tiny untracked files allocate buffers proportional to their size',async t=>repo(async(root)=>{
@@ -196,4 +218,95 @@ test('one thousand tiny untracked files allocate buffers proportional to their s
  assert.equal(list.files.reduce((sum,file)=>sum+(file.additions??0),0),1000);
  assert.equal(allocations.filter(size=>size===2).length,1000);
  assert.ok(allocations.reduce((sum,size)=>sum+size,0)<1024*1024);
+}));
+
+test('unchanged history is reused while branch names and working files stay current',async()=>repo(async(root,git)=>{
+  await writeFile(join(root,'a'),'first');git('add','.');git('commit','-m','first');
+  const initial=await readCodeView(root);
+  git('branch','fresh');await writeFile(join(root,'a'),'edited');
+  const next=await readCodeView(root);
+  assert.equal(next.commits,initial.commits);
+  assert.ok(next.branches?.some(branch=>branch.ref==='refs/heads/fresh'));
+  assert.equal(next.files[0]?.path,'a');
+  const forced=await readCodeView(root,undefined,undefined,undefined,{refreshMetadata:true});
+  assert.notEqual(forced.commits,next.commits);assert.deepEqual(forced.commits,next.commits);
+  git('branch','-D','fresh');git('commit','-am','second');
+  const changed=await readCodeView(root);
+  assert.equal(changed.commits?.[0]?.subject,'second');
+  assert.ok(!changed.branches?.some(branch=>branch.ref==='refs/heads/fresh'));
+}));
+
+test('deepening a clone refreshes the picker without a new tip',async()=>repo(async(root,git)=>{
+  for(const subject of ['first','second','third']){
+    await writeFile(join(root,'a'),subject);git('add','a');git('commit','-m',subject);
+  }
+  const clone=join(root,'clone');
+  git('clone','--no-local','--depth=1',root,clone);
+  const initial=await readCodeView(clone);
+  assert.deepEqual(initial.commits?.map(c=>c.subject),['third']);
+  git('-C',clone,'fetch','--deepen=1');
+  const deepened=await readCodeView(clone);
+  assert.equal(deepened.head,initial.head);
+  assert.deepEqual(deepened.commits?.map(c=>c.subject),['third','second']);
+}));
+
+test('replacing and restoring an ancestor updates history without exposing replacement refs as branches',async()=>repo(async(root,git)=>{
+  for(const subject of ['first','second','third']){
+    await writeFile(join(root,'a'),subject);git('add','a');git('commit','-m',subject);
+  }
+  const initial=await readCodeView(root);
+  git('replace','--graft','HEAD~1');
+  const replaced=await readCodeView(root);
+  assert.equal(replaced.head,initial.head);
+  assert.deepEqual(replaced.commits?.map(c=>c.subject),['third','second']);
+  assert.deepEqual(replaced.branches,initial.branches);
+  git('replace','-d','HEAD~1');
+  assert.deepEqual((await readCodeView(root)).commits,initial.commits);
+}));
+
+test('graft edits refresh history for a subdirectory of a linked worktree',async()=>repo(async(root,git)=>{
+  await mkdir(join(root,'sub'));
+  for(const subject of ['first','second','third']){
+    await writeFile(join(root,'sub','a'),subject);git('add','.');git('commit','-m',subject);
+  }
+  const linked=join(root,'linked');git('worktree','add','--detach',linked);
+  const history=async()=> (await readCodeView(join(linked,'sub'),undefined,undefined,undefined,{metadataOnly:true})).commits!;
+  const initial=await history();
+  assert.deepEqual(initial.map(c=>c.subject),['third','second','first']);
+  const grafts=join(root,'.git','info','grafts');
+  await writeFile(grafts,initial[1].id+'\n');
+  assert.deepEqual((await history()).map(c=>c.subject),['third','second']);
+  await writeFile(grafts,initial[0].id+'\n');
+  assert.deepEqual((await history()).map(c=>c.subject),['third']);
+  await rm(grafts);
+  assert.deepEqual(await history(),initial);
+}));
+
+test('first preview reuses the listing scope and isolates an unreadable first file',async t=>repo(async(root,git)=>{
+  // Control only the inline deadline. Both the preview and the fallback read still invoke Git.
+  const deadline=new AbortController();
+  const clock=t.mock.method(AbortSignal,'timeout',()=>deadline.signal);
+  await mkdir(join(root,'a'));await writeFile(join(root,'a','nested'),'nested');
+  await writeFile(join(root,'z.ts'),'first');git('add','.');git('commit','-m','first');
+  await writeFile(join(root,'a','nested'),'changed');await writeFile(join(root,'z.ts'),'updated');
+  const opts={firstPreview:true};
+  const list=await readCodeView(root,undefined,undefined,undefined,opts);
+  const detail=await readCodeView(root,'z.ts','tracked');
+  assert.deepEqual(clock.mock.calls.map(call=>call.arguments),[[120]]);
+  assert.deepEqual(list.firstPreview,{path:'z.ts',kind:'tracked',diff:detail.diff,binary:detail.binary});
+  assert.equal((await readCodeView(root)).firstPreview,undefined);
+  git('restore','z.ts');await symlink(join(root,'a','nested'),join(root,'broken'));
+  const denied=await readCodeView(root,undefined,undefined,undefined,opts);
+  assert.equal(denied.files.length,2);
+  assert.match((denied.firstPreview as {error:string}).error,/심볼릭 링크/);
+  await rm(join(root,'broken'));await writeFile(join(root,'z.ts'),'x'.repeat(40000));
+  const large=await readCodeView(root,undefined,undefined,undefined,opts);
+  assert.equal(large.firstPreview,undefined);assert.match((await readCodeView(root,'z.ts','tracked')).diff!,/x{40000}/);
+  assert.equal((await readCodeView(join(root,'a'),undefined,undefined,undefined,opts)).firstPreview?.path,'nested');
+  deadline.abort(new DOMException('Inline preview timed out','TimeoutError'));
+  const expired=await readCodeView(join(root,'a'),undefined,undefined,undefined,opts);
+  assert.equal(expired.firstPreview,undefined);
+  assert.deepEqual(expired.files.map(file=>file.path),['nested']);
+  const fallback=await readCodeView(join(root,'a'),'nested','tracked');
+  assert.match(fallback.diff!,/\+changed/);
 }));

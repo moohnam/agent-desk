@@ -27,7 +27,7 @@ import { HttpError } from './errors.ts';
 import type { Hub } from './hub.ts';
 import { handleMcp, readMcpBody } from './mcp.ts';
 import { linkTarget, localOrigin, openTarget } from './open.ts';
-import { saveFromUrl, saveUpload } from './uploads.ts';
+import { saveUpload } from './uploads.ts';
 import { readEngineUsage, readUsage } from './usage.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { isNoteInput, workspaceApi, workspaceRoute } from './workspace-api.ts';
@@ -699,12 +699,6 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
             return send(res, 200, await readEngineUsage(engine as EngineName, refresh));
           }
         case 'POST /uploads': {
-          // `{url}`: a file on the web (an image dragged in from a web page), downloaded here.
-          if (/^application\/json\b/i.test(req.headers['content-type'] ?? '')) {
-            return send(res, 201, { path: await saveFromUrl((await readJson(req)).url, uploadsDir) });
-          }
-          // Else the raw file, not a form: its content type needs a CORS preflight, which a page on
-          // another site never gets past.
           if (!/^application\/octet-stream\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'application/octet-stream 본문만 받습니다');
           const name = url.searchParams.get('name') ?? '';
           return send(res, 201, { path: await saveUpload(req, uploadsDir, name) });

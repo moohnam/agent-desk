@@ -1,6 +1,7 @@
 import { imeKey, latinKey } from './keys.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { writeClipboardText } from './clipboard.ts';
+import type { startCodeOpening } from './codeOpening.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { CodeActions } from './CodeActions.tsx';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
@@ -8,7 +9,7 @@ import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, GitCompare, Quote } fro
 import hljs from 'highlight.js/lib/common';
 import { api } from './api.ts';
 import type { CodeSendResult } from './codeSend.ts';
-import { diffLines, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
+import { firstCodeFile, diffLines, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
 const languages: Record<string,string> = {ts:'typescript',tsx:'typescript',js:'javascript',jsx:'javascript',py:'python',rb:'ruby',rs:'rust',go:'go',sh:'bash',yml:'yaml',yaml:'yaml',json:'json',css:'css',html:'xml',md:'markdown',sql:'sql',c:'c',h:'c',cpp:'cpp',java:'java'};
 function language(path: string) {
   const extension = path.split('.').at(-1) ?? '';
@@ -18,8 +19,8 @@ const STATUS: Record<CodeViewResult['files'][number]['status'], [string, string]
 const branchLabel = (ref:string) => ref.startsWith('refs/remotes/')
   ? `${ref.slice('refs/remotes/'.length)} (원격 추적)`
   : `${ref.slice('refs/heads/'.length)} (로컬)`;
-export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,onSend}:{taskId:string;title:string;onClose:()=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>}) {
-  const [snapshot,setSnapshot]=useState<{data:CodeViewResult;revision:number}>();
+export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,onQuote,onSend}:{taskId:string;title:string;opening:ReturnType<typeof startCodeOpening>;onClose:()=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>}) {
+  const [snapshot,setSnapshot]=useState<{data:CodeViewResult;revision:number;prefetched:boolean}>();
   const [commit,setCommit]=useState('');
   const [worktree,setWorktree]=useState<string|null>('');
   const [base,setBase]=useState('');
@@ -32,10 +33,13 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
   const [content,setContent]=useState<CodeViewResult>();
   const [error,setError]=useState('');
   const [listError,setListError]=useState('');
+  const [pickerError,setPickerError]=useState('');
   const [listing,setListing]=useState(false);
   const [reading,setReading]=useState(false);
   const [revision,setRevision]=useState(0);
   const [limit,setLimit]=useState(200);
+  const refreshRevision=useRef(-1);
+  const panel=useRef(null);
   const wrap=useDiffWrap();
   const scroll=useRef<HTMLDivElement>(null);
   const keyOf=(file:CodeViewResult['files'][number])=>JSON.stringify([file.status==='untracked'?'untracked':'tracked',file.path]);
@@ -45,31 +49,46 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
   const loading=listing||reading;
   useEffect(()=>{
     const controller=new AbortController();
-    setListing(true);setReading(false);setError('');setListError('');
-    void api.codeView(taskId,undefined,controller.signal,undefined,commit||undefined,comparison).then(data=>{
+    setListing(true);setReading(false);setError('');setListError('');setPickerError('');
+    const refresh=revision===refreshRevision.current;
+    const refreshPicker=refresh && !!commit;
+    // The current comparison can disappear. Refresh the selectors independently in that case.
+    const updatePicker=()=>api.codeView(taskId,undefined,controller.signal,undefined,undefined,{
+      ...(worktree===''?{}:{worktree}),refreshMetadata:true,metadataOnly:true,
+    }).then(data=>{
+      if(controller.signal.aborted)return;
+      setBranches(data.branches??[]);setWorktrees(data.worktrees??[]);setHistory(data.commits??[]);
+    });
+    const picker=refreshPicker ? updatePicker().catch(e=>{if(!controller.signal.aborted)setPickerError(e.message);}) : undefined;
+    const prefetched=revision===0 ? opening.takeList(panel) : undefined;
+    const list=prefetched ?? api.codeView(taskId,undefined,controller.signal,undefined,commit||undefined,{
+      ...comparison,refreshMetadata:refresh,
+    });
+    void Promise.all([list,picker]).then(([data])=>{
       if(controller.signal.aborted)return;
       if((base&&target&&(data.base!==base||data.target!==target)) || (worktree&&data.root!==worktree) || (commit && data.commit!==commit))throw new Error('이 러너를 업데이트하면 커밋별 변경을 볼 수 있습니다');
-      setBranches(data.branches??[]);setWorktrees(data.worktrees??[]);
+      if(!refreshPicker){setBranches(data.branches??[]);setWorktrees(data.worktrees??[]);}
       const page=data.commits??[];
       setHistory(previous=>{
-        if(!commit)return page;
+        if(!commit)return refreshPicker?previous:page;
         const seen=new Set(previous.map(item=>item.id));
         return [...previous,...page.filter(item=>!seen.has(item.id))];
       });
       setReading(data.files.length>0);
-      setSnapshot({data,revision});
+      setSnapshot({data,revision,prefetched:!!prefetched});
       // The tree lists root files first, so open on the first of those.
-      const first=data.files.find(file=>!file.path.includes('/'))??data.files[0];
+      const first=firstCodeFile(data.files);
       setSelected(previous=>data.files.some(file=>keyOf(file)===previous)?previous:first?keyOf(first):undefined);
     }).catch(e=>{if(!controller.signal.aborted){
+      if(refresh && base && target)void updatePicker().catch(()=>{}); // A selected branch may have disappeared.
       setListError(e.message);
       setReading(!!snapshot?.data.files.length);
       // A failed refresh must not invalidate the last usable file list.
-      setSnapshot(previous=>previous?{...previous,revision}:previous);
+      setSnapshot(previous=>previous?{...previous,revision,prefetched:false}:previous);
     }})
       .finally(()=>{if(!controller.signal.aborted)setListing(false);});
     return()=>controller.abort();
-  },[taskId,revision,commit,base,target,worktree]);
+  },[taskId,revision,commit,base,target,worktree,opening]);
   useEffect(()=>{
     if(snapshot?.revision!==revision)return;
     const controller=new AbortController();
@@ -77,7 +96,9 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
     setReading(true);setError('');setContent(undefined);
     const listing = snapshot.data;
     const selectedWorktree = worktree || (worktree === '' && listing.registeredWorktree ? listing.root : null);
-    void api.codeView(taskId,path,controller.signal,kind,commit||undefined,{...comparison,worktree:selectedWorktree}).then(result=>{
+    const first=snapshot.prefetched ? opening.takeFirst(path,kind) : undefined;
+    const read=first ?? api.codeView(taskId,path,controller.signal,kind,commit||undefined,{...comparison,worktree:selectedWorktree});
+    void read.then(result=>{
       if(controller.signal.aborted)return;
       const uncommitted = !listing.commit && !listing.baseId;
       if(result.root!==listing.root || result.commit!==listing.commit || result.baseId!==listing.baseId || result.targetId!==listing.targetId
@@ -86,8 +107,8 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
       setContent(result);
     }).catch(e=>{if(!controller.signal.aborted)setError(e.message);})
       .finally(()=>{if(!controller.signal.aborted)setReading(false);});
-    return()=>controller.abort();
-  },[taskId,path,kind,snapshot,revision,commit,base,target,worktree]);
+    return()=>{controller.abort();if(first)opening.controller.abort();};
+  },[taskId,path,kind,snapshot,revision,commit,base,target,worktree,opening]);
   useEffect(()=>{setLimit(200);setContent(undefined);if(scroll.current)scroll.current.scrollTop=0;},[selected]);
   // The diff --git, index and ---/+++ lines before a hunk repeat what the file head shows; mode and rename lines stay.
   const rows=useMemo(()=>{
@@ -124,7 +145,11 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
   const [filter,setFilter]=useState('');
   const groups=useMemo(()=>{
     const out=new Map<string,CodeViewResult['files']>();
-    for(const item of snapshot?.data.files??[]){const folder=item.path.includes('/')?item.path.slice(0,item.path.lastIndexOf('/')):'';out.set(folder,[...(out.get(folder)??[]),item]);}
+    for(const item of snapshot?.data.files??[]){
+      const folder=item.path.includes('/')?item.path.slice(0,item.path.lastIndexOf('/')):'';
+      const group=out.get(folder);
+      if(group)group.push(item);else out.set(folder,[item]);
+    }
     return [...out].sort((a,b)=>Number(a[0]!=='')-Number(b[0]!==''));
   },[snapshot]);
   // The filter applies only while its box shows, so a shorter list after a scope change is never hidden by it.
@@ -224,8 +249,20 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
     :item.additions===undefined||item.deletions===undefined?<span className="code-count">미집계</span>
     :<span className="code-count"><b className="add">+{item.additions}</b><b className="del">−{item.deletions}</b></span>;
   // One mark per kind and half percent of height, so a huge diff does not draw a mark per line.
-  const marks=useMemo(()=>[...new Set(rows.flatMap((row,index)=>row.kind==='add'||row.kind==='delete'?[`${row.kind} ${(Math.floor(200*index/rows.length)/2).toFixed(1)}`]:[]))]
-    .map(mark=>{const [kind,top]=mark.split(' ');return <i key={mark} className={kind} style={{top:`${top}%`}}/>;}),[rows]);
+  const marks=useMemo(()=>{
+    const marks=[];
+    const lastBucket={add:-1,delete:-1};
+    for(let index=0;index<rows.length;index++){
+      const {kind}=rows[index];
+      if(kind!=='add'&&kind!=='delete')continue;
+      const bucket=Math.floor(200*index/rows.length);
+      if(lastBucket[kind]===bucket)continue;
+      lastBucket[kind]=bucket;
+      const top=(bucket/2).toFixed(1);
+      marks.push(<i key={`${kind} ${top}`} className={kind} style={{top:`${top}%`}}/>);
+    }
+    return marks;
+  },[rows]);
   const pickable=!content?.binary&&rows.some(row=>row.kind!=='header');
   // Highlighting runs once per row, not on every pick or scroll re-render.
   const highlighted=useMemo(()=>new Map<number,string|undefined>(),[rows,lang]);
@@ -275,7 +312,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>코드 변경</strong><span className="code-task" title={title}>{title}</span><button aria-label="코드 새로고침" title="현재 변경 다시 읽기" disabled={loading} onClick={()=>setRevision(n=>n+1)}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>코드 변경</strong><span className="code-task" title={title}>{title}</span><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={loading} onClick={()=>{refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     <div className="code-scope-bar">
       <select aria-label="변경 기준" value={base&&target?'__branches':commit} onChange={e=>{
         setCommit(e.target.value);setBase('');setTarget('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setRevision(n=>n+1);
@@ -294,6 +331,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,onClose,onQuote,o
     <div className="code-scope"><span className="code-root" title={snapshot?.data.root}>{snapshot?.data.root??'작업 폴더 확인 중…'}</span>
       {!!worktrees.length&&<select aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path}>{item.path} {item.branch?'· '+item.branch.replace('refs/heads/',''):''}</option>)}</select>}
       <small>{base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`} · 읽기 전용</small></div>
+    {pickerError&&<p role="alert">커밋·브랜치 목록 갱신 실패: {pickerError}</p>}
     {listError&&<p role="alert">목록 갱신 실패: {listError}{snapshot?' · 마지막으로 읽은 목록입니다.':''}</p>}
     {listError===REGISTERED_WORKTREE_UNAVAILABLE&&<button onClick={()=>changeWorktree(null)}>세션 작업 폴더 보기</button>}
     <div className="code-main">

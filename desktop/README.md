@@ -50,9 +50,9 @@ Finder에서 파일을 끌어다 놓으면 다음 이벤트가 `window`로 전�
 | 창 위로 들어옴 | `desk-drag` | `{ over: true }` |
 | 창 밖으로 나감 | `desk-drag` | `{ over: false }` |
 | 놓음 | `desk-drop` | `{ paths: ["/abs/path/a.txt", ...], url, html }` |
-
-웹 페이지에서 끌어온 것(파일 없음)은 `paths`가 비고, 드래그 보드의 주소(`url`)와 마크업(`html`)이 옵니다. 웹 화면은 이미지면 허브가 내려받게 하고(`POST /api/uploads {url}`), 링크면 주소를 넣습니다. 주소 없이 그림 데이터만 있으면 앱이 `data/uploads/날짜/`에 PNG로 저장해 `paths`로 넘깁니다.
 | 놓은 직후 | `desk-drag` | `{ over: false }` |
+
+웹 페이지에서 이미지나 링크를 끌어오면 웹 화면이 드래그 보드의 주소(`url`)와 마크업(`html`)에서 웹 주소를 찾아 입력창에 넣습니다. 주소 없이 그림 데이터만 있으면 앱이 `data/uploads/날짜/`에 PNG로 저장해 `paths`로 넘깁니다.
 
 ```js
 window.addEventListener('desk-drop', (e) => console.log(e.detail.paths));

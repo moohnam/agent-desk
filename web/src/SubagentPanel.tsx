@@ -44,7 +44,6 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, threadFee
   keys: RefObject<SubagentPaneKeys | null>;
   onClose: () => void; onError: (message: string) => void;
 }) {
-  const now = useNow();
   const agents = useMemo(() => subagents.filter(s => !isCommand(s) && isActive(s)), [subagents]);
   const history = useMemo(() => subagents.filter(s => !isCommand(s) && !isActive(s)), [subagents]);
   const commands = useMemo(() => subagents.filter(isCurrentCommand), [subagents]);
@@ -216,21 +215,26 @@ function HistoryColumn({task, agents, reveal, reload, focused, width, handle, on
   </section>;
 }
 
-function SubagentColumn({ s, reload, task, engine, focused, width, handle, onFocus, onError }: {
-  s: Subagent; reload: number; task: TaskView; engine: string; focused: boolean; width?: number;
-  handle: (h: ColumnHandle | null) => void; onFocus: () => void; onError: (message: string) => void;
-}) {
-  const now = useNow();
+function useVisitedColumn(enabled: boolean) {
   const column = useRef<HTMLElement>(null);
   const [seen, setSeen] = useState(typeof IntersectionObserver === 'undefined');
   useEffect(() => {
-    if (seen || !s.detailed || !column.current) return;
+    if (seen || !enabled || !column.current) return;
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) setSeen(true);
     });
     observer.observe(column.current);
     return () => observer.disconnect();
-  }, [seen, s.detailed]);
+  }, [seen, enabled]);
+  return [column, seen] as const;
+}
+
+function SubagentColumn({ s, reload, task, engine, focused, width, handle, onFocus, onError }: {
+  s: Subagent; reload: number; task: TaskView; engine: string; focused: boolean; width?: number;
+  handle: (h: ColumnHandle | null) => void; onFocus: () => void; onError: (message: string) => void;
+}) {
+  const now = useNow();
+  const [column, seen] = useVisitedColumn(!!s.detailed);
   const { events, more, loading, error, older, whole } = useSubagentEvents(seen && s.detailed ? s : undefined, reload);
   const posts = useMemo(() => subagentPosts(withSubagentAnswers(events), s), [events, s]);
   // The answer to the latest instruction: a follow-up after it starts a run that answers anew.
@@ -329,6 +333,8 @@ function CommandsColumn({ task, onError, commands, all, focused, width, reveal, 
   task:TaskView; onError:(message:string)=>void; commands: Subagent[]; all: Subagent[]; focused: boolean; width?: number; reveal?: { key: string; n: number };
   handle: (h: ColumnHandle | null) => void; onFocus: () => void;
 }) {
+  const [column, seen] = useVisitedColumn(true);
+  const showCommands = seen || focused || !!reveal;
   const [sel, setSel] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const feed = useRef<HTMLDivElement>(null);
@@ -351,35 +357,47 @@ function CommandsColumn({ task, onError, commands, all, focused, width, reveal, 
   useLayoutEffect(() => {
     const f = feed.current;
     if (f && atBottom.current) f.scrollTop = f.scrollHeight;
-  }, [commands.length]);
+  }, [commands.length, showCommands]);
   const starter = (s: Subagent) => s.parentId ? all.find(x => x.session_id === s.session_id && x.id === s.parentId) : undefined;
   const running = commands.filter(isActive).length;
 
   return (
-    <section className={`column sa-col${running ? ' running' : ' done'}${focused ? ' focused' : ''}`}
+    <section ref={column} className={`column sa-col${running ? ' running' : ' done'}${focused ? ' focused' : ''}`}
       style={width ? { '--w': `${width}px` } as CSSProperties : undefined} aria-label="백그라운드 작업" data-column={COMMANDS} onMouseDown={onFocus}>
       <ColumnHeader><h2>백그라운드 작업</h2><span className="count">{commands.length}</span><span className="filter">실행 중 {running}</span></ColumnHeader>
       <div className="feed sa-feed" ref={feed} onScroll={e => {
         const f = e.currentTarget;
         atBottom.current = f.scrollHeight - f.scrollTop - f.clientHeight < 40;
       }}>
-        {commands.map((s,i) => {
-          const key=subagentKey(s),command=s.command ?? (s.type==='shell' && s.description!==CODEX_UNNAMED?s.description:undefined);
-          const output=s.output??s.summary;
-          const fence='`'.repeat(Math.max(3,...[...(output??'').matchAll(/`+/g)].map(m=>m[0].length+1)));
-          const text=s.description+(output?`\n\n현재 출력:\n\n${fence}\n${output}\n${fence}`:'');
-          const event:HubEvent={id:-(i+1),task_id:task.id,session_id:s.session_id,ts:s.created_at,kind:'assistant',payload:{text}};
-          const post=buildPosts([event])[0];
-          if(command)post.activity.push({...event,kind:'tool',payload:{toolUseId:key,name:'Bash',input:{command}}});
-          const from=starter(s);
-          return <div key={key} data-command={key} className="sa-command">
-            <PostView post={post} task={task} model={undefined} approval={undefined} colId="subagent-commands"
-              selected={sel===key} expanded={open.has(key)} working={true} flash={false}
-              speaker={{name:'백그라운드 작업',avatar:'BG',tag:from?`${subagentTitle(from)} · 실행 중`:'실행 중'}}
-              onSelect={()=>setSel(key)} onToggle={()=>toggle(key)} onAllow={()=>{}} onDeny={()=>{}} onError={onError}/>
-          </div>;
+        {showCommands && commands.map((s,i) => {
+          const key=subagentKey(s), from=starter(s);
+          return <CommandCard key={key} command={s} task={task} index={i} from={from && subagentTitle(from)}
+            selected={sel===key} expanded={open.has(key)} onSelect={()=>setSel(key)} onToggle={()=>toggle(key)} onError={onError}/>;
         })}
       </div>
     </section>
   );
+}
+
+function CommandCard({command:s,task,index,from,selected,expanded,onSelect,onToggle,onError}: {
+  command:Subagent;task:TaskView;index:number;from?:string;selected:boolean;expanded:boolean;
+  onSelect:()=>void;onToggle:()=>void;onError:(message:string)=>void;
+}) {
+  const key=subagentKey(s);
+  const post=useMemo(()=>{
+    const command=s.command ?? (s.type==='shell' && s.description!==CODEX_UNNAMED?s.description:undefined);
+    const output=s.output??s.summary;
+    const fence='`'.repeat(Math.max(3,...[...(output??'').matchAll(/`+/g)].map(m=>m[0].length+1)));
+    const text=s.description+(output?`\n\n현재 출력:\n\n${fence}\n${output}\n${fence}`:'');
+    const event:HubEvent={id:-(index+1),task_id:task.id,session_id:s.session_id,ts:s.created_at,kind:'assistant',payload:{text}};
+    const post=buildPosts([event])[0];
+    if(command)post.activity.push({...event,kind:'tool',payload:{toolUseId:key,name:'Bash',input:{command}}});
+    return post;
+  },[s,task.id,index,key]);
+  return <div data-command={key} className="sa-command">
+    <PostView post={post} task={task} model={undefined} approval={undefined} colId="subagent-commands"
+      selected={selected} expanded={expanded} working={true} flash={false}
+      speaker={{name:'백그라운드 작업',avatar:'BG',tag:from?`${from} · 실행 중`:'실행 중'}}
+      onSelect={onSelect} onToggle={onToggle} onAllow={()=>{}} onDeny={()=>{}} onError={onError}/>
+  </div>;
 }

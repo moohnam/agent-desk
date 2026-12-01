@@ -3,6 +3,7 @@ export const REGISTERED_WORKTREE_UNAVAILABLE = '등록된 작업 폴더를 사�
 export interface CodeViewResult {
   root: string; head: string | null; files: CodeViewFile[];
   commit?: string; commits?: { id: string; subject: string }[];
+  firstPreview?: {path:string;kind:'tracked'|'untracked'} & ({diff?:string;binary?:boolean} | {error:string});
   registeredWorktree?:string|null;
   branches?: {ref:string;id:string}[]; worktrees?: {path:string;branch?:string}[];
   base?: string; target?: string; baseId?: string; targetId?: string;
@@ -19,4 +20,8 @@ export function diffLines(diff: string): DiffLine[] {
     if (hunk && line.startsWith(' ')) return {kind:'context',text:line.slice(1),old:old++,next:next++};
     return {kind:'header',text:line};
   });
+}
+
+export function firstCodeFile(files: CodeViewResult['files']) {
+  return files.find(file => !file.path.includes('/')) ?? files[0];
 }

@@ -43,13 +43,28 @@ test('thread usage details support mouse, keyboard and touch within the viewport
         await page.mouse.move(from.x,from.y);await page.mouse.move(to.x,to.y,{steps:15});
         await new Promise(resolve=>setTimeout(resolve,180));
         assert.ok(await page.$(detail),'pointer can cross into details and remain there');
-        const edge=await page.$eval(detail,e=>e.getBoundingClientRect().right);
-        await page.mouse.move(edge+20,to.y);await page.mouse.move(to.x,to.y);
+        // Two CDP round trips can exceed the dismissal delay. Deliver the quick
+        // exit and return in one browser task, using the actual hit targets.
+        await page.$eval(detail, popup => {
+          const box = popup.getBoundingClientRect(), y = box.top + 30;
+          const inside = document.elementFromPoint(box.left + box.width / 2, y);
+          const outside = document.elementFromPoint(box.left > 20 ? box.left - 10 : box.right + 10, y);
+          if (!inside || !popup.contains(inside) || !outside || popup.contains(outside))
+            throw new Error('Expected separate hit targets inside and outside the usage popup');
+          for (const [from, to] of [[inside, outside], [outside, inside]]) {
+            from.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: to }));
+            to.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: from }));
+          }
+        });
         await new Promise(resolve=>setTimeout(resolve,180));
         assert.ok(await page.$(detail),'quick re-entry cancels every pending hover dismissal');
         await page.mouse.wheel({deltaY:150});
         await page.waitForFunction(selector=>document.querySelector(selector)?.scrollTop>0,{},detail);
         assert.ok(await page.$(detail),'details scrolling keeps the popup open');
+        await page.mouse.move(1,1);
+        await page.waitForSelector(detail,{hidden:true});
+        await page.hover(button);
+        await page.waitForSelector(detail);
       }
       await page.focus(detail);await page.keyboard.press('Escape');await page.waitForSelector(detail,{hidden:true});
       assert.ok(await page.$eval(button,e=>document.activeElement===e),'Escape returns focus from portalled details');
