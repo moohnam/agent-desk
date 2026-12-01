@@ -24,7 +24,7 @@ test('pi uses exact LM Studio catalog IDs and never switches to another provider
  assert.equal(piTool('bash',{command:'echo ok'}).name,'Bash');
 });
 
-for(const behavior of ['normal','error','handled','interrupt','close','steer'] as const)test(`pi RPC lifecycle, approval and isolated config (${behavior})`,()=>{
+for(const behavior of ['normal','error','handled','interrupt','close','steer','interrupt-resend'] as const)test(`pi RPC lifecycle, approval and isolated config (${behavior})`,()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-pi-test-'));
  try{
   writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{lmstudio:{baseUrl:'http://127.0.0.1:1234/v1',api:'openai-completions',models:[{id:'small',reasoning:false},{id:'large',reasoning:true}]}}}));
@@ -35,7 +35,7 @@ const args=process.argv.slice(2),home=args[args.indexOf('--agent-dir')+1];
 assert.ok(args.includes('--no-approve'));assert.ok(args.includes('--no-extensions'));
 assert.notEqual(home,process.env.TEST_HOME);
 assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(home,'models.json'))).providers),['lmstudio']);
-const send=m=>console.log(JSON.stringify(m));let prompts=0,approvals=0,turn,queued=false,cleared=false,currentModel='small',registry=[];
+const send=m=>console.log(JSON.stringify(m));let prompts=0,approvals=0,turn,queued=false,cleared=false,currentModel='small',registry=[],settled=false;
 process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),300));
 const response=(m,data={})=>send({type:'response',id:m.id,success:true,data});
 send({type:'extension_ui_request',method:'setStatus',statusKey:'agent-desk'});
@@ -48,9 +48,13 @@ for await(const line of createInterface({input:process.stdin})){
  if(m.type==='prompt'){
   prompts++;turn=m;assert.equal(currentModel,prompts===1?'small':'large');
   if(process.env.TEST_CASE==='handled'){response(m,{disposition:'handled'});continue;}
-  response(m,{disposition:'started'});send({type:'message_start',message:{role:'user',content:[{type:'text',text:m.message}]}});
+  if(process.env.TEST_CASE==='interrupt-resend'&&prompts===1)setTimeout(()=>response(m,{disposition:'started'}),100);
+  else response(m,{disposition:'started'});
+  if(process.env.TEST_CASE==='interrupt-resend'&&prompts===2)assert.equal(settled,true,'new prompt must wait for the aborted native turn');
+  send({type:'message_start',message:{role:'user',content:[{type:'text',text:m.message}]}});
   send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'중간 설명'}]}});
   if(process.env.TEST_CASE==='error'){send({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'model unavailable',content:[]}});send({type:'agent_settled'});continue;}
+  if(process.env.TEST_CASE==='interrupt-resend'){if(prompts===2)setTimeout(()=>send({type:'agent_settled'}),30);continue;}
   if(['interrupt','close','steer'].includes(process.env.TEST_CASE))continue;
   send({type:'extension_ui_request',method:'confirm',title:'agent-desk:bash',message:JSON.stringify({command:'echo safe'}),id:'ask'+prompts});continue;
  }
@@ -62,7 +66,7 @@ for await(const line of createInterface({input:process.stdin})){
  }
  if(m.type==='steer'){if(process.env.TEST_CASE==='steer'){response(m,{disposition:'queued'});send({type:'agent_settled'});continue;}queued=true;response(m,{disposition:'queued'});continue;}
  if(m.type==='clear_queue'){cleared=true;queued=false;response(m);continue;}
- if(m.type==='abort'){assert.equal(cleared,true);assert.equal(queued,false);response(m);send({type:'agent_settled',aborted:true});continue;}
+ if(m.type==='abort'){assert.equal(cleared,true);assert.equal(queued,false);response(m);if(process.env.TEST_CASE==='interrupt-resend')setTimeout(()=>{settled=true;send({type:'agent_settled',aborted:true});},250);else send({type:'agent_settled',aborted:true});continue;}
 }
 `,{mode:0o755});
   const driver=`import assert from 'node:assert/strict';import {startPi} from ${JSON.stringify(new URL('../../hub/src/runner/pi.ts',import.meta.url).href)};
@@ -88,6 +92,9 @@ await new Promise((resolve,reject)=>{
     else engine.resolveApproval(m.approvalId,false);
   }
   if(${JSON.stringify(behavior)}==='steer'&&m.type==='event'&&m.event.kind==='assistant')engine.send('steer immediately',undefined,true);
+  if(${JSON.stringify(behavior)}==='interrupt-resend'&&m.type==='event'&&m.event.kind==='assistant'&&started.length===1){
+    void engine.interrupt().then(async()=>{largeAvailable=true;await engine.setModel('model:pi:lmstudio/large');engine.send('second',undefined,false,undefined,'request-2');});
+  }
   if(${JSON.stringify(behavior)}==='interrupt'&&m.type==='event'&&m.event.kind==='assistant'){
     engine.send('cancel this steering',undefined,true);setTimeout(()=>void engine.interrupt(),20);
   }
@@ -100,9 +107,9 @@ await new Promise((resolve,reject)=>{
       const lease=await lmModels.acquire(api,'other','large',32768);lease.release();done();
     })().catch(reject);
   }
-  if(m.type==='busy'&&!m.busy&&turns>=(${JSON.stringify(behavior)}==='normal'?2:1))done();
+  if(m.type==='busy'&&!m.busy&&turns>=(${JSON.stringify(behavior)}==='normal'||${JSON.stringify(behavior)}==='interrupt-resend'?2:1))done();
   if(m.type==='event'&&m.event.kind==='status'&&['turn_done','interrupted'].includes(m.event.state)){
-   turns++;if(!(${JSON.stringify(behavior)}==='normal'&&turns===1))done();
+   turns++;if(!(${JSON.stringify(behavior)}==='normal'&&turns===1||${JSON.stringify(behavior)}==='interrupt-resend'&&turns===1))done();
   }
   if(${JSON.stringify(behavior)}==='error'&&m.type==='event'&&m.event.kind==='status'&&m.event.state==='error'&&m.event.detail?.subtype==='failed')done();
  }});
@@ -112,6 +119,7 @@ if(${JSON.stringify(behavior)}==='normal'){
  assert.equal(events.filter(m=>m.type==='event'&&m.event.kind==='assistant').length,4);
  assert.equal(events.filter(m=>m.type==='event'&&m.event.kind==='tool_result'&&m.event.isError).length,1);
 }
+if(${JSON.stringify(behavior)}==='interrupt-resend'){assert.equal(turns,2);assert.deepEqual(started,['request-1','request-2']);assert.equal(events.filter(m=>m.type==='event'&&m.event.state==='interrupted').length,1);}
 server.closeAllConnections();await new Promise(r=>server.close(r));
 if(${JSON.stringify(behavior)}==='error')assert.equal(events.some(m=>m.type==='event'&&m.event.state==='turn_done'),false);
 `;

@@ -49,8 +49,9 @@ export class LmModels {
       const target=rows.find(m=>m.type==='llm'&&m.key===model);
       if(!target)throw new Error('선택한 모델이 LM Studio에 없습니다');
       const good=target.loaded_instances.find(i=>i.config?.context_length===context);
-      const remove=rows.filter(m=>m.type==='llm').flatMap(m=>m.loaded_instances.filter(i=>!(m.key===model&&i.id===good?.id)));
-      if(current.leases.size && (remove.length||!good))throw new Error('실행 중인 Desk 작업의 모델 상태가 바뀌었습니다. 완료 후 다시 보내세요');
+      // Reusing a matching instance needs no memory changes, even when other LLMs are loaded.
+      const remove=good?[]:rows.filter(m=>m.type==='llm').flatMap(m=>m.loaded_instances);
+      if(current.leases.size && !good)throw new Error('실행 중인 Desk 작업의 모델 상태가 바뀌었습니다. 완료 후 다시 보내세요');
       for(const instance of remove){
         check();report(`기존 모델 내리는 중: ${instance.id}`);await api.unload(instance.id);
         rows=await api.list();check();

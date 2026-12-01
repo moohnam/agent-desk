@@ -30,6 +30,8 @@ export const startPi:StartEngine=(opts)=>{
   const event=(e:RunnerEvent)=>emit({type:'event',sessionId,event:e});
   let child:ChildProcess|undefined,dir:string|undefined,ready=false,starting=false,stopping=false,closed=false,active=false,aborting=false,failed=false;
   let generation=0;
+  // A prompt can still be running after its RPC reply, or while its reply is pending.
+  let nativeRunning=false;
   let configured:Json;
   let lease:{instance:string;release:()=>void}|undefined;
   const owner=randomUUID();
@@ -67,7 +69,6 @@ export const startPi:StartEngine=(opts)=>{
   };
   const fail=(error:unknown)=>{
     if(closed)return;closed=true;dispose();
-    emit({type:'busy',sessionId,busy:false});
     emit({type:'closed',sessionId,error:error instanceof Error?error.message:String(error)});
   };
   const request=(msg:Json)=>new Promise<Json>((resolve,reject)=>{
@@ -95,11 +96,12 @@ export const startPi:StartEngine=(opts)=>{
   const body=(m:Input)=>steeringSkillText(m.text,m.skills,m.home??opts.skillsHome);
   const sendInput=async(m:Input,steer:boolean)=>{
     submitted.push(m);
+    if(!steer)nativeRunning=true;
     try {
       const r=await request({type:steer?'steer':'prompt',message:body(m)});
       if(r?.disposition==='handled'){
         const index=submitted.indexOf(m);if(index>=0)submitted.splice(index,1);
-        if(!steer){active=false;release();event({kind:'status',state:'turn_done',detail:{subtype:'handled'}});void flush();}
+        if(!steer){nativeRunning=false;active=false;release();event({kind:'status',state:'turn_done',detail:{subtype:'handled'}});void flush();}
       }
     }catch(e){fail(e);}
   };
@@ -123,8 +125,8 @@ export const startPi:StartEngine=(opts)=>{
     if(!next){emit({type:'busy',sessionId,busy:false});return;}
     const version=generation;
     starting=true;active=true;failed=false;aborting=false;
-    try{await applyModel();if(!closed&&version===generation)await sendInput(next,false);}catch(e){release();if(version!==generation){active=false;}else fail(e);}finally{starting=false;}
-    if(!active)release();
+    try{await applyModel();if(!closed&&version===generation)await sendInput(next,false);}catch(e){if(version!==generation){if(!nativeRunning)active=false;}else fail(e);}finally{starting=false;}
+    if(!closed&&!active)release();
     if(!closed&&(!active||waiting.length))void flush();
   };
   const onReady=async()=>{
@@ -171,7 +173,8 @@ export const startPi:StartEngine=(opts)=>{
       if(tools.delete(m.toolCallId))event({kind:'tool_result',toolUseId:m.toolCallId,isError:!!m.isError,text:clipResult(textOf(m.result))});return;
     }
     if(m.type==='extension_error'){fail(`pi 승인 확장 오류: ${m.error??''}`);return;}
-    if(m.type==='agent_settled'&&active){
+    if(m.type==='agent_settled'&&nativeRunning){
+      nativeRunning=false;
       const interrupted=aborting||m.aborted;active=false;aborting=false;cancelApprovals();if(!starting)release();
       for(const id of tools)event({kind:'tool_result',toolUseId:id,isError:true,text:interrupted?'중단됨':'완료 결과 없음'});tools.clear();
       event({kind:'status',state:interrupted?'interrupted':failed?'error':'turn_done',detail:{subtype:interrupted?'interrupted':failed?'failed':'completed'}});
@@ -207,6 +210,7 @@ export const startPi:StartEngine=(opts)=>{
   void start();
   return {send,close(){if(closed)return;closed=true;dispose();},
     async interrupt(){
+      const wasRunning=nativeRunning;
       generation++;stopping=true;waiting.length=0;submitted.length=0;cancelApprovals();
       try{
         if(ready){
@@ -214,7 +218,7 @@ export const startPi:StartEngine=(opts)=>{
           await request({type:'clear_queue'});
           await request({type:'abort'});
         }
-        if(active&&starting || !active){active=false;event({kind:'status',state:'interrupted'});emit({type:'busy',sessionId,busy:false});}
+        if(!wasRunning){active=false;event({kind:'status',state:'interrupted'});emit({type:'busy',sessionId,busy:false});}
       }catch(e){fail(e);throw e;}finally{stopping=false;if(!closed)void flush();}
     },
     async setMode(next){mode=next;},

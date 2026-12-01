@@ -63,3 +63,26 @@ test('same model with another context reloads before use',async()=>{
  const f=fixture();const lease=await f.manager.acquire(f.api,'one','a',16384);
  assert.deepEqual(f.calls,['models','models/unload:instance-a','models','models/load:a','models']);lease.release();
 });
+test('reusing an already loaded model preserves other loaded LLMs without memory mutations',async()=>{
+ const f=fixture();
+ f.rows[1].loaded_instances.push({id:'external-b',config:{context_length:8192}});
+ const before=structuredClone(f.rows);
+ const lease=await f.manager.acquire(f.api,'one','a',32768);
+ assert.equal(lease.instance,'instance-a');assert.deepEqual(f.rows,before);
+ assert.deepEqual(f.calls,['models','models']);lease.release();
+});
+test('same-model conversations share a lease even when another LLM is loaded',async()=>{
+ const f=fixture();
+ const first=await f.manager.acquire(f.api,'one','a',32768);
+ f.rows[1].loaded_instances.push({id:'external-b',config:{context_length:8192}});
+ f.calls.length=0;
+ const second=await f.manager.acquire(f.api,'two','a',32768);
+ assert.equal(second.instance,first.instance);assert.deepEqual(f.calls,['models','models']);
+ assert.equal(f.rows[1].loaded_instances[0].id,'external-b');
+ first.release();
+ await assert.rejects(f.manager.acquire(f.api,'three','b',8192),/다른 Desk/);
+ await assert.rejects(f.manager.acquire(f.api,'three','a',16384),/다른 Desk/);
+ second.release();
+ const next=await f.manager.acquire(f.api,'three','b',8192);next.release();
+ assert.equal(f.rows[0].loaded_instances[0].id,'instance-a','a remains loaded when b can be reused');
+});
