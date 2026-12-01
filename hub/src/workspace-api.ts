@@ -193,11 +193,12 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           // those events, whole (live events come cut, like the feed's).
           if (url.searchParams.has('around')) {
             const targetId = Number(url.searchParams.get('around'));
-            if (!Number.isSafeInteger(targetId) || targetId < 1) return reply(400, { error: '잘못된 메시지 식별자입니다' });
+            // Thrown, not returned: the shared and split-local readers keep only a returned body, never its status.
+            if (!Number.isSafeInteger(targetId) || targetId < 1) throw new HttpError(400, '잘못된 메시지 식별자입니다');
             const task = hub.store.getTask(id);
             const target = hub.store.eventsByIds(id, [targetId])[0];
             if (!task || task.kind === 'note' || !target || !isMessageEvent(target))
-              return reply(404, { error: '메시지가 없거나 링크로 열 수 없는 카드입니다' });
+              throw new HttpError(404, '메시지가 없거나 링크로 열 수 없는 카드입니다');
             const older = hub.store.listEvents(id, 100, undefined, targetId);
             const newer = hub.store.eventsAfter(id, targetId, 101);
             return reply(200, { events: [...older, target, ...newer.slice(0, 100)],

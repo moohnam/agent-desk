@@ -1440,6 +1440,8 @@ test('message windows remain bounded around old cards and page every intervening
   const initial = hub.store.listEvents(task.id)[0];
   for (let i = 0; i < 1600; i++) hub.addEvent(initial.session_id, task.id, 'assistant', { text: `message ${i}` });
   const read = (query: string) => workspaceApi(hub, 'GET', new URL(`/tasks/${task.id}/events?${query}`, 'http://workspace'));
+  // Rejections are thrown, so the shared and split-local readers, which keep only a returned body, keep the status too.
+  const rejected = (query: string) => { try { read(query); return 200; } catch (error) { assert.ok(error instanceof HttpError); return error.status; } };
   const all = hub.store.listEvents(task.id, 2000);
   const target = all[20];
   const page = read(`around=${target.id}`);
@@ -1456,17 +1458,17 @@ test('message windows remain bounded around old cards and page every intervening
     more = next.body.more;
   }
   assert.deepEqual(seen.map(event => event.id), all.map(event => event.id));
-  assert.equal(read('around=0').status, 400);
-  assert.equal(read('around=99999999').status, 404);
+  assert.equal(rejected('around=0'), 400);
+  assert.equal(rejected('around=99999999'), 404);
   const status = all.find(event => event.kind === 'status');
-  if (status) assert.equal(read(`around=${status.id}`).status, 404);
+  if (status) assert.equal(rejected(`around=${status.id}`), 404);
   const other = hub.compose('@links #new other');
   const otherEvent = hub.store.listEvents(other.id)[0];
-  assert.equal(read(`around=${otherEvent.id}`).status, 404);
+  assert.equal(rejected(`around=${otherEvent.id}`), 404);
   const note = workspaceApi(hub, 'POST', new URL('/compose', 'http://workspace'), { text: '@links #note memo' }).body;
   assert.equal(note.kind, 'note', JSON.stringify(note));
   const noteEvent = hub.store.addEvent(note.id, note.id, 'user', { text: 'memo', revision: 0 });
-  assert.equal(workspaceApi(hub, 'GET', new URL(`/tasks/${note.id}/events?around=${noteEvent.id}`, 'http://workspace')).status, 404);
+  assert.throws(() => workspaceApi(hub, 'GET', new URL(`/tasks/${note.id}/events?around=${noteEvent.id}`, 'http://workspace')), (error: unknown) => error instanceof HttpError && error.status === 404);
   hub.dispose();
   hub.store.database.close();
 });

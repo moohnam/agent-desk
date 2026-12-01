@@ -218,6 +218,7 @@ export function App() {
   const setColumns: typeof setCustom = editable ? setCustom : () => setToast(FIXED_NOTE);
   const switchView = (v: View) => {
     if (v === view) return;
+    messageNavigation.reset();
     closeCode();
     setView(v);
     setCountSnap({});
@@ -269,6 +270,10 @@ export function App() {
   const threadIsNote = !!threadTask && hub.tasks.get(threadTask)?.kind === 'note';
   const liveThread = useTaskEvents(messageWindow ? null : threadTask, hub.onEvent, threadFocus ?? undefined, hub.synced,
       threadTask ? hub.sourceSynced.get(splitId(threadTask)[0]) : undefined, threadIsNote);
+  // The live subscription is off while a message window shows; a new event of that task still offers the next page.
+  const noteLive = messageNavigation.noteLive;
+  const windowOpen = !!messageWindow;
+  useEffect(() => windowOpen ? hub.onEvent(event => noteLive(event.task_id, event.id)) : undefined, [windowOpen, hub.onEvent, noteLive]);
   const threadEvents = messageWindow?.events ?? liveThread.events;
   const threadLoaded = !!messageWindow || liveThread.loaded;
   const threadMore = messageWindow?.more ?? liveThread.more;
@@ -844,7 +849,13 @@ export function App() {
     };
     window.addEventListener(MESSAGE_OPEN, receive);
     window.addEventListener('desk-message-pending', native);
-    if (new URL(location.href).searchParams.has('message')) messageReceiver.current(location.href);
+    const start = new URL(location.href);
+    if (start.searchParams.has('message')) {
+      messageReceiver.current(start.href);
+      // Like openTask: once taken, the link leaves the address, so a reload or "최신으로" stays where the user is.
+      for (const key of ['message', 'source', 'task', 'event']) start.searchParams.delete(key);
+      history.replaceState(history.state, '', start);
+    }
     void native();
     return () => { window.removeEventListener(MESSAGE_OPEN, receive); window.removeEventListener('desk-message-pending', native); };
   }, []);
@@ -1198,6 +1209,7 @@ export function App() {
     if (k >= 0) { setActive(k); setFocusCol(null); }
   }, [deck, focusCol]);
   const openChannel = (channel: Channel) => {
+    messageNavigation.reset();
     setChannelsOpen(false);
     setSettingsOpen(false);
     closeCode();

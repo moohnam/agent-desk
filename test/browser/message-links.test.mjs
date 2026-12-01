@@ -76,3 +76,45 @@ test('message links reveal old cards, preserve drafts, reject stale navigation, 
     await page.waitForSelector('.thread-content [data-post="9000"]');
   }finally{await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+test('a message window offers replies that arrive while it is open, and the link leaves the address', {timeout:40000}, async () => {
+  const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[];
+  const all=Array.from({length:50},(_,i)=>i+1);
+  const event=id=>({id,task_id:'t0',session_id:'s0',kind:'assistant',ts:'2026-11-25T00:00:00Z',payload:{text:`메시지 ${id}`}});
+  const server=createServer(async(req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');streams.push(res);return;}
+    if(url.pathname.startsWith('/api/')){
+      let body=data(url)??[];
+      if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
+      if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
+        if(url.searchParams.has('around')){const id=Number(url.searchParams.get('around'));body={events:all.filter(i=>i>=id-100&&i<=id+100).map(event),more:false,newer:false};}
+        else if(url.searchParams.has('after')){const after=Number(url.searchParams.get('after'));body={events:all.filter(i=>i>after).map(event),more:false,incremental:true};}
+        else body={events:all.map(event),more:false};
+      }
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
+    }
+    try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  let browser;
+  try{
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});
+    const page=await browser.newPage();page.setDefaultTimeout(7000);
+    const origin=`http://127.0.0.1:${server.address().port}`;
+    await page.goto(`${origin}/?message=1&source=local-workspace&task=t0&event=48`,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('.thread-content [data-post="48"].flash');
+    assert.equal(await page.evaluate(()=>location.search),'','the taken link leaves the address');
+    const buttons=()=>page.$$eval('.thread-content .older-posts button',nodes=>nodes.map(node=>node.textContent));
+    assert.ok(!(await buttons()).includes('다음 기록 더 보기'),'the window reaches the end');
+    for(const id of [51,52]){all.push(id);for(const stream of streams)stream.write(`data: ${JSON.stringify({source:'',message:{type:'event',event:event(id)}})}\n\n`);}
+    await page.waitForFunction(()=>[...document.querySelectorAll('.thread-content .older-posts button')].some(node=>node.textContent==='다음 기록 더 보기'));
+    await page.evaluate(()=>[...document.querySelectorAll('.thread-content .older-posts button')].find(node=>node.textContent==='다음 기록 더 보기').click());
+    await page.waitForSelector('.thread-content [data-post="52"]');
+    await page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].find(node=>node.textContent==='최신으로').click());
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.waitForSelector('.deck [data-post]');
+    await new Promise(resolve=>setTimeout(resolve,500));
+    assert.ok(!(await buttons()).includes('최신으로'),'a reload does not reopen the old message');
+  }finally{await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});

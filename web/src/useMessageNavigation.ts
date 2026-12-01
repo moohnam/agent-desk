@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.ts';
 import { discoverSources } from './federation.ts';
 import { resolveMessageTarget } from './messageLinks.ts';
@@ -58,5 +58,12 @@ export function useMessageNavigation() {
       if (!controller.signal.aborted) publish({ status: 'error', previous: window, message: error instanceof Error ? error.message : '기록을 불러오지 못했습니다' });
     }
   };
-  return { state, window: shown(state), open, reset, page };
+  /** A live event of the open window's task means the window no longer reaches the end: offer the next page again. */
+  const noteLive = useCallback((taskId: string, eventId: number) => {
+    const held = current.current;
+    if (held.status !== 'ready' || held.window.taskId !== taskId || held.window.newer || eventId <= (held.window.events.at(-1)?.id ?? 0)) return;
+    const value: Navigation = { ...held, window: { ...held.window, newer: true } };
+    current.current = value; setState(value);
+  }, []);
+  return { state, window: shown(state), open, reset, page, noteLive };
 }

@@ -15,7 +15,7 @@ import { MarkdownImage } from './MarkdownImage.tsx';
 
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
 const APP_LINK = /^(akb|lectern|file):/i;
-const transformUrl = (url: string) => (APP_LINK.test(url) || /^agent-desk:/i.test(url)) ? url : defaultUrlTransform(url);
+const transformUrl = (url: string) => (APP_LINK.test(url) || (/^agent-desk:/i.test(url) && !!parseMessageLink(url, 'agent-desk://open'))) ? url : defaultUrlTransform(url);
 
 export const isLocalLink = (href: string | undefined) =>
   !!href && (APP_LINK.test(href) || (!/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith('#') && !href.startsWith('//')));
@@ -60,6 +60,8 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
         img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={resourceBase}/>,
         a: ({ node: _, ...props }) => {
           if (props.href && parseMessageLink(props.href, location.href)) return <a {...props} onClick={event => {
+            // Modified clicks keep the browser's new-tab or new-window behaviour, like any other link.
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault(); openMessageLink(props.href!);
           }} />;
           if (!onLocalLink || !isLocalLink(props.href)) return <a {...props} target="_blank" rel="noreferrer" />;
