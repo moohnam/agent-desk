@@ -128,16 +128,43 @@ fn save_image(bytes: &[u8], ext: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// The URL pattern of the hub's origin (`http://127.0.0.1:4317/*`), or None for a host the pattern
-/// syntax can't hold (IPv6).
+/// Only the app page gets native capabilities; document preview URLs must never
+/// inherit them just because they share the hub's origin. Query strings may vary.
 fn notification_origin(hub: &Url) -> Option<String> {
     let host = match hub.host()? {
         url::Host::Domain(d) => d.to_string(),
         url::Host::Ipv4(ip) => ip.to_string(),
         url::Host::Ipv6(_) => return None,
     };
+    // Do not interpret a configured page path as URLPattern wildcard syntax.
+    if !hub.path().bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-%".contains(&b)) {
+        return None;
+    }
     let port = hub.port().map(|p| format!(":{p}")).unwrap_or_default();
-    Some(format!("{}://{host}{port}/*", hub.scheme()))
+    // Tauri's RemoteUrlPattern expands a bare `/` pathname to `*`.
+    // An optional literal group keeps the root and index page exact.
+    let path = if hub.path() == "/" { "/{index.html}?" } else { hub.path() };
+    Some(format!("{}://{host}{port}{path}", hub.scheme()))
+}
+
+#[cfg(test)]
+mod preview_capability_tests {
+    use super::*;
+    use tauri::utils::acl::RemoteUrlPattern;
+
+    #[test]
+    fn native_capability_excludes_preview_and_api_paths() {
+        let hub = Url::parse("http://127.0.0.1:4317/").unwrap();
+        let pattern: RemoteUrlPattern = notification_origin(&hub).unwrap().parse().unwrap();
+        for path in ["/", "/?openTask=t0", "/index.html"] {
+            assert!(pattern.test(&hub.join(path).unwrap()), "app path {path}");
+        }
+        for path in ["/_preview/id/report.html", "/api/state", "/index.html/other"] {
+            assert!(!pattern.test(&hub.join(path).unwrap()), "untrusted path {path}");
+        }
+        assert!(!pattern.test(&Url::parse("http://127.0.0.1:4318/").unwrap()));
+        assert!(!pattern.test(&Url::parse("http://example.com:4317/").unwrap()));
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -163,7 +190,7 @@ pub fn run() {
             let startup = Arc::new(DesktopHub::new());
             let hub = startup.url.clone();
             app.manage(startup.clone());
-            // Only the configured hub origin can show notifications or change this window's zoom.
+            // Only the configured app page can show notifications or change this window's zoom.
             // The local "hub not running" page gets zoom only, never notification permissions.
             // Tauri panics on a pattern it can't parse, and an IPv6 host ([::1]) is one: such a
             // hub gets no notifications rather than an app that won't start.

@@ -751,10 +751,7 @@ textarea.input { resize: none; }
 .document-card .reference-tools strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .document-frame { display: block; width: 100%; height: min(72vh, 900px); min-height: 300px; border: 0; background: white; }
 .document-script-toggle[aria-pressed="true"] { color: var(--accent); }
-.document-interactive { position: relative; overflow: hidden; }
-.document-interactive img { display: block; width: 100%; height: 100%; user-select: none; }
-.document-interactive > span { display: block; padding: 12px; color: var(--muted); }
-.document-scroll-thumb { position: absolute; width: 5px; right: 2px; border-radius: 4px; background: #63686b99; pointer-events: none; }
+.document-script-warning { margin-bottom: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
 .document-overlay > .deck-space { position: absolute; inset: 0; z-index: 20; }
 .document-overlay > .thread-split { visibility: hidden; pointer-events: none; }
 .document-overlay .thread-references { z-index: 6; }

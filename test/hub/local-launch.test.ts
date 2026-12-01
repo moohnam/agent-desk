@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createConnection, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../../hub/src/db.ts';
@@ -16,6 +16,10 @@ import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
 import { LocalRuntime } from '../../hub/src/runner/local-runtime.ts';
 import { ensureGatewayLocalAuthority, ensureLocalAuthority, readLocalLaunchSettings } from '../../hub/src/runner/local-launch.ts';
 import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
+
+const inheritedEnv = process.env;
+before(() => { process.env = { ...inheritedEnv, AGENT_DESK_MANAGED_RUNNERS: '0', AGENT_DESK_UPDATE_SOCKET: '' }; });
+after(() => { process.env = inheritedEnv; });
 
 const fakeRunner = () => ({
   connected: true, id: 'fixture', engines: new Set<string>(), has: () => false,

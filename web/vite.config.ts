@@ -12,6 +12,6 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
-    proxy: { '/api': `http://127.0.0.1:${hubPort}` },
+    proxy: { '/api': `http://127.0.0.1:${hubPort}`, '/_preview': `http://127.0.0.1:${hubPort}` },
   },
 });

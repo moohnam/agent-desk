@@ -15,7 +15,6 @@ import { SharedWorkspace, connectorUserInput } from './shared-workspace.ts';
 import { handleConnectorMcp } from './connector-mcp.ts';
 import { DocumentPreviews } from './document-previews.ts';
 import { DiagramBrowser } from './diagram-browser.ts';
-import { InteractivePreview } from './interactive-preview.ts';
 import { loadMarkdownImage } from './markdown-images.ts';
 import { DiagramCache } from './diagram-cache.ts';
 import { DocumentPermissionError, workspaceFile, workspaceDocumentPath } from './shared-files.ts';
@@ -151,7 +150,6 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
     })().catch(() => { /* Closed or revoked local authority fails its callers closed. */ }).finally(() => { directPoll = undefined; });
   };
   const diagramBrowser=new DiagramBrowser(WEB_DIST,config.diagramBrowser);
-  const interactivePreview=new InteractivePreview(config.diagramBrowser);
   let fetchingImages = 0;
   const diagrams=new DiagramCache((source,signal)=>diagramBrowser.render(source,signal));
   const previews = new DocumentPreviews(async(source,task,href,base,receive,approvedPath)=>{
@@ -328,7 +326,14 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if(await handleBrokerMcp(workspaces,localAuthorityId,body,req,res))return;
         return await workspaces.proxyMcp(localAuthorityId,req,res,body);
       }
-      if (parts[0] !== 'api') return await serveStatic(url.pathname, res);
+      if (parts[0] !== 'api') {
+        // Preview scripts must not navigate their frame into the privileged app.
+        // The existing Mermaid fallback deliberately uses a same-origin frame.
+        const diagramFrame=url.pathname==='/mermaid-renderer.html';
+        res.setHeader('content-security-policy', `frame-ancestors ${diagramFrame?"'self'":"'none'"}`);
+        res.setHeader('x-frame-options', diagramFrame?'SAMEORIGIN':'DENY');
+        return await serveStatic(url.pathname, res);
+      }
       if(req.method==='POST'&&url.pathname==='/api/diagram') {
         const controller=new AbortController();const abort=()=>controller.abort();res.once('close',abort);
         try {
@@ -370,21 +375,16 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         }
         return;
       }
-      if (req.method === 'POST' && (url.pathname === '/api/preview/interactive' || url.pathname === '/api/preview/input')) {
+      if (req.method === 'POST' && url.pathname === '/api/preview/interactive') {
         if (!sameOrigin(req) || req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, '다른 사이트에서 보낸 요청은 받지 않습니다');
         const body = await readBody(req,4096) as Record<string, unknown> | undefined;
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '문서 요청 형식이 잘못되었습니다.');
-        if (url.pathname.endsWith('/input')) {
-          await interactivePreview.input(previewOwner,body);
-          return send(res,200,{ok:true});
-        }
-        if (typeof body.id!=='string'||typeof body.version!=='string'||!/^[a-f0-9]{64}$/.test(body.version)
-          ||typeof body.width!=='number'||!Number.isFinite(body.width)||typeof body.height!=='number'||!Number.isFinite(body.height))
-          throw new HttpError(400,'확인한 문서 버전과 미리보기 크기가 필요합니다.');
-        const leave = client.kind==='device' ? access.connect(client.device.id,ipOf(req),()=>res.destroy()) : ()=>{};
-        res.on('close',leave);
+        if (typeof body.id!=='string'||typeof body.version!=='string'||!/^[a-f0-9]{64}$/.test(body.version))
+          throw new HttpError(400,'확인한 문서 버전이 필요합니다.');
         const document=await previews.interactive(body.id,body.version,previewOwner);
-        return await interactivePreview.stream(res,previewOwner,document,body.width,body.height);
+        if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
+        res.setHeader('cache-control','no-store');
+        return send(res,200,document);
       }
       if((req.method==='DELETE'||req.method==='PUT')&&url.pathname==='/api/preview') {
         const b=await readJson(req);
@@ -740,6 +740,6 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       directTimer = setInterval(pollDirect, 100); directTimer.unref();
     }
   });
-  server.on('close', () => { updates.close(); closingConnectors = true; clearInterval(directTimer); directWorkspace?.connectorBroker?.close(); connectorAuthority.close(); connectors.close(); hub.channels.stop(); diagrams.close(); interactivePreview.close(); void diagramBrowser.close(); void previews.close(); void workspaces.close(); });
+  server.on('close', () => { updates.close(); closingConnectors = true; clearInterval(directTimer); directWorkspace?.connectorBroker?.close(); connectorAuthority.close(); connectors.close(); hub.channels.stop(); diagrams.close(); void diagramBrowser.close(); void previews.close(); void workspaces.close(); });
   return server;
 }
