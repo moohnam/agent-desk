@@ -20,7 +20,7 @@ const branchLabel = (ref:string) => ref.startsWith('refs/remotes/')
   ? `${ref.slice('refs/remotes/'.length)} (원격 추적)`
   : `${ref.slice('refs/heads/'.length)} (로컬)`;
 export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,onQuote,onSend}:{taskId:string;title:string;opening:ReturnType<typeof startCodeOpening>;onClose:()=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>}) {
-  const [snapshot,setSnapshot]=useState<{data:CodeViewResult;revision:number}>();
+  const [snapshot,setSnapshot]=useState<{data:CodeViewResult;revision:number;prefetched:boolean}>();
   const [commit,setCommit]=useState('');
   const [worktree,setWorktree]=useState<string|null>('');
   const [base,setBase]=useState('');
@@ -39,6 +39,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   const [revision,setRevision]=useState(0);
   const [limit,setLimit]=useState(200);
   const refreshRevision=useRef(-1);
+  const panel=useRef(null);
   const wrap=useDiffWrap();
   const scroll=useRef<HTMLDivElement>(null);
   const keyOf=(file:CodeViewResult['files'][number])=>JSON.stringify([file.status==='untracked'?'untracked':'tracked',file.path]);
@@ -59,7 +60,8 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
       setBranches(data.branches??[]);setWorktrees(data.worktrees??[]);setHistory(data.commits??[]);
     });
     const picker=refreshPicker ? updatePicker().catch(e=>{if(!controller.signal.aborted)setPickerError(e.message);}) : undefined;
-    const list=revision===0 ? opening.list : api.codeView(taskId,undefined,controller.signal,undefined,commit||undefined,{
+    const prefetched=revision===0 ? opening.takeList(panel) : undefined;
+    const list=prefetched ?? api.codeView(taskId,undefined,controller.signal,undefined,commit||undefined,{
       ...comparison,refreshMetadata:refresh,
     });
     void Promise.all([list,picker]).then(([data])=>{
@@ -73,7 +75,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
         return [...previous,...page.filter(item=>!seen.has(item.id))];
       });
       setReading(data.files.length>0);
-      setSnapshot({data,revision});
+      setSnapshot({data,revision,prefetched:!!prefetched});
       // The tree lists root files first, so open on the first of those.
       const first=firstCodeFile(data.files);
       setSelected(previous=>data.files.some(file=>keyOf(file)===previous)?previous:first?keyOf(first):undefined);
@@ -82,7 +84,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
       setListError(e.message);
       setReading(!!snapshot?.data.files.length);
       // A failed refresh must not invalidate the last usable file list.
-      setSnapshot(previous=>previous?{...previous,revision}:previous);
+      setSnapshot(previous=>previous?{...previous,revision,prefetched:false}:previous);
     }})
       .finally(()=>{if(!controller.signal.aborted)setListing(false);});
     return()=>controller.abort();
@@ -94,7 +96,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     setReading(true);setError('');setContent(undefined);
     const listing = snapshot.data;
     const selectedWorktree = worktree || (worktree === '' && listing.registeredWorktree ? listing.root : null);
-    const first=revision===0 ? opening.takeFirst(path,kind) : undefined;
+    const first=snapshot.prefetched ? opening.takeFirst(path,kind) : undefined;
     const read=first ?? api.codeView(taskId,path,controller.signal,kind,commit||undefined,{...comparison,worktree:selectedWorktree});
     void read.then(result=>{
       if(controller.signal.aborted)return;

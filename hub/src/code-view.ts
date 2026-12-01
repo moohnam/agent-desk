@@ -2,7 +2,7 @@ import { registeredWorktrees, resolveRegisteredWorktree, storedCodeContext, task
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { access, lstat, open, realpath } from 'node:fs/promises';
 import { resolve, relative, sep } from 'node:path';
 import type { Hub } from './hub.ts';
 import { HttpError } from './errors.ts';
@@ -13,15 +13,16 @@ const INLINE_BYTES = 32 * 1024;
 const INLINE_GIT_MS = 120;
 // History is scoped to the authorized directory and the exact Git tips used by log.
 const histories = new Map<string, NonNullable<CodeViewResult['commits']>>();
+class UntrackedPreviewUnavailable extends HttpError {}
 // Bound both individual previews and the aggregate work of untracked list statistics.
 async function readUntracked(target: string, limit = MAX, reserve?: (size:number)=>void) {
-  if(await realpath(target)!==target)throw new HttpError(409,'심볼릭 링크 파일은 미리 볼 수 없습니다');
+  if(await realpath(target)!==target)throw new UntrackedPreviewUnavailable(409,'심볼릭 링크 파일은 미리 볼 수 없습니다');
   const before=await lstat(target);
-  if(!before.isFile()||before.size>limit)throw new HttpError(413,'파일이 너무 큽니다 (최대 512 KiB)');
+  if(!before.isFile()||before.size>limit)throw new UntrackedPreviewUnavailable(413,'파일이 너무 큽니다 (최대 512 KiB)');
   const file=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const stat=await file.stat();
-    if(!stat.isFile()||stat.size>limit)throw new HttpError(413,'파일이 너무 큽니다 (최대 512 KiB)');
+    if(!stat.isFile()||stat.size>limit)throw new UntrackedPreviewUnavailable(413,'파일이 너무 큽니다 (최대 512 KiB)');
     const current=await lstat(target);
     if(await realpath(target)!==target||current.dev!==stat.dev||current.ino!==stat.ino)
       throw new HttpError(409,'파일 경로가 바뀌었습니다. 다시 읽어 주세요');
@@ -55,10 +56,15 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     running.child.stdin?.end();
     return (await running).stdout;
   };
-  let shallow:boolean;
+  let graftsPath:string|undefined;
   try {
-    const repository=await git(['rev-parse','--show-toplevel','--is-shallow-repository']);
-    shallow=repository.endsWith('\ntrue\n');
+    if(path===undefined){
+      // Both the shallow boundary and grafts belong to the common repository across worktrees.
+      const repository=await git(['rev-parse','--is-inside-work-tree','--is-shallow-repository','--path-format=absolute','--git-path','info/grafts']);
+      const [inside,shallow,...grafts]=repository.slice(0,-1).split('\n');
+      if(inside!=='true')throw new Error('No worktree');
+      if(shallow==='false')graftsPath=grafts.join('\n');
+    }else await git(['rev-parse','--show-toplevel']);
   } catch { throw new HttpError(409,'이 작업 폴더는 Git 저장소가 아닙니다'); }
   const worktrees=path===undefined || options.worktree!==undefined ? await registeredWorktrees(root) : [];
   if(options.worktree!==undefined){
@@ -83,9 +89,10 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
   let comparison: string[];
   const allRefs=refs.trimEnd().split('\n').filter(Boolean).map(line=>{const [ref,id]=line.split('\t');return {ref,id};});
   const branches=allRefs.filter(item=>!item.ref.startsWith('refs/replace/'));
-  // Deepening a shallow clone or replacing an object changes history without changing a tip.
-  const cacheHistory=!shallow && branches.length===allRefs.length;
   async function history(starts:string[]) {
+    // Grafts and replacement refs can change a commit's parents without moving any tip.
+    const cacheHistory=graftsPath!==undefined && branches.length===allRefs.length &&
+      await access(graftsPath).then(()=>false,error=>error.code==='ENOENT');
     const key=JSON.stringify([root,...starts]);
     const cached=cacheHistory && !options.refreshMetadata ? histories.get(key) : undefined;
     if(cached) {
@@ -151,7 +158,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
         const bytes=await readUntracked(resolve(root,file.path),Math.min(MAX,budget),size=>{budget-=size;});
         if(file===first && bytes.length<=INLINE_BYTES)firstBytes=bytes;
         Object.assign(file,bytes.includes(0)?{binary:true}:{additions:textLines(bytes).length,deletions:0});
-      }catch(error){if(file===first && error instanceof HttpError && budget>=MAX)firstError=error;}
+      }catch(error){if(file===first && error instanceof UntrackedPreviewUnavailable && budget>=MAX)firstError=error;}
     }
     for(let index=changed.length;index<files.length && budget>0;) {
       const batch=files.slice(index,index+8);

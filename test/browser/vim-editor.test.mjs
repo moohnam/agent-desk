@@ -469,10 +469,11 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$eval('[aria-label="서브 에이전트 창"] span',e=>e.textContent),'1');
       assert.ok(!(await page.$eval('.thread',e=>e.textContent)).includes('명령: 기존 오분류 종료 명령'));
       await page.click('[aria-label="서브 에이전트 창"]');
-      const unseen='[data-column="commands"][tabindex="0"]';
-      await page.waitForSelector(unseen);
+      const commands='[data-column="commands"]';
+      await page.waitForSelector(commands);
+      assert.equal(await page.$eval(commands,e=>e.hasAttribute('tabindex')),false);
       assert.equal(await page.$('.sa-command'),null,'offscreen command output is deferred');
-      await page.focus(unseen);
+      await page.$eval(commands,e=>e.scrollIntoView({block:'nearest',inline:'nearest'}));
       await page.waitForSelector('.sa-command');
       await page.click('[aria-label="서브 에이전트 창 닫기"]');
       const commandChip=(await page.$$('.thread .sa-chip'))[1];
@@ -978,6 +979,42 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('.code-file[title="b.ts"]');
       await waitFile('b.ts');
       assert.deepEqual(requests.map(body => [body.path, body.kind]), [[undefined, undefined], ['b.ts', 'tracked']]);
+    }));
+
+    await t.test('code view remount reads the current list and diff after the task reappears', () => withPage(async page => {
+      const state = interactionData(24)(new URL('/api/state', origin));
+      let taskId, hidden = false, version = 'old';
+      const requests = [];
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const pathname = new URL(request.url()).pathname;
+        const respond = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+        if (pathname === '/api/state' && hidden) return void respond({...state, tasks: state.tasks.filter(task => task.id !== taskId)});
+        if (pathname !== '/api/code-view') return void request.continue();
+        const body = JSON.parse(request.postData());
+        taskId = body.task_id;
+        requests.push(body);
+        const files = ['a.ts', version + '.ts'].map(path => ({path, status: 'modified'}));
+        const result = {root: '/test/worktree', head: (version === 'old' ? 'a' : 'b').repeat(40), files};
+        const detail = {path: 'a.ts', binary: false, diff: '@@ -0,0 +1 @@\n+' + version + '\n'};
+        if (body.path) Object.assign(result, detail);
+        else if (body.firstPreview) result.firstPreview = {...detail, kind: 'tracked'};
+        void respond(result);
+      });
+      await openReply(page, origin);
+      await page.click('button[aria-label="코드 변경 보기"]');
+      await page.waitForFunction(() => document.querySelector('.code-line.add code')?.textContent === 'old');
+      assert.equal(requests.length, 1);
+      hidden = true;
+      await page.evaluate(() => fetch('/__fixture/subagent-reconnect', {method: 'POST'}));
+      await page.waitForSelector('.code-panel', {hidden: true, timeout: 10000});
+      version = 'new';
+      hidden = false;
+      const task = state.tasks.find(task => task.id === taskId);
+      await page.evaluate(task => fetch('/__fixture/subagent-message', {method: 'POST', body: JSON.stringify({type: 'task', task})}), task);
+      await page.waitForSelector('.code-file[title="new.ts"]');
+      await page.waitForFunction(() => document.querySelector('.code-line.add code')?.textContent === 'new');
+      assert.ok(requests.slice(1).some(request => !request.path), 'remount fetches a fresh list');
     }));
 
     for (const width of [1440,390]) await t.test(`code view stays beside conversation with highlighted diff and refreshes removed files (${width})`, () => withPage(async page => {

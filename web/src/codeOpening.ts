@@ -24,8 +24,14 @@ export function startCodeOpening(taskId: string) {
       return listing;
     });
   void list.catch(() => {});
+  let owner: object | undefined;
   return {
-    taskId, controller, list,
+    taskId, controller,
+    takeList(panel: object) {
+      // Effect replay keeps the mounted panel's ref. A real remount needs a fresh HEAD.
+      owner ??= panel;
+      if (owner === panel) return list;
+    },
     takeFirst(path: string, kind: 'untracked' | 'tracked') {
       const pending = first;
       first = undefined;

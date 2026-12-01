@@ -362,7 +362,7 @@ function CommandsColumn({ task, onError, commands, all, focused, width, reveal, 
   const running = commands.filter(isActive).length;
 
   return (
-    <section ref={column} tabIndex={showCommands ? undefined : 0} onFocus={onFocus} className={`column sa-col${running ? ' running' : ' done'}${focused ? ' focused' : ''}`}
+    <section ref={column} className={`column sa-col${running ? ' running' : ' done'}${focused ? ' focused' : ''}`}
       style={width ? { '--w': `${width}px` } as CSSProperties : undefined} aria-label="백그라운드 작업" data-column={COMMANDS} onMouseDown={onFocus}>
       <ColumnHeader><h2>백그라운드 작업</h2><span className="count">{commands.length}</span><span className="filter">실행 중 {running}</span></ColumnHeader>
       <div className="feed sa-feed" ref={feed} onScroll={e => {
