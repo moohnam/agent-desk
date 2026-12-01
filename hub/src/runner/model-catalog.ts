@@ -1,3 +1,4 @@
+import { readPiCatalog } from './pi-models.ts';
 import { execFile, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
@@ -131,4 +132,4 @@ export class ModelCatalogCache {
   }
   async refresh(force=false) {await Promise.all(ENGINES.map(engine=>this.read(engine,force)));return this.snapshot();}
 }
-export const runnerModelCatalogs=new ModelCatalogCache({claude:readClaude,codex:readCodex,agy:readAgy});
+export const runnerModelCatalogs=new ModelCatalogCache({claude:readClaude,codex:readCodex,agy:readAgy,pi:async()=>readPiCatalog()});

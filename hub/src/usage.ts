@@ -169,7 +169,7 @@ function agy(): Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>> {
   });
 }
 
-const READERS: Record<EngineName, () => Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>>> = { claude, codex, agy };
+const READERS: Record<EngineName, () => Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>>> = { claude, codex, agy, pi: async () => ({plan:'로컬 · LM Studio',windows:[]}) };
 
 /** The last reading per engine. Engines are read separately: agy alone takes several seconds. */
 const last = new Map<EngineName, { at: number; pending: boolean; value: Promise<EngineUsage> }>();

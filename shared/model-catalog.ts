@@ -8,15 +8,15 @@ export interface EngineModelCatalog {
   checkedAt: string; updatedAt: string | null; error?: string;
 }
 export type ModelCatalogs = Partial<Record<EngineName, EngineModelCatalog>>;
-export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; supported?: boolean; catalogs: ModelCatalogs }
-export const validModelId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/\[\]-]{0,199}$/.test(value);
+export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; supported?: boolean; engines?: string[]; catalogs: ModelCatalogs }
+export const validModelId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/@\[\]-]{0,199}$/.test(value);
 
 /** The wire is untrusted, including optional fields advertised by old/new remote runners. */
 export function checkModelCatalogs(value: unknown): value is ModelCatalogs {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   return Object.entries(value).every(([engine, raw]) => {
     const c = raw as EngineModelCatalog;
-    return ['claude', 'codex', 'agy'].includes(engine) && c?.engine === engine
+    return ['claude', 'codex', 'agy', 'pi'].includes(engine) && c?.engine === engine
       && typeof c.checkedAt === 'string' && Number.isFinite(Date.parse(c.checkedAt))
       && (c.updatedAt === null || (typeof c.updatedAt === 'string' && Number.isFinite(Date.parse(c.updatedAt))))
       && (c.error === undefined || (typeof c.error === 'string' && c.error.length <= 2000))
@@ -81,7 +81,7 @@ export function catalogModelTags(catalogs: ModelCatalogs[], skills: Iterable<str
   const blocked = new Set([...RESERVED_TAGS, ...skills]);
   const candidates = new Map<string,Set<ModelName>>();
   for (const list of catalogs) for (const catalog of Object.values(list)) {
-    if (!catalog?.updatedAt) continue;
+    if (!catalog?.updatedAt || catalog.engine === 'pi') continue;
     for (const model of catalog.models) {
       const family = catalog.engine === 'claude' ? /^claude-([a-z][a-z0-9-]*?)-[0-9]/.exec(model.resolvedId ?? model.id)?.[1] : undefined;
       const variant = catalog.engine === 'agy'

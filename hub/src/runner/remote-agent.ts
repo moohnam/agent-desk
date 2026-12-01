@@ -18,7 +18,7 @@ export class RemoteAgent {
   private skillsHome: string;
   constructor(journal: RemoteJournal, id: string, skillsHome: string, start?: StartEngine, mcp?: RunnerMcp) {
     this.journal=journal; this.skillsHome=skillsHome;
-    this.runner = new Runner(id, m => journal.emit(m), { start, mcp, receiptPath: journal.path === ':memory:' ? journal.path : journal.path + '.receipts' });
+    this.runner = new Runner(id, m => journal.emit(m), { start, mcp, pi:false, receiptPath: journal.path === ':memory:' ? journal.path : journal.path + '.receipts' });
     journal.recoverAmbiguous();
   }
   pump() {

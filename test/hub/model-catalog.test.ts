@@ -33,7 +33,7 @@ test('normalizers preserve native Fable context suffix and all AGY providers/eff
 test('TTL coalesces reads, failure keeps last success, retries back off, and snapshots are isolated',async()=>{
   let now=Date.parse(at),reads=0,fail=false;
   const reader=async()=>{reads++;if(fail)throw new Error('offline');return [fable()];};
-  const cache=new ModelCatalogCache({claude:reader,codex:reader,agy:reader},()=>now,1000);
+  const cache=new ModelCatalogCache({claude:reader,codex:reader,agy:reader,pi:reader},()=>now,1000);
   const [first,concurrent]=await Promise.all([cache.read('claude'),cache.read('claude',true)]);
   assert.equal(reads,1);assert.deepEqual(first,concurrent);
   first.models.length=0;
@@ -45,7 +45,7 @@ test('TTL coalesces reads, failure keeps last success, retries back off, and sna
   await cache.read('claude');assert.equal(reads,2,'failed refresh does not spin');
   now+=30_001;fail=false;
   const recovered=await cache.read('claude');assert.equal(reads,3);assert.equal(recovered.error,undefined);assert.notEqual(recovered.updatedAt,at);
-  const failedFirst=new ModelCatalogCache({claude:async()=>[],codex:reader,agy:reader});
+  const failedFirst=new ModelCatalogCache({claude:async()=>[],codex:reader,agy:reader,pi:reader});
   const missing=await failedFirst.read('claude');assert.equal(missing.updatedAt,null);assert.deepEqual(missing.models,[]);
 });
 
@@ -189,7 +189,7 @@ test('Claude aliases normalize to canonical exact selections and never drift aft
 
 test('cache boundary times out hung adapter readers and allows recovery instead of keeping an immortal flight',async()=>{
   const reader=async()=>[fable()];
-  const cache=new ModelCatalogCache({claude:reader,codex:reader,agy:reader},Date.now,1000,15);
+  const cache=new ModelCatalogCache({claude:reader,codex:reader,agy:reader,pi:reader},Date.now,1000,15);
   await cache.read('claude');
   const stale=await cache.read('claude',true,()=>new Promise(()=>{}));
   assert.match(stale.error!,/시간 초과/);assert.equal(stale.models[0].id,fable().id);

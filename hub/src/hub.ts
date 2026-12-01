@@ -256,9 +256,9 @@ export class Hub extends DeskCore {
   /** Same workspace/authority scope as the new-task defaults. */
   refreshModelCatalogs(force=false): RunnerModelCatalog[] { this.remotes.refreshModels(force); return this.modelCatalogs(); }
   modelCatalogs(): RunnerModelCatalog[] {
-    const remote = this.remotes.list().map(r => ({runnerId:r.id,label:r.address,connected:r.connected,supported:this.remotes.catalogsSupported(r.id),catalogs:this.remotes.catalogsFor(r.id)}));
+    const remote = this.remotes.list().map(r => ({runnerId:r.id,label:r.address,connected:r.connected,supported:this.remotes.catalogsSupported(r.id),engines:r.engines,catalogs:this.remotes.catalogsFor(r.id)}));
     return this.runner.id && this.runner.engines.size ? [{runnerId:this.runner.id,label:this.localModelLabel,
-      connected:this.runner.connected,supported:this.localModelsSupported,catalogs:structuredClone(this.localModelCatalogs)},...remote] : remote;
+      connected:this.runner.connected,supported:this.localModelsSupported,engines:[...this.runner.engines],catalogs:structuredClone(this.localModelCatalogs)},...remote] : remote;
   }
   private checkCatalog(engine: EngineName, model: ModelName | null | undefined, effort: Effort | null | undefined, path?: string, runnerId?: string) {
     const peer = runnerId ? this.remotes.peer(runnerId) : path ? this.remotes.forPath(path) : undefined;
@@ -566,6 +566,7 @@ export class Hub extends DeskCore {
     if (this.remotes.forPath(project.root_path) && prompt.includes(config.uploadsDir + '/')) throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에 파일을 옮긴 뒤 해당 경로를 입력하세요');
     const permissionMode = c.mode ?? mode;
     const d = this.settings()[engine];
+    if(engine==='pi'&&!d.model)throw new HttpError(400,'설정 → 에이전트 실행에서 LM Studio 모델을 먼저 선택하세요');
     const model = c.model ?? d.model, effort = c.effort ?? d.effort;
     this.checkCatalog(engine,model,effort,project.root_path);
     const ts = now();
@@ -850,6 +851,18 @@ export class Hub extends DeskCore {
     if (this.store.origins.stopping(sessionId) || this.foreignRun(sessionId)) throw new HttpError(409, '이전 허브의 실행이 끝날 때까지 기다려 주세요');
     this.store.origins.claim(sessionId);
     const session = this.store.getSession(sessionId)!;
+    if (session.engine === 'pi') {
+      const selected = this.settings().pi;
+      if (!selected.model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
+      const changed = selected.model !== session.model || selected.effort !== session.effort;
+      // A steering input must not start on the previous model while its turn is active.
+      if (changed && this.runner.has(sessionId)) this.runner.handle({type:'set_model',sessionId,model:selected.model,effort:selected.effort ?? undefined});
+      if (changed) {
+        this.store.updateSession(sessionId,{model:selected.model,effort:selected.effort});
+        session.model=selected.model;session.effort=selected.effort;
+        this.addEvent(sessionId,session.task_id,'status',{kind:'status',state:'model',detail:{model:selected.model,effort:selected.effort}});
+      }
+    }
     const supplied = this.connectorContext.getStore();
     const context = this.connectorBroker ? this.connectorBroker.inputContext(supplied) : supplied;
     let unavailable = !!supplied && context === null;
@@ -1055,8 +1068,10 @@ export class Hub extends DeskCore {
     const skillSnapshot = this.skillSnapshot(c.skills);
     this.requireSkillSnapshotRunner(skillSnapshot, parent.id);
     const permissionMode = c.mode ?? parent.permission_mode;
-    const model = c.model ?? parent.model, effort = c.effort ?? parent.effort;
     const engine = engineOf(parent.engine);
+    const selection = engine === 'pi' ? this.settings().pi : parent;
+    const model = c.model ?? selection.model, effort = c.effort ?? selection.effort;
+    if (engine === 'pi' && !model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
     this.checkCatalog(engine,model,effort,undefined,parent.runner_id);
     const ts = now();
     const task = this.store.createTask({
@@ -1145,6 +1160,12 @@ export class Hub extends DeskCore {
   }
 
   private reset(old: Session, text: string, queuedAt?: string) {
+    const engine = engineOf(old.engine);
+    const { model, effort } = engine === 'pi' ? this.settings().pi : old;
+    if (engine === 'pi') {
+      if (!model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
+      this.checkCatalog(engine, model, effort, undefined, old.runner_id);
+    }
     const taskId = old.task_id;
     this.requests.cancelResumes(old.id);
     this.cancelScheduledReplies(old, '세션 문맥을 재구성해서');
@@ -1154,10 +1175,9 @@ export class Hub extends DeskCore {
     this.background.delete(old.id);
     const ts = now();
     const sessionId = randomUUID();
-    const engine = engineOf(old.engine);
     this.store.createSession({
       id: sessionId, task_id: taskId, engine, engine_session_id: null, cwd: old.cwd, source: 'app', status: 'running',
-      runner_id: old.runner_id, created_at: ts, permission_mode: old.permission_mode, model: old.model, effort: old.effort,
+      runner_id: old.runner_id, created_at: ts, permission_mode: old.permission_mode, model, effort,
     });
     // Queued work moves to the new session. An in-flight request has lost its receiving turn.
     this.store.moveQueued(old.id, sessionId);
@@ -1170,7 +1190,7 @@ export class Hub extends DeskCore {
     this.store.origins.claim(sessionId);
     this.runner.handle({
       type: 'start', sessionId, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId, old.id), engine, cwd: old.cwd ?? '', prompt: text+(this.connectorBroker?.inputNote(sessionId)??''), permissionMode: old.permission_mode,
-      model: old.model ?? undefined, effort: old.effort ?? undefined, skills: [], skillsHome: this.skills.home,
+      model: model ?? undefined, effort: effort ?? undefined, skills: [], skillsHome: this.skills.home,
     });
     this.busy.add(sessionId);
     this.setStatus(taskId, sessionId, 'running');

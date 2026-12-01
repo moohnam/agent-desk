@@ -30,7 +30,7 @@ export const DEFAULT_MODE: PermissionMode = 'auto';
 export const MODE_TAGS: Record<string, PermissionMode> = { auto: 'auto', ask: 'default' };
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: '#auto', default: '#ask' };
 
-export type EngineName = 'claude' | 'codex' | 'agy';
+export type EngineName = 'claude' | 'codex' | 'agy' | 'pi';
 export type ModelAlias = 'opus' | 'sonnet' | 'haiku' | 'sol' | 'astra' | 'terra' | 'luna' | 'argon' | 'flash';
 export type CatalogModelName = `model:${EngineName}:${string}`;
 /** Catalog references keep the owning engine explicit; membership is checked on the runner. */
@@ -40,7 +40,7 @@ export const catalogModelName = (engine: EngineName, id: string): CatalogModelNa
 export const variantModelName = (base: string): VariantModelName => `variants:agy:${base}`;
 export function modelReference(value: unknown): { engine: EngineName; id: string; variants?: true } | null {
   if (typeof value !== 'string') return null;
-  const match = /^(model|variants):(claude|codex|agy):([a-zA-Z0-9][a-zA-Z0-9._/\[\]-]{0,199})$/.exec(value);
+  const match = /^(model|variants):(claude|codex|agy|pi):([a-zA-Z0-9][a-zA-Z0-9._/@\[\]-]{0,199})$/.exec(value);
   if (!match || (match[1] === 'variants' && match[2] !== 'agy')) return null;
   return { engine: match[2] as EngineName, id: match[3], ...(match[1] === 'variants' ? {variants:true as const} : {}) };
 }
@@ -63,6 +63,7 @@ export const ENGINE_INFO: Record<EngineName, {
     efforts: EFFORT_TAGS, modelOwner: 'Codex', family: true },
   agy: { label: 'Antigravity', tagLabel: 'Antigravity(agy)', short: 'Ag', models: ['argon', 'flash'],
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'], modelOwner: 'agy(Gemini)', family: true },
+  pi: { label: 'Pi · LM Studio', tagLabel: 'Pi', short: 'Pi', models: [], efforts: ['low','medium','high'], modelOwner: 'LM Studio', family: false },
 };
 export const DEFAULT_ENGINE: EngineName = 'claude';
 export const ENGINES = Object.keys(ENGINE_INFO) as EngineName[];
@@ -100,18 +101,22 @@ export const modelEngine = (m: ModelName): EngineName => (modelReference(m)?.eng
 export const modelLabel = (m: ModelName): string => modelReference(m)?.id ?? MODEL_LABEL[m as ModelAlias] ?? m;
 /** What an engine's model tags do, for help texts: "Codex 모델 계열 고르기, 최신 버전". */
 export const modelHelpOf = (e: EngineName) =>
-  `${ENGINE_INFO[e].modelOwner} 모델${ENGINE_INFO[e].family ? ' 계열 고르기, 최신 버전' : ' 고르기'}`;
+  e==='pi'?'Pi 모델·추론 강도는 설정에서 변경':`${ENGINE_INFO[e].modelOwner} 모델${ENGINE_INFO[e].family ? ' 계열 고르기, 최신 버전' : ' 고르기'}`;
 /** An engine's model tags as written: "#opus #sonnet #haiku". */
 export const modelTagsOf = (e: EngineName) => ENGINE_MODELS[e].map((m) => `#${m}`).join(' ');
 /** Effort tags only some engines take, for help texts: "#ultra는 Codex만". */
-export const effortNote = () => EFFORT_TAGS.filter((t) => !ENGINES.every((e) => ENGINE_EFFORTS[e].includes(t)))
-  .map((t) => `#${t}는 ${ENGINES.filter((e) => ENGINE_EFFORTS[e].includes(t)).map((e) => ENGINE_LABEL[e]).join('·')}만`).join(', ');
+export const effortNote = () => {
+  const tagged=ENGINES.filter(e=>e!=='pi');
+  return [...EFFORT_TAGS.filter(t=>!tagged.every(e=>ENGINE_EFFORTS[e].includes(t)))
+    .map(t=>`#${t}는 ${tagged.filter(e=>ENGINE_EFFORTS[e].includes(t)).map(e=>ENGINE_LABEL[e]).join('·')}만`),'Pi는 설정에서만 변경'].join(', ');
+};
 
 /**
  * Why a model/effort pair can't run on `engine`, or null. The engine is the task's, or for a new
  * task the one the tags pick (`wantedEngine`).
  */
 export function modelProblem(engine: EngineName, c: { model?: ModelName; effort?: Effort }): string | null {
+  if(engine==='pi'&&(c.model||c.effort))return 'Pi 모델과 추론 강도는 설정 → 에이전트 실행에서만 바꿀 수 있습니다. 태그를 제거해 주세요';
   if (c.model && !modelEngine(c.model)) return `알 수 없는 모델입니다: ${c.model}`;
   if (c.model && modelEngine(c.model) !== engine) {
     return `#${c.model}은(는) ${ENGINE_LABEL[modelEngine(c.model)!]} 모델입니다. 이 작업은 ${ENGINE_LABEL[engine]}입니다`;

@@ -17,6 +17,7 @@ const errorMessage = (error: unknown) => error instanceof Error && error.name ==
 
 
 function checkedSettings(value: Settings): Settings {
+  if(value && !value.pi)value={...value,pi:{model:null,effort:null}};
   if (!value || !ENGINES.every(engine => value[engine]
     && (value[engine].model === null || modelEngine(value[engine].model!) === engine)
     && (value[engine].effort === null || ENGINE_EFFORTS[engine].includes(value[engine].effort!))))
@@ -180,10 +181,11 @@ export function ModelDialog({ onClose, prefetchUsage=false }: { onClose: () => v
           return <section key={engine} className="model-engine" aria-label={ENGINE_LABEL[engine]}>
           <fieldset className="model-engine-settings" disabled={!pick || settingsLoading || !!settingsError || saving}>
             <legend>{ENGINE_LABEL[engine]}</legend>
+            {engine==='pi' && <><p className="muted small">#pi로 실행합니다. 모델과 추론 강도는 여기에서만 선택하며 기존 대화도 다음 입력부터 적용합니다. 진행 중인 응답은 기존 모델로 마칩니다.</p><button type="button" className="btn" disabled={models.loading} onClick={()=>void models.refresh()}>LM Studio 모델 새로고침</button></>}
             <label className="field"><span className="lbl">기본 모델{ENGINE_INFO[engine].family && <small>기존 태그는 계열 최신, 실제 ID는 선택한 버전</small>}</span>
               <select className="input model-select" aria-label={`${ENGINE_LABEL[engine]} 기본 모델`} value={pick?.[engine].model ?? ''}
                 onChange={event => changeModel(event.target.value ? event.target.value as ModelName : null)}>
-                <option value="">{ENGINE_LABEL[engine]} 기본</option>
+                <option value="">{engine==='pi'?'모델을 선택하세요':`${ENGINE_LABEL[engine]} 기본`}</option>
                 {ENGINE_MODELS[engine].map(model => <option key={model} value={model}>{MODEL_LABEL[model]} · 기존 태그</option>)}
                 {choices.map(model => <option key={model.id} value={catalogModelName(engine,model.id)}>{model.label} · {model.id}</option>)}
                 {selected && modelReference(selected) && !choices.some(model=>catalogModelName(engine,model.id)===selected)

@@ -1190,18 +1190,18 @@ test('model usage switches runners without letting the former response overwrite
   let tree = render();
   const selector = find(tree, node => node.type === 'select' && node.props.value === '/local');
   assert.ok(selector);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
   selector.props.onChange({ target: { value: 'shared-source/default' } });
   tree = render();
-  assert.ok(requests.slice(0, 3).every(request => request.signal.aborted));
-  assert.ok(requests.slice(3).every(request => request.params.get('source') === remote.source));
-  assert.equal(requests.length, 6);
+  assert.ok(requests.slice(0, 4).every(request => request.signal.aborted));
+  assert.ok(requests.slice(4).every(request => request.params.get('source') === remote.source));
+  assert.equal(requests.length, 8);
   const reply = (request: typeof requests[number], usedPercent: number, status: string) => request.resolve(Response.json({
     status, value: { engine: request.params.get('engine'), plan: null, fetchedAt: '2026-11-19T03:00:00Z',
       windows: [{ label: '5시간', usedPercent, resetsAt: null }] },
   }));
-  requests.slice(3).forEach(request => reply(request, 60, 'offline'));
-  requests.slice(0, 3).forEach(request => reply(request, 9, 'ready'));
+  requests.slice(4).forEach(request => reply(request, 60, 'offline'));
+  requests.slice(0, 4).forEach(request => reply(request, 9, 'ready'));
   await new Promise(resolve => setImmediate(resolve));
   tree = render();
   const row = find(tree, node => node.type?.name === 'UsageRows' && node.props.reading?.value?.engine === 'codex');
@@ -1440,4 +1440,17 @@ for (const stage of ['targets','reading']) for (const failure of ['network',401,
   else assert.equal(tree,null,'confirmed rejection removes the former measurement');
   failed=false;poll();await tick();assert.ok(render(),'a later authorized response can restore the bar');
   h.unmount();
+});
+
+for(const engines of [['claude','codex','agy','pi'],['codex']])test(`catalog polling waits for advertised engines: ${engines.join(',')}`,async()=>{
+ const h=hooks();let now=Date.parse('2026-11-17T00:00:00Z'),poll=()=>{},reads=0;
+ const catalog=(engine:string)=>({engine,checkedAt:'2026-11-17T00:00:00Z',updatedAt:'2026-11-17T00:00:00Z',models:[]});
+ let response:any[]=[{runnerId:'fixture',label:'fixture',connected:true,supported:true,engines,catalogs:Object.fromEntries(engines.filter(e=>e!=='codex').map(e=>[e,catalog(e)]))}];
+ const module=load('modelCatalogs.ts',{react:h.react,'./api.ts':{api:{modelCatalogs:async()=>{reads++;return response;}}}},
+ {Date:{now:()=>now},AbortSignal:{timeout:()=>new AbortController().signal},setInterval:(fn:()=>void)=>{poll=fn;return 1;},clearInterval(){},setTimeout:()=>1,clearTimeout(){}});
+ const render=()=>h.render(()=>module.useModelCatalogs());
+ render();await new Promise(r=>setImmediate(r));assert.equal(render().loading,true);
+ response=[{...response[0],catalogs:{...response[0].catalogs,codex:catalog('codex')}}];now+=2001;poll();
+ await new Promise(r=>setImmediate(r));assert.equal(render().loading,false);assert.equal(reads,2);
+ now+=2001;poll();await new Promise(r=>setImmediate(r));assert.equal(reads,2,'complete catalogs retain the normal cache interval');h.unmount();
 });

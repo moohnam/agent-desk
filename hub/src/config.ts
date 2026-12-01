@@ -58,6 +58,7 @@ export const config = {
     idleMs: positive(env.RUNNER_IDLE_MS, 30 * 60_000),
   },
   codexBin: env.CODEX_BIN || 'codex',
+  piBin: env.PI_BIN || 'pi',
   agyBin: env.AGY_BIN || 'agy',
   shared: {
     directory: env.AGENT_DESK_SHARED_DIR ?? join(DATA_DIR, 'shared-runner'),
