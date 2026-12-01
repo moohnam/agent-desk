@@ -106,7 +106,7 @@ export function ThreadHead({ task, project, model, events, now, draft, handoff, 
               if (e.key === 'Enter') { e.preventDefault(); void saveTitle(); }
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelTitleEdit(); }
             }} />
-            : task ? <button className="thread-title-button" title="제목 바꾸기" aria-label={`작업 제목 바꾸기: ${task.title}`} onClick={beginTitleEdit}>{task.title}</button>
+            : task ? <button className="thread-title-button" title="제목 바꾸기 (Shift+R)" aria-keyshortcuts="Shift+R" aria-label={`작업 제목 바꾸기: ${task.title}`} onClick={beginTitleEdit}>{task.title}</button>
               : '스레드'}
         </h2>
         {task?.source === 'external' && <TerminalBadge />}
