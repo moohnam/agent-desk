@@ -1130,7 +1130,7 @@ test('existing model dialog selects actual models and supported effort while ret
     react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
     './modelCatalogs.ts':{useModelCatalogs:()=>({runners,loading:false,error:'',refresh(){}})},
     './workspace.ts':{workspaceId:''},'./settingsPanel.tsx':{SettingsEditor:'SettingsEditor',useSettingsPanel:()=>({active:false,embedded:true})},
-    './settings.ts':{saveSettings:async(value:any)=>{saved.push(value);}},'./format.ts':{},'./model-dialog.css':{},
+    './settings.ts':{normalizeSettings:(s:any)=>s.pi?s:{...s,pi:{model:null,effort:null}},saveSettings:async(value:any)=>{saved.push(value);}},'./format.ts':{},'./model-dialog.css':{},
     '../../shared/runner-usage.ts':runnerUsage,
   },{AbortController,AbortSignal,fetch:async()=>({ok:true,json:async()=>settings})});
   const render=()=>h.render(()=>module.ModelDialog({onClose(){}}));
