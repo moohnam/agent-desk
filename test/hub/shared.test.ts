@@ -11,7 +11,7 @@ test('each model belongs to exactly one engine', () => {
   for (const m of MODEL_TAGS) assert.equal(ENGINES.filter((e) => ENGINE_MODELS[e].includes(m)).length, 1, m);
   assert.equal(modelEngine('astra'), 'codex');
   assert.equal(modelTagsOf('claude'), '#opus #sonnet #haiku');
-  assert.equal(effortNote(), '#xhigh는 Claude·Codex·Antigravity만, #max는 Claude·Codex·Antigravity만, #ultra는 Codex만');
+  assert.equal(effortNote(), '#ultra는 Codex만, Pi는 설정에서만 변경');
 });
 
 test('a feed filter survives the trip through query parameters', () => {

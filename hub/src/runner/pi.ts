@@ -38,7 +38,7 @@ export const startPi:StartEngine=(opts)=>{
   const owner=randomUUID();
   const release=()=>{lease?.release();lease=undefined;};
   let mode=opts.permissionMode,model=opts.model,effort=opts.effort;
-  let running:{id:string;level:string;reasoning:boolean}|undefined;
+  let running:{id:string;level:string;reasoning:boolean;revision?:string}|undefined;
   const waiting:Input[]=[],submitted:Input[]=[];
   const approvals=new Map<string,string>(),tools=new Set<string>();
   const calls=new Map<string,{resolve:(v:Json)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
@@ -87,7 +87,8 @@ export const startPi:StartEngine=(opts)=>{
     if(closed||version!==generation)return;
     const p=configured,selected=selectPiModel(p,model),thinking=level(selected.reasoning,effort);
     const revision=JSON.stringify({providers:{lmstudio:p}});
-    if(revision!==providerRevision){
+    const providerChanged=revision!==providerRevision;
+    if(providerChanged){
       writeFileSync(join(dir!,'models.json'),revision,{mode:0o600});
       await request({type:'prompt',message:'/desk-refresh-models'});
       providerRevision=revision;
@@ -96,10 +97,10 @@ export const startPi:StartEngine=(opts)=>{
     lease=await lmModels.acquire(new LmStudio(p),owner,selected.id,p.models.find((m:Json)=>m.id===selected.id).contextWindow,()=>closed||version!==generation,
       text=>event({kind:'status',state:'warning',detail:{message:text}}));
     if(closed||version!==generation){release();return;}
-    if(running?.id!==selected.id){await request({type:'set_model',provider:'lmstudio',modelId:selected.id});
+    if(running?.revision!==revision||running?.id!==selected.id){await request({type:'set_model',provider:'lmstudio',modelId:selected.id});
       event({kind:'status',state:'model_changed',detail:{model:selected.id,reasoning_effort:thinking}});}
     if(running?.level!==thinking)await request({type:'set_thinking_level',level:thinking});
-    running={id:selected.id,level:thinking,reasoning:selected.reasoning};
+    running={id:selected.id,level:thinking,reasoning:selected.reasoning,revision};
   };
   const body=(m:Input)=>steeringSkillText(m.text,m.skills,m.home??opts.skillsHome);
   const sendInput=async(m:Input,steer:boolean)=>{
@@ -196,7 +197,7 @@ export const startPi:StartEngine=(opts)=>{
     configured=await availablePiProvider();if(closed)return;
     const p=configured,selected=selectPiModel(p,model);running={id:selected.id,level:level(selected.reasoning,effort),reasoning:selected.reasoning};
     dir=mkdtempSync(join(tmpdir(),'desk-pi-'));
-    providerRevision=JSON.stringify({providers:{lmstudio:p}});
+    providerRevision=JSON.stringify({providers:{lmstudio:p}});running.revision=providerRevision;
     writeFileSync(join(dir,'models.json'),providerRevision,{mode:0o600});
     writeFileSync(join(dir,'settings.json'),JSON.stringify({httpIdleTimeoutMs:15*60_000,retry:{enabled:false}}),{mode:0o600});
     const mcp=claudeMcpOptions(opts.mcp,opts.connectorMcp);

@@ -24,7 +24,7 @@ test('pi uses exact LM Studio catalog IDs and never switches to another provider
  assert.equal(piTool('bash',{command:'echo ok'}).name,'Bash');
 });
 
-for(const behavior of ['normal','error','handled','interrupt','close','steer','interrupt-resend','reuse'] as const)test(`pi RPC lifecycle, approval and isolated config (${behavior})`,()=>{
+for(const behavior of ['normal','error','handled','interrupt','close','steer','interrupt-resend','reuse','refresh','refresh-interrupt'] as const)test(`pi RPC lifecycle, approval and isolated config (${behavior})`,()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-pi-test-'));
  try{
   writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{lmstudio:{baseUrl:'http://127.0.0.1:1234/v1',api:'openai-completions',models:[{id:'small',reasoning:false},{id:'large',reasoning:true}]}}}));
@@ -35,19 +35,20 @@ const args=process.argv.slice(2),home=args[args.indexOf('--agent-dir')+1];
 assert.ok(args.includes('--no-approve'));assert.ok(args.includes('--no-extensions'));
 assert.notEqual(home,process.env.TEST_HOME);
 assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(home,'models.json'))).providers),['lmstudio']);
-const send=m=>console.log(JSON.stringify(m));let prompts=0,approvals=0,turn,queued=false,cleared=false,currentModel='small',registry=[],settled=false,refreshes=0,firstMtime;
+const send=m=>console.log(JSON.stringify(m));let prompts=0,approvals=0,turn,queued=false,cleared=false,currentModel='small',registry=[],settled=false,refreshes=0,modelChanges=0,firstMtime;
 process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),300));
 const response=(m,data={})=>send({type:'response',id:m.id,success:true,data});
 send({type:'extension_ui_request',method:'setStatus',statusKey:'agent-desk'});
 for await(const line of createInterface({input:process.stdin})){
  const m=JSON.parse(line);
  if(m.type==='get_state'){response(m,{sessionId:'native-pi',model:{id:'small'}});continue;}
- if(m.type==='set_model'){assert.ok(registry.includes(m.modelId));currentModel=m.modelId;response(m);continue;}
+ if(m.type==='set_model'){modelChanges++;assert.ok(registry.includes(m.modelId));currentModel=m.modelId;response(m);continue;}
  if(m.type==='set_thinking_level'){response(m);continue;}
- if(m.type==='prompt'&&m.message==='/desk-refresh-models'){refreshes++;registry=JSON.parse(readFileSync(join(home,'models.json'))).providers.lmstudio.models.map(m=>m.id);response(m,{disposition:'handled'});continue;}
+ if(m.type==='prompt'&&m.message==='/desk-refresh-models'){if(process.env.TEST_CASE==='refresh-interrupt')send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'refresh boundary'}]}});refreshes++;registry=JSON.parse(readFileSync(join(home,'models.json'))).providers.lmstudio.models.map(m=>m.id);response(m,{disposition:'handled'});continue;}
  if(m.type==='prompt'){
-  prompts++;turn=m;assert.equal(currentModel,prompts===1||process.env.TEST_CASE==='reuse'?'small':'large');
+  prompts++;turn=m;assert.equal(currentModel,prompts===1||['reuse','refresh','refresh-interrupt'].includes(process.env.TEST_CASE)?'small':'large');
   if(process.env.TEST_CASE==='reuse'){const stamp=statSync(join(home,'models.json'),{bigint:true}).mtimeNs;if(prompts===1)firstMtime=stamp;else assert.equal(stamp,firstMtime);assert.equal(refreshes,0);}
+  if(['refresh','refresh-interrupt'].includes(process.env.TEST_CASE)&&prompts===2){assert.equal(refreshes,1);assert.equal(modelChanges,1,'same ID must reselect its refreshed model object');}
   if(process.env.TEST_CASE==='handled'){response(m,{disposition:'handled'});continue;}
   if(process.env.TEST_CASE==='interrupt-resend'&&prompts===1)setTimeout(()=>response(m,{disposition:'started'}),100);
   else response(m,{disposition:'started'});
@@ -55,7 +56,7 @@ for await(const line of createInterface({input:process.stdin})){
   send({type:'message_start',message:{role:'user',content:[{type:'text',text:m.message}]}});
   send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'중간 설명'}]}});
   if(process.env.TEST_CASE==='error'){send({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'model unavailable',content:[]}});send({type:'agent_settled'});continue;}
-  if(process.env.TEST_CASE==='reuse'){send({type:'agent_settled'});continue;}
+  if(['reuse','refresh','refresh-interrupt'].includes(process.env.TEST_CASE)){send({type:'agent_settled'});continue;}
   if(process.env.TEST_CASE==='interrupt-resend'){if(prompts===2)setTimeout(()=>send({type:'agent_settled'}),30);continue;}
   if(['interrupt','close','steer'].includes(process.env.TEST_CASE))continue;
   send({type:'extension_ui_request',method:'confirm',title:'agent-desk:bash',message:JSON.stringify({command:'echo safe'}),id:'ask'+prompts});continue;
@@ -94,6 +95,7 @@ await new Promise((resolve,reject)=>{
     if(turns===0){largeAvailable=true;void engine.setModel('model:pi:lmstudio/large','high').then(()=>{engine.send('second',undefined,true,undefined,'request-2');engine.resolveApproval(m.approvalId,true);});}
     else engine.resolveApproval(m.approvalId,false);
   }
+  if(${JSON.stringify(behavior)}==='refresh-interrupt'&&m.type==='event'&&m.event.text==='refresh boundary'){void engine.interrupt().then(()=>engine.send('third',undefined,false,undefined,'request-3'));}
   if(${JSON.stringify(behavior)}==='steer'&&m.type==='event'&&m.event.kind==='assistant')engine.send('steer immediately',undefined,true);
   if(${JSON.stringify(behavior)}==='interrupt-resend'&&m.type==='event'&&m.event.kind==='assistant'&&started.length===1){
     void engine.interrupt().then(async()=>{largeAvailable=true;await engine.setModel('model:pi:lmstudio/large');engine.send('second',undefined,false,undefined,'request-2');});
@@ -110,10 +112,13 @@ await new Promise((resolve,reject)=>{
       const lease=await lmModels.acquire(api,'other','large',32768);lease.release();done();
     })().catch(reject);
   }
-  if(m.type==='busy'&&!m.busy&&turns>=(${JSON.stringify(behavior)}==='normal'||${JSON.stringify(behavior)}==='interrupt-resend'||${JSON.stringify(behavior)}==='reuse'?2:1))done();
+  if(m.type==='busy'&&!m.busy&&turns>=(${JSON.stringify(behavior)}==='refresh-interrupt'?3:${JSON.stringify(behavior)}==='normal'||${JSON.stringify(behavior)}==='interrupt-resend'||${JSON.stringify(behavior)}==='reuse'||${JSON.stringify(behavior)}==='refresh'?2:1))done();
   if(m.type==='event'&&m.event.kind==='status'&&['turn_done','interrupted'].includes(m.event.state)){
-   turns++;if(${JSON.stringify(behavior)}==='reuse'&&turns===1)engine.send('second',undefined,false,undefined,'request-2');
-   if(!(${JSON.stringify(behavior)}==='normal'&&turns===1||${JSON.stringify(behavior)}==='interrupt-resend'&&turns===1||${JSON.stringify(behavior)}==='reuse'&&turns===1))done();
+   turns++;if(['reuse','refresh','refresh-interrupt'].includes(${JSON.stringify(behavior)})&&turns===1){
+     if(['refresh','refresh-interrupt'].includes(${JSON.stringify(behavior)}))writeFileSync(process.env.TEST_HOME+'/models.json',JSON.stringify({providers:{lmstudio:{baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',models:[{id:'small',maxTokens:2048}]}}}));
+     engine.send('second',undefined,false,undefined,'request-2');
+   }
+   if(!(${JSON.stringify(behavior)}==='normal'&&turns===1||${JSON.stringify(behavior)}==='interrupt-resend'&&turns===1||${JSON.stringify(behavior)}==='reuse'&&turns===1||${JSON.stringify(behavior)}==='refresh'&&turns===1||${JSON.stringify(behavior)}==='refresh-interrupt'&&turns<3))done();
   }
   if(${JSON.stringify(behavior)}==='error'&&m.type==='event'&&m.event.kind==='status'&&m.event.state==='error'&&m.event.detail?.subtype==='failed')done();
  }});
@@ -125,6 +130,8 @@ if(${JSON.stringify(behavior)}==='normal'){
 }
 if(${JSON.stringify(behavior)}==='interrupt-resend'){assert.equal(turns,2);assert.deepEqual(started,['request-1','request-2']);assert.equal(events.filter(m=>m.type==='event'&&m.event.state==='interrupted').length,1);}
 if(${JSON.stringify(behavior)}==='reuse'){assert.equal(turns,2);assert.equal(lists,5,'one catalog hydration plus two lease checks per turn');}
+if(${JSON.stringify(behavior)}==='refresh'){assert.equal(turns,2);assert.equal(lists,6);}
+if(${JSON.stringify(behavior)}==='refresh-interrupt'){assert.equal(turns,3);assert.deepEqual(started,['request-1','request-3']);}
 server.closeAllConnections();await new Promise(r=>server.close(r));
 if(${JSON.stringify(behavior)}==='error')assert.equal(events.some(m=>m.type==='event'&&m.event.state==='turn_done'),false);
 `;
