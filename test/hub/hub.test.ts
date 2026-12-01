@@ -671,6 +671,25 @@ test('allowing a desk_request card kept past a failed close keeps the asker in e
   }
 });
 
+test('a request whose card was cancelled before cards outlived the asker is settled when the hub starts', () => {
+  const t = setup();
+  const target = started(t, '대상 작업');
+  const asker = started(t, '묻는 작업');
+  t.runner.say({ type: 'busy', sessionId: asker.sessionId, busy: false });
+  const request = t.hub.requests.request({ to: target.taskId, text: '보완해 주세요', fromTaskId: asker.taskId });
+  // What an older hub left behind: the card cancelled on an idle close, the request and its resume still waiting.
+  t.hub.store.setApprovalStatus(request.approval_id!, 'cancelled');
+  t.hub.store.database.prepare("INSERT OR REPLACE INTO request_resume (id, session_id, state) VALUES (?, ?, 'waiting')").run(request.id, asker.sessionId);
+  assert.equal(t.hub.store.latestSessionWithRunnerLabel(asker.taskId)?.request_wait, 'waiting');
+  t.hub.dispose();
+  const hub = new Hub(t.hub.store, { skills: t.hub.skills, runner: (m, c) => (t.runner = new FakeRunner(m, c)) });
+  assert.equal(hub.store.getRequest(request.id)?.status, 'failed');
+  assert.match(hub.store.getRequest(request.id)?.answer ?? '', /승인 카드가 취소되어/);
+  assert.equal(hub.requests.resumeState(request.id), 'cancelled', 'the old asker is not started again');
+  assert.equal(hub.store.latestSessionWithRunnerLabel(asker.taskId)?.request_wait ?? null, null, 'no longer shown as waiting on a reply');
+  hub.dispose();
+});
+
 test('an approved request steers a busy target and only its receiving session can reply', () => {
   const { hub, runner, taskId: target, sessionId, dir } = started();
   hub.store.updateSession(sessionId, { engine_session_id: 'receiving-thread' });

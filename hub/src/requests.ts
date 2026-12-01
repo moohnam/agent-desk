@@ -519,6 +519,20 @@ export class AgentRequests {
     this.core.wake(r.id);
   }
 
+  /**
+   * A request still waiting on a card that is no longer pending can never be allowed: before cards outlived an
+   * idle asker, closing the session cancelled the card and left its request (and the asker's "waiting on a
+   * reply" status) behind. Settle those as failed without starting the asker again; its thread keeps the result.
+   */
+  settleOrphanedCards() {
+    for (const r of this.core.store.openRequests()) {
+      if (r.status !== 'approval') continue;
+      if (r.approval_id && this.core.store.getApproval(r.approval_id)?.status === 'pending') continue;
+      this.markResume(r.id, 'cancelled', r.from_session_id);
+      this.settleRequest(r, 'failed', '승인 카드가 취소되어 이 문의를 전달하지 못했습니다. 필요하면 다시 요청하세요.');
+    }
+  }
+
   /** A card left behind once its request ended (target deleted, peer revoked) can no longer be answered. */
   private dropCard(r: AgentRequest) {
     const card = r.approval_id ? this.core.store.getApproval(r.approval_id) : undefined;

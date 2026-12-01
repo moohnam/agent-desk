@@ -232,6 +232,7 @@ export class Hub extends DeskCore {
       });
     this.runner = this.remotes;
     this.armScheduledReplies();
+    this.requests.settleOrphanedCards();
   }
 
   /** Stops timers and read-only sources before the owning store is closed. */
