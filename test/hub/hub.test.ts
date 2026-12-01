@@ -655,6 +655,22 @@ test('bulk deletion delivers only the user input left behind a card, in either d
   }
 });
 
+test('allowing a desk_request card kept past a failed close keeps the asker in error', () => {
+  for (const close of [{ busy: false, error: 'engine crashed' }, { busy: true, reason: 'shutdown' as const }]) {
+    const t = setup();
+    const target = started(t, '대상 작업');
+    t.runner.say({ type: 'busy', sessionId: target.sessionId, busy: false });
+    const asker = started(t, '묻는 작업');
+    const request = t.hub.requests.request({ to: target.taskId, text: '보완해 주세요', fromTaskId: asker.taskId });
+    t.runner.say({ type: 'closed', sessionId: asker.sessionId, ...close });
+    assert.equal(status(t.hub, asker.taskId), 'error');
+    t.hub.resolveApproval(request.approval_id!, true);
+    assert.equal(t.hub.store.getRequest(request.id)?.status, 'running', 'the request still goes out');
+    assert.equal(status(t.hub, asker.taskId), 'error', 'the failure stays visible');
+    t.hub.dispose();
+  }
+});
+
 test('an approved request steers a busy target and only its receiving session can reply', () => {
   const { hub, runner, taskId: target, sessionId, dir } = started();
   hub.store.updateSession(sessionId, { engine_session_id: 'receiving-thread' });
