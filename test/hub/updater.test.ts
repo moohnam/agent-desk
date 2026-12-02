@@ -65,8 +65,26 @@ test('maintenance control refreshes only an active owned lease and expires aband
   assert.doesNotThrow(requireAdmission);
 });
 
-test('isolated Git releases build before idle replacement and preserve data across worker and runtime restarts', { timeout: 90_000 }, async () => {
+// Use npm for installation and script failures; the fixture’s always-successful checks need no npm startup.
+function fixtureNpmPath(dir: string) {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'npm'), `#!/bin/sh
+case "$*" in
+  "ci --ignore-scripts --no-audit --no-fund"|"run build") PATH="\${PATH#*:}" exec npm "$@" ;;
+  "run typecheck") exec node --run "$2" ;;
+  test) exec node --run test ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  return bin + ':' + process.env.PATH;
+}
+
+test('isolated Git releases build before idle replacement and preserve data across worker and runtime restarts', { timeout: 90_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-update-')), source = join(dir, 'source'), data = join(dir, 'data'), deploy = join(dir, 'deploy');
+  const previousPath = process.env.PATH;
+  process.env.PATH = fixtureNpmPath(dir);
+  t.after(() => { process.env.PATH = previousPath; });
   mkdirSync(join(source, 'hub/src/runner'), { recursive: true }); mkdirSync(data);
   copyFileSync(new URL('../../hub/src/runtime-control.ts', import.meta.url), join(source, 'hub/src/runtime-control.ts'));
   copyFileSync(new URL('../../hub/src/trusted-path.ts', import.meta.url), join(source, 'hub/src/trusted-path.ts'));
@@ -121,7 +139,7 @@ await registerRuntimeControl({role:'shared',ready:()=>true,blockers:()=>existsSy
     assert.equal(readFileSync(join(data, 'starts.txt'), 'utf8'), 'one\ntwo\n');
     assert.equal(worker.state().candidate, newer);
     pkg.scripts.build = 'node -e "process.exit(7)"'; writeFileSync(join(source, 'package.json'), JSON.stringify(pkg));
-    const bad = commit('bad-build'); await assert.rejects(worker.cycle());
+    const bad = commit('bad-build'); await assert.rejects(worker.cycle(), { code: 7 });
     assert.equal((await worker.status())[0].runtime!.commit, v2); assert.equal(worker.state().current, v2);
     assert.equal(existsSync(join(deploy, 'verified', bad + '.json')), false);
     assert.equal(git('rev-parse', 'HEAD'), bad); assert.equal(git('status', '--porcelain'), '');
@@ -206,11 +224,12 @@ await registerRuntimeControl({role:'shared',ready:()=>true,blockers:()=>[],stop:
   const configPath = join(dir, 'update.json'); writePrivateJson(configPath, config);
   writeFileSync(join(data, 'agent-desk.db'), 'original-data');
   const observer = new UpdateWorker(config), children: ChildProcess[] = [];
+  const workerPath = fixtureNpmPath(dir);
   const reports = new Map<ChildProcess, string>();
   let diagnostics = '';
   const launch = () => {
     const child = spawn(process.execPath, [fileURLToPath(new URL('../../hub/src/update-cli.ts', import.meta.url)), 'run', configPath], {
-      cwd: dir, env: {...process.env, DESK_WORKER_PROCESS_TEST: 'preserved'}, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: dir, env: {...process.env, PATH: workerPath, DESK_WORKER_PROCESS_TEST: 'preserved'}, stdio: ['ignore', 'pipe', 'pipe'],
     });
     children.push(child);
     child.on('error', error => { diagnostics += error.message; });
