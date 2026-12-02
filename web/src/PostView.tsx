@@ -96,6 +96,10 @@ function richText(text: string) {
  * they are compared by what they show; the task only by its engine (a task changes with each of its
  * events). Handlers are not compared: the caller routes them through its latest state (renderPost).
  */
+function asyncOpen(task: TaskView | undefined, id: number): boolean {
+  return task?.pending_asks?.some(q => q.event_id === id) ?? false;
+}
+
 function samePost(a: Props, b: Props): boolean {
   const x = a.post, y = b.post;
   if (x !== y && (x.id !== y.id || x.kind !== y.kind || x.event !== y.event || x.resolution !== y.resolution
@@ -106,7 +110,7 @@ function samePost(a: Props, b: Props): boolean {
   if (a.task?.kind !== b.task?.kind) return false;
   if (a.speaker?.name !== b.speaker?.name || a.speaker?.avatar !== b.speaker?.avatar || a.speaker?.tag !== b.speaker?.tag) return false;
   if ((a.task?.status === 'running') !== (b.task?.status === 'running')) return false;
-  if ((a.task?.pending_ask?.event_id === x.id) !== (b.task?.pending_ask?.event_id === y.id)) return false;
+  if (x.event.payload.questions?.length && a.task?.pending_asks !== b.task?.pending_asks) return false;
   for (const k of ['model', 'approval', 'question', 'colId', 'selected', 'expanded', 'working', 'flash', 'inThread', 'unsettled', 'up', 'down', 'draft', 'picked', 'referenced', 'cuttingNote', 'subagents'] as const) {
     if (a[k] !== b[k]) return false;
   }
@@ -225,7 +229,7 @@ function PostViewInner(props: Props) {
         {post.kind === 'user' && (p.note_context as NoteContext | undefined)?.map((note, index) =>
           <NotePreview key={index} note={note} clipped={!!p.clipped} />)}
         {post.kind === 'assistant' && p.questions?.length > 0 && (
-          <AsyncChoices post={post} running={task?.status === 'running'} open={!props.unsettled || task?.pending_ask?.event_id === post.id} onError={props.onError} />
+          <AsyncChoices post={post} running={task?.status === 'running'} pending={task?.pending_asks} open={asyncOpen(task, post.id)} onError={props.onError} />
         )}
 
         <Activity events={post.activity} expanded={expanded} onToggle={props.onToggle} />
@@ -272,10 +276,9 @@ function ApprovalCard({ post, approval, unsettled, expanded, onAllow, onDeny, on
 }
 
 /**
- * A Codex async question (request_user_input_async): its turn goes on, and the answer is just the
- * next message. Collect a batch's answers before sending; a single option still sends at once.
+ * A Codex async question (request_user_input_async): its turn goes on, and answers target its event ID. Collect a batch's answers before sending; a single option still sends at once.
  */
-function AsyncChoices({ post, running, open, onError }: { post: Post; running: boolean; open: boolean; onError?: (msg: string) => void }) {
+function AsyncChoices({ post, running, pending, open, onError }: { post: Post; running: boolean; pending: TaskView['pending_asks']; open: boolean; onError?: (msg: string) => void }) {
   const questions = post.event.payload.questions as AsyncQuestion[];
   const inReply = usesReplyComposer(questions);
   const draftKey = `async-answer:${post.taskId}:${post.id}`;
@@ -287,14 +290,25 @@ function AsyncChoices({ post, running, open, onError }: { post: Post; running: b
   const [sent, setSent] = useState<string>();
   const sending = useRef(false);
   const answer = post.resolution?.payload.text as string | undefined;
-  // A message window cut before the answer has no resolution for an answered question: there only the question
-  // the hub reports as still open takes an answer, so its choices cannot send a second reply.
-  const done = sent ?? answer;
-  const locked = done !== undefined || !open;
+  // Server snapshots govern open questions even when a window omits the answer. Track each snapshot
+  // so a delayed receipt cannot lock a question reopened by cancelling its queued answer.
+  const pendingState = useRef({ pending, open, generation: 0 });
+  if (pendingState.current.pending !== pending) pendingState.current = { pending, open, generation: pendingState.current.generation + 1 };
+  useEffect(() => { setSent(undefined); }, [pending]);
+  const locked = sent !== undefined || !open;
   const send = async (text: string) => {
     if (locked || sending.current) throw new Error('이미 답했거나 답변을 전송 중입니다.');
     sending.current = true;
-    try { await answerOperation(`${post.taskId}:async:${post.id}`, async () => { await api.send(post.taskId, running ? `${text} #now` : text); }); setSent(text); setSharedDraft(draftKey, null, { empty: true }); }
+    const generation = pendingState.current.generation;
+    try { await answerOperation(`${post.taskId}:async:${post.id}`, async () => {
+      const receipt = await api.answerAsync(post.taskId, post.id, running ? `${text} #now` : text);
+      if (receipt.pending || receipt.approvalId) throw new Error('공유 작업의 전송 승인을 기다립니다. 승인 뒤 질문 상태를 확인해 주세요.');
+      if (!receipt.queued_id && !receipt.answered) throw new Error('답변 접수 결과를 확인하지 못했습니다.');
+    });
+      const unchanged = pendingState.current.generation === generation;
+      setSent(pendingState.current.open && unchanged ? text : undefined);
+      if (unchanged || !pendingState.current.open) setSharedDraft(draftKey, null, { empty: true });
+    }
     catch (err) { setSent(undefined); throw err; }
     finally { sending.current = false; }
   };
@@ -341,7 +355,7 @@ function AsyncChoices({ post, running, open, onError }: { post: Post; running: b
           <button className="yes" disabled={!text} onClick={submit}>답하기</button>
         </div>
       )}
-      {locked && <div className="resolution muted">{sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : answer !== undefined ? '답함' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
+      {locked && <div className="resolution muted">{sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : answer !== undefined ? '답함' : pending === undefined ? '질문별 미답 상태를 확인하려면 서버를 업데이트해 주세요' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
     </div>
   );
 }

@@ -89,3 +89,20 @@ test('a column filter matches by task, kind, status and text', () => {
   assert.ok(matches({ query: 'ci' }, post, task), 'the task title counts');
   assert.ok(!matches({ query: 'deploy' }, post, task));
 });
+
+
+test('an explicit async reply resolves only its question while ordinary messages close every pending question', () => {
+  const questions = [{ title: '방향', options: ['A', 'B'] }];
+  const a = ev('assistant', { text: '첫 질문', questions });
+  const b = ev('assistant', { text: '둘째 질문', questions });
+  const explicit = ev('user', { text: 'A', async_question_id: a.id });
+  const posts = buildPosts([a, b, explicit]);
+  assert.equal(posts[0].resolution, explicit);
+  assert.equal(posts[1].resolution, undefined);
+  const generic = ev('user', { text: '다음으로' });
+  const closed = buildPosts([a, b, generic]);
+  assert.equal(closed[0].resolution, generic);
+  assert.equal(closed[1].resolution, generic);
+  const missing = buildPosts([a, b, { ...explicit, payload: { ...explicit.payload, async_question_id: 999999 } }]);
+  assert.ok(missing.slice(0, 2).every(post => !post.resolution));
+});

@@ -76,6 +76,7 @@ export class DeskCore {
 
   taskView(task: Task): TaskView {
     const session = this.store.latestSessionWithRunnerLabel(task.id);
+    const pendingAsks = this.store.openAsyncQuestions(task.id);
     return {
       ...task,
       title_revision: (task as Task & { title_revision?: number }).title_revision ?? 0,
@@ -95,7 +96,8 @@ export class DeskCore {
       last_event: this.store.lastEvent(task.id, task.kind === 'note') ?? null,
       pending_approvals: this.store.pendingApprovals().filter((a) => a.task_id === task.id).length,
       pending_questions: this.store.pendingQuestions().filter((q) => q.task_id === task.id).length,
-      pending_ask: this.store.openAsyncQuestion(task.id),
+      pending_asks: pendingAsks,
+      pending_ask: pendingAsks[0] ?? null,
       queued: [...this.store.queued({ taskId: task.id }).map((q) => ({
         id: q.id, text: q.text, created_at: q.created_at, ...(q.kind && q.kind !== 'scheduled' && { kind: q.kind }),
         ...(q.channel_context && { channel_entry_count: q.channel_context.entries.length }),

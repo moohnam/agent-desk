@@ -20,8 +20,7 @@ export type QueueItem =
 export function queueItems(approvals: Iterable<Approval>, questions: Iterable<Question>, tasks: Iterable<TaskView> = [], requests: WorkspaceConnectRequest[] = []): QueueItem[] {
   const out: QueueItem[] = [];
   for (const t of tasks) {
-    const q = t.pending_ask;
-    if (q) out.push({ kind: 'ask', id: `ask:${q.event_id}`, task_id: t.id, created_at: q.ts, text: q.text });
+    for (const q of t.pending_asks ?? (t.pending_ask ? [t.pending_ask] : [])) out.push({ kind: 'ask', id: `ask:${q.event_id}`, task_id: t.id, created_at: q.ts, text: q.text });
   }
   for (const a of approvals) out.push({ kind: 'approval', id: a.id, task_id: a.task_id, created_at: a.created_at, approval: a });
   for (const q of questions) out.push({ kind: 'question', id: q.id, task_id: q.task_id, created_at: q.created_at, question: q });

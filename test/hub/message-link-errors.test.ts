@@ -68,6 +68,21 @@ for (const mode of ['direct', 'split-local', 'shared'] as const) {
           assert.equal(body.events, undefined);
         }
       });
+      const question = store.addEvent(session.id, task.id, 'assistant', { text: 'question', questions: [{ question: 'question' }] });
+      const postAnswer = (event_id: number, text = 'answer') => fetch(origin + prefix + `/tasks/${task.id}/async-answers`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_id, text }),
+      });
+      assert.equal((await postAnswer(question.id, '#fork elsewhere')).status, 400);
+      assert.equal((await postAnswer(-1)).status, 400);
+      assert.equal((await postAnswer(nonmessage.id)).status, 404);
+      const accepted = await postAnswer(question.id);
+      assert.equal(accepted.status, 202);
+      const receipt = await accepted.json() as { answered?: boolean; queued_id?: string };
+      assert.ok(receipt.answered === true || typeof receipt.queued_id === 'string', '접수 결과는 즉시 답변 또는 전송 대기를 구분한다');
+      assert.equal((await postAnswer(question.id)).status, 409);
+      const concurrent = store.addEvent(session.id, task.id, 'assistant', { text: 'concurrent', questions: [{ question: 'concurrent' }] });
+      const simultaneous = await Promise.all([postAnswer(concurrent.id, 'first'), postAnswer(concurrent.id, 'second')]);
+      assert.deepEqual(simultaneous.map(response => response.status).sort(), [202, 409], '두 화면에서 동시에 답해도 한 번만 접수한다');
     } finally {
       if (server) await stop(server);
       await links.close();

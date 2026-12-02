@@ -27,7 +27,7 @@ import { connectorTagTools } from './connectors.ts';
 import { usageQuery, workspaceUsage } from './runner/usage-probe.ts';
 
 export const connectorUserInput = (method: string, path: string) => method === 'POST'
-  && (/^\/(compose|tasks)$/.test(path.split('?')[0]) || /^\/tasks\/[^/]+\/(messages|reset|handoff)$/.test(path.split('?')[0])
+  && (/^\/(compose|tasks)$/.test(path.split('?')[0]) || /^\/tasks\/[^/]+\/(messages|async-answers|reset|handoff)$/.test(path.split('?')[0])
     || /^\/approvals\/[^/]+$/.test(path.split('?')[0]) || /^\/channels\/[^/]+\/messages$/.test(path.split('?')[0]));
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');

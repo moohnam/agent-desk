@@ -78,12 +78,14 @@ export function buildPosts(events: HubEvent[]): Post[] {
   const lastByTask = new Map<string, Post>();
   const requests = new Map<string, Post>();
   const questions = new Map<string, Post>();
-  /** A Codex async question (assistant post with `questions`) per task, answered by the next user message. */
-  const asyncAsks = new Map<string, Post>();
+  /** Explicit answers resolve one question; ordinary user messages close all earlier questions in their task. */
+  const asyncAsks = new Map<number, Post>();
   for (const e of events) {
     if (e.kind === 'user') {
-      const q = asyncAsks.get(e.task_id);
-      if (q) { q.resolution ??= e; asyncAsks.delete(e.task_id); }
+      for (const [id, q] of asyncAsks) {
+        if (q.taskId !== e.task_id || (e.payload.async_question_id !== undefined && e.payload.async_question_id !== id)) continue;
+        q.resolution ??= e; asyncAsks.delete(id);
+      }
     }
     if (e.kind === 'approval' && e.payload.decision !== 'pending') {
       const req = requests.get(e.payload.approvalId);
@@ -108,7 +110,7 @@ export function buildPosts(events: HubEvent[]): Post[] {
     lastByTask.set(e.task_id, post);
     if (kind === 'approval') requests.set(e.payload.approvalId, post);
     if (kind === 'question') questions.set(e.payload.questionId, post);
-    if (kind === 'assistant' && e.payload.questions?.length) asyncAsks.set(e.task_id, post);
+    if (kind === 'assistant' && e.payload.questions?.length) asyncAsks.set(e.id, post);
   }
   return posts;
 }

@@ -96,6 +96,7 @@ export interface TaskView<E = WireEvent> extends Task {
   pending_approvals: number;
   pending_questions: number;
   /** A Codex async question waiting for my next message, which answers it; null when none. */
+  pending_asks?: { event_id: number; text: string; ts: string }[];
   pending_ask: { event_id: number; text: string; ts: string } | null;
   /** Messages waiting for the running turn to end (#later), oldest first. */
   queued: { id: string; text: string; created_at: string; scheduled_at?: string; kind?: QueuedKind; channel_entry_count?: number; note_context_count?: number }[];

@@ -27,6 +27,7 @@ export function mapEvent(source: string, index: number, e: HubEvent): HubEvent {
   const payload = e.payload && {...e.payload};
   if (payload) {
     for (const k of ['approvalId','questionId','requestId']) if (typeof payload[k] === 'string') payload[k] = scopeId(source,payload[k]);
+    if (typeof payload.async_question_id === 'number') payload.async_question_id = eventId(index,payload.async_question_id);
     if (typeof payload.answers === 'string') payload.answers = scopeId(source,payload.answers);
   }
   return {...e,id:eventId(index,e.id),task_id:scopeId(source,e.task_id),session_id:scopeId(source,e.session_id),payload};
@@ -35,6 +36,7 @@ export function mapTask(source: string, index: number, t: TaskView): TaskView {
   if (!source) return t;
   return {...t,id:scopeId(source,t.id),project_id:scopeId(source,t.project_id),runner_id:t.runner_id && scopeId(source,t.runner_id),
     last_event:t.last_event && mapEvent(source,index,t.last_event),pending_ask:t.pending_ask && {...t.pending_ask,event_id:eventId(index,t.pending_ask.event_id)},
+    pending_asks:t.pending_asks?.map(q=>({...q,event_id:eventId(index,q.event_id)})),
     queued:t.queued.map(q=>({...q,id:scopeId(source,q.id)}))};
 }
 export function mapSubagent<T extends {task_id:string;session_id:string}>(source:string,s:T):T {

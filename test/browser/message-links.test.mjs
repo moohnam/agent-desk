@@ -194,3 +194,62 @@ test('bounded message windows announce live arrivals through pending reads and r
     assert.deepEqual(requests.filter(query=>query.startsWith('?after=')),['?after=50','?after=52','?after=53','?after=54','?after=57','?after=60']);
   }finally{held?.();await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+test('async questions stay independently answerable across live arrivals and queue cancellation', {timeout:40000}, async () => {
+  const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[],answers=[];
+  const ask=id=>({id,task_id:'t0',session_id:'s0',kind:'assistant',ts:'2026-11-25T00:00:00Z',payload:{text:`질문 ${id}`,questions:[{title:`질문 ${id}`,options:['진행','보류']}]}});
+  const a=ask(48),b=ask(49),pending=e=>({event_id:e.id,text:e.payload.text,ts:e.ts});
+  let releaseAnswer;
+  let task={...data(new URL('http://localhost/api/state')).tasks[0],engine:'codex',status:'running',queued:[],pending_asks:[pending(a),pending(b)],pending_ask:pending(b)};
+  const emit=message=>{for(const stream of streams)stream.write(`data: ${JSON.stringify({source:'',message})}\n\n`);};
+  const update=asks=>{task={...task,pending_asks:asks,pending_ask:asks.at(-1)??null};emit({type:'task',task});};
+  const server=createServer(async(req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');streams.push(res);return;}
+    if(url.pathname.startsWith('/api/')){
+      let body=data(url)??[];
+      if(url.pathname==='/api/state')body={...body,tasks:[task]};
+      if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
+      if(/\/tasks\/[^/]+\/events$/.test(url.pathname))body={events:[a,b],more:false,newer:false};
+      if(req.method==='POST'&&url.pathname.endsWith('/async-answers')){let raw='';for await(const chunk of req)raw+=chunk;answers.push(JSON.parse(raw));update(task.pending_asks.filter(q=>q.event_id!==answers.at(-1).event_id));body={task_id:'t0',queued_id:'queued-answer'};if(answers.length===2)await new Promise(resolve=>{releaseAnswer=resolve;});}
+      if(req.method==='POST'&&url.pathname.endsWith('/messages')){res.writeHead(500).end(JSON.stringify({error:'일반 메시지 전송 금지'}));return;}
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
+    }
+    try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
+  try{
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});
+    const page=await browser.newPage();page.setDefaultTimeout(5000);
+    await page.goto(`http://127.0.0.1:${server.address().port}/?message=1&source=local-workspace&task=t0&event=48`,{waitUntil:'domcontentloaded'});
+    const option=id=>`.thread-content [data-post="${id}"] .async button[role="radio"]`;
+    await page.waitForSelector(option(48));
+    assert.equal(await page.$$eval('[data-queue-index]',nodes=>nodes.length),2,'응답 큐에 A/B 모두 표시');
+    emit({type:'event',event:{...ask(51),payload:{text:'새 진행 메시지'}}});
+    await page.waitForFunction(()=>document.body.textContent.includes('다음 기록 더 보기'));
+    assert.equal(await page.$eval(option(48),el=>el.disabled),false,'SSE 뒤에도 A는 미답 상태');
+    await page.click(option(48));
+    await page.waitForFunction(sel=>document.querySelector(sel)?.disabled,{},option(48));
+    assert.deepEqual(answers,[{event_id:48,text:'진행 #now'}]);
+    assert.equal(await page.$eval(option(49),el=>el.disabled),false,'A 답변은 B를 닫지 않음');
+    update([pending(a),pending(b)]);
+    await page.waitForFunction(sel=>!document.querySelector(sel)?.disabled,{},option(48));
+    update([pending(a)]);
+    await page.waitForFunction(sel=>document.querySelector(sel)?.disabled,{},option(49));
+    assert.equal(await page.$eval(option(48),el=>el.disabled),false,'다른 기기의 B 답변은 A에 영향 없음');
+    await page.click(option(48));
+    await page.waitForFunction(sel=>document.querySelector(sel)?.disabled,{},option(48));
+    update([pending(a)]);
+    await page.waitForFunction(sel=>!document.querySelector(sel)?.disabled,{},option(48));
+    assert.ok(releaseAnswer);
+    await page.$$eval(option(48),nodes=>nodes.at(-1).click());
+    await page.type('.thread-content [data-post="48"] .async textarea','취소 후 새 초안');
+    releaseAnswer();
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await page.$eval(option(48),el=>el.disabled),false,'지연된 접수 응답이 취소 후 재개된 질문을 잠그지 않음');
+    assert.equal(await page.$eval('.thread-content [data-post="48"] .async textarea',el=>el.value),'취소 후 새 초안','지연된 응답이 재개 후 초안을 지우지 않음');
+    task={...task,pending_asks:undefined,pending_ask:pending(a)};emit({type:'task',task});
+    await page.waitForFunction(()=>document.body.textContent.includes('질문별 미답 상태를 확인하려면 서버를 업데이트'));
+    assert.equal(await page.$eval(option(48),el=>el.disabled),true,'구형 서버에서 일반 메시지로 답변하지 않음');
+  }finally{await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});

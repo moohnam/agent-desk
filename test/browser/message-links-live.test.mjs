@@ -22,7 +22,7 @@ async function fixture(opts={}){
     if(req.method==='POST'&&/\/tasks\/[^/]+\/messages$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'}).end('{"task_id":"t0"}');return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
-      if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,...taskPatch[task.id]}))};
+      if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
       if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
         if(url.searchParams.has('around')){
@@ -164,8 +164,8 @@ test('in the live thread an earlier unanswered Codex question still takes an ans
   try{
     f.special[44]={kind:'assistant',payload:{text:'질문 1',questions:[{title:'DB',options:['sqlite','pg']}]}};
     f.special[46]={kind:'assistant',payload:{text:'질문 2',questions:[{title:'언어',options:['ts','rust']}]}};
-    // Like the hub, only the newest question after my last message is reported open.
-    f.taskPatch.t0={pending_ask:{event_id:46,text:'질문 2',ts:'2026-11-25T00:00:00Z'}};
+    // The hub reports every unanswered question, with the newest retained for older clients.
+    f.taskPatch.t0={pending_asks:[44,46].map(event_id=>({event_id,text:'질문',ts:'2026-11-25T00:00:00Z'})),pending_ask:{event_id:46,text:'질문 2',ts:'2026-11-25T00:00:00Z'}};
     await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
     await f.page.waitForSelector('.thread-content [data-post="44"].flash');
     await f.page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].find(button=>button.textContent==='최신으로').click());

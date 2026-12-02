@@ -355,3 +355,22 @@ test('newest feed publishes partial results and suppresses late progress after c
    assert.deepEqual(complete.events.map(e=>e.id),[1,eventId(10,2)]);
  }finally{release();globalThis.fetch=original;}
 });
+
+
+test('async questions and answers scope their identities and route answers to the native event', async () => {
+ const input=state();input.tasks[0].pending_asks=[{event_id:1,text:'A',ts:''},{event_id:2,text:'B',ts:''}];
+ assert.deepEqual(mapState('async-source',3,input).tasks[0].pending_asks?.map(q=>q.event_id),[eventId(3,1),eventId(3,2)]);
+ assert.equal(mapEvent('async-source',3,{...event(4),kind:'user',payload:{text:'yes',async_question_id:1}}).payload.async_question_id,eventId(3,1));
+ const original=globalThis.fetch, requests:{path:string;body:unknown}[]=[];
+ globalThis.fetch=async(input,init)=>{
+   const path=String(input);
+   if(path==='/api/workspaces')return Response.json([{id:'async-source',view_index:3,name:'workspace',url:'',workspace_id:'uuid',pending:0}]);
+   requests.push({path,body:JSON.parse(String(init?.body))});
+   return Response.json({task_id:'task',queued_id:'queue'});
+ };
+ try {
+   await discoverSources(true);
+   await api.answerAsync(scopeId('async-source','task'),eventId(3,1),'yes');
+   assert.deepEqual(requests,[{path:'/api/workspaces/async-source/tasks/task/async-answers',body:{event_id:1,text:'yes'}}]);
+ }finally{globalThis.fetch=original;}
+});

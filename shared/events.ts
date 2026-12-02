@@ -26,6 +26,8 @@ export const ALERT_STATES: readonly StatusState[] = ['warning', 'error', 'interr
 export interface StatusPayload { kind: 'status'; state: StatusState; detail?: Record<string, unknown> }
 
 export interface UserPayload {
+  /** The assistant question event answered by this message. */
+  async_question_id?: number;
   author?: {peerId:string;ownerId:string;ownerName:string;fingerprint:string};
   text: string;
   channel_context?: ChannelContext;

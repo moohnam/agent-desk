@@ -336,6 +336,7 @@ export const api = {
   createTask: (project_id: string, title: string, prompt: string) =>
     call<TaskView>('POST', '/tasks', { project_id, title, prompt }),
   /** Returns the task that got the message: a new one for #new or #fork. */
+  answerAsync: (taskId: string, eventId: number, text: string) => call<{ task_id: string; pending?: boolean; approvalId?: string } & MessageReceipt>('POST', `/tasks/${taskId}/async-answers`, { event_id: nativeEventId(eventId), text }),
   send: (taskId: string, text: string) => call<{ task_id: string } & MessageReceipt>('POST', `/tasks/${taskId}/messages`, { text }),
   sendCode: (taskId: string, text: string, operationId: string) => call<{ task_id: string } & MessageReceipt>('POST', `/tasks/${taskId}/messages`, { text, code_review: true },undefined,undefined,operationId),
   scheduleReply: (taskId: string, text: string, at: string, operationId: string, sessionId?: string) =>

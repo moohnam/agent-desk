@@ -1472,3 +1472,54 @@ test('message windows remain bounded around old cards and page every intervening
   hub.dispose();
   hub.store.database.close();
 });
+
+test('async answers resolve individual questions, reserve the queue, and reopen on cancellation', (t) => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const ask = (text: string) => hub.store.addEvent(sessionId, taskId, 'assistant', { text, questions: [{ question: text }] });
+  const a = ask('A'), b = ask('B');
+  const answer = (event_id: number, text = 'answer') => workspaceApi(hub, 'POST', new URL(`/tasks/${taskId}/async-answers`, 'http://workspace'), { event_id, text });
+  assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).pending_asks?.map(q => q.event_id), [b.id, a.id]);
+  assert.equal(answer(a.id).status, 202);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [b.id]);
+  assert.throws(() => answer(a.id), (e: unknown) => e instanceof HttpError && e.status === 409);
+  hub.cancelQueued(taskId, hub.store.queued()[0].id);
+  assert.equal(hub.store.openAsyncQuestions(taskId).length, 2);
+  assert.equal(answer(a.id).status, 202);
+  runner.say({ type: 'busy', sessionId, busy: false });
+  assert.equal((hub.store.lastEventOf(taskId, 'user')?.payload as { async_question_id?: number }).async_question_id, a.id);
+  assert.match(runner.last('send')!.text, /"question":"A"/);
+  assert.doesNotMatch(runner.last('send')!.text, /"question":"B"/);
+  assert.match(runner.last('send')!.text, /사용자 답변[\s\S]*answer/);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [b.id]);
+  assert.throws(() => answer(a.id), (e: unknown) => e instanceof HttpError && e.status === 409);
+  assert.throws(() => answer(b.id, '#new diverted'), (e: unknown) => e instanceof HttpError && e.status === 400);
+  assert.throws(() => answer(-1), (e: unknown) => e instanceof HttpError && e.status === 400);
+  hub.sendMessage(taskId, '#now general followup');
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+});
+
+test('async answers never consume approval questions and reject another task or old session', (t) => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const question = hub.store.addEvent(sessionId, taskId, 'assistant', { text: 'async', questions: [{ question: 'async' }] });
+  const other = hub.compose(`@web:${dir} other`);
+  assert.throws(() => hub.answerAsyncQuestion(other.id, question.id, 'wrong task'), (e: unknown) => e instanceof HttpError && e.status === 404);
+  runner.say({ type: 'approval_request', sessionId, approvalId: 'separate-question', toolName: 'AskUserQuestion',
+    input: { questions: [{ question: 'approval question' }] } });
+  hub.answerAsyncQuestion(taskId, question.id, 'async answer');
+  assert.equal(runner.last('approval_result'), undefined);
+  assert.equal(hub.store.getApproval('separate-question')?.status, 'pending');
+  assert.equal(hub.store.queued({ taskId })[0].async_question_id, question.id);
+  const persisted = join(dir, 'queued-answer.sqlite');
+  hub.store.database.prepare('VACUUM INTO ?').run(persisted);
+  const reopened = new Store(persisted);
+  try {
+    assert.equal(reopened.queued({ taskId })[0].async_question_id, question.id);
+    assert.deepEqual(reopened.openAsyncQuestions(taskId), []);
+    reopened.dequeue(reopened.queued({ taskId })[0].id);
+    assert.equal(reopened.openAsyncQuestions(taskId)[0].event_id, question.id);
+  } finally { reopened.database.close(); }
+  const oldQuestion = hub.store.addEvent('old-session', taskId, 'assistant', { text: 'old', questions: [{ question: 'old' }] });
+  assert.throws(() => hub.answerAsyncQuestion(taskId, oldQuestion.id, 'old answer'), (e: unknown) => e instanceof HttpError && e.status === 404);
+});

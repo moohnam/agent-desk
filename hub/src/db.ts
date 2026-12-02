@@ -102,6 +102,7 @@ function feedWhere(f: FeedFilter): { where: string; args: string[] } {
  * `body`/`skills` what the agent receives; `kind` see QueuedKind.
  */
 export interface Queued {
+  async_question_id?: number | null;
   id: string; task_id: string; session_id: string; text: string; body: string; skills: string[];
   mode: PermissionMode | null; created_at: string; kind?: QueuedKind | 'scheduled' | null;
   skill_snapshot?: import('../../shared/protocol.ts').SkillSnapshot;
@@ -240,6 +241,7 @@ export class Store {
       // The order messages are sent in; the user can change it. Existing ones keep theirs.
       this.db.exec('ALTER TABLE queued ADD COLUMN ord INTEGER; UPDATE queued SET ord = rowid;');
     }
+    if (!queuedCols.some((c) => c.name === 'async_question_id')) this.db.exec('ALTER TABLE queued ADD COLUMN async_question_id INTEGER');
     if (!queuedCols.some((c) => c.name === 'kind')) this.db.exec('ALTER TABLE queued ADD COLUMN kind TEXT');
     if (!queuedCols.some((c) => c.name === 'channel_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN channel_context_json TEXT');
     if (!queuedCols.some((c) => c.name === 'connector_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN connector_context_json TEXT');
@@ -684,18 +686,24 @@ export class Store {
     return row?.id ?? null;
   }
 
-  /**
-   * The task's Codex async question still unanswered: an agent message with `questions` that no
-   * message of mine followed (the next one is the answer).
-   */
+  /** Explicit answers settle one question; ordinary user messages retain the legacy settle-all behavior. */
+  openAsyncQuestions(taskId: string): { event_id: number; text: string; ts: string }[] {
+    const session = this.latestSession(taskId);
+    if (!session) return [];
+    const rows = this.db.prepare(`SELECT e.id, e.ts, e.payload_json FROM event e
+      WHERE e.task_id = ? AND e.session_id = ? AND e.kind = 'assistant'
+      AND e.id > COALESCE((SELECT MAX(id) FROM event WHERE task_id = ? AND kind = 'user'
+        AND json_type(payload_json, '$.async_question_id') IS NULL), 0)
+      AND json_array_length(e.payload_json, '$.questions') > 0
+      AND NOT EXISTS (SELECT 1 FROM event a WHERE a.task_id = e.task_id AND a.kind = 'user'
+        AND a.id > e.id AND json_extract(a.payload_json, '$.async_question_id') = e.id)
+      AND NOT EXISTS (SELECT 1 FROM queued q WHERE q.task_id = e.task_id AND q.async_question_id = e.id)
+      ORDER BY e.id DESC`).all(taskId, session.id, taskId) as { id: number; ts: string; payload_json: string }[];
+    return rows.map(row => ({ event_id: row.id, text: JSON.parse(row.payload_json).text ?? '', ts: row.ts }));
+  }
+
   openAsyncQuestion(taskId: string): { event_id: number; text: string; ts: string } | null {
-    const lastUser = this.lastEventOf(taskId, 'user')?.id ?? 0;
-    const row = this.db.prepare(`SELECT id, ts, payload_json FROM event WHERE task_id = ? AND kind = 'assistant' AND id > ?
-      AND payload_json LIKE '%"questions":[%' ORDER BY id DESC LIMIT 1`).get(taskId, lastUser) as
-      { id: number; ts: string; payload_json: string } | undefined;
-    if (!row) return null;
-    const p = JSON.parse(row.payload_json) as { text?: string; questions?: unknown[] };
-    return p.questions?.length ? { event_id: row.id, text: p.text ?? '', ts: row.ts } : null;
+    return this.openAsyncQuestions(taskId)[0] ?? null;
   }
 
   /** Projects whose root contains `path`, deepest first. */
@@ -707,9 +715,9 @@ export class Store {
 
   enqueue(q: Queued) {
     this.origins.remember(q.id);
-    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, ord)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
-      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null);
+    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, async_question_id, ord)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
+      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null, q.async_question_id ?? null);
   }
   /** Hands a session's waiting messages to the session that replaced it. */
   moveQueued(fromSession: string, toSession: string) {
