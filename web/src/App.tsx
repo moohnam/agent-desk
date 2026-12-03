@@ -429,17 +429,17 @@ export function App() {
    * feed's top. Posts arriving above it are pushed out of view instead of pushing it down; done
    * here rather than by the browser's scroll anchoring, which WebKit (the desktop app) lacks.
    */
-  const feedAnchor = useRef(new Map<string, { id: number; top: number }>());
+  const feedAnchor = useRef(new Map<string, { id: number; top: number; scrollTop: number }>());
   const markAnchor = (colId: string, feed: HTMLElement) => {
     const feedTop = feed.getBoundingClientRect().top;
     const el = firstPostBelow(feed, feedTop);
-    if (el) feedAnchor.current.set(colId, { id: Number(el.dataset.post), top: el.getBoundingClientRect().top - feedTop });
+    if (el) feedAnchor.current.set(colId, { id: Number(el.dataset.post), top: el.getBoundingClientRect().top - feedTop, scrollTop: feed.scrollTop });
     else feedAnchor.current.delete(colId);
   };
   // Layout effect: runs before the browser's scroll anchoring reports the insert as a scroll.
   useLayoutEffect(() => {
     const next: Record<string, number> = {};
-    const scrolls: { feed: HTMLElement; top: number }[] = [];
+    const scrolls: { feed: HTMLElement; top: number; anchor?: { scrollTop: number } }[] = [];
     for (const col of deck) {
       const top = col.posts[0]?.id;
       if (col.id === THREAD || top == null) continue;
@@ -448,9 +448,11 @@ export function App() {
       if (anchor) {
         const feed = document.querySelector<HTMLElement>(`section[data-col="${col.id}"] .feed`);
         const el = feed?.querySelector<HTMLElement>(`[data-post="${anchor.id}"]`);
-        if (feed && el) {
+        // Scroll events can arrive after this layout effect. Respect a position
+        // already changed by the reader instead of restoring the stale anchor.
+        if (feed && el && Math.abs(feed.scrollTop - anchor.scrollTop) < 1) {
           const moved = el.getBoundingClientRect().top - feed.getBoundingClientRect().top - anchor.top;
-          if (Math.abs(moved) >= 1) scrolls.push({ feed, top: feed.scrollTop + moved });
+          if (Math.abs(moved) >= 1) scrolls.push({ feed, top: feed.scrollTop + moved, anchor });
         }
       }
       if (seen == null || atTop.current.get(col.id) !== false) {
@@ -462,7 +464,10 @@ export function App() {
       const n = col.posts.findIndex((p) => p.id === seen);
       if (n !== 0) next[col.id] = n < 0 ? col.posts.length : n;
     }
-    for (const { feed, top } of scrolls) feed.scrollTop = top;
+    for (const { feed, top, anchor } of scrolls) {
+      feed.scrollTop = top;
+      if (anchor) anchor.scrollTop = feed.scrollTop;
+    }
     setUnseen((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
   }, [deck]);
   // Older posts (drawn or loaded as a feed nears its bottom) are FeedColumn's.

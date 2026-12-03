@@ -1,3 +1,4 @@
+import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
 import { feedParams, type FeedFilter } from '../../shared/api.ts';
 import type { AccessView, ChannelMessageInput, MessageReceipt, NoteContext, Subagent } from '../../shared/api.ts';
 import type { UpdateView } from '../../shared/update.ts';
@@ -18,6 +19,14 @@ async function writeNotePost<T>(eventId: number, write: () => Promise<T>): Promi
 export const workspaceOperationId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
 export class CodeSendRejected extends Error {}
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, target?:string, operationId?: string, explicitLocal = false): Promise<T> {
   let source=target??'';
@@ -55,9 +64,10 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     body: input ? JSON.stringify(input) : undefined,
     signal,
   };
-  const send = async () => {
-    const res = await fetch(`${sourceBase(source)}${path}`, init);
-    const data = await res.json().catch(() => ({}));
+  const bounded = /^\/(?:skills|runners|channels)(?:\/|$)/.test(route) || route === '/settings';
+  const read = async (requestSignal?: AbortSignal) => {
+    const res = await fetch(`${sourceBase(source)}${path}`, {...init, signal: requestSignal});
+    const data = await res.json().catch(error => { if (requestSignal?.aborted) throw requestSignal.reason; return {}; });
     if (scheduling && res.ok && data?.shared_pending !== true &&
         (typeof data?.task_id !== 'string' || typeof data?.queued_id !== 'string'))
       throw new Error('예약 접수 결과를 확인하지 못했습니다. 입력을 그대로 두고 다시 시도해 주세요');
@@ -65,11 +75,12 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
       throw new Error('코드 전송 결과를 확인하지 못했습니다. 다시 시도해 주세요');
     return { res, data };
   };
-  const { res, data } = await send().catch(e=>{if(requestId&&!signal?.aborted)return send();throw e;});
+  const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
+  const { res, data } = await send().catch(e=>{if(requestId&&!signal?.aborted&&!(e instanceof RequestTimeout))return send();throw e;});
   if (!res.ok) {
     if (codeReview && res.status >= 400 && res.status < 500 && ![408,425,429].includes(res.status) && typeof data.error === 'string')
       throw new CodeSendRejected(data.error);
-    throw new Error(data.error ?? `HTTP ${res.status}`);
+    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`);
   }
   if (data.shared_pending) throw new SharedPending(data.operation_id);
   if(source && method==='POST' && /^\/tasks\/[^/]+\/move$/.test(route))
@@ -406,13 +417,13 @@ export const api = {
   /** Only the engines and keys given change; null clears one. */
   saveSettings: (s: { [E in keyof Settings]?: Partial<Settings[E]> }, signal?: AbortSignal) => call<Settings>('PUT', '/settings', s, signal),
   skills: (source='') => call<Skill[]>('GET', '/skills',undefined,undefined,source),
-  createSkillFromContent: (content: string) => call<Skill>('POST', '/skills', { content }),
+  createSkillFromContent: (content: string) => call<Skill & {file_revision?: string}>('POST', '/skills', { content }),
   createSkill: (name: string, description: string) => call<Skill>('POST', '/skills', { name, description }),
   deleteSkill: (name: string) => call('DELETE', `/skills/${name}`),
   readSkillFile: (name: string, path: string) =>
-    call<{ path: string; content: string; executable: boolean }>('GET', `/skills/${name}/file?path=${encodeURIComponent(path)}`),
-  writeSkillFile: (name: string, path: string, content: string) =>
-    call<Skill>('PUT', `/skills/${name}/file?path=${encodeURIComponent(path)}`, { content }),
-  deleteSkillFile: (name: string, path: string) =>
-    call<Skill>('DELETE', `/skills/${name}/file?path=${encodeURIComponent(path)}`),
+    call<{ path: string; content: string; executable: boolean; revision?: string }>('GET', `/skills/${name}/file?path=${encodeURIComponent(path)}`),
+  writeSkillFile: (name: string, path: string, content: string, expected_revision?: string | null) =>
+    call<Skill & {file_revision?: string}>('PUT', `/skills/${name}/file?path=${encodeURIComponent(path)}`, { content, expected_revision }),
+  deleteSkillFile: (name: string, path: string, expected_revision?: string) =>
+    call<Skill>('DELETE', `/skills/${name}/file?path=${encodeURIComponent(path)}`, {expected_revision}),
 };

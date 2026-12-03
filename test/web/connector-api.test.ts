@@ -41,7 +41,8 @@ test('connector calls stay on the local origin and send an empty JSON connect re
   assert.equal(calls[0].init.credentials, 'same-origin');
   assert.equal(calls[0].init.cache, 'no-store');
   assert.equal(calls[0].init.redirect, 'error');
-  assert.equal(calls[0].init.signal, signal);
+  assert.equal(calls[0].init.signal?.aborted, false);
+  assert.notEqual(calls[0].init.signal, signal, 'a bounded child signal is used');
 });
 
 test('an empty successful tool catalog stays distinct from HTTP and malformed-catalog failures', async t => {

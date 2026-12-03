@@ -1,3 +1,4 @@
+import { requestWithTimeout } from './requestTimeout.ts';
 export type ConnectorService = 'slack' | 'jira';
 export interface ConnectorStatus {
   service: ConnectorService;
@@ -25,14 +26,16 @@ export function validAuthorizationUrl(service: ConnectorService, value: unknown)
 }
 
 // Connections belong to this local hub, never to a federated task source.
-async function request(path: string, signal: AbortSignal, method = 'GET'): Promise<unknown> {
+function request(path: string, signal: AbortSignal, method = 'GET'): Promise<unknown> {
+  return requestWithTimeout(async requestSignal => {
   const response = await fetch('/api/connectors' + path, {
-    method, signal, mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    method, signal: requestSignal, mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}),
   });
   const value = await response.json();
   if (!response.ok) throw new Error(typeof value?.error === 'string' ? value.error : `연결 요청 실패 (HTTP ${response.status})`);
   return value;
+  }, signal, method);
 }
 
 export const connectorApi = {
