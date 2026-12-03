@@ -1312,7 +1312,10 @@ export class Hub extends DeskCore {
   }
 
   /** The working directory of a task's latest session, for resolving relative links in its replies. */
-  cwdOf(taskId: string): string | undefined { return this.store.latestSession(taskId)?.cwd ?? this.store.taskCwd(taskId); }
+  cwdOf(taskId: string): string | undefined { return this.store.latestSession(taskId)?.cwd; }
+
+  /** The session directory or, for a task moved before starting an engine, its preserved directory. */
+  taskCwdOf(taskId: string): string | undefined { return this.cwdOf(taskId) ?? this.store.taskCwd(taskId); }
 
   /**
    * A message sent while the agent's question waits: taken as the answer, as if "답하지 않기" were

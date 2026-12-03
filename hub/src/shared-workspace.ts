@@ -208,7 +208,7 @@ export class SharedWorkspace {
       const href=url.searchParams.get('href');
       if(!href)throw new HttpError(400,'href is required');
       const taskId=url.searchParams.get('task_id');
-      const cwd=taskId?this.hub.cwdOf(taskId):undefined;
+      const cwd=taskId?this.hub.taskCwdOf(taskId):undefined;
       if(cwd && remoteLocation(cwd) && !/^(akb|lectern):/i.test(href))throw new HttpError(409,'원격 머신의 파일입니다. 해당 머신에서 이 경로를 열어 주세요');
       return linkTarget(href,cwd);
     }
@@ -291,7 +291,7 @@ export class SharedWorkspace {
         if (req.method === 'GET' && url.pathname === '/v1/file-path') {
           const task = url.searchParams.get('task_id'), href = url.searchParams.get('href');
           if (!task || !href || href.length > 4096) throw new HttpError(400, '작업과 문서 경로가 필요합니다');
-          if (this.localAuthority && remoteLocation(this.hub.cwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
+          if (this.localAuthority && remoteLocation(this.hub.taskCwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
           const path = await workspaceDocumentPath(this.hub, task, href, url.searchParams.get('approved_path') ?? undefined, !this.localAuthority);
           assertAuthorized();
           return json(res, 200, { path });

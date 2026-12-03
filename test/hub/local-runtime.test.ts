@@ -84,7 +84,8 @@ test('a note keeps the original same-named document and code root across moves a
     const before=await workspaceDocumentPath(runtime.hub,note.id,'report.md');
     assert.equal(readFileSync(before,'utf8'),'original document');
     runtime.hub.moveTask(note.id,target.id);
-    assert.equal(runtime.hub.cwdOf(note.id),original);
+    assert.equal(runtime.hub.cwdOf(note.id),undefined,'a preserved directory does not create an engine session');
+    assert.equal(runtime.hub.taskCwdOf(note.id),original);
     assert.equal(runtime.hub.taskView(runtime.hub.store.getTask(note.id)!).cwd,original);
     assert.equal(taskCodeRoot(runtime.hub,note.id),original);
     const after=await workspaceDocumentPath(runtime.hub,note.id,'report.md');
@@ -93,7 +94,8 @@ test('a note keeps the original same-named document and code root across moves a
     await assert.rejects(workspaceFile(runtime.hub,note.id,'secret.bin'),{status:404});
     assert.deepEqual(runtime.hub.store.listSessions(note.id),[]);
     runtime.close();runtime=new LocalRuntime(db,{runner,skills:new SkillStore(join(dir,'skills'))});
-    assert.equal(runtime.hub.cwdOf(note.id),original);
+    assert.equal(runtime.hub.cwdOf(note.id),undefined);
+    assert.equal(runtime.hub.taskCwdOf(note.id),original);
     assert.equal(readFileSync(await workspaceDocumentPath(runtime.hub,note.id,'report.md'),'utf8'),'original document');
     const third=runtime.hub.createProject('third',dir);runtime.hub.moveTask(note.id,third.id);
     assert.equal(taskCodeRoot(runtime.hub,note.id),original);

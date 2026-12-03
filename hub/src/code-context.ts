@@ -71,7 +71,7 @@ export async function resolveRegisteredWorktree(cwd: string, worktree: string) {
 }
 export function taskCodeRoot(hub:Hub,taskId:string,shared=false) {
   const task=hub.store.getTask(taskId);if(!task)throw new HttpError(404,'작업을 찾을 수 없습니다');
-  const cwd=hub.cwdOf(taskId)??hub.store.getProject(task.project_id)?.root_path;if(!cwd)throw new HttpError(404,'작업 폴더가 없습니다');
+  const cwd=hub.taskCwdOf(taskId)??hub.store.getProject(task.project_id)?.root_path;if(!cwd)throw new HttpError(404,'작업 폴더가 없습니다');
   const remote=remoteLocation(cwd);if(remote&&!shared)throw new HttpError(409,'원격 작업공간 연결이 필요합니다');
   return expandHome(remote?.path??cwd);
 }
