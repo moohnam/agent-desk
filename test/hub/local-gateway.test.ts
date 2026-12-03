@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY } from '../../hub/src/runtime-compatibility.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -83,7 +84,7 @@ test('local gateway forwards compose and retains one offline message across its 
   };
   const api = async (path: string, method = 'GET', body?: unknown, operationId = randomUUID()) => {
     const response = await fetch(gateway!.url + '/api' + path, {
-      method, headers: {'content-type': 'application/json', 'x-desk-operation-id': operationId},
+      method, headers: {'content-type': 'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown', 'x-desk-operation-id': operationId},
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     return {status: response.status, body: await response.json() as any};
@@ -160,7 +161,7 @@ test('local gateway forwards compose and retains one offline message across its 
     assert.equal((await api('/channels')).body[0].id, channelId);
     assert.equal(authority.hub.channels.list()[0].id, channelId);
     const ingest = await fetch(`${gateway.url}/api/channels/${channelId}/entries`, {
-      method: 'POST', headers: {authorization: `Bearer ${channelToken}`, 'content-type': 'application/json'},
+      method: 'POST', headers: {'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization: `Bearer ${channelToken}`, 'content-type': 'application/json'},
       body: JSON.stringify({entries: [{external_id: 'entry-1', body: 'from producer'}]}),
     });
     assert.equal(ingest.status, 200);
@@ -168,15 +169,15 @@ test('local gateway forwards compose and retains one offline message across its 
     assert.equal(gateway.hub.channels.list().length, 0);
 
     const mcpRequest = {jsonrpc: '2.0', id: 1, method: 'tools/list', params: {}};
-    const mcpGateway = await fetch(gateway.url + '/mcp', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(mcpRequest)});
+    const mcpGateway = await fetch(gateway.url + '/mcp', {method: 'POST', headers: {'content-type': 'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown'}, body: JSON.stringify(mcpRequest)});
     const mcpAuthority = await fetch(authorityUrl + '/v1/mcp', {method: 'POST', headers: {
-      authorization: `Bearer ${peer.token}`, 'x-workspace-id': authority.workspace.id, 'content-type': 'application/json',
+      'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization: `Bearer ${peer.token}`, 'x-workspace-id': authority.workspace.id, 'content-type': 'application/json',
     }, body: JSON.stringify(mcpRequest)});
     assert.equal(mcpGateway.status, mcpAuthority.status);
     assert.deepEqual(await mcpGateway.json(), await mcpAuthority.json());
 
     const sharedPeer = createServer((req, res) => {
-      res.writeHead(req.url === '/v1/identity' ? 200 : 404, {'content-type': 'application/json'});
+      res.writeHead(req.url === '/v1/identity' ? 200 : 404, {'content-type': 'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown'});
       res.end(JSON.stringify(req.url === '/v1/identity' ? {version: 1, workspace_id: 'unrelated-shared-peer'} : {error: 'not found'}));
     });
     const sharedUrl = await listen(sharedPeer);
@@ -196,7 +197,7 @@ test('local gateway forwards compose and retains one offline message across its 
     let remoteStream: import('node:http').IncomingMessage | undefined;
     try {
       const localStream: Response = await fetch(gateway.url + streamPath, {signal: localStreamAbort.signal});
-      const remoteHeaders = {host: 'desk.example.test', authorization: `Bearer ${gateway.access.token}`, 'content-type': 'application/json'};
+      const remoteHeaders = {host: 'desk.example.test', 'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization: `Bearer ${gateway.access.token}`, 'content-type': 'application/json'};
       const remoteRequest = (path: string, method = 'GET', body?: unknown) => new Promise<{
         status: number; body: any; headers: import('node:http').IncomingHttpHeaders;
       }>((resolve, reject) => {
@@ -278,7 +279,7 @@ test('local gateway forwards compose and retains one offline message across its 
           : path.pathname === '/v1/read' && path.searchParams.get('path') === '/feed'
             ? [{id: 1, task_id: 'shared-task', kind: 'assistant', payload: {text: 'shared remains live'}}]
             : {error: 'not found'};
-      res.writeHead('error' in body ? 404 : 200, {'content-type': 'application/json'});
+      res.writeHead('error' in body ? 404 : 200, {'content-type': 'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown'});
       res.end(JSON.stringify(body));
     });
     const liveSharedUrl = await listen(liveSharedPeer);
@@ -327,7 +328,7 @@ test('a legacy hub accepts the explicit local compose header without a local aut
     hub.createProject('same',dir);
     const url=await listen(server);
     for(const explicit of [false,true]) {
-      const response=await fetch(url+'/api/compose',{method:'POST',headers:{'content-type':'application/json',...(explicit?{'x-desk-workspace':'local'}:{})},body:JSON.stringify({text:'@same #note 레거시 로컬 선택'})});
+      const response=await fetch(url+'/api/compose',{method:'POST',headers:{'content-type':'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',...(explicit?{'x-desk-workspace':'local'}:{})},body:JSON.stringify({text:'@same #note 레거시 로컬 선택'})});
       assert.equal(response.status,201,await response.text());
     }
     assert.equal(store.listTasks().length,2);

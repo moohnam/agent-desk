@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY, sameRuntimeCompatibility, VERSION_GUIDANCE } from '../runtime-compatibility.ts';
 import { modelReference } from '../../../shared/compose.ts';
 import { DEFAULT_INSTRUCTIONS } from '../instruction-store.ts';
 import { spawn } from 'node:child_process';
@@ -15,6 +16,7 @@ const RETRY_MS = 1000;
 const SPAWN_EVERY_MS = 10_000;
 const MAX_RETRY_MS = 30_000;
 const connectionLog: Record<RunnerConnectionProblem, string> = {
+  version: VERSION_GUIDANCE,
   unreachable: '로컬 러너의 연결 주소와 실행 상태를 확인하세요.',
   authentication: '로컬 러너가 연결을 확인하지 않았습니다. 연결 토큰 설정과 러너 로그를 확인하세요.',
   token: '허브가 로컬 러너의 연결 토큰을 읽지 못했습니다. 파일 경로와 읽기 권한을 확인하세요.',
@@ -26,6 +28,7 @@ export type RunnerMessageListener = (message: RunnerToHub, receipt?: LocalOutput
 
 /** What the hub needs of its runner connection; tests give the hub a fake one. */
 export interface RunnerPort {
+  assertCompatible?(sessionId?: string): void;
   /** Connected, and the runner's hello handled. */
   readonly connected: boolean;
   readonly id: string | null;
@@ -150,10 +153,11 @@ export class RunnerClient implements RunnerPort {
       if (this.stopped) { socket.destroy(); return; }
       problem = 'authentication';
       // Read now rather than once: a runner started meanwhile may have just written it.
-      try { writeLine(socket, { type: 'auth', token: (this.options.token ?? runnerToken)(), protocolVersion: PROTOCOL_VERSION, confirmOutput: true } satisfies HubToRunner); }
+      try { writeLine(socket, { type: 'auth', compatibility:RUNTIME_COMPATIBILITY, token: (this.options.token ?? runnerToken)(), protocolVersion: PROTOCOL_VERSION, confirmOutput: true } satisfies HubToRunner); }
       catch { problem = 'token'; socket.destroy(); return; }
       readLines(socket, (raw) => {
         if (this.socket !== socket || socket.destroyed) return;
+        if ((raw as {type?:string} | null)?.type === 'version_mismatch') { problem='version'; socket.destroy(); return; }
         if ((raw as { type?: string } | null)?.type === 'output') {
           const output = readOutput(raw);
           if (!output || !outputStream || !this.id) { socket.destroy(); return; }
@@ -171,6 +175,7 @@ export class RunnerClient implements RunnerPort {
         if (typeof m === 'string') { console.error('러너 응답의 형식이 잘못되었습니다.'); return; }
         const hello = m.type === 'hello';
         if (m.type === 'hello') {
+          if (m.protocolVersion !== PROTOCOL_VERSION || !sameRuntimeCompatibility(m.compatibility)) { problem='version'; socket.destroy(); return; }
           clearTimeout(handshake);
           this.retryMs = RETRY_MS;
           this.connectionProblem = undefined;
@@ -183,9 +188,7 @@ export class RunnerClient implements RunnerPort {
           this.supportsConnectorMcp = !!m.capabilities.connectorMcp;
           this.supportsIpv6Mcp = m.capabilities.ipv6Mcp === true;
           this.supportsModelCatalogs = m.capabilities.modelCatalogs !== undefined;
-          if (m.protocolVersion !== PROTOCOL_VERSION && this.options.spawnIfMissing !== false) {
-            console.warn(`runner speaks protocol ${m.protocolVersion ?? '(none)'}, this hub ${PROTOCOL_VERSION}: restart the runner (npm run runner:stop)`);
-          }
+
         } else if (m.type === 'closed') {
           this.live.delete(m.sessionId);
         }

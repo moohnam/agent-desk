@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY, sameRuntimeCompatibility, VERSION_GUIDANCE } from '../runtime-compatibility.ts';
 import { join } from 'node:path';
 import { maintenanceActive } from '../runtime-control.ts';
 import { Hub } from '../hub.ts';
@@ -70,7 +71,7 @@ export class SharedRuntime {
       && !usageReports.length && snapshot===this.snapshot && Date.now()-this.exchangedAt<5000)return;
     for(let batch=0;batch<16;batch++) {
       const events=this.journal.events();
-      const reply=this.hub.atomic(()=>this.hub.remotes.exchange(this.runnerId,{version:1,journalId:this.journal.id,commandAck:this.journal.commandAck,events,
+      const reply=this.hub.atomic(()=>this.hub.remotes.exchange(this.runnerId,{version:1,compatibility:RUNTIME_COMPATIBILITY,journalId:this.journal.id,commandAck:this.journal.commandAck,events,
         more:this.journal.lastEvent>(events.at(-1)?.seq??this.journal.eventAck),sessions:this.agent.runner.snapshot(),engines:this.agent.runner.capabilities.engines,
         modelCatalogs:this.agent.runner.capabilities.modelCatalogs,skillSnapshot:this.agent.runner.capabilities.skillSnapshot,instructions:true,connectorMcp:true,usageReports}));
       if (reply.refreshModels) this.agent.runner.refreshModels(reply.forceModelRefresh);

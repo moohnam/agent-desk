@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY } from '../../hub/src/runtime-compatibility.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { request as httpRequest } from 'node:http';
@@ -76,13 +77,13 @@ test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation an
   await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
   const url=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
   const session=await sshLogin(url,workspace.id,key,AbortSignal.timeout(10000));
-  const headers={authorization:`Bearer ${session.token}`,'x-workspace-id':workspace.id};
+  const headers={'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${session.token}`,'x-workspace-id':workspace.id};
   assert.equal((await fetch(url+'/v1/ssh/peers',{headers})).status,200);
   assert.equal((await fetch(url+'/v1/ssh/peers',{headers:{...headers,'x-workspace-id':'wrong'}})).status,409);
-  assert.equal((await fetch(url+'/v1/identity',{headers:{authorization:`Bearer ${runtime.token}`}})).status,403);
+  assert.equal((await fetch(url+'/v1/identity',{headers:{'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${runtime.token}`}})).status,403);
   assert.equal((await fetch(url+'/v1/ssh/peers',{headers:{...headers,origin:'https://untrusted.example'}})).status,403);
   const memberSession=await sshLogin(url,workspace.id,other,AbortSignal.timeout(10000));
-  assert.equal((await fetch(url+'/v1/ssh/peers',{headers:{...headers,authorization:`Bearer ${memberSession.token}`}})).status,403);
+  assert.equal((await fetch(url+'/v1/ssh/peers',{headers:{...headers,'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${memberSession.token}`}})).status,403);
   const enrolledKey=publicKey(readFileSync(candidateFile+'.pub','utf8')).key;
   assert.ok((await agentPublicKeys()).some(k=>k.key===enrolledKey));
   const initial={workspaceId:workspace.id,name:'new-Mac',ownerName:'새 사용자',publicKey:enrolledKey};
@@ -99,14 +100,14 @@ test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation an
   assert.equal(requester.list()[0]?.pending,0);
   await assert.rejects(sshLogin(url,workspace.id,enrolledKey,AbortSignal.timeout(10000)),{status:401});
   const list=async (auth=headers)=>fetch(url+'/v1/ssh/requests',{headers:auth});
-  assert.equal((await list({...headers,authorization:`Bearer ${memberSession.token}`})).status,403);
+  assert.equal((await list({...headers,'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${memberSession.token}`})).status,403);
   let [incoming]=await (await list()).json() as {id:string;name:string;ownerName:string;fingerprint:string}[];
   assert.equal(incoming.ownerName,initial.ownerName);
   assert.equal(incoming.fingerprint,publicKey(enrolledKey).fingerprint);
   const respond=(approve:boolean,auth=headers)=>fetch(url+'/v1/ssh/requests/'+incoming.id,{
-    method:'POST',headers:{...auth,'content-type':'application/json'},body:JSON.stringify({approve}),
+    method:'POST',headers:{...auth,'content-type':'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown'},body:JSON.stringify({approve}),
   });
-  assert.equal((await respond(true,{...headers,authorization:`Bearer ${memberSession.token}`})).status,403);
+  assert.equal((await respond(true,{...headers,'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${memberSession.token}`})).status,403);
   assert.equal((await respond(true)).status,200);
   assert.deepEqual(await (await list()).json(),[]);
   assert.equal((await respond(false)).status,409);
@@ -134,7 +135,7 @@ test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation an
   const target=workspace.execute(admin.peerId,{id:randomUUID(),method:'POST',path:'/compose',body:{text:`@target:${dir} #claude original`}}).body;
   const sessionId=store.latestSession(target.id)!.id;
   const requestId=randomUUID();
-  const response=await fetch(url+'/v1/broker/receive',{method:'POST',headers:{...headers,authorization:`Bearer ${memberSession.token}`,'content-type':'application/json'},body:JSON.stringify({id:requestId,text:'question',to_task_id:target.id,from:{task_id:'foreign-task',session_id:sessionId,project_name:'remote',seq:1,title:'foreign',cwd:dir}})});
+  const response=await fetch(url+'/v1/broker/receive',{method:'POST',headers:{...headers,'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${memberSession.token}`,'content-type':'application/json'},body:JSON.stringify({id:requestId,text:'question',to_task_id:target.id,from:{task_id:'foreign-task',session_id:sessionId,project_name:'remote',seq:1,title:'foreign',cwd:dir}})});
   assert.equal(response.status,200,JSON.stringify(await response.json()));
   assert.equal(store.origins.queued(requestId)?.peerId,member.peerId,'the untrusted from.session_id must not impersonate the admin');
   const queued=store.queued({taskId:target.id});
@@ -156,7 +157,7 @@ test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation an
     const fresh=await sshLogin(url,workspace.id,key,AbortSignal.timeout(10000));
     const arriving=once(server,'request');
     const responseReady=Promise.withResolvers<number>();
-    const slow=httpRequest(url+path,{method:'POST',headers:{...headers,authorization:`Bearer ${fresh.token}`,'content-type':'application/json'}},res=>{res.resume();res.on('end',()=>responseReady.resolve(res.statusCode!));});
+    const slow=httpRequest(url+path,{method:'POST',headers:{...headers,'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${fresh.token}`,'content-type':'application/json'}},res=>{res.resume();res.on('end',()=>responseReady.resolve(res.statusCode!));});
     slow.on('error',responseReady.reject);slow.write('{');
     await arriving;
     workspace.ssh.invalidate(admin.peerId);

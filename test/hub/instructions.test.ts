@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY } from '../../hub/src/runtime-compatibility.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -121,7 +122,7 @@ test('hub settings API owns its file, enforces origin and detects concurrent edi
     assert.equal(get.headers.get('cache-control'), 'no-store');
     const saved = await get.json() as {revision:string; editable:boolean};
     assert.equal(saved.editable, true);
-    const put = (text:string, origin=url) => fetch(url + '/api/instructions', {method:'PUT',headers:{'content-type':'application/json',origin},body:JSON.stringify({text,revision:saved.revision})});
+    const put = (text:string, origin=url) => fetch(url + '/api/instructions', {method:'PUT',headers:{'content-type':'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',origin},body:JSON.stringify({text,revision:saved.revision})});
     assert.equal((await put('다른 사이트', 'http://evil.invalid')).status, 403);
     assert.equal((await put('허브 지침')).status, 200);
     assert.equal(hub.defaultInstructions(), '허브 지침');
@@ -129,13 +130,13 @@ test('hub settings API owns its file, enforces origin and detects concurrent edi
     access.hostAllowed = () => true;
     access.isLocal = () => false;
     assert.equal((await fetch(url + '/__desk_ready')).headers.get('x-agent-desk-ready'), null);
-    const headers = { authorization: `Bearer ${access.token}` };
+    const headers = { 'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization: `Bearer ${access.token}` };
     const remote = await fetch(url + '/api/instructions', { headers });
     assert.equal(remote.status, 200);
     const visible = await remote.json() as {revision:string; editable:boolean; text:string};
     assert.equal(visible.editable, false);
     assert.equal(visible.text, '허브 지침');
-    assert.equal((await fetch(url + '/api/instructions', {method:'PUT', headers:{...headers, 'content-type':'application/json', origin:url}, body:JSON.stringify({text:'원격 변경',revision:visible.revision})})).status, 403);
+    assert.equal((await fetch(url + '/api/instructions', {method:'PUT', headers:{...headers, 'content-type':'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown', origin:url}, body:JSON.stringify({text:'원격 변경',revision:visible.revision})})).status, 403);
     assert.equal(hub.defaultInstructions(), '허브 지침');
   } finally { await stop(server); hub.dispose(); db.database.close(); rmSync(dir,{recursive:true,force:true}); }
 });

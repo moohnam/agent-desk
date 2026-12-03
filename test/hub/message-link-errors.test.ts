@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY } from '../../hub/src/runtime-compatibility.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -83,7 +84,7 @@ for (const mode of ['direct', 'split-local', 'shared'] as const) {
         store.database.prepare('INSERT INTO workspace_receipt VALUES(?,?,?,?,?)').run(operation.id,mode==='direct'?'peer':peer.id,
           digest(canonical(mode==='direct'?{method:operation.method,path:operation.path,body:operation.body}:operation)),JSON.stringify({status,body:{error:'previous temporary failure'}}),new Date().toISOString());
         if(mode!=='direct') {
-          const legacy=await fetch(authorityUrl+'/v1/receipts/'+operation.id,{headers:{authorization:'Bearer '+peer.token,'x-workspace-id':workspace.id}});
+          const legacy=await fetch(authorityUrl+'/v1/receipts/'+operation.id,{headers:{'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:'Bearer '+peer.token,'x-workspace-id':workspace.id}});
           assert.equal(legacy.status,404);assert.equal((await legacy.json() as {code:string}).code,'receipt_not_found');
         }
         limited=false;

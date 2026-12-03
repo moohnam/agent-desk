@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY } from '../../hub/src/runtime-compatibility.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -211,6 +212,10 @@ test('offline gateway startup requires an existing link with the canonical ident
     await listen(server, port);
     await links.configureLocal(url, token);
     await stop(server);
+    const incompatible=createServer((_req,res)=>{res.writeHead(200,{'content-type':'application/json','x-desk-compatibility':'unsupported'});res.end(JSON.stringify({version:1,workspace_id:authority.workspace.id}));});
+    await listen(incompatible,port);
+    try{assert.equal(await ensureGatewayLocalAuthority({...input,spawnAuthority:(()=>{throw Error('must not replace live authority');}) as never}),'offline');}
+    finally{await stop(incompatible);}
     assert.equal(await ensureGatewayLocalAuthority(input), 'offline');
     await assert.rejects(ensureGatewayLocalAuthority({...input, timeoutMs: 20,
       spawnAuthority: (() => ({pid: 99999999, exitCode: null, signalCode: null,
@@ -251,7 +256,7 @@ if(process.env.AGENT_DESK_DB!==${JSON.stringify(dbPath)})process.exit(5);
 const token=readFileSync(${JSON.stringify(tokenFile)},'utf8').trim();
 createServer((req,res)=>{
   const correct=req.headers.authorization==='Bearer '+token;
-  res.writeHead(correct?200:401,{'content-type':'application/json'});
+  res.writeHead(correct?200:401,{'content-type':'application/json','x-desk-compatibility':${JSON.stringify(RUNTIME_COMPATIBILITY ?? 'unknown')}});
   res.end(JSON.stringify(correct?{version:1,workspace_id:${JSON.stringify(workspace.id)}}:{}));
 }).listen(Number(process.env.AGENT_DESK_SHARED_PORT),'127.0.0.1');
 `);
@@ -266,7 +271,7 @@ createServer((req,res)=>{
       }) as typeof spawn});
     assert.ok(child?.pid);
     assert.equal(existsSync(join(dir,'local-runtime.log')),true);
-    assert.equal((await fetch(`http://127.0.0.1:${port}/v1/identity`,{headers:{authorization:`Bearer ${readFileSync(tokenFile,'utf8').trim()}`}})).status,200);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/v1/identity`,{headers:{'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization:`Bearer ${readFileSync(tokenFile,'utf8').trim()}`}})).status,200);
   } finally {
     if(child?.pid && child.exitCode === null) {
       const exited = new Promise<void>(resolve => child!.once('exit',() => resolve()));
@@ -310,4 +315,13 @@ test('signalled and timed-out children are detected and only the new child is cl
     }
     rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test('compatibility is independent of Git availability and inherited deployment SHA',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-compat-version-'));
+  try{for(const sha of ['', 'ABC123', 'a'.repeat(40), 'b'.repeat(40)]){
+    const moduleUrl=new URL('../../hub/src/runtime-compatibility.ts',import.meta.url).href;
+    const result=spawnSync(process.execPath,['--input-type=module','-e',`const m=await import(${JSON.stringify(moduleUrl)});process.stdout.write(m.RUNTIME_COMPATIBILITY);`],{cwd:dir,env:{PATH:'',HOME:dir,AGENT_DESK_RELEASE_SHA:sha},encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,RUNTIME_COMPATIBILITY);
+  }}finally{rmSync(dir,{recursive:true,force:true});}
 });

@@ -61,7 +61,7 @@ test('direct message receipts replay exactly once and reject changed retries',as
     assert.deepEqual(messageReceipt(hub,peer,id,'/tasks/t/messages',body,send),{status:200,body:{task_id:'t',count:1}});
     assert.deepEqual(messageReceipt(hub,peer,id,'/tasks/t/messages',body,send),{status:200,body:{task_id:'t',count:1}});
     assert.equal(sends,1);
-    for(const status of [408,425,429,503]){
+    for(const status of [408,425,426,429,503]){
       const retry='rollback-transient-'+status;
       assert.throws(()=>messageReceipt(hub,peer,retry,'/tasks/t/messages',body,()=>{
         db.database.prepare('INSERT INTO workspace_receipt VALUES(?,?,?,?,?)').run('partial-side-effect',peer,'hash','{}','now');

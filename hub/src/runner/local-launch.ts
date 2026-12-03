@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY, sameRuntimeCompatibility, VERSION_GUIDANCE } from '../runtime-compatibility.ts';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { closeSync, fchmodSync, openSync, readFileSync, statSync } from 'node:fs';
@@ -74,9 +75,10 @@ async function probe(url: string, token: string, expectedId: string): Promise<'r
   let response: Response;
   try {
     response = await fetch(new URL('/v1/identity', url), {
-      headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(700), redirect: 'error',
+      headers: { 'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown', authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(700), redirect: 'error',
     });
   } catch { return 'absent'; }
+  if (response.status === 426 || response.ok && !sameRuntimeCompatibility(response.headers.get('x-desk-compatibility'))) throw new LocalAuthorityUnavailableError(VERSION_GUIDANCE);
   if (response.status !== 200) throw new Error(`로컬 작업공간 주소가 다른 응답을 보냈습니다 (HTTP ${response.status}). 자동 시작을 중단합니다`);
   let body: unknown;
   try { body = await response.json(); }

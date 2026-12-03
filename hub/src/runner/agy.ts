@@ -1,3 +1,4 @@
+import { engineEnvironment } from './managed-mcp.ts';
 // Antigravity CLI sessions use ACP so native permission prompts can await a Desk decision.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -219,7 +220,7 @@ export const startAgy: StartEngine = (opts) => {
     }
     readySession=undefined;
     appliedMode=undefined;
-    const env = {...process.env};
+    const env = engineEnvironment();
     delete env.AGENT_DESK_AGY_URL;
     delete env.AGENT_DESK_AGY_TOKEN;
     const proc = spawn(AGY_BIN,['acp'],{cwd:opts.cwd,stdio:'pipe',env});
