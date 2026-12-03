@@ -8,4 +8,3 @@ export function frontmatter(md: string): Record<string, string> {
   }
   return out;
 }
-
