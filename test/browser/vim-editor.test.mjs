@@ -593,6 +593,62 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
     }));
 
 
+    await t.test('subagent history builds a recent prefix and jumps to an old chip without building the gap',()=>withPage(async page=>{
+      await page.setViewport({width:1800,height:900});
+      await page.setRequestInterception(true);
+      const respond=(request,body)=>void request.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+      page.on('request',request=>{
+        const url=new URL(request.url()),path=url.pathname;
+        if(path==='/api/state'){
+          const state=interactionData(24)(url);state.tasks=state.tasks.map(task=>({...task,source:'app'}));
+          return respond(request,state);
+        }
+        const list=/\/tasks\/([^/]+)\/subagents$/.exec(path);
+        if(list)return respond(request,Array.from({length:180},(_,index)=>({
+          id:String(index),session_id:'summary-session',task_id:list[1],type:'local_agent',status:'completed',
+          description:'완료 기록 '+index,summary:'장문 종료 요약 '+index+' '+('추가 조사 내용 '.repeat(160)),
+          detailed:false,...(index===0&&{toolUseId:'old-summary-call'}),
+          created_at:'2026-01-01T00:00:00Z',updated_at:new Date(Date.UTC(2026,0,1)+index*1000).toISOString(),
+        })));
+        const thread=/\/tasks\/([^/]+)\/events$/.exec(path);
+        if(thread)return respond(request,{events:[
+          {id:9001,task_id:thread[1],session_id:'summary-session',ts:'2026-01-01T00:00:00Z',kind:'assistant',payload:{text:'조사 작업을 시작합니다.'}},
+          {id:9002,task_id:thread[1],session_id:'summary-session',ts:'2026-01-01T00:00:00Z',kind:'tool',payload:{name:'Agent',toolUseId:'old-summary-call',input:{prompt:'이전 조사'}}},
+        ],more:false});
+        if(/\/subagents\/history$/.test(path))return respond(request,{events:[],more:false});
+        void request.continue();
+      });
+      await openReply(page,origin);
+      await page.waitForSelector('.thread .sa-chip');
+      await page.click('[aria-label="서브 에이전트 창"]');
+      const history='[data-column="history"]',reader=history+' .sa-feed';
+      await page.waitForSelector(history+' [data-history-key="summary-session/179/status"]');
+      const count=()=>page.$$eval(history+' [data-history-key]',rows=>rows.length);
+      assert.ok(await count()<20,'the initial viewport does not construct every long summary');
+      assert.ok(Number(await page.$eval(reader,feed=>feed.dataset.historyUnrendered))>150);
+      await page.click('.thread .sa-chip');
+      const old=history+' [data-history-key="summary-session/0/status"]';
+      await page.waitForSelector(old+' .post.selected');
+      await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,250)));
+      assert.ok(await count()<24,'an explicit chip jump constructs its target without draining intermediate summaries');
+      assert.ok(await page.$eval(old,row=>{
+        const box=row.getBoundingClientRect(),feed=row.closest('.sa-feed').getBoundingClientRect();
+        return box.top<feed.bottom&&box.bottom>feed.top;
+      }),'the requested old summary is immediately in view');
+      await page.click(history+' .thread-head');
+      await page.keyboard.press('g');await page.keyboard.press('g');
+      await page.waitForSelector(history+' [data-history-key="summary-session/179/status"] .post.selected');
+      await page.keyboard.press('G');
+      await page.waitForSelector(old+' .post.selected');
+      await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,250)));
+      assert.ok(await count()<24,'keyboard edge navigation also leaves the intermediate cards deferred');
+      const before=await count();
+      await page.$eval(history+' [data-history-gap]',button=>button.click());
+      await page.waitForFunction(({history,before})=>document.querySelectorAll(history+' [data-history-key]').length>before,{}, {history,before});
+      assert.ok(await count()<=before+8,'the gap button constructs one additional batch');
+    },false,'emacs'));
+
+
     await t.test('column resize badges follow responsive caps and start from the visible edge',()=>withPage(async page=>{
       await page.setViewport({width:800,height:900});
       await page.goto(origin,{waitUntil:'networkidle2'});
@@ -816,7 +872,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const timestamp=id=>new Date(Date.UTC(2026,0,1)+id*1000).toISOString();
       const event=(id,agent='a')=>({id,task_id:taskId,session_id:'retention-session',subagent_id:agent,
         kind:'assistant',ts:timestamp(id),payload:{text:`보존 검증 ${agent} ${id}`}});
-      const aEvents=()=>Array.from({length:591},(_,i)=>event(i+10));
+      const aEvents=()=>Array.from({length:61},(_,i)=>event(i+10));
       const respond=(request,body)=>void request.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
       const send=message=>page.evaluate(message=>fetch('/__fixture/subagent-message',{method:'POST',body:JSON.stringify(message)}),message);
       await page.setRequestInterception(true);
@@ -837,7 +893,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           if(completedB)all.push(event(5,'b'));
           all.sort((a,b)=>a.id-b.id);
           const eligible=all.filter(e=>before===undefined||e.id<before);
-          return respond(request,{events:eligible.slice(-500),more:eligible.length>500});
+          return respond(request,{events:eligible.slice(-30),more:eligible.length>30});
         }
         const detail=/\/tasks\/([^/]+)\/subagents\/([^/]+)\/events$/.exec(path);
         if(detail){
@@ -881,12 +937,16 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const history='[data-column="history"]';
       await page.$eval(history,e=>e.scrollIntoView({inline:'start'}));
       const oldCard=`${history} [data-history-key="retention-session/a/10"]`;
-      await page.waitForSelector(`${history} [data-history-key="retention-session/a/101"]`);
-      assert.equal(await page.$(oldCard),null,'initial latest 500 excludes A event 10');
-      await page.click(`${history} .sa-older`);
+      await page.waitForSelector(`${history} [data-history-key="retention-session/a/70"]`);
+      assert.equal(await page.$(oldCard),null,'initial latest 30 excludes A event 10');
+      assert.ok(await page.$$eval(`${history} [data-history-key]`,rows=>rows.length)<30,'only a viewport and a margin create cards from the received page');
+      for(let attempt=0;attempt<20&&!await page.$(oldCard);attempt++){
+        await page.$eval(`${history} .sa-older`,button=>button.click());
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      }
       await page.waitForSelector(oldCard);
       await page.waitForFunction(()=>!document.querySelector('[data-column="history"] .sa-note'));
-      assert.ok(historyRequests.some(r=>r.before===101),'the reader explicitly loaded the older page');
+      assert.ok(historyRequests.some(r=>r.before===41),'the reader explicitly loaded the older page');
       await page.$eval(oldCard,e=>{
         const feed=e.closest('.sa-feed');
         feed.scrollTop+=e.getBoundingClientRect().top-feed.getBoundingClientRect().top-120;
@@ -904,7 +964,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector(`${history} [data-history-key="retention-session/b/5"]`);
       await page.waitForFunction(()=>!document.querySelector('[data-column="history"] .sa-note'));
       assert.ok(detailRequests.some(r=>r.agent==='b'&&r.completedB&&r.before===null),'new member B is backfilled from its latest individual page');
-      assert.ok(historyRequests.some(r=>r.completedB&&r.before===undefined),'completion refreshes shared latest history, whose 500 events exclude A event 10');
+      assert.ok(historyRequests.some(r=>r.completedB&&r.before===undefined),'completion refreshes shared latest history, whose 30 events exclude A event 10');
       assert.equal(await page.$eval(oldCard,e=>e===window.retainedHistoryCard),true,'previously read A card remains the same DOM node');
       assert.ok(Math.abs(await offset()-beforeOffset)<=2,'A event 10 retains its viewport offset without another previous-page action');
       assert.equal(await page.$$eval(`${history} [data-history-key="retention-session/a/10"]`,nodes=>nodes.length),1);

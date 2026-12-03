@@ -95,6 +95,17 @@ test('subagent list retains SSE on failed initial load and merges it into a late
     await act(async()=>requests.shift()!.resolve([item('past','completed'),item('live')]));
     assert.deepEqual(state.map(s=>s.id),['past','live']);
     assert.equal(state[1].status,'completed');
+    const cached = {...item('live','completed'),output:'읽은 출력'};
+    await act(()=>reportSubagent({type:'subagent',subagent:{...cached,updated_at:'2026-01-01T00:00:02Z'}}));
+    await act(()=>root.render(createElement(Column,{reload:2})));
+    await act(async()=>requests.shift()!.resolve([{...item('live','completed','2026-01-01T00:00:02Z'),body_deferred:true}]));
+    assert.equal(state.length,1);
+    assert.equal(state[0].output,'읽은 출력');
+    assert.equal(state[0].body_deferred,undefined);
+    await act(()=>root.render(createElement(Column,{reload:3})));
+    await act(async()=>requests.shift()!.resolve([{...item('live','completed','2026-01-01T00:00:03Z'),body_deferred:true}]));
+    assert.equal(state[0].output,undefined);
+    assert.equal(state[0].body_deferred,true);
   }finally{await act(()=>root.unmount());api.subagents=original;(globalThis as any).window=priorWindow;}
 });
 

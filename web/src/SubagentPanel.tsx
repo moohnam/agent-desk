@@ -6,7 +6,7 @@ import { ThreadFeed, ThreadFrame, ThreadHeader } from './ThreadLayout.tsx';
 import { Bot, PanelLeftClose } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { ENGINE_LABEL, engineOf } from '../../shared/compose.ts';
-import { elapsed, isActive, isCommand, isCurrentCommand, statusText, subagentKey, subagentKind, subagentMeta, subagentTitle, subagentTone, useSubagentEvents, type Subagent } from './subagents.tsx';
+import { elapsed, isActive, isCommand, isCurrentCommand, statusText, subagentKey, subagentKind, subagentMeta, subagentTitle, subagentTone, useSubagentBodies, useSubagentEvents, type Subagent } from './subagents.tsx';
 import { codexPromptNote, subagentHistoryPosts, subagentPosts, withSubagentAnswers } from './subagentHistory.ts';
 import { api } from './api.ts';
 import { buildPosts, mergeTaskEvents } from './posts.ts';
@@ -140,6 +140,8 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, projectCo
   );
 }
 
+const HISTORY_CARD_BATCH = 8;
+
 function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_WIDTH, onResize, handle, onFocus, onError}: {
   task:TaskView; agents:Subagent[]; reveal?:{key:string;n:number}; reload:number; focused:boolean; width?:number; onResize:(width:number|null)=>void;
   handle:(h:ColumnHandle|null)=>void; onFocus:()=>void; onError:(message:string)=>void;
@@ -150,8 +152,17 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
   const rows=useMemo(()=>subagentHistoryPosts(agents,mergeTaskEvents(events,extra?.events??[]),complete,engineOf(task.engine ?? 'claude')==='codex'),[agents,events,extra,complete,task.engine]);
   const [selected,setSelected]=useState<string|null>(null);
   const [expanded,setExpanded]=useState<ReadonlySet<string>>(()=>new Set());
+  // Keep visited cards mounted across membership changes and reconnects. An explicit jump only
+  // adds its target; it must not materialize every summary between the newest card and the target.
+  const [retained,setRetained]=useState<ReadonlySet<string>>(()=>new Set());
+  const visible=useMemo(()=>rows.flatMap((row,index)=>index<HISTORY_CARD_BATCH||retained.has(row.key)?[{row,index}]:[]),[rows,retained]);
+  const nextHidden=rows.findIndex((row,index)=>index>=HISTORY_CARD_BATCH&&!retained.has(row.key));
+  const visibleAgents=useMemo(()=>[...new Map(visible.map(({row})=>[subagentKey(row.agent),row.agent])).values()],[visible]);
+  const bodies=useSubagentBodies(visibleAgents);
   const feed=useRef<HTMLDivElement>(null);
   const anchor=useRef<{key:string;offset:number;top:number}|undefined>(undefined);
+  const pendingScroll=useRef<string|undefined>(undefined);
+  const fullyRead=useRef(false);
   const rememberPosition=()=>{
     const f=feed.current;if(!f)return;
     if(f.scrollTop<1){anchor.current=undefined;return;}
@@ -160,19 +171,43 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
     if(row)anchor.current={key:row.dataset.historyKey!,offset:row.getBoundingClientRect().top-edge,top:f.scrollTop};
   };
   useLayoutEffect(()=>{
+    const restoreReadRange=fullyRead.current;
+    setRetained(prev=>{
+      // If the reader had reached the known end, keep newly repaired sources in that read
+      // range as well (their event IDs can predate the shared cursor). Initial pages still
+      // start with a small prefix because no fully read range exists while they are loading.
+      const added=(restoreReadRange?rows:rows.slice(0,HISTORY_CARD_BATCH)).filter(row=>!prev.has(row.key));
+      return added.length?new Set([...prev,...added.map(row=>row.key)]):prev;
+    });
+    if(!loading)fullyRead.current=rows.length>0&&nextHidden<0&&!more;
     const f=feed.current,a=anchor.current;
     if(f&&a){const row=f.querySelector<HTMLElement>(`[data-history-key="${CSS.escape(a.key)}"]`);f.scrollTop=row?f.scrollTop+row.getBoundingClientRect().top-f.getBoundingClientRect().top-a.offset:a.top;}
+    const jump=pendingScroll.current;
+    if(f&&jump){
+      const row=f.querySelector<HTMLElement>(`[data-history-key="${CSS.escape(jump)}"]`);
+      if(row){pendingScroll.current=undefined;row.scrollIntoView({block:'nearest'});}
+    }
     rememberPosition();
-  },[rows]);
+  },[rows,retained,loading,more]);
+  const show=(key:string)=>{
+    setRetained(prev=>prev.has(key)?prev:new Set(prev).add(key));
+    setSelected(key);pendingScroll.current=key;
+    const row=feed.current?.querySelector<HTMLElement>(`[data-history-key="${CSS.escape(key)}"]`);
+    if(row){pendingScroll.current=undefined;row.scrollIntoView({block:'nearest'});rememberPosition();}
+  };
+  const loadMore=(index=nextHidden)=>{
+    if(index<0){void older();return;}
+    setRetained(prev=>new Set([...prev,...rows.slice(index,index+HISTORY_CARD_BATCH).map(row=>row.key)]));
+  };
   const toggle=(key:string)=>{setExpanded(prev=>{const next=new Set(prev);if(!next.delete(key))next.add(key);return next;});if(!rows.find(r=>r.key===key)?.compact)void whole();};
-  const select=(index:number)=>{const row=rows[Math.max(0,Math.min(index,rows.length-1))];if(!row)return;setSelected(row.key);feed.current?.querySelector(`[data-history-key="${CSS.escape(row.key)}"]`)?.scrollIntoView({block:'nearest'});};
+  const select=(index:number)=>{const row=rows[Math.max(0,Math.min(index,rows.length-1))];if(row)show(row.key);};
   const target = reveal && agents.find(a=>subagentKey(a)===reveal.key);
   useEffect(()=>{
     setExtra(undefined);
     if(!target || !reveal)return;
     let live=true;
     const statusKey=`${reveal.key}/status`;
-    setSelected(statusKey);
+    show(statusKey);
     setExpanded(prev=>new Set(prev).add(statusKey));
     if(target.detailed)void api.subagentEvents(target).then(page=>{if(live)setExtra({key:reveal.key,events:page.events});},e=>{if(live)onError(String(e));});
     return ()=>{live=false;};
@@ -180,32 +215,57 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
   useLayoutEffect(()=>{
     if(!reveal||!target)return;
     const row=rows.find(r=>subagentKey(r.agent)===reveal.key&&!r.summary)??rows.find(r=>r.key===`${reveal.key}/status`);
-    if(row){setSelected(row.key);feed.current?.querySelector(`[data-history-key="${CSS.escape(row.key)}"]`)?.scrollIntoView({block:'nearest'});}
+    if(row)show(row.key);
   },[reveal?.n,extra]);
+  // Compact status lines can be shorter than a viewport. Fill that space by measurement only;
+  // scrolling or the button requests further batches after there is enough content to read.
+  useLayoutEffect(()=>{
+    const f=feed.current;if(!f||nextHidden<0)return;
+    const fill=()=>{if(f.clientHeight&&f.scrollHeight<=f.clientHeight+160)loadMore();};
+    fill();
+    if(typeof ResizeObserver==='undefined')return;
+    const observer=new ResizeObserver(fill);observer.observe(f);
+    return ()=>observer.disconnect();
+  },[rows,retained,width]);
   const current=rows.findIndex(r=>r.key===selected);
   handle({step:dir=>select(current<0?0:current+dir),edge:dir=>select(dir>0?rows.length-1:0),toggle:()=>{if(selected)toggle(selected);}});
   useEffect(()=>()=>handle(null),[]);
   return <ThreadFrame className="sa-col" focused={focused} width={width} data-column={HISTORY} aria-label="서브 에이전트 히스토리" onMouseDown={onFocus}>
     <ThreadHeader meta={<><span>{agents.length}개</span><span>최근 기록부터</span></>}><h2>서브 에이전트 히스토리</h2></ThreadHeader>
-    <ThreadFeed className="sa-feed" ref={feed} onScroll={e=>{rememberPosition();const f=e.currentTarget;if(f.scrollHeight-f.scrollTop-f.clientHeight<80)void older();}}>
+    <ThreadFeed className="sa-feed" ref={feed} data-history-unrendered={rows.length-visible.length} data-history-more={more} onScroll={e=>{
+      rememberPosition();const f=e.currentTarget;
+      if(nextHidden>=0){
+        // A jump can leave a gap above its target. Only scrolling to the contiguous prefix's
+        // edge expands that gap; arriving at a distant target never drains the entire index.
+        const edge=f.getBoundingClientRect();
+        const jumped=current>nextHidden&&selected?f.querySelector<HTMLElement>(`[data-history-key="${CSS.escape(selected)}"]`):null;
+        const jumpVisible=jumped&&jumped.getBoundingClientRect().bottom>edge.top&&jumped.getBoundingClientRect().top<edge.bottom;
+        const gap=f.querySelector<HTMLElement>('[data-history-gap]');
+        if(!jumpVisible&&gap&&gap.getBoundingClientRect().top>=edge.top&&gap.getBoundingClientRect().top<edge.bottom+160)loadMore();
+      }else if(f.scrollHeight-f.scrollTop-f.clientHeight<80)void older();
+    }}>
       {!loading && !more && !rows.length && !error && <p className="empty">표시할 서브 에이전트 기록이 없습니다.</p>}
-      {rows.map(({key,agent,post,showStatus,compact})=><div key={key} data-history-key={key} data-subagent={subagentKey(agent)}>
-        {compact ? <>
-          <button type="button" className={`sa-history-line${selected===key?' selected':''}`} aria-expanded={expanded.has(key)}
-            onKeyDown={e=>{if(e.key==='Enter'||e.key===' ')e.stopPropagation();}}
-            onClick={()=>{setSelected(key);toggle(key);}}>
-            <strong title={subagentTitle(agent)}>{subagentTitle(agent)}</strong><span>{statusText(agent)}</span>
-            <time dateTime={agent.updated_at} title={new Date(agent.updated_at).toLocaleString('ko-KR')}>{new Date(agent.updated_at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}</time>
-          </button>
-          {expanded.has(key) && <p className="sa-note">{post.event.payload.text}</p>}
-        </> : <PostView post={post} task={task} model={undefined} approval={undefined} colId="subagent-history"
-          selected={selected===key} expanded={expanded.has(key)} working={false} flash={false}
-          speaker={{name:subagentTitle(agent),avatar:'SA',tag:showStatus?statusText(agent):post.kind==='user'?'지시':'기록'}}
-          onSelect={()=>setSelected(key)} onToggle={()=>toggle(key)} onAllow={()=>{}} onDeny={()=>{}} onError={onError}/>}
+      {visible.map(({row:{key,agent,post,showStatus,compact},index},i)=><div key={key}>
+        {index>(visible[i-1]?.index??-1)+1&&<button className="link sa-older" data-history-gap onClick={()=>loadMore((visible[i-1]?.index??-1)+1)}>이전 기록 더 보기</button>}
+        <div data-history-key={key} data-subagent={subagentKey(agent)}>
+          {compact ? <>
+            <button type="button" className={`sa-history-line${selected===key?' selected':''}`} aria-expanded={expanded.has(key)}
+              onKeyDown={e=>{if(e.key==='Enter'||e.key===' ')e.stopPropagation();}}
+              onClick={()=>{setSelected(key);toggle(key);}}>
+              <strong title={subagentTitle(agent)}>{subagentTitle(agent)}</strong><span>{statusText(agent)}</span>
+              <time dateTime={agent.updated_at} title={new Date(agent.updated_at).toLocaleString('ko-KR')}>{new Date(agent.updated_at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}</time>
+            </button>
+            {expanded.has(key) && <p className="sa-note">{post.event.payload.text}</p>}
+          </> : <PostView post={post} task={task} model={undefined} approval={undefined} colId="subagent-history"
+            selected={selected===key} expanded={expanded.has(key)} working={false} flash={false}
+            speaker={{name:subagentTitle(agent),avatar:'SA',tag:showStatus?statusText(agent):post.kind==='user'?'지시':'기록'}}
+            onSelect={()=>setSelected(key)} onToggle={()=>toggle(key)} onAllow={()=>{}} onDeny={()=>{}} onError={onError}/>}
+        </div>
       </div>)}
       {error && <p role="alert" className="sa-note">기록을 불러오지 못했습니다: {error}<button className="link" onClick={()=>void whole()}>다시 시도</button></p>}
+      {bodies.error && <p role="alert" className="sa-note">종료 요약을 불러오지 못했습니다: {bodies.error}<button className="link" onClick={bodies.retry}>다시 시도</button></p>}
       {loading && <p className="sa-note">불러오는 중…</p>}
-      {more && <button className="link sa-older" disabled={loading} onClick={()=>void older()}>이전 기록 더 보기</button>}
+      {(nextHidden>=0||more) && <button className="link sa-older" data-history-gap={nextHidden>=0?'':undefined} disabled={nextHidden<0&&loading} onClick={()=>loadMore()}>이전 기록 더 보기</button>}
     </ThreadFeed>
     <ResizeHandle width={width} onResize={onResize} />
   </ThreadFrame>;
@@ -325,52 +385,166 @@ function SubagentColumn({ s, reload, task, engine, focused, width = DEFAULT_WIDT
   );
 }
 
-/** Every background command, the subagents' too, in the order they started: what it does, the command, how it ended and how long it took; o opens its output. */
+/** Background commands use a small latest window; older cards are mounted only on demand. */
 function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT_WIDTH, onResize, reveal, handle, onFocus }: {
   task:TaskView; onError:(message:string)=>void; commands: Subagent[]; all: Subagent[]; focused: boolean; width?: number; onResize: (width: number | null) => void; reveal?: { key: string; n: number };
   handle: (h: ColumnHandle | null) => void; onFocus: () => void;
 }) {
   const [column, seen] = useVisitedColumn(true);
   const showCommands = seen || focused || !!reveal;
+  const keys = commands.map(subagentKey);
+  const [range, setRange] = useState(() => ({ first: keys.at(-1) ?? '', last: null as string | null }));
+  const previous = useRef(keys);
+  const started = useRef(false);
+  // Resolve removed boundaries against their neighbours in the previous snapshot.
+  const locate = (key: string, dir: 1 | -1) => {
+    const index = keys.indexOf(key);
+    if (index >= 0) return index;
+    const old = previous.current, at = old.indexOf(key);
+    if (at >= 0) {
+      for (let i = at + dir; i >= 0 && i < old.length; i += dir) {
+        const next = keys.indexOf(old[i]); if (next >= 0) return next;
+      }
+      for (let i = at - dir; i >= 0 && i < old.length; i -= dir) {
+        const next = keys.indexOf(old[i]); if (next >= 0) return next;
+      }
+    }
+    return Math.max(0, keys.length - 1);
+  };
+  const first = started.current ? locate(range.first, 1) : Math.max(0, keys.length - 1);
+  const last = Math.max(first, range.last === null ? keys.length - 1 : locate(range.last, -1));
+  const visible = commands.slice(first, last + 1);
+  const {error: bodyError, retry: retryBodies} = useSubagentBodies(showCommands ? visible : []);
   const [sel, setSel] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const feed = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  const initialFill = useRef(true);
+  const batch = useRef(4);
+  const pendingSelect = useRef<string | null>(null);
+  const anchor = useRef<{key: string; offset: number} | null>(null);
+  const scrollTop = useRef(0);
+  const remember = () => {
+    const f = feed.current;
+    if (!f) return;
+    const top = f.getBoundingClientRect().top;
+    const row = [...f.querySelectorAll<HTMLElement>('[data-command]')].find(e => e.getBoundingClientRect().bottom > top);
+    anchor.current = row ? {key: row.dataset.command!, offset: row.getBoundingClientRect().top - top} : null;
+  };
+  const fillViewport = useRef<() => void>(() => {});
+  fillViewport.current = () => {
+    const f = feed.current;
+    if (!f || !showCommands || !f.clientHeight) return;
+    const rows = f.querySelectorAll<HTMLElement>('[data-command]');
+    const height = rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top : 0;
+    const target = f.clientHeight + (initialFill.current ? 120 : 0);
+    // A whole visible window can finish, or the viewport can grow. Refill only
+    // the empty screen, one neighbour at a time, without walking all history.
+    if (height < target && first > 0) {
+      setRange({first: keys[first - 1], last: range.last === null ? null : keys[last]});
+    } else if (height < target && last < keys.length - 1) {
+      setRange({first: keys[first], last: last + 1 === keys.length - 1 ? null : keys[last + 1]});
+    } else if (initialFill.current) {
+      initialFill.current = false;
+      batch.current = Math.max(2, visible.length);
+    }
+  };
+  const extend = (dir: 1 | -1) => {
+    initialFill.current = false;
+    remember();
+    setRange({first: keys[Math.max(0, first - (dir < 0 ? batch.current : 0))],
+      last: dir > 0 ? (last + batch.current >= keys.length - 1 ? null : keys[last + batch.current]) : range.last});
+  };
   const toggle = (key: string) => setOpen(prev => { const next = new Set(prev); if (!next.delete(key)) next.add(key); return next; });
   const select = (index: number) => {
-    const s = commands[Math.max(0, Math.min(index, commands.length - 1))];
-    if (!s) return;
-    setSel(subagentKey(s));
-    feed.current?.querySelector(`[data-command="${CSS.escape(subagentKey(s))}"]`)?.scrollIntoView({ block: 'nearest' });
+    const at = Math.max(0, Math.min(index, commands.length - 1)), key = keys[at];
+    if (!key) return;
+    initialFill.current = false;
+    pendingSelect.current = key;
+    setSel(key);
+    if (at < first || at > last) {
+      // A distant chip/gg jumps to its neighbourhood without mounting the intervening history.
+      const start = Math.max(0, Math.min(at - 1, keys.length - batch.current));
+      const end = Math.min(keys.length - 1, start + batch.current - 1);
+      setRange({first: keys[start], last: end === keys.length - 1 ? null : keys[end]});
+    } else setRange(prev => ({...prev}));
   };
-  const current = commands.findIndex(s => subagentKey(s) === sel);
+  const current = keys.indexOf(sel ?? '');
   handle({
     step: dir => select(current < 0 ? (dir > 0 ? 0 : commands.length - 1) : current + dir),
     edge: dir => select(dir > 0 ? commands.length - 1 : 0),
     toggle: () => { if (sel) toggle(sel); },
   });
   useEffect(() => () => handle(null), []);
-  useEffect(() => { if (reveal) select(commands.findIndex(s => subagentKey(s) === reveal.key)); }, [reveal?.n]);
+  useEffect(() => { if (reveal && keys.includes(reveal.key)) select(keys.indexOf(reveal.key)); }, [reveal?.n]);
   useLayoutEffect(() => {
     const f = feed.current;
-    if (f && atBottom.current) f.scrollTop = f.scrollHeight;
-  }, [commands.length, showCommands]);
+    if (!f || !showCommands) return;
+    started.current = true;
+    // Normalize surviving keys before forgetting the previous snapshot.
+    if (range.first !== keys[first] || range.last !== null && range.last !== keys[last])
+      setRange({first: keys[first], last: range.last === null ? null : keys[last]});
+    previous.current = keys;
+    fillViewport.current();
+    if (range.last === null && anchor.current && !visible.some(s => subagentKey(s) === anchor.current!.key))
+      atBottom.current = true;
+    if (pendingSelect.current) {
+      f.querySelector(`[data-command="${CSS.escape(pendingSelect.current)}"]`)?.scrollIntoView({block: 'nearest'});
+      pendingSelect.current = null;
+    } else if (atBottom.current && range.last === null) {
+      f.scrollTop = f.scrollHeight;
+    } else if (anchor.current) {
+      const row = f.querySelector(`[data-command="${CSS.escape(anchor.current.key)}"]`);
+      if (row) f.scrollTop += row.getBoundingClientRect().top - f.getBoundingClientRect().top - anchor.current.offset;
+    }
+    scrollTop.current = f.scrollTop;
+    remember();
+  });
+  // LongText adds its toggle after measuring overflow; body hydration and images can
+  // likewise resize a card without rendering this column again.
+  useLayoutEffect(() => {
+    const f = feed.current;
+    if (!f || !showCommands) return;
+    const observer = new ResizeObserver(() => {
+      fillViewport.current();
+      if (atBottom.current && range.last === null) f.scrollTop = f.scrollHeight;
+      else if (anchor.current) {
+        const row = f.querySelector(`[data-command="${CSS.escape(anchor.current.key)}"]`);
+        if (row) f.scrollTop += row.getBoundingClientRect().top - f.getBoundingClientRect().top - anchor.current.offset;
+      }
+      scrollTop.current = f.scrollTop;
+      remember();
+    });
+    observer.observe(f);
+    f.querySelectorAll('[data-command]').forEach(row => observer.observe(row));
+    return () => observer.disconnect();
+  }, [showCommands, range.first, range.last, visible.length]);
   const starter = (s: Subagent) => s.parentId ? all.find(x => x.session_id === s.session_id && x.id === s.parentId) : undefined;
   const running = commands.filter(isActive).length;
 
   return (
     <ThreadFrame ref={column} className={`sa-col ${running ? 'running' : 'done'}`} focused={focused} width={width}
       aria-label="백그라운드 작업" data-column={COMMANDS} onMouseDown={onFocus}>
-      <ThreadHeader meta={<><span>{commands.length}개</span><span>실행 중 {running}</span></>}><h2>백그라운드 작업</h2></ThreadHeader>
+      <ThreadHeader meta={<><span>{commands.length}개 · 표시 {showCommands ? visible.length : 0}개</span><span>실행 중 {running}</span></>}><h2>백그라운드 작업</h2></ThreadHeader>
       <ThreadFeed className="sa-feed" ref={feed} onScroll={e => {
-        const f = e.currentTarget;
+        const f = e.currentTarget, before = scrollTop.current;
+        scrollTop.current = f.scrollTop;
         atBottom.current = f.scrollHeight - f.scrollTop - f.clientHeight < 40;
+        remember();
+        if (f.scrollTop < before && f.scrollTop < 80 && first > 0) extend(-1);
+        else if (f.scrollTop > before && atBottom.current && last < keys.length - 1) extend(1);
       }}>
-        {showCommands && commands.map((s,i) => {
+        {bodyError && <p role="alert" className="sa-note">명령 본문을 불러오지 못했습니다: {bodyError} <button className="link" onClick={retryBodies}>다시 시도</button></p>}
+        {showCommands && first > 0 && <button className="link sa-older" onClick={() => extend(-1)}>이전 명령 더 보기</button>}
+        {showCommands && visible.map((s,i) => {
           const key=subagentKey(s), from=starter(s);
-          return <CommandCard key={key} command={s} task={task} index={i} from={from && subagentTitle(from)}
+          return <CommandCard key={key} command={s} task={task} index={first+i} from={from && subagentTitle(from)}
             selected={sel===key} expanded={open.has(key)} onSelect={()=>setSel(key)} onToggle={()=>toggle(key)} onError={onError}/>;
         })}
+        {showCommands && last < keys.length - 1 && <>
+          <button className="link sa-older" onClick={() => extend(1)}>이후 명령 더 보기</button>
+          <button className="link sa-older" onClick={() => select(keys.length - 1)}>최신 명령 보기</button>
+        </>}
       </ThreadFeed>
       <ResizeHandle width={width} onResize={onResize} />
     </ThreadFrame>

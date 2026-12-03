@@ -13,10 +13,11 @@ import './subagent-panel.css';
 
 export type { Subagent };
 type SubagentMessage = Extract<HubMessage, { type: 'subagent' | 'subagent_event' }>;
-const listeners = new Set<(m: SubagentMessage) => void>();
+type PanelUpdate = SubagentMessage | {type: 'bodies'; items: Subagent[]};
+const listeners = new Set<(m: PanelUpdate) => void>();
 /** useHub hands the stream's subagent messages here. */
 export function reportSubagent(m: SubagentMessage) { listeners.forEach(fn => fn(m)); }
-function onSubagent(fn: (m: SubagentMessage) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
+function onSubagent(fn: (m: PanelUpdate) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 
 /** A subagent's key within a task: engines number them per session. */
 export const subagentKey = (s: Pick<Subagent, 'session_id' | 'id'>) => `${s.session_id}/${s.id}`;
@@ -40,13 +41,29 @@ export function useSubagents(taskId: string | null, reload = 0): Subagent[] {
       return next;
     };
     const off = onSubagent(m => {
+      if (m.type === 'bodies') {
+        const bodies = new Map(m.items.filter(s => s.task_id === taskId).map(s => [subagentKey(s), s]));
+        if (bodies.size) setList(prev => prev.map(s => {
+          const full = s.body_deferred && bodies.get(subagentKey(s));
+          return full && full.updated_at >= s.updated_at ? full : s;
+        }));
+        return;
+      }
       if (m.type !== 'subagent' || m.subagent.task_id !== taskId) return;
       if (loaded) setList(prev => apply(prev, m.subagent));
       else early.push(m.subagent);
     });
     api.subagents(taskId).then(items => {
       loaded = true;
-      if (live) setList(early.reduce(apply, items));
+      if (live) setList(prev => {
+        const cached = new Map(prev.filter(s => s.task_id === taskId && !s.body_deferred).map(s => [subagentKey(s), s]));
+        const snapshot = items.map(s => {
+          const full = s.body_deferred && cached.get(subagentKey(s));
+          return full && full.updated_at === s.updated_at
+            ? {...s, command: full.command, output: full.output, summary: full.summary, body_deferred: undefined} : s;
+        });
+        return early.reduce(apply, snapshot);
+      });
     }, () => {
       loaded = true;
       if (live) setList(prev => early.reduce(apply, prev));
@@ -54,6 +71,30 @@ export function useSubagents(taskId: string | null, reload = 0): Subagent[] {
     return () => { live = false; off(); };
   }, [taskId, reload]);
   return list;
+}
+
+/** Hydrate only cards requested by a visible column. Full rows stay with the thread's list. */
+export function useSubagentBodies(visible: readonly Subagent[]) {
+  const batch = [...new Map(visible.filter(s => s.body_deferred).map(s => [subagentKey(s), s])).values()].slice(0, 8);
+  const key = JSON.stringify(batch.map(s => [s.task_id, s.session_id, s.id, s.updated_at]));
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<{key: string; message: string}>();
+  useEffect(() => {
+    if (!batch.length) return;
+    const controller = new AbortController();
+    api.subagents(batch[0].task_id, batch, controller.signal).then(items => {
+      if (controller.signal.aborted) return;
+      const byKey = new Map(items.map(s => [subagentKey(s), s]));
+      if (batch.some(s => {
+        const full = byKey.get(subagentKey(s));
+        return !full || full.body_deferred || full.updated_at < s.updated_at;
+      })) throw new Error('최신 기록을 가져오지 못했습니다');
+      listeners.forEach(fn => fn({type: 'bodies', items}));
+      setFailure(undefined);
+    }).catch(e => { if (!controller.signal.aborted) setFailure({key, message: String(e)}); });
+    return () => controller.abort();
+  }, [key, attempt]);
+  return {error: failure?.key === key ? failure.message : undefined, retry: () => setAttempt(n => n + 1)};
 }
 
 /**

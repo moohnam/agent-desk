@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {resolve,extname,sep} from 'node:path';
+import puppeteer from 'puppeteer-core';
+import {subagentData} from '../../perf-bench/subagent-data.mjs';
+
+// Exercise the real pane with hundreds of short cards, distant chips and live lifecycle updates.
+for (const tall of [false,true]) test(`background command cards mount a latest viewport and load other windows only on demand (${tall?'tall':'short'})`, {timeout:45_000}, async()=>{
+  const data=subagentData(4,'short',{agents:1,commands:300,steps:4}), dist=resolve(import.meta.dirname,'../../web/dist');
+  const list=data(new URL('http://fixture/api/tasks/t0/subagents'));
+  for(const command of list.filter(s=>s.type==='local_bash'))Object.assign(command,{toolUseId:'call-0',output:tall?'측정 출력 줄\n'.repeat(200):'짧은 출력'});
+  const streams=new Set(), bodyRequests=[];let failOldBody=true;
+  const server=createServer(async(req,res)=>{
+    const url=new URL(req.url,'http://fixture');
+    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');streams.add(res);req.on('close',()=>streams.delete(res));return;}
+    if(url.pathname.startsWith('/api/')){
+      let body=data(url)??[];
+      if(url.pathname==='/api/tasks/t0/subagents'){
+        if(url.searchParams.has('bodies')){
+          const ids=JSON.parse(url.searchParams.get('bodies')).map(([,id])=>id);bodyRequests.push(ids);
+          if(failOldBody&&ids.includes('b0')){res.writeHead(500,{'content-type':'application/json'}).end(JSON.stringify({error:'시험 실패'}));return;}
+          body=list.filter(s=>ids.includes(s.id));
+        }else if(url.searchParams.get('view')==='preview')body=list.map((s,i)=>{
+          if(s.type!=='local_bash'||i>=list.length-8)return s;
+          const {command,output,summary,...preview}=s;return {...preview,body_deferred:true};
+        });
+      }
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
+    }
+    try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const send=subagent=>{for(const res of streams)res.write(`data: ${JSON.stringify({source:'',message:{type:'subagent',subagent}})}\n\n`);};
+  let browser;
+  try{
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+    const page=await browser.newPage();page.setDefaultTimeout(6000);await page.setViewport({width:1500,height:850});
+    await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([{id:'c0',title:'명령 테스트',filter:{taskIds:['t0']}}])));
+    await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('[data-post]');await page.click('section[data-col="c0"] [data-post]');
+    await page.waitForSelector('.sa-chip');await page.keyboard.press('b');
+    const column='[data-column="commands"]', cards=`${column} [data-command]`, feed=`${column} .feed`;
+    await page.waitForSelector(cards);
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    const initial=await page.$$eval(cards,es=>es.map(e=>e.dataset.command));
+    assert.ok(initial.length>0&&initial.length<20,JSON.stringify(initial));assert.equal(initial.at(-1),'s0/b299');
+    const geometry=await page.$eval(feed,e=>{const r=e.querySelector('[data-command]:last-child').getBoundingClientRect(),f=e.getBoundingClientRect();return {bottomGap:e.scrollHeight-e.scrollTop-e.clientHeight,cardTop:r.top,cardBottom:r.bottom,feedTop:f.top,feedBottom:f.bottom};});
+    assert.ok(geometry.bottomGap<3&&geometry.cardBottom>geometry.feedTop&&geometry.cardTop<geometry.feedBottom,JSON.stringify(geometry));
+    assert.match(await page.$eval(`${column} .meta`,e=>e.textContent),/300개 · 표시/);
+    await new Promise(r=>setTimeout(r,250));assert.equal((await page.$$(cards)).length,initial.length,'idle does not load more history');
+    await page.$eval(feed,e=>{e.scrollTop=0;});
+    await page.waitForFunction((selector,n)=>document.querySelectorAll(selector).length>n,{},cards,initial.length);
+    const olderCount=(await page.$$(cards)).length;assert.ok(olderCount<30);
+    // A far-away chip jumps to a small window instead of rendering the 300 intervening cards.
+    await page.$$eval('.sa-chip',es=>es.find(e=>e.querySelector('b')?.textContent==='명령: 측정 명령 1').click());
+    await page.waitForSelector(`${column} [data-command="s0/b0"] .post.selected`);
+    await page.waitForSelector(`${column} [role="alert"]`);failOldBody=false;
+    await page.$$eval(`${column} [role="alert"] button`,es=>es.find(e=>e.textContent==='다시 시도').click());
+    await page.waitForSelector(`${column} [role="alert"]`,{hidden:true});
+    assert.ok(bodyRequests.every(ids=>ids.length<=8),'body requests remain bounded');
+    assert.ok(!bodyRequests.some(ids=>ids.includes('b150')),'distant chip does not hydrate intervening cards');
+    assert.ok((await page.$$(cards)).length<20);
+    assert.ok(await page.$(`${column} button`));
+    // Keyboard navigation can leave this window in both directions and return to the latest card.
+    await page.$eval(column,e=>e.dispatchEvent(new MouseEvent('mousedown',{bubbles:true})));
+    await page.keyboard.press('j');await page.waitForSelector(`${column} [data-command="s0/b1"] .post.selected`);
+    await page.keyboard.press('k');await page.waitForSelector(`${column} [data-command="s0/b0"] .post.selected`);
+    await page.keyboard.press('G');await page.waitForSelector(`${column} [data-command="s0/b299"] .post.selected`);
+    assert.ok((await page.$$(cards)).length<20);
+    await page.keyboard.press('g');await page.keyboard.press('g');await page.waitForSelector(`${column} [data-command="s0/b0"] .post.selected`);
+    await page.$$eval(`${column} button`,es=>es.find(e=>e.textContent==='이후 명령 더 보기').click());
+    await page.waitForFunction((selector,n)=>document.querySelectorAll(selector).length>n,{},cards,initial.length);
+    await page.$$eval(`${column} button`,es=>es.find(e=>e.textContent==='최신 명령 보기').click());
+    await page.waitForSelector(`${column} [data-command="s0/b299"] .post.selected`);
+    await page.keyboard.press('k');await page.keyboard.press('o');
+    await page.waitForSelector(`${column} [data-command="s0/b298"] .activity.open`);
+    // Reading above the bottom stays anchored while a command starts and another one ends.
+    await page.$eval(feed,e=>{e.scrollTop=Math.max(100,(e.scrollHeight-e.clientHeight)/2);});
+    const reading=await page.$eval(feed,e=>{const top=e.getBoundingClientRect().top;const row=[...e.querySelectorAll('[data-command]')].find(row=>row.getBoundingClientRect().bottom>top);return {key:row.dataset.command,offset:row.getBoundingClientRect().top-top};});
+    send({...list.find(s=>s.id==='b0'),status:'completed'});
+    await page.waitForFunction(selector=>document.querySelector(selector).textContent.includes('299개'),{},`${column} .meta`);
+    const newCommand={...list.at(-1),id:'b300',description:'새 명령',created_at:'2026-12-03T00:00:00Z'};send(newCommand);
+    await page.waitForSelector(`${column} [data-command="s0/b300"]`);
+    const ended=list.find(s=>s.id==='b299');send({...ended,status:'completed'});
+    await page.waitForSelector(`${column} [data-command="s0/b299"]`,{hidden:true});
+    assert.ok(await page.$(`${column} [data-command="s0/b298"] .post.selected .activity.open`),'selection and expanded command survive live changes');
+    const offset=await page.$eval(feed,(e,key)=>e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,reading.key);
+    assert.ok(Math.abs(offset-reading.offset)<2,`${reading.offset} -> ${offset}`);
+    // If every mounted command finishes, remaining active neighbours fill the
+    // screen again; a larger viewport replenishes only its missing space.
+    const mounted=await page.$$eval(cards,es=>es.map(e=>e.dataset.command));
+    for(const key of mounted){const row=key==='s0/b300'?newCommand:list.find(s=>`s0/${s.id}`===key);Object.assign(row,{status:'completed'});send(row);}
+    await page.waitForFunction((selector,old)=>[...document.querySelectorAll(selector)].every(e=>!old.includes(e.dataset.command)),{},cards,mounted);
+    const filled=selector=>{
+      const e=document.querySelector(selector),rows=e?.querySelectorAll('[data-command]');
+      return rows?.length&&rows[rows.length-1].getBoundingClientRect().bottom-rows[0].getBoundingClientRect().top>=e.clientHeight;
+    };
+    await page.waitForFunction(filled,{},feed);
+    const afterEnd=(await page.$$(cards)).length;
+    assert.ok(afterEnd>1&&afterEnd<20,'finished visible window is replaced by a viewport, not all 290+ commands');
+    await page.setViewport({width:1500,height:1350});
+    await page.waitForFunction(filled,{},feed);
+    assert.ok((await page.$$(cards)).length>afterEnd&&(await page.$$(cards)).length<20,'viewport growth mounts only the additional screen space');
+  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
+});

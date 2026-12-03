@@ -1,3 +1,4 @@
+import { subagentPreviews } from '../../shared/api.ts';
 import { SUBAGENT_PAGE_SIZE } from './subagents.ts';
 import { readPromptTemplates, savePromptTemplates } from './prompt-templates.ts';
 // Shared by the local HTTP API and the runner-owned workspace. Synchronous so the
@@ -223,8 +224,18 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
             : [];
           return reply(200, { events, more, ...(moved.length ? { moved } : {}) });
         }
-        case 'GET /tasks/:id/subagents':
-          return reply(200, hub.subagents.list(id));
+        case 'GET /tasks/:id/subagents': {
+          if (url.searchParams.has('bodies')) {
+            let keys: unknown;
+            try { keys = JSON.parse(url.searchParams.get('bodies')!); } catch { /* invalid below */ }
+            if (!Array.isArray(keys) || keys.length > 16 || !keys.every(k => Array.isArray(k) && k.length === 2
+              && k.every(v => typeof v === 'string' && v.length > 0)))
+              throw new HttpError(400, '요청할 서브 에이전트 목록이 잘못되었습니다');
+            return reply(200, hub.subagents.bodies(id, keys as [string, string][]));
+          }
+          const rows = hub.subagents.list(id);
+          return reply(200, url.searchParams.get('view') === 'preview' ? subagentPreviews(rows) : rows);
+        }
         case 'GET /tasks/:id/subagents/history':
           return reply(200, hub.subagents.history(id, SUBAGENT_PAGE_SIZE, intParam(url, 'before', undefined)));
         case 'GET /tasks/:id/subagents/:id/events': {

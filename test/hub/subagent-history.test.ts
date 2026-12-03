@@ -71,3 +71,31 @@ test('workspace history API shares local and remote routing and pages 30 whole e
     for (const cursor of ['-1', '0', '1.5', 'NaN', '9007199254740992']) assert.throws(() => get('?before=' + cursor), /before/);
   } finally { f.store.database.close(); }
 });
+
+test('preview lists keep identities and recent bodies, older bodies are read only for the requested task', () => {
+  const f = fixture();
+  try {
+    const s = f.session('s');
+    const output = 'x'.repeat(4000);
+    for (let i=0; i<30; i++) {
+      const at=new Date(1_000_000+i).toISOString();
+      f.subagents.report(s,{id:'a'+i,status:'completed',type:'agent',description:'A',summary:output},at);
+      f.subagents.report(s,{id:'c'+i,status:'running',type:'shell',description:'C',output,command:'cmd'},at);
+    }
+    const hub = {subagents:f.subagents} as Hub;
+    const get = (q:string) => workspaceApi(hub,'GET',new URL('http://desk/tasks/task/subagents'+q)).body;
+    const full = get('');
+    const preview = get('?view=preview');
+    assert.equal(preview.length,60);
+    assert.equal(preview.filter((r:{body_deferred?:boolean})=>r.body_deferred).length,44);
+    assert.ok(Buffer.byteLength(JSON.stringify(preview)) < Buffer.byteLength(JSON.stringify(full))*0.4);
+    assert.equal(preview.find((r:{id:string})=>r.id==='c0').output,undefined);
+    assert.equal(preview.find((r:{id:string})=>r.id==='a29').summary,output);
+    f.subagents.report(f.session('other','other-task'),{id:'a0',type:'agent',status:'completed',description:'elsewhere',summary:'private'});
+    const keys=[['s','c0'],['s','a0'],['other','a0']];
+    const rows = get('?'+new URLSearchParams({bodies:JSON.stringify(keys)}));
+    assert.equal(rows.length,2);
+    assert.equal(rows[0].command,'cmd');assert.equal(rows[0].output,output);assert.equal(rows[1].summary,output);
+    assert.throws(()=>get('?bodies=broken'),/목록/);
+  } finally { f.store.database.close(); }
+});

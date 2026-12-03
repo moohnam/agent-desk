@@ -282,8 +282,11 @@ export const api = {
   feedPage: (limit = FEED_PAGE, before?: HubEvent, q: FeedQuery = {}, signal?: AbortSignal, onProgress?: (page: FeedPage) => void, scope?: string) => feeds(limit,before,q,signal,onProgress,scope),
   feedCount,
   /** The task's subagents and background commands, oldest first. */
-  subagents: async (taskId: string) => {
-    const list = await call<Subagent[]>('GET', `/tasks/${taskId}/subagents`);
+  subagents: async (taskId: string, bodies?: readonly Subagent[], signal?: AbortSignal) => {
+    const query = bodies
+      ? new URLSearchParams({ bodies: JSON.stringify(bodies.map(s => [splitId(s.session_id)[1], s.id])) })
+      : new URLSearchParams({ view: 'preview' });
+    const list = await call<Subagent[]>('GET', `/tasks/${taskId}/subagents?${query}`, undefined, signal);
     const [source] = splitId(taskId);
     return source ? list.map(s => mapSubagent(source, s)) : list;
   },

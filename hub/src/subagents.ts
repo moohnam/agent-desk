@@ -117,6 +117,14 @@ export class Subagents {
   list(taskId: string): Subagent[] {
     return (this.db.prepare('SELECT * FROM subagent WHERE task_id = ? ORDER BY created_at, id').all(taskId) as unknown as Row[]).map(readRow);
   }
+  bodies(taskId: string, keys: [string, string][]): Subagent[] {
+    const stmt = this.db.prepare('SELECT * FROM subagent WHERE session_id = ? AND id = ? AND task_id = ?');
+    return keys.flatMap(([session, id]) => {
+      const row = stmt.get(session, id, taskId) as unknown as Row | undefined;
+      return row ? [readRow(row)] : [];
+    });
+  }
+
   /** Non-running agents' newest steps across all task sessions; commands stay out of this history. */
   history(taskId: string, limit = SUBAGENT_PAGE_SIZE, before = Number.MAX_SAFE_INTEGER): { events: SubagentEvent[]; more: boolean } {
     const rows = this.db.prepare(`SELECT e.* FROM subagent_event e

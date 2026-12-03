@@ -115,8 +115,32 @@ export type RunnerConnectionProblem = 'unreachable' | 'authentication' | 'token'
  * `detailed`: the runner reports it (Claude); otherwise only its start and end are known.
  */
 export interface Subagent extends SubagentInfo {
+  /** Older command output or completion summary can be requested when its card is shown. */
+  body_deferred?: true;
   session_id: string; task_id: string; detailed: boolean; created_at: string; updated_at: string;
 }
+/** Send counts, chip labels and state for every row, with inline bodies for recent cards. */
+export function subagentPreviews(items: Subagent[]): Subagent[] {
+  const command = (s: Subagent) => s.type === 'shell' || s.type === 'local_bash';
+  const recent = new Set([
+    ...items.filter(s => command(s) && s.status === 'running').slice(-8),
+    ...items.filter(s => !command(s) && s.status !== 'running')
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 8),
+  ]);
+  return items.map(s => {
+    if (recent.has(s)) return s;
+    if (command(s) && (s.command || s.output || s.summary)) {
+      const {command: _command, output: _output, summary: _summary, ...meta} = s;
+      return {...meta, body_deferred: true};
+    }
+    if (!command(s) && s.status !== 'running' && s.summary) {
+      const {summary: _summary, ...meta} = s;
+      return {...meta, body_deferred: true};
+    }
+    return s;
+  });
+}
+
 /** A step of a subagent's conversation, kept like a thread event (`kind` user, assistant, tool, tool_result). */
 export interface SubagentEvent<P = unknown> extends WireEvent<P> { subagent_id: string }
 
