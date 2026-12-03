@@ -12,6 +12,8 @@ import type { RunnerPort } from '../../hub/src/runner/client.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
 import { parseScheduledReply, scheduledReplyDraft } from '../../shared/scheduled-reply.ts';
 import { HttpError } from '../../hub/src/errors.ts';
+import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
+import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
 
 /** A runner that records the hub's commands; the test plays the runner's side with `say`. */
 class FakeRunner implements RunnerPort {
@@ -182,6 +184,36 @@ test('an explicit ask task keeps its permission mode when continued without a ta
   assert.equal(runner.last('start')?.permissionMode, 'auto');
 });
 
+test('project renaming preserves task identity and paths, updates mentions, and publishes all task names', () => {
+  const { hub, runner, dir } = setup();
+  const task = hub.compose(`@before:${dir} #codex 시작`);
+  const note = hub.compose('@before #note 기록');
+  const project = hub.store.getProject(task.project_id)!;
+  hub.createProject('taken', dir);
+  const messages: HubMessage[] = [];
+  hub.bus.on('message', message => messages.push(message));
+  for (const name of [undefined, 1, '', '  ', 'a b', '@name', 'a#2', 'a:b', 'a\nb', 'a\x00b']) {
+    assert.throws(() => workspaceApi(hub, 'PATCH', new URL(`/projects/${project.id}`, 'http://workspace'), { name }), { status: 400 });
+  }
+  assert.throws(() => hub.renameProject(project.id, 'TAKEN'), { status: 409 });
+  assert.throws(() => hub.renameProject('missing', 'after'), { status: 404 });
+  assert.equal(messages.length, 0);
+  const result = workspaceApi(hub, 'PATCH', new URL(`/projects/${project.id}`, 'http://workspace'), { name: '  After  ' });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { ...project, name: 'After' });
+  assert.equal(hub.store.findProjectByName('before'), undefined);
+  assert.equal(hub.store.findProjectByName('after')?.id, project.id);
+  assert.deepEqual(messages.filter(m => m.type === 'project'), [{ type: 'project', project: result.body }]);
+  const changedTasks = messages.filter(m => m.type === 'task');
+  assert.deepEqual(new Set(changedTasks.map(m => m.task.id)), new Set([task.id, note.id]));
+  assert.ok(changedTasks.every(m => m.task.project_name === 'After'));
+  assert.equal(hub.store.getTask(task.id)?.seq, task.seq);
+  assert.equal(hub.store.getSession(runner.last('start')!.sessionId)?.cwd, project.root_path);
+  assert.equal(hub.compose(`@after#${task.seq} 계속`).id, task.id);
+  assert.throws(() => hub.compose('@before 계속'), { status: 404 });
+  assert.equal(hub.renameProject(project.id, 'AFTER').name, 'AFTER', 'case-only changes belong to the same project');
+});
+
 test('task title updates trim, publish, reject empty or missing tasks, and keep long explicit titles', () => {
   const { hub, dir } = setup();
   const task = hub.compose(`@title:${dir} #codex 시작`);
@@ -202,6 +234,78 @@ test('task title updates trim, publish, reject empty or missing tasks, and keep 
   assert.equal(hub.store.getTask(task.id)?.title, '바꾼 제목');
   const long = '긴'.repeat(150);
   assert.equal(hub.renameTask(task.id, long).title, long);
+});
+
+test('moving a busy task preserves its whole execution context and drains the existing queue', t => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const target = hub.createProject('destination', dir);
+  const occupied = hub.createTask(target.id, 'already here', 'other work');
+  runner.say({ type: 'engine_session', sessionId, engineSessionId: 'original-context' });
+  runner.say({ type: 'approval_request', sessionId, approvalId: 'move-approval', toolName: 'Bash', input: { command: 'pwd' } });
+  hub.sendMessage(taskId, '#later queued before move');
+  hub.scheduleReply(taskId, 'scheduled before move', new Date(Date.now() + 60_000).toISOString());
+  hub.store.setCheckpoint(taskId, 'keep checkpoint');
+  const before = hub.store.getTask(taskId)!;
+  const tables = ['session', 'event', 'approval', 'question', 'queued', 'scheduled_reply', 'request', 'subagent', 'subagent_event'];
+  const snapshot = () => tables.map(table => hub.store.database.prepare(`SELECT * FROM ${table}`).all());
+  const retained = snapshot(), commandCount = runner.sent.length;
+  const published: HubMessage[] = [];
+  hub.bus.on('message', message => published.push(message));
+  const result = workspaceApi(hub, 'POST', new URL(`/tasks/${taskId}/move`, 'http://workspace'), { project_id: target.id });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.id, taskId);
+  assert.equal(result.body.project_id, target.id);
+  assert.equal(result.body.seq, occupied.seq + 1);
+  assert.equal(result.body.cwd, dir);
+  assert.equal(result.body.checkpoint_md, 'keep checkpoint');
+  assert.equal(result.body.status, before.status);
+  assert.deepEqual(snapshot(), retained);
+  assert.equal(runner.sent.length, commandCount, 'classification never restarts or interrupts the engine');
+  assert.deepEqual(published.map(m => m.type), ['task']);
+  assert.equal(hub.store.countFeed({ projectIds: [before.project_id] }).posts, 0);
+  assert.ok(hub.store.countFeed({ projectIds: [target.id] }).posts > 0);
+  hub.resolveApproval('move-approval', true);
+  runner.say({ type: 'busy', sessionId, busy: false });
+  assert.equal(runner.last('send')?.text, 'queued before move');
+  assert.throws(() => hub.compose(`@web#${before.seq} obsolete address`), /작업이 없습니다/);
+  assert.equal(hub.createTask(before.project_id, '', 'new source task').seq, before.seq + 1);
+  assert.equal(hub.compose(`@destination#${result.body.seq} #later new address`).id, taskId);
+});
+
+test('moving a closed session resumes its engine ID and original working directory', t => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const destination = join(dir, 'destination'); mkdirSync(destination);
+  const target = hub.createProject('destination', destination);
+  runner.say({ type: 'engine_session', sessionId, engineSessionId: 'retained-engine' });
+  runner.say({ type: 'closed', sessionId });
+  const session = hub.store.latestSession(taskId)!;
+  const moved = hub.moveTask(taskId, target.id);
+  assert.deepEqual(hub.store.latestSession(taskId), session);
+  assert.equal(moved.cwd, dir);
+  hub.sendMessage(taskId, 'resume');
+  const resumed = runner.last('start')!;
+  assert.equal(resumed.sessionId, sessionId);
+  assert.equal(resumed.resume, 'retained-engine');
+  assert.equal(resumed.cwd, dir);
+  assert.equal(resumed.permissionMode, session.permission_mode);
+});
+
+test('move validates targets and machine boundaries without changing the task', t => {
+  const { hub, runner, dir, taskId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  hub.remotes.register('worker');
+  const remote = hub.createProject('remote', 'worker:/work');
+  const original = hub.store.getTask(taskId)!;
+  const commands = runner.sent.length;
+  assert.throws(() => hub.moveTask(taskId, remote.id), { status: 409 });
+  assert.throws(() => hub.moveTask(taskId, null), { status: 400 });
+  assert.throws(() => hub.moveTask(taskId, 'missing'), { status: 404 });
+  assert.throws(() => hub.moveTask('missing', original.project_id), { status: 404 });
+  assert.deepEqual(hub.store.getTask(taskId), original);
+  assert.equal(runner.sent.length, commands);
+  assert.equal(hub.moveTask(taskId, original.project_id).seq, original.seq, 'same-project retry is a no-op');
 });
 
 test('notes use an existing project, accept literal posts without a runner, and publish edits and deletes', t => {
@@ -832,6 +936,158 @@ test('a project request does not silently target an older Codex task when the ne
   assert.throws(() => hub.requests.request({ to: '@web', text: '질문', fromTaskId: asker.id }), /desk_reply 연결을 지원하지 않아/);
   assert.throws(() => hub.requests.request({ to: newest.id, text: '질문', fromTaskId: asker.id }), /desk_reply 연결을 지원하지 않아/);
   assert.equal(hub.store.openRequests().length, 0);
+});
+
+test('queued user input retains its accepted cross-workspace mention identities', () => {
+  const {hub,taskId,sessionId}=started();
+  const bindings=[{name:'target',workspace_id:'remote-workspace',project_id:'original-project'}];
+  const response=workspaceApi(hub,'POST',new URL(`/tasks/${taskId}/messages`,'http://workspace'),{text:'@target#1에게 확인하세요',__desk_request_mentions:bindings});
+  assert.equal(response.status,202);
+  const queued=hub.store.queued({sessionId})[0];
+  assert.deepEqual(queued.request_mentions,bindings);
+  hub.sendQueuedNow(taskId,queued.id);
+  assert.deepEqual((hub.store.lastEventOf(taskId,'user')!.payload as {request_mentions:unknown}).request_mentions,bindings);
+  hub.dispose();
+});
+
+test('renamed and reused project mentions require approval until a new user instruction', () => {
+  const { hub, dir } = setup();
+  const original = hub.compose(`@target:${dir} #codex 원래 대상`);
+  const asker = hub.compose(`@asker:${dir} #codex @target#1에 물어보세요`);
+  const projectId = original.project_id;
+  hub.renameProject(projectId, 'renamed');
+  const replacement = hub.compose(`@target:${dir} #codex 새 대상`);
+  const stale = hub.requests.request({ to: replacement.id, text: '예전 지시를 새 대상에 재사용', fromTaskId: asker.id });
+  assert.equal(stale.status, 'approval');
+  assert.ok(stale.approval_id);
+  // A second rename can return the original name; an ABA sequence still revokes earlier mentions.
+  hub.renameProject(replacement.project_id, 'replacement');
+  hub.renameProject(projectId, 'target');
+  const aba = hub.requests.request({ to: original.id, text: '이름이 돌아와도 승인 필요', fromTaskId: asker.id });
+  assert.equal(aba.status, 'approval');
+  hub.addEvent(hub.store.latestSession(asker.id)!.id, asker.id, 'user', { text: '@target#1에 다시 물어보세요' });
+  const fresh = hub.requests.request({ to: original.id, text: '새 지시는 현재 대상을 지정', fromTaskId: asker.id });
+  assert.notEqual(fresh.status, 'approval');
+  assert.equal(fresh.approval_id, null);
+  hub.dispose();
+});
+
+for (const delivery of ['automatic', 'scheduled'] as const) {
+  for (const targetState of ['unchanged', 'reused', 'unbound', 'legacy'] as const) {
+    test(`${delivery} delayed mentions preserve the accepted project identity: ${targetState}`, t => {
+      t.mock.timers.enable({apis:['Date', 'setTimeout'], now:new Date('2026-12-03T07:00:00Z')});
+      const {hub, runner, dir} = setup();
+      t.after(() => {hub.dispose(); hub.store.database.close(); rmSync(dir, {recursive:true});});
+      const original = targetState === 'unbound' ? undefined : hub.compose(`@target:${dir} #codex original`);
+      const asker = hub.compose(`@asker:${dir} #codex start`);
+      const session = hub.store.latestSession(asker.id)!;
+      runner.say({type:'busy', sessionId:session.id, busy:true});
+      const text = '@target#1에 물어보세요';
+      if (delivery === 'scheduled') {
+        hub.scheduleReply(asker.id, text, new Date(Date.now()+1000).toISOString());
+        if (targetState === 'legacy') hub.store.database.exec('UPDATE scheduled_reply SET request_local_mentions_json=NULL');
+        else assert.deepEqual(hub.store.scheduledReplies(asker.id)[0].request_local_mentions,
+          original ? [{name:'target', project_id:original.project_id}] : []);
+      } else {
+        hub.sendMessage(asker.id, text);
+        if (targetState === 'legacy') hub.store.database.exec('UPDATE queued SET request_local_mentions_json=NULL');
+        else assert.deepEqual(hub.store.queued({sessionId:session.id})[0].request_local_mentions,
+          original ? [{name:'target', project_id:original.project_id}] : []);
+      }
+      let target = original;
+      if (targetState === 'reused') hub.renameProject(original!.project_id, 'renamed');
+      if (targetState === 'reused' || targetState === 'unbound') target = hub.compose(`@target:${dir} #codex replacement`);
+      if (delivery === 'scheduled') t.mock.timers.tick(1000);
+      runner.say({type:'busy', sessionId:session.id, busy:false});
+      assert.equal(hub.store.queued({sessionId:session.id}).length, 0);
+      const request = hub.requests.request({to:target!.id, text:'delayed question', fromTaskId:asker.id});
+      if (targetState === 'unchanged') assert.equal(request.approval_id, null);
+      else {
+        assert.equal(request.status, 'approval');
+        assert.ok(request.approval_id);
+        hub.resolveApproval(request.approval_id!, false);
+        hub.sendMessage(asker.id, '@target#1에 새로 물어보세요 #now');
+        const fresh = hub.requests.request({to:target!.id, text:'fresh question', fromTaskId:asker.id});
+        assert.equal(fresh.approval_id, null, 'new user input authorizes the current owner of the name');
+      }
+    });
+  }
+}
+
+for (const delivery of ['automatic', 'scheduled'] as const) {
+  for (const targetState of ['unchanged', 'reused', 'unbound', 'legacy'] as const) {
+    test(`offline gateway ${delivery} input retains same-workspace target identity: ${targetState}`, async t => {
+      t.mock.timers.enable({apis:['Date', 'setTimeout'],now:new Date('2026-12-03T07:00:00Z')});
+      const {hub,runner,dir} = setup();
+      const gateway = new Store(':memory:'), links = new WorkspaceLinks(gateway);
+      const workspace = new SharedWorkspace(hub), peer = workspace.grant('gateway');
+      t.after(async () => {await links.close();gateway.database.close();hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+      const original = targetState === 'unbound' ? undefined : hub.compose(`@target:${dir} #codex original`);
+      const asker = hub.compose(`@asker:${dir} #codex start`), session = hub.store.latestSession(asker.id)!;
+      runner.say({type:'busy',sessionId:session.id,busy:false});
+      (links as any).request = async (_link:unknown,path:string,init?:{body:string}) => {
+        if (path === '/v1/identity') return {status:200,body:{version:1,workspace_id:workspace.id,projects:hub.store.listProjects()}};
+        if (path === '/v1/operation') return workspace.execute(peer.id,JSON.parse(init!.body));
+        throw Error(`unexpected ${path}`);
+      };
+      const link = await links.attach({name:'gateway',url:'http://localhost/',token:peer.token});
+      const operation = {id:'abcdefab-1234-5678-1234-abcdefabcdef',method:'POST',
+        path:`/tasks/${asker.id}/${delivery === 'scheduled' ? 'scheduled-replies' : 'messages'}`,
+        body:{text:'@target#1에 물어보세요',...(delivery === 'scheduled' && {scheduled_at:new Date(Date.now()+1000).toISOString()})}};
+      links.enqueue(link.id,operation);
+      if (targetState === 'legacy') {
+        const row = gateway.database.prepare('SELECT payload FROM workspace_delivery WHERE id=?').get(operation.id) as {payload:string};
+        const payload = JSON.parse(row.payload);delete payload.body.__desk_request_mentions;
+        gateway.database.prepare('UPDATE workspace_delivery SET payload=? WHERE id=?').run(JSON.stringify(payload),operation.id);
+      }
+      let target = original;
+      if (targetState === 'reused') hub.renameProject(original!.project_id,'renamed');
+      if (targetState === 'reused' || targetState === 'unbound') target = hub.compose(`@target:${dir} #codex replacement`);
+      await links.flush(link.id);
+      assert.equal((gateway.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(operation.id) as {status:number}).status,202);
+      if (delivery === 'scheduled') t.mock.timers.tick(1000);
+      const request = hub.requests.request({to:target!.id,text:'delayed gateway question',fromTaskId:asker.id});
+      if (targetState === 'unchanged') assert.equal(request.approval_id,null);
+      else {assert.equal(request.status,'approval');assert.ok(request.approval_id);}
+    });
+  }
+}
+
+test('channel messages retain an empty gateway mention binding through task creation and queueing', () => {
+  const {hub,dir} = setup();
+  try {
+    const target = hub.compose(`@target:${dir} #codex target`), project = hub.createProject('channel',dir);
+    const {channel} = hub.channels.create({name:'mentions',source:'push'});
+    const first = hub.sendChannelMessage(channel.id,{project_id:project.id,text:'#codex @target#1에 물어보세요'},[]);
+    assert.deepEqual((hub.store.lastEventOf(first.task.id,'user')!.payload as any).request_mentions,[]);
+    const request = hub.requests.request({to:target.id,text:'channel question',fromTaskId:first.task.id});
+    assert.equal(request.status,'approval');
+    hub.resolveApproval(request.approval_id!,false);
+    hub.sendChannelMessage(channel.id,{text:'@target#1에 다시 물어보세요'},[]);
+    const queued = hub.store.queued({taskId:first.task.id})[0];
+    assert.deepEqual(queued.request_mentions,[]);
+    hub.sendQueuedNow(first.task.id,queued.id);
+    const next = hub.requests.request({to:target.id,text:'queued channel question',fromTaskId:first.task.id});
+    assert.equal(next.status,'approval');
+  } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});}
+});
+
+test('non-ASCII project names share the UI case rule and existing collisions remain recoverable by ID', () => {
+  const {hub, dir} = setup();
+  try {
+    const original = hub.createProject('équipe', dir), other = hub.createProject('other', dir);
+    assert.equal(hub.store.findProjectByName('ÉQUIPE')?.id, original.id);
+    assert.throws(() => hub.renameProject(other.id, 'ÉQUIPE'), {status:409});
+    assert.throws(() => hub.createProject('ÉQUIPE', dir), {status:409});
+    assert.equal(hub.renameProject(original.id, 'ÉQUIPE').name, 'ÉQUIPE');
+    // Old releases permitted this pair. Opening their DB must preserve both records without guessing.
+    hub.store.createProject({...other, id:'legacy-conflict', name:'équipe'});
+    assert.equal(hub.store.listProjects().length, 3);
+    assert.throws(() => hub.store.findProjectByName('ÉQUIPE'), {status:409});
+    assert.throws(() => hub.compose('@ÉQUIPE hello'), {status:409});
+    assert.equal(hub.renameProject('legacy-conflict', 'recovered').name, 'recovered');
+    assert.equal(hub.store.findProjectByName('équipe')?.id, original.id);
+  } finally {hub.dispose(); hub.store.database.close(); rmSync(dir, {recursive:true});}
 });
 
 test('repeating a request after an inbound agent prompt reuses it; a new user message may ask again', () => {
@@ -1723,4 +1979,20 @@ test('a missing live engine starts a new turn despite stale hub busy state', t =
   assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
   hub.store.markTurnInput('another-session',input.id);
   assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
+});
+
+
+test('AGY immediate inputs are new turns and task views share one question scan',t=>{
+ const {hub,runner,dir,taskId,sessionId}=started(setup(),'#agy initial');
+ t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+ hub.sendMessage(taskId,'next #now');
+ assert.equal(runner.last('send')!.steer,false);
+ assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn:boolean}).continues_turn,false);
+ let probes=0;const has=runner.has.bind(runner);runner.has=id=>{probes++;return has(id);};
+ hub.addEvent(sessionId,taskId,'user',{text:'ordinary',delivery:'later'});
+ assert.equal(probes,1,'only taskView live status probes the runner');
+ let scans=0;const read=hub.store.openAsyncQuestions.bind(hub.store);
+ hub.store.openAsyncQuestions=(...args)=>{scans++;return read(...args);};
+ hub.taskView(hub.store.getTask(taskId)!);assert.equal(scans,1);
+ assert.equal(hub.store.lastTurnInputId(taskId,null),null);
 });

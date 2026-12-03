@@ -1,3 +1,4 @@
+import { RUNTIME_VERSION, sameRuntimeVersion, VERSION_GUIDANCE } from '../runtime-version.ts';
 // Run on the target machine from its own checkout, Node and existing CLI login account.
 import { chmodSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -44,18 +45,19 @@ while (!stopping) {
     const events = journal.events();
     if (!events.length && journal.lastEvent > journal.eventAck) throw new Error('첫 미전달 이벤트가 배치 크기 한도를 넘었습니다. 전달 DB 원본을 보존하고 확인해 주세요');
     const usageReports = agent.runner.usageReports();
-    const input: RemoteExchange = {version:1,journalId:journal.id,commandAck:journal.commandAck,events,
+    const input: RemoteExchange = {version:1,release:RUNTIME_VERSION,journalId:journal.id,commandAck:journal.commandAck,events,
       more:journal.lastEvent > (events.at(-1)?.seq ?? journal.eventAck), sessions:agent.runner.snapshot(),engines:agent.runner.capabilities.engines,
       modelCatalogs:agent.runner.capabilities.modelCatalogs,skillSnapshot:agent.runner.capabilities.skillSnapshot,instructions:true,
       usageReports};
     const res = await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(input),signal:AbortSignal.timeout(10_000)});
     if (!res.ok) {
       await res.body?.cancel();
-      const guide = res.status === 401 || res.status === 403 ? '허브 주소와 러너 연결 토큰을 확인하세요.'
+      const guide = res.status === 426 ? VERSION_GUIDANCE : res.status === 401 || res.status === 403 ? '허브 주소와 러너 연결 토큰을 확인하세요.'
         : res.status === 409 ? '허브 등록과 전달 DB가 기존 설정과 같은지 확인하세요.' : '허브의 연결 상태와 로그를 확인하세요.';
       throw new Error(`허브 교환 실패 (HTTP ${res.status}). ${guide}`);
     }
     const reply = await res.json() as RemoteReply;
+    if (!sameRuntimeVersion(reply.release)) throw new Error(VERSION_GUIDANCE);
     if (reply.refreshModels) agent.runner.refreshModels(reply.forceModelRefresh);
     agent.runner.exchangeUsage(usageReports, reply.usageRequests);
     journal.acknowledge(reply.eventAck,events.at(-1)?.seq ?? journal.eventAck);

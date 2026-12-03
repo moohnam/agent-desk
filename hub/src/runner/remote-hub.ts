@@ -1,3 +1,4 @@
+import { RUNTIME_VERSION, sameRuntimeVersion, VERSION_GUIDANCE } from '../runtime-version.ts';
 import {modelReference, type EngineName} from '../../../shared/compose.ts';
 import {checkModelCatalogs, type ModelCatalogs} from '../../../shared/model-catalog.ts';
 import { DEFAULT_INSTRUCTIONS } from '../instruction-store.ts';
@@ -159,8 +160,14 @@ export class RemoteRunners implements RunnerPort {
   owns(id: string) { return !!this.peer(id); }
   private sessionPeer(sessionId: string) { const s = this.store.getSession(sessionId); return s ? this.peer(s.runner_id) : undefined; }
   private heartbeatAlive(p: Peer) { return !!p.last_seen && Date.now() - Date.parse(p.last_seen) < ALIVE_MS; }
-  private online(p: Peer) { return !this.syncing.has(p.id) && this.heartbeatAlive(p); }
+  private incompatible = new Set<string>();
+  private verified = new Set<string>();
+  private online(p: Peer) { return this.verified.has(p.id) && !this.incompatible.has(p.id) && !this.syncing.has(p.id) && this.heartbeatAlive(p); }
   ready(sessionId: string) { const p = this.sessionPeer(sessionId); return p ? this.online(p) : this.local.connected; }
+  assertCompatible(sessionId?: string) {
+    const peer = sessionId ? this.sessionPeer(sessionId) : undefined;
+    if (peer ? this.incompatible.has(peer.id) : this.local.connectionProblem === 'version') throw new HttpError(426,VERSION_GUIDANCE);
+  }
   canQueue(sessionId: string) { return !!this.sessionPeer(sessionId); }
   canConnector(sessionId: string) { const peer = this.sessionPeer(sessionId);
     return peer ? peer.connector_mcp === 1 : this.local.connectorMcpSupported === true; }
@@ -196,7 +203,7 @@ export class RemoteRunners implements RunnerPort {
     return peer ? `${peer.address}:${remoteLocation(path)!.path}` : null;
   }
   list(): RemoteRunnerView[] {
-    return this.peers().map(p => ({ id: p.id, address: p.address, connected: this.online(p), last_seen: p.last_seen,
+    return this.peers().map(p => ({ id: p.id, address: p.address, connected: this.online(p), last_seen: p.last_seen, ...(this.incompatible.has(p.id) ? {problem:'version' as const} : {}),
       pending: Number((this.db.prepare("SELECT count(*) AS n FROM remote_command WHERE runner_id = ? AND session_id NOT GLOB 'delivery-ack-*'").get(p.id) as { n: number }).n), engines: JSON.parse(p.engines) }));
   }
   register(address: string) {
@@ -243,6 +250,7 @@ export class RemoteRunners implements RunnerPort {
     }
     const peer = this.sessionPeer(cmd.sessionId);
     if (!peer) { this.local.handle(cmd); return; }
+    if (this.incompatible.has(peer.id)) throw new HttpError(426,VERSION_GUIDANCE);
     const feature = unsupported(cmd, { models: this.modelSupport.get(peer.id),
       connector: peer.connector_mcp === 1, instructions: peer.instructions === 1, skills: peer.skill_snapshot === 1 });
     if (feature) throw new HttpError(409, `현재 원격 러너는 ${feature} 기능을 지원하지 않습니다. ${UPDATE_RUNNER}`);
@@ -309,6 +317,7 @@ export class RemoteRunners implements RunnerPort {
   exchange(id: string, input: RemoteExchange): RemoteReply {
     const peer = this.peer(id);
     if (!peer) throw new HttpError(404, '등록되지 않은 러너입니다');
+    if (!sameRuntimeVersion(input?.release)) { this.incompatible.add(id); throw new HttpError(426,VERSION_GUIDANCE); }
     if (!input || input.version !== 1 || typeof input.journalId !== 'string' || input.journalId.length > 100 || !input.journalId
       || !integer(input.commandAck) || input.commandAck > peer.sent_through || !Array.isArray(input.events) || input.events.length > 64
       || typeof input.more !== 'boolean' || !Array.isArray(input.sessions) || !Array.isArray(input.engines)
@@ -320,6 +329,7 @@ export class RemoteRunners implements RunnerPort {
     let ack = peer.event_ack, previous = 0;
     // A subagent report this hub cannot read is passed over: a record must not hold up the session's delivery.
     const unreadable = new Set<number>();
+    const validated = new Map<number, RunnerToHub>();
     for (const item of input.events) {
       let event = checkRunnerToHub(item?.value);
       const raw = item?.value as unknown as { type?: unknown; sessionId?: unknown } | undefined;
@@ -330,6 +340,7 @@ export class RemoteRunners implements RunnerPort {
       if (!integer(item?.seq) || item.seq < 1 || item.seq <= previous || typeof event === 'string' || event.type === 'hello' || event.type === 'usage'
         || (item.created_at !== undefined && (typeof item.created_at !== 'string' || item.created_at.length > 30 || !Number.isFinite(Date.parse(item.created_at))))
         || (this.store.getSession(event.sessionId)?.runner_id !== id && this.store.getSession(event.sessionId))) throw new HttpError(403, '다른 러너의 이벤트이거나 잘못된 이벤트입니다');
+      validated.set(item.seq, event);
       previous = item.seq;
       if (item.seq <= ack) continue;
       if (item.seq !== ack + 1) throw new HttpError(409, `이벤트 ${ack + 1}부터 다시 보내세요`);
@@ -337,13 +348,14 @@ export class RemoteRunners implements RunnerPort {
     }
     const reconcile = !this.online(peer) || peer.sessions !== JSON.stringify(input.sessions) || ack > peer.event_ack
       || peer.connector_mcp !== (input.connectorMcp === true ? 1 : 0) || peer.instructions !== (input.instructions === true ? 1 : 0) || peer.skill_snapshot !== (input.skillSnapshot === true ? 1 : 0);
+    this.verified.add(id); this.incompatible.delete(id);
     this.syncing.add(id);
     const priorModelSupport = this.modelSupport.get(id);
     this.modelSupport.set(id, input.modelCatalogs !== undefined);
     this.db.exec('SAVEPOINT remote_exchange');
     try {
       this.db.prepare('DELETE FROM remote_command WHERE runner_id = ? AND seq <= ?').run(id, input.commandAck);
-      for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) this.onMessage(item.value, item.created_at);
+      for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) this.onMessage(validated.get(item.seq)!, item.created_at);
       this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ? WHERE id = ?')
         .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, id);
       if (!input.more) {
@@ -380,7 +392,8 @@ export class RemoteRunners implements RunnerPort {
         for (const report of reports) if (checkUsageReport(report)) probe.accept(report);
         usageRequests = probe.requests();
       } else if (this.usageSupported.delete(id)) this.remoteUsage.get(id)?.disconnect();
-      return { eventAck: ack, commands, ...(refreshModels ? {refreshModels:true,forceModelRefresh} : {}),
+      this.incompatible.delete(id); this.verified.add(id);
+      return { release:RUNTIME_VERSION,eventAck: ack, commands, ...(refreshModels ? {refreshModels:true,forceModelRefresh} : {}),
         ...(usageRequests?.length && { usageRequests }) };
     } catch (e) {
       this.db.exec('ROLLBACK TO remote_exchange; RELEASE remote_exchange');

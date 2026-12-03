@@ -1,3 +1,4 @@
+import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import { DocumentPreviews } from '../../hub/src/document-previews.ts';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -44,7 +45,7 @@ test('the settings usage endpoint routes shared readings and keeps the last resu
     assert.equal((await fetch(origin + '/v1/read?path=/runner-usage')).status, 401);
     assert.equal((await fetch(gateway + '/api/workspaces/' + link.id + '/runner-usage?runner=default&engine=codex')).status, 404);
     const remoteId = f.runtime.hub.remotes.list()[0].id;
-    const input = { version: 1 as const, journalId: f.runtime.journal.id, commandAck: 0,
+    const input = { version: 1 as const, release:RUNTIME_VERSION, journalId: f.runtime.journal.id, commandAck: 0,
       events: [], more: false, sessions: [], engines: ['codex'], usageReports: [] };
     const url = endpoint + '?' + new URLSearchParams({ runner: 'default', source: link.id, engine: 'codex' });
     assert.equal((await fetch(url, { headers: { origin: 'https://unrelated.example' } })).status, 403);
@@ -80,7 +81,7 @@ test('the settings usage endpoint routes shared readings and keeps the last resu
     const old = read(url);
     const delayedResponse = await delayed.promise;
     assert.equal((await read(url)).status, 'error');
-    delayedResponse.writeHead(200, { 'content-type': 'application/json' });
+    delayedResponse.writeHead(200, { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' });
     delayedResponse.end(JSON.stringify({ status: 'ready', value }));
     assert.deepEqual(await old, { status: 'offline' });
     assert.deepEqual(await read(url), { status: 'offline' });
@@ -98,7 +99,7 @@ test('shared file links stream from the task runner to a private local copy and 
  const hub=new Hub(store,{skills:new SkillStore(join(f.dir,'skills')),runner:()=>({connected:true,id:'gateway',engines:new Set(),has:()=>false,handle:()=>{throw Error('unexpected gateway execution');}})});
  const opened:LinkTarget[]=[];let failOpen=false;
  const link=new WorkspaceLinks(store);
- const headers={authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id};
+ const headers={'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id};
  try {
   const workspace=await link.attach({name:'runner',url:runnerUrl,token:peer.token});
   const task=f.runtime.workspace.execute(peer.id,{id:randomUUID(),method:'POST',path:'/compose',body:{text:`@file:shared@worker:${f.project} #claude open test`}}).body;
@@ -111,7 +112,7 @@ test('shared file links stream from the task runner to a private local copy and 
   gateway=createHttpServer(hub,new Access(join(f.dir,'access-token'),4317),join(f.dir,'uploads'),{openTarget:async target=>{opened.push(target);if(failOpen)throw Error('default app failed');}});
   const gatewayUrl=await listen(gateway);
   const open=async(href:string)=>{
-   const response=await fetch(`${gatewayUrl}/api/workspaces/${workspace.id}/open`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({task_id:task.id,href})});
+   const response=await fetch(`${gatewayUrl}/api/workspaces/${workspace.id}/open`,{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({task_id:task.id,href})});
    return {status:response.status,body:await response.json() as any};
   };
   assert.equal((await fetch(`${runnerUrl}/v1/file?task_id=${task.id}&href=report.html`)).status,401);
@@ -159,7 +160,7 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
     title:'실행 전 문서',status:'idle',checkpoint_md:null,created_by:'user',created_at:new Date().toISOString(),updated_at:new Date().toISOString()});
   assert.equal(f.runtime.hub.cwdOf(withoutSession.id),undefined);
   const prepare=async(href:string,refresh=false,headers:Record<string,string>={},taskId=task.id)=>{
-   const r=await fetch(url+'/api/preview',{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify({source:source.id,task_id:taskId,href,refresh})});
+   const r=await fetch(url+'/api/preview',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown',...headers},body:JSON.stringify({source:source.id,task_id:taskId,href,refresh})});
    return {status:r.status,body:await r.json() as any};
   };
   const unopened=await prepare('docs/note.md:50',false,{},withoutSession.id);
@@ -184,7 +185,7 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
   assert.equal(content.headers.get('referrer-policy'),'no-referrer');
   const staticHtml=await content.text();assert.match(staticHtml,/<h1>preview<\/h1>/);assert.doesNotMatch(staticHtml,/<script\b/i);
   const activate=(body:unknown,headers:Record<string,string>={})=>fetch(url+'/api/preview/interactive',{
-   method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body),
+   method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown',...headers},body:JSON.stringify(body),
   });
   const activation={id:html.body.url.split('/')[2],version:html.body.scriptVersion};
   assert.equal((await activate(activation,{origin:'null'})).status,403);
@@ -195,8 +196,8 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
   assert.match(scripted.headers.get('content-security-policy')!,/^sandbox allow-scripts;/);
   assert.match(scripted.headers.get('content-security-policy')!,/script-src 'unsafe-inline';/);
   assert.match(await scripted.text(),/<script src="assets\/app.js">/);
-  assert.equal((await fetch(url+'/api/preview/input',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,404);
-  await fetch(url+'/api/preview',{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({id:active.url.split('/')[2]})});
+  assert.equal((await fetch(url+'/api/preview/input',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:'{}'})).status,404);
+  await fetch(url+'/api/preview',{method:'DELETE',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({id:active.url.split('/')[2]})});
   assert.equal((await fetch(url+active.url)).status,404);
   assert.equal((await fetch(url+html.body.url)).status,200,'turning JS off keeps the static capability');
   const base=html.body.url.replace(/[^/]*$/,'');
@@ -213,22 +214,22 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
   // Real device credentials create the grant; subsequent opaque-frame resource requests need no cookies.
   access.isLocal=()=>false;access.hostAllowed=()=>true;
   assert.equal((await prepare('docs/note.md')).status,401);
-  assert.equal((await fetch(url+'/api/diagram',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({source:'flowchart LR\nA-->B'})})).status,401);
+  assert.equal((await fetch(url+'/api/diagram',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({source:'flowchart LR\nA-->B'})})).status,401);
 
   const cookie=access.addDevice('phone','test')[0].split(';')[0];
   const device=access.view().devices[0];
   const remote=await prepare('docs/index.html',false,{cookie});assert.equal(remote.status,200);
   for(const path of ['/api/open',`/api/workspaces/${source.id}/open`]) {
-   const response=await fetch(url+path,{method:'POST',headers:{'content-type':'application/json',cookie},body:JSON.stringify({task_id:task.id,href:'docs/index.html'})});
+   const response=await fetch(url+path,{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown',cookie},body:JSON.stringify({task_id:task.id,href:'docs/index.html'})});
    assert.equal(response.status,403,'a remote browser cannot open the hub OS');
   }
   assert.equal(osOpens,0);
   const sourcePath=await fetch(url+`/api/workspaces/${source.id}/file-path?`+new URLSearchParams({task_id:task.id,href:'docs/note.md:12'}),{headers:{cookie}});
   assert.equal(sourcePath.status,200);assert.deepEqual(await sourcePath.json(),{path:realpathSync(join(f.project,'docs','note.md'))});
   assert.equal((await fetch(url+remote.body.url,{headers:{origin:'null'}})).status,200);
-  const renew=()=>fetch(url+'/api/preview',{method:'PUT',headers:{'content-type':'application/json',cookie},body:JSON.stringify({id:remote.body.url.split('/')[2]})});
+  const renew=()=>fetch(url+'/api/preview',{method:'PUT',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown',cookie},body:JSON.stringify({id:remote.body.url.split('/')[2]})});
   assert.equal((await renew()).status,200);
-  assert.equal((await fetch(url+'/api/preview',{method:'PUT',headers:{'content-type':'application/json',cookie},body:JSON.stringify({id:'expired'})})).status,409);
+  assert.equal((await fetch(url+'/api/preview',{method:'PUT',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown',cookie},body:JSON.stringify({id:'expired'})})).status,409);
   access.removeDevice(device.id);
   assert.equal((await fetch(url+remote.body.url)).status,404);
  } finally {await stop(server);await links.close();hub.remotes.close();store.database.close();await stop(runner);f.close();}
@@ -274,7 +275,7 @@ test('temporary receiver reaps only its own expired directories after a restart'
 test('shared file request times out on headers and honors cancellation',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-file-timeout-'));
  const server=createServer((req,res)=>{
-  if(req.url==='/v1/identity'){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({version:1,workspace_id:'timeout-workspace'}));return;}
+  if(req.url==='/v1/identity'){res.writeHead(200,{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'});res.end(JSON.stringify({version:1,workspace_id:'timeout-workspace'}));return;}
   // Never send response headers; the caller must stop waiting on its own.
   void res;
  });
@@ -342,6 +343,38 @@ function fixture(){
  return {dir,project,runtime,starts,sends,approved,finish,interrupts:()=>interrupts,close:()=>{runtime.close();rmSync(dir,{recursive:true,force:true});}};
 }
 
+test('shared task moves require authority, replay once and preserve the original runner context', async () => {
+ const f=fixture(),authority=f.runtime.workspace.server(),url=await listen(authority);
+ const peer=f.runtime.workspace.grant('moving-hub'),other=f.runtime.workspace.grant('other-hub');
+ const execute=(method:string,path:string,body:Record<string,unknown>)=>f.runtime.workspace.execute(peer.id,{id:randomUUID(),method,path,body});
+ try {
+  const task=execute('POST','/compose',{text:`@original:shared@worker:${f.project} #claude first`}).body;
+  f.runtime.exchange();
+  execute('POST',`/tasks/${task.id}/messages`,{text:'#later queued'});
+  const destination=execute('POST','/projects',{name:'destination',root_path:`shared@worker:${f.dir}/elsewhere`}).body;
+  const session=f.runtime.hub.store.latestSession(task.id)!,queued=f.runtime.hub.store.queued();
+  const op={id:randomUUID(),method:'POST',path:`/tasks/${task.id}/move`,body:{project_id:destination.id}};
+  const post=(token?:string)=>fetch(url+'/v1/operation',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown',
+   'x-workspace-id':f.runtime.workspace.id,...(token?{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${token}`}:{})},body:JSON.stringify(op)});
+  assert.equal((await post()).status,401);
+  const response=await post(peer.token);
+  assert.equal(response.status,200);
+  const moved=await response.json() as any;
+  assert.equal(moved.project_id,destination.id);
+  assert.equal(moved.cwd,`shared@worker:${f.project}`);
+  assert.deepEqual(await (await post(peer.token)).json(),moved);
+  assert.deepEqual(f.runtime.hub.store.latestSession(task.id),session);
+  assert.deepEqual(f.runtime.hub.store.queued(),queued);
+  assert.equal(f.starts.length,1);
+  assert.throws(()=>f.runtime.workspace.execute(other.id,op),{status:409});
+  f.finish('first done');f.runtime.exchange();
+  assert.deepEqual(f.sends,['queued']);
+  assert.equal(f.starts[0].cwd,f.project);
+  f.runtime.workspace.revoke(peer.id);
+  assert.equal((await post(peer.token)).status,401);
+ }finally{await stop(authority);f.close();}
+});
+
 test('shared runtime waits for its MCP listener before dispatching queued starts',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-runtime-ready-'));
  const starts:StartOptions[]=[];
@@ -368,11 +401,11 @@ for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: two ordinary 
   const server=createHttpServer(hub,new Access(join(dir,'access-token'),4317),join(dir,'uploads'));const url=await listen(server);
   let id:string;
   if(existing){const list=await fetch(url+'/api/workspaces').then(r=>r.json()) as any[];id=list[0].id;}
-  else {const credential=f.runtime.workspace.grant(name);const response=await fetch(url+'/api/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,url:runnerUrl,token:credential.token})});assert.equal(response.status,201);id=((await response.json()) as any).id;}
+  else {const credential=f.runtime.workspace.grant(name);const response=await fetch(url+'/api/workspaces',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({name,url:runnerUrl,token:credential.token})});assert.equal(response.status,201);id=((await response.json()) as any).id;}
   const gateway={dir,store,hub,server,url,id};gateways.push(gateway);return gateway;
  };
  const api=async(g:Awaited<ReturnType<typeof make>>,path:string,method='GET',body?:unknown,opId=randomUUID())=>{
-  const r=await fetch(`${g.url}/api/workspaces/${g.id}${path}`,{method,headers:{'content-type':'application/json','x-desk-operation-id':opId},body:body?JSON.stringify(body):undefined});return {status:r.status,body:await r.json() as any};
+  const r=await fetch(`${g.url}/api/workspaces/${g.id}${path}`,{method,headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown','x-desk-operation-id':opId},body:body?JSON.stringify(body):undefined});return {status:r.status,body:await r.json() as any};
  };
  const closeGateway=async(g:typeof gateways[number])=>{await stop(g.server);await delay(40);g.hub.remotes.close();g.store.database.close();gateways.splice(gateways.indexOf(g),1);};
  let streamController:AbortController|undefined;
@@ -419,6 +452,125 @@ for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: two ordinary 
   const home=await api(a,'/compose','POST',{text:`@home:~/ #${engine} runner-home-path`});assert.equal(home.status,201);
   await wait(()=>f.starts.some(o=>o.prompt==='runner-home-path'));assert.equal(f.starts.find(o=>o.prompt==='runner-home-path')!.cwd,homedir());
  }finally{streamController?.abort();for(const g of [...gateways])await closeGateway(g);await stop(authority);f.close();}
+});
+
+test('gateway input captures unique stable mention identities and rejects client-supplied bindings', async () => {
+  const store=new Store(':memory:'),links=new WorkspaceLinks(store);
+  try {
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('origin','origin','http://localhost/','origin-workspace','hidden');
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('target','target','http://localhost/','target-workspace','hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('target',JSON.stringify([{id:'stable-project',name:'target'}]));
+    const id=randomUUID();
+    links.enqueue('origin',{id,method:'POST',path:'/tasks/asker/messages',body:{text:'@target#1에 물어보세요'}});
+    const payload=JSON.parse((store.database.prepare('SELECT payload FROM workspace_delivery WHERE id=?').get(id) as {payload:string}).payload);
+    assert.deepEqual(payload.body.__desk_request_mentions,[{name:'target',workspace_id:'target-workspace',project_id:'stable-project'}]);
+    assert.throws(()=>links.enqueue('origin',{id:randomUUID(),method:'POST',path:'/compose',body:{text:'@target 물어봐',__desk_request_mentions:payload.body.__desk_request_mentions}}),{status:400});
+  }finally{await links.close();store.database.close();}
+});
+
+test('project owner lookup uses the persisted cache without probing an offline workspace on each mention', async () => {
+  const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+  let reads = 0;
+  try {
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('remote', 'remote', 'http://localhost/', 'workspace', 'hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('remote', JSON.stringify([{id:'project',name:'current'}]));
+    (links as any).request = async () => { reads++; throw Error('offline'); };
+    for (let n=0;n<5;n++) assert.equal(await links.projectOwner('current'),'remote');
+    assert.equal(await links.projectOwner('old-name'),undefined);
+    assert.equal(reads,0);
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('local-authority', 'local', 'http://localhost/', 'local-workspace', 'hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('local-authority', JSON.stringify([{id:'local-project',name:'current'}]));
+    await assert.rejects(links.projectOwner('current'), {status:409});
+    assert.equal(reads,0,'ambiguous cached names do not silently select a source');
+  } finally { await links.close(); store.database.close(); }
+});
+
+for (const entry of ['read', 'proxy'] as const) {
+  for (const update of ['rename', 'sse'] as const) {
+    test(`a delayed ${entry} state cannot roll back project routing after ${update}`, async () => {
+      const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+      let current = {id:'project', name:'old'};
+      const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const authority = createServer(async (req,res) => {
+        const reply = (body:unknown) => res.writeHead(200, {'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'}).end(JSON.stringify(body));
+        if (req.url === '/v1/identity') {reply({version:1,workspace_id:'workspace',projects:[current],capabilities:{project_rename:1}});return;}
+        if (req.url?.startsWith('/v1/read?')) {
+          const snapshot = {...current}; started.resolve(); await release.promise; reply({projects:[snapshot]});return;
+        }
+        if (req.url === '/v1/operation') {
+          current = {...current, name:'new'};reply(current);return;
+        }
+        res.writeHead(404).end();
+      });
+      const url = await listen(authority);
+      let gateway:Server|undefined;
+      try {
+        const link = await links.attach({name:'runner', url, token:'a'.repeat(32)});
+        let pending:Promise<unknown>;
+        if (entry === 'read') pending = links.read(link.id, '/state');
+        else {
+          gateway = createServer((req,res) => {void links.proxy(link.id, '/state', req,res).catch(e => res.destroy(e));});
+          pending = listen(gateway).then(base => fetch(base).then(reply => reply.json()));
+        }
+        await started.promise;
+        if (update === 'rename') {
+          links.enqueue(link.id, {id:randomUUID(), method:'PATCH', path:'/projects/project', body:{name:'new'}});
+          await links.flush(link.id);
+        } else (links as any).rememberProjectMessage(link.id, {type:'project', project:{...current,name:'new'}});
+        assert.equal(await links.projectOwner('new'), link.id);
+        release.resolve();await pending;
+        assert.equal(await links.projectOwner('new'), link.id);
+        assert.equal(await links.projectOwner('old'), undefined);
+      } finally {release.resolve();await links.close();store.database.close();if (gateway) await stop(gateway);await stop(authority);}
+    });
+  }
+}
+
+test('a successful old project receipt refreshes current names instead of replaying stale metadata', async () => {
+  const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let current = {id:'project', name:'before'};
+  const authority = createServer(async (req,res) => {
+    const reply = (body:unknown) => res.writeHead(200,{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'}).end(JSON.stringify(body));
+    if (req.url === '/v1/identity') {reply({version:1,workspace_id:'workspace',projects:[current],capabilities:{project_rename:1}});return;}
+    if (req.url === '/v1/operation') {started.resolve();await release.promise;reply({...current,name:'old-receipt'});return;}
+    res.writeHead(404).end();
+  });
+  try {
+    const link = await links.attach({name:'runner',url:await listen(authority),token:'a'.repeat(32)});
+    links.enqueue(link.id,{id:randomUUID(),method:'PATCH',path:'/projects/project',body:{name:'old-receipt'}});
+    const pending = links.flush(link.id);await started.promise;
+    current = {...current,name:'latest'};
+    (links as any).rememberProjectMessage(link.id,{type:'project',project:current});
+    release.resolve();await pending;
+    assert.equal(await links.projectOwner('latest'),link.id);
+    assert.equal(await links.projectOwner('old-receipt'),undefined);
+  } finally {release.resolve();await links.close();store.database.close();await stop(authority);}
+});
+
+test('a gateway persists project renames, replays receipts, and returns duplicate name failures', async () => {
+  const f = fixture(), authority = f.runtime.workspace.server(), url = await listen(authority);
+  const store = new Store(join(f.dir, 'rename-gateway.db')), links = new WorkspaceLinks(store);
+  try {
+    const peer = f.runtime.workspace.grant('rename');
+    const link = await links.attach({ name: 'runner', url, token: peer.token });
+    const project = f.runtime.hub.createProject('before', f.project);
+    f.runtime.hub.createProject('taken', f.project);
+    const op = { id: randomUUID(), method: 'PATCH', path: `/projects/${project.id}`, body: { name: 'after' } };
+    links.enqueue(link.id, op); await links.flush(link.id);
+    assert.equal((store.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(op.id) as {status:number}).status, 200);
+    assert.equal(f.runtime.hub.store.getProject(project.id)?.name, 'after');
+    f.runtime.hub.renameProject(project.id, 'newer');
+    assert.equal(f.runtime.workspace.execute(peer.id, op).body.name, 'after');
+    assert.equal(f.runtime.hub.store.getProject(project.id)?.name, 'newer', 'receipt replay cannot apply the older name again');
+    const refused = { ...op, id: randomUUID(), body: { name: 'TAKEN' } };
+    links.enqueue(link.id, refused); await links.flush(link.id);
+    const refusal = links.deliveries(link.id).find(row => row.id === refused.id)!;
+    assert.equal(refusal.status, 409);
+    assert.match(refusal.error, /이미 사용/);
+    const reopened = new Store(join(f.dir, 'runner', 'workspace.db'));
+    try { assert.equal(reopened.getProject(project.id)?.name, 'newer'); } finally { reopened.database.close(); }
+  } finally { await links.close(); store.database.close(); await stop(authority); f.close(); }
 });
 
 test('a workspace gateway delivers note operations without reading connector or skill tags in their contents', async () => {
@@ -515,6 +667,12 @@ test('a rolled-back workspace preserves receipts and rejects only new unsupporte
       { status: number; result: string };
     assert.equal(review.status,409);
     assert.equal(JSON.parse(review.result).feature,'code_review_messages');
+    const renameId = randomUUID();
+    links.enqueue('test', { id: renameId, method: 'PATCH', path: '/projects/project', body: { name: 'after' } });
+    await links.flush('test');
+    const rename = links.deliveries('test').find(row => row.id === renameId)!;
+    assert.equal(rename.status, 409);
+    assert.match(rename.error, /프로젝트 이름 변경.*지원하지 않습니다.*업데이트/);
     assert.equal(requests.filter(path=>path==='/v1/operation').length,1);
   } finally {
     await links.close(); store.database.close();
@@ -535,10 +693,10 @@ test('a committed command with a lost response retries once; permissions and wor
   await links.close();links=new WorkspaceLinks(store);links.enqueue(link.id,op);await links.flush(link.id);assert.equal(f.runtime.hub.store.listTasks().length,1);
   assert.throws(()=>links.enqueue(link.id,{...op,body:{text:'different'}}),/내용/);
   assert.equal((await fetch(url+'/v1/read?path=/state')).status,401);
-  assert.equal((await fetch(url+'/v1/read?path=/state',{headers:{authorization:`Bearer ${peer.token}`,'x-workspace-id':'wrong'}})).status,409);
-  assert.equal((await fetch(url+'/v1/read?path=/state',{headers:{authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id,origin:'http://evil'}})).status,403);
+  assert.equal((await fetch(url+'/v1/read?path=/state',{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${peer.token}`,'x-workspace-id':'wrong'}})).status,409);
+  assert.equal((await fetch(url+'/v1/read?path=/state',{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id,origin:'http://evil'}})).status,403);
   const admin=new Store(join(f.dir,'runner','workspace.db'));new SharedWorkspace(undefined,admin).revoke(peer.id);admin.database.close();
-  assert.equal((await fetch(url+'/v1/identity',{headers:{authorization:`Bearer ${peer.token}`}})).status,401);
+  assert.equal((await fetch(url+'/v1/identity',{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${peer.token}`}})).status,401);
   links.enqueue(link.id,{...op,id:randomUUID(),body:{text:'@one next'}});await links.flush(link.id);assert.equal(links.list()[0].pending,1);
   assert.throws(()=>links.remove(link.id),/미전달/);
  }finally{await links.close();store.database.close();await stop(authority);f.close();}
@@ -558,10 +716,10 @@ test('invalid queued input is rejected without blocking later input; only one ru
   const failed=randomUUID();links.enqueue(link.id,{id:failed,method:'POST',path:'/compose',body:{text:'@missing retained-failed-input'}});await links.flush(link.id);
   assert.equal(links.deliveries(link.id).find(r=>r.id===failed)!.text,'@missing retained-failed-input');
   const credential=f.runtime.workspace.grant('stream');
-  const stream=await fetch(url+'/v1/stream',{headers:{authorization:`Bearer ${credential.token}`,'x-workspace-id':f.runtime.workspace.id}});
+  const stream=await fetch(url+'/v1/stream',{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${credential.token}`,'x-workspace-id':f.runtime.workspace.id}});
   const reader=stream.body!.getReader();await reader.read();f.runtime.workspace.revoke(credential.id);
   assert.equal((await reader.read()).done,true);
- }finally{await links.close();store.database.close();await stop(server);f.close();}
+ }finally{await links.close();store.database.close();await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
 });
 
 test('the shipped shared CLI starts without a model turn and accepts independently granted hub credentials',async()=>{
@@ -579,9 +737,9 @@ test('the shipped shared CLI starts without a model turn and accepts independent
    const file=join(dir,name+'.token');const response=await run(process.execPath,[script,'grant',name,file],{env});
    tokens.push(readFileSync(file,'utf8').trim());assert.ok(!response.stdout.includes(tokens.at(-1)!));
   }
-  const replies=await Promise.all(tokens.map(token=>fetch(`http://127.0.0.1:${port}/v1/identity`,{headers:{authorization:`Bearer ${token}`}}).then(r=>r.json() as Promise<any>)));
+  const replies=await Promise.all(tokens.map(token=>fetch(`http://127.0.0.1:${port}/v1/identity`,{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${token}`}}).then(r=>r.json() as Promise<any>)));
   assert.equal(replies[0].workspace_id,replies[1].workspace_id);
-  const state=await fetch(`http://127.0.0.1:${port}/v1/read?path=/state`,{headers:{authorization:`Bearer ${tokens[0]}`,'x-workspace-id':replies[0].workspace_id}}).then(r=>r.json() as Promise<any>);
+  const state=await fetch(`http://127.0.0.1:${port}/v1/read?path=/state`,{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${tokens[0]}`,'x-workspace-id':replies[0].workspace_id}}).then(r=>r.json() as Promise<any>);
   assert.equal(state.tasks.length,0);assert.equal(state.runner.connected,true);
  }finally{processChild.kill('SIGTERM');await exit;rmSync(dir,{recursive:true,force:true});}
 });
@@ -730,7 +888,7 @@ test('pending delivery limit counts UTF-8 bytes for Korean input',async()=>{
   const row=store.database.prepare('SELECT count(*) n,sum(length(CAST(payload AS BLOB))) bytes FROM workspace_delivery').get() as {n:number;bytes:number};
   assert.equal(row.n,18);assert.ok(row.bytes<=32*1024*1024);
   assert.ok(row.bytes+Buffer.byteLength(JSON.stringify(rejected))>32*1024*1024);
- }finally{await links.close();store.database.close();await stop(server);f.close();}
+ }finally{await links.close();store.database.close();await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
 });
 
 test('revoking a peer while its request body is arriving prevents the operation',async()=>{
@@ -741,14 +899,14 @@ test('revoking a peer while its request body is arriving prevents the operation'
   const received=new Promise<void>(resolve=>server.once('request',()=>resolve()));
   let req:ReturnType<typeof request>;
   const response=new Promise<{status:number;body:any}>((resolve,reject)=>{
-   req=request(url+'/v1/operation',{method:'POST',headers:{authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id,'content-type':'application/json'}},res=>{
+   req=request(url+'/v1/operation',{method:'POST',headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id,'content-type':'application/json'}},res=>{
     let body='';res.on('data',chunk=>body+=chunk);res.on('end',()=>resolve({status:res.statusCode!,body:JSON.parse(body)}));res.on('error',reject);
    });req.on('error',reject);req.write(payload.slice(0,20));
   });
   await received;f.runtime.workspace.revoke(peer.id);req!.end(payload.slice(20));
   assert.equal((await response).status,401);assert.equal(f.runtime.hub.store.listProjects().length,0);
   assert.equal(f.runtime.hub.store.database.prepare('SELECT count(*) n FROM workspace_receipt').get()!.n,0);
- }finally{await stop(server);f.close();}
+ }finally{await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
 });
 
 test('workspace mismatch preserves queued input until recovery while business conflicts finish',async()=>{
@@ -761,14 +919,14 @@ test('workspace mismatch preserves queued input until recovery while business co
   links.enqueue(link.id,{...original,body:{...original.body,name:'conflicting'}});
   links.enqueue(link.id,{...original,id:randomUUID(),body:{...original.body,name:'after recovery'}});
   store.database.prepare('UPDATE workspace_link SET workspace_id=? WHERE id=?').run('wrong',link.id);
-  const response=await fetch(url+'/v1/read?path=/state',{headers:{authorization:`Bearer ${peer.token}`,'x-workspace-id':'wrong'}});
+  const response=await fetch(url+'/v1/read?path=/state',{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${peer.token}`,'x-workspace-id':'wrong'}});
   assert.equal(response.status,409);assert.equal((await response.json() as any).code,'workspace_mismatch');
   await links.flush(link.id);assert.equal(links.list()[0].pending,2);assert.equal(f.runtime.hub.store.listProjects().length,1);
   store.database.prepare('UPDATE workspace_link SET workspace_id=? WHERE id=?').run(f.runtime.workspace.id,link.id);
   await links.flush(link.id);assert.equal(links.list()[0].pending,0);
   assert.equal(links.deliveries(link.id).find(d=>d.id===original.id)!.status,409);
   assert.equal(f.runtime.hub.store.listProjects().length,2);
- }finally{await links.close();store.database.close();await stop(server);f.close();}
+ }finally{await links.close();store.database.close();await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
 });
 
 
@@ -828,10 +986,10 @@ test('code view reads on the owning shared runner through the authenticated gate
    const link=await links.attach({name:'runner',url:origin,token:peer.token});
    const task=f.runtime.workspace.execute(peer.id,{id:randomUUID(),method:'POST',path:'/compose',body:{text:`@file:shared@worker:${f.project} #claude read code`}}).body;
    const gateway=await listen(server);
-   const result=await fetch(gateway+'/api/code-view',{method:'POST',headers:{'content-type':'application/json'},
+   const result=await fetch(gateway+'/api/code-view',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},
      body:JSON.stringify({source:link.id,task_id:task.id,path:'hello.ts'})});
    assert.equal(result.status,200);assert.match((await result.json() as any).diff,/const greeting/);
-   assert.equal((await fetch(origin+'/v1/code-view',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({task_id:task.id})})).status,401);
+   assert.equal((await fetch(origin+'/v1/code-view',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({task_id:task.id})})).status,401);
  }finally{await stop(server);await stop(authority);await links.close();hub.dispose();store.database.close();f.close();}
 });
 
@@ -846,7 +1004,7 @@ test('aborted interactive POST must revoke its unreturned script capability',{ti
   const peer=f.runtime.workspace.grant('preview');const source=await links.attach({name:'runner',url:runnerUrl,token:peer.token});
   const task=f.runtime.workspace.execute(peer.id,{id:randomUUID(),method:'POST',path:'/compose',body:{text:`@preview:shared@worker:${f.project} #claude view`}}).body;
   writeFileSync(join(f.project,'report.html'),'<script>window.ran=true</script>');
-  const initial=await fetch(url+'/api/preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({source:source.id,task_id:task.id,href:'report.html'})});
+  const initial=await fetch(url+'/api/preview',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({source:source.id,task_id:task.id,href:'report.html'})});
   assert.equal(initial.status,200);
   const html=await initial.json() as {url:string;scriptVersion:string};
   const activation={id:html.url.split('/')[2],version:html.scriptVersion};
@@ -863,7 +1021,7 @@ test('aborted interactive POST must revoke its unreturned script capability',{ti
   });
   const disconnected=Promise.withResolvers<void>();
   server.once('request',(_req,res)=>res.once('close',()=>disconnected.resolve()));
-  const aborted=request(url+'/api/preview/interactive',{method:'POST',headers:{'content-type':'application/json'}});
+  const aborted=request(url+'/api/preview/interactive',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'}});
   aborted.on('error',()=>{});
   aborted.end(JSON.stringify(activation));
   const leaked=await minted.promise;
@@ -912,4 +1070,30 @@ test('transient legacy receipts never become a completed gateway operation', asy
       assert.equal(JSON.parse(result.result).code,'unsupported_feature');
     } finally {await links.close();store.database.close();}
   }
+});
+
+
+test('shared endpoints require matching release before reads or mutations and an old gateway cannot attach',async()=>{
+ const f=fixture(),server=f.runtime.workspace.server(),url=await listen(server);
+ const peer=f.runtime.workspace.grant('version-test');const store=new Store(':memory:'),links=new WorkspaceLinks(store);
+ try{
+  const before=f.runtime.hub.store.listProjects().length;
+  for(const release of [undefined,'0'.repeat(40)]){
+   const headers:Record<string,string>={authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id,'content-type':'application/json'};
+   if(release)headers['x-desk-release']=release;
+   const response=await fetch(url+'/v1/operation',{method:'POST',headers,body:JSON.stringify({id:'version-reject-operation',method:'POST',path:'/projects',body:{name:'must-not-exist',root_path:'/tmp'}})});
+   assert.equal(response.status,426);assert.match((await response.json()).error,/업데이트/);
+   assert.equal(f.runtime.hub.store.listProjects().length,before);
+  }
+  const link=await links.attach({name:'same-version',url,token:peer.token});assert.ok(link.id);
+  let mutations=0;
+  const old=createServer((req,res)=>{if(req.method==='POST')mutations++;res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({version:1,workspace_id:'old'}));});
+  const oldUrl=await listen(old);
+  try{
+   await assert.rejects(links.attach({name:'old-version',url:oldUrl,token:peer.token}),(e:unknown)=>(e as {status:number}).status===426);
+   // An already linked gateway may have been replaced by an old build.
+   await assert.rejects((links as any).request({id:'old',url:oldUrl,token:peer.token,workspace_id:'old'},'/v1/operation',{method:'POST',body:'{}'}),(e:unknown)=>(e as {status:number}).status===426);
+   assert.equal(mutations,0);
+  }finally{await stop(old);}
+ }finally{links.close();store.database.close();await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
 });

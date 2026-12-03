@@ -25,11 +25,19 @@ export const ALERT_STATES: readonly StatusState[] = ['warning', 'error', 'interr
 
 export interface StatusPayload { kind: 'status'; state: StatusState; detail?: Record<string, unknown> }
 
+export interface RequestMentionBinding { name: string; workspace_id: string; project_id: string }
+
+export interface LocalRequestMention { name: string; project_id: string }
+
 export interface UserPayload {
   /** Set by the hub when this input joins an already running turn. */
   continues_turn?: boolean;
   /** The assistant question event answered by this message. */
   async_question_id?: number;
+  /** Local project identities captured before an input waits in a queue or schedule. */
+  request_local_mentions?: LocalRequestMention[];
+  /** Stable targets captured by the authenticated gateway when this user input was accepted. */
+  request_mentions?: RequestMentionBinding[];
   author?: {peerId:string;ownerId:string;ownerName:string;fingerprint:string};
   text: string;
   channel_context?: ChannelContext;

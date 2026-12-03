@@ -8,13 +8,13 @@ export function remoteLocation(value: string): { address: string; path: string }
 }
 
 export interface RemoteRunnerView {
-  id: string; address: string; connected: boolean; last_seen: string | null; pending: number; engines: string[];
+  id: string; address: string; connected: boolean; last_seen: string | null; pending: number; engines: string[]; problem?: 'version';
 }
 
 /** Each side acknowledges only data already committed to its own database. */
 export interface Sequenced<T> { seq: number; value: T; created_at?: string }
 export interface RemoteExchange {
-  version: 1; journalId: string; commandAck: number;
+  version: 1; release?: string | null; journalId: string; commandAck: number;
   events: Sequenced<import('./protocol.ts').RunnerToHub>[]; more: boolean;
   sessions: import('./protocol.ts').LiveSession[];
   engines: string[];
@@ -27,6 +27,7 @@ export interface RemoteExchange {
   connectorMcp?: boolean;
 }
 export interface RemoteReply {
+  release?: string | null;
   eventAck: number;
   refreshModels?: boolean;
   forceModelRefresh?: boolean;

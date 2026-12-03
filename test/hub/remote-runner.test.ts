@@ -1,3 +1,4 @@
+import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import { workspaceUsage } from '../../hub/src/runner/usage-probe.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -41,7 +42,7 @@ function setup() {
   });
   function request():RemoteExchange {
     const events=journal.events();
-    return {version:1,journalId:journal.id,commandAck:journal.commandAck,events,more:journal.lastEvent>(events.at(-1)?.seq??journal.eventAck),sessions:agent.runner.snapshot(),engines:['codex'],skillSnapshot:true};
+    return {version:1,release:RUNTIME_VERSION,journalId:journal.id,commandAck:journal.commandAck,events,more:journal.lastEvent>(events.at(-1)?.seq??journal.eventAck),sessions:agent.runner.snapshot(),engines:['codex'],skillSnapshot:true};
   }
   function exchange(target=hub) {
     const input=request();
@@ -187,7 +188,7 @@ test('runner registration and direct project creation accept host-only addresses
     assert.equal(project.root_path,`build-server:${t.dir}`);
     const task=t.hub.compose('@host-only #codex start');
     assert.equal(t.store.latestSession(task.id)!.runner_id,peer.id);
-    const reply=t.hub.atomic(()=>t.hub.remotes.exchange(peer.id,{version:1,journalId:'bare-host-fixture',commandAck:0,events:[],more:false,sessions:[],engines:['codex']}));
+    const reply=t.hub.atomic(()=>t.hub.remotes.exchange(peer.id,{version:1,release:RUNTIME_VERSION,journalId:'bare-host-fixture',commandAck:0,events:[],more:false,sessions:[],engines:['codex']}));
     assert.equal(reply.commands[0].value.type,'start');
     if(reply.commands[0].value.type==='start')assert.equal(reply.commands[0].value.cwd,t.dir);
     const another=t.hub.remotes.register('another@build-server').runner;
@@ -497,7 +498,7 @@ for await(const line of createInterface({input:process.stdin})){
   let errors='';
   const child=spawn(process.execPath,[resolve('hub/src/runner/remote.ts')],{cwd:t.dir,env:{
     // This standalone fixture must not inherit the calling daemon's managed control socket or credentials.
-    PATH:`${dirname(process.execPath)}:/usr/bin:/bin`,HOME:t.dir,
+    PATH:`${dirname(process.execPath)}:/usr/bin:/bin`,HOME:t.dir,AGENT_DESK_RELEASE_SHA:RUNTIME_VERSION ?? undefined,
     AGENT_DESK_HUB_URL:base,AGENT_DESK_RUNNER_ID:peer,AGENT_DESK_REMOTE_TOKEN_FILE:tokenFile,
     AGENT_DESK_REMOTE_DB:join(t.dir,'process.db'),AGENT_DESK_DB:join(t.dir,'unused.db'),
     AGENT_DESK_SKILLS_HOME:join(t.dir,'process-skills'),CODEX_BIN:cli,TEST_CAPTURE:capture,TEST_RELEASE:release},stdio:['ignore','ignore','pipe']});
@@ -745,4 +746,37 @@ test('remote journal replays a corrected input boundary once across a lost excha
     assert.equal(t.hub.taskView(t.store.getTask(task.id)!).last_turn_input_id,input.id);
     assert.equal((t.store.lastEventOf(task.id,'user')!.payload as {continues_turn:boolean}).continues_turn,false);
   } finally {t.cleanup();}
+});
+
+
+test('invalid optional turn IDs cannot block valid remote state or later output',()=>{
+ const t=setup();try{
+  const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex initial`);t.exchange();t.exchange();
+  const session=t.store.latestSession(task.id)!;
+  const boundary=t.hub.taskView(t.store.getTask(task.id)!).last_turn_input_id;
+  for(const busy of [true,false])for(const inputEventId of [0,-1,'bad',null,1.5])
+   t.starts.at(-1)!.emit({type:'busy',sessionId:session.id,busy,inputEventId} as unknown as RunnerToHub);
+  t.starts.at(-1)!.emit({type:'event',sessionId:session.id,event:{kind:'assistant',text:'after invalid metadata'}});
+  const input=t.request();const reply=t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,input));
+  assert.equal(reply.eventAck,input.events.at(-1)!.seq);
+  assert.equal((t.store.lastEventOf(task.id,'assistant')!.payload as {text:string}).text,'after invalid metadata');
+  assert.equal(t.hub.taskView(t.store.getTask(task.id)!).last_turn_input_id,boundary);
+  assert.equal(t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,input)).eventAck,reply.eventAck);
+ }finally{t.cleanup();}
+});
+
+
+test('remote exchanges require the same release before acknowledging output or delivering commands',()=>{
+ const t=setup();try{
+  const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex initial`);t.exchange();t.exchange();
+  const before=t.hub.remotes.peer(t.registered.runner.id)!.event_ack;
+  for(const release of [undefined,'0'.repeat(40)]){
+   assert.throws(()=>t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,{...t.request(),release})),(e:unknown)=>(e as {status:number}).status===426);
+   assert.equal(t.hub.remotes.peer(t.registered.runner.id)!.event_ack,before);
+   assert.equal(t.hub.remotes.list()[0].connected,false);
+   assert.throws(()=>t.hub.sendMessage(task.id,'blocked #now'),(e:unknown)=>(e as {status:number}).status===426);
+  }
+  assert.equal(t.exchange().release,RUNTIME_VERSION);
+  assert.equal(t.hub.remotes.list()[0].connected,true);
+ }finally{t.cleanup();}
 });

@@ -19,7 +19,7 @@ export const workspaceOperationId = () => Array.from(crypto.getRandomValues(new 
 
 export class CodeSendRejected extends Error {}
 
-async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, target?:string, operationId?: string): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, target?:string, operationId?: string, explicitLocal = false): Promise<T> {
   let source=target??'';
   const url=new URL(path,'http://desk');
   const route=url.pathname;
@@ -51,7 +51,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   const requestId = operationId ?? (source && method !== 'GET' && route !== '/open' ? workspaceOperationId() : undefined);
   const init:RequestInit = {
     method,
-    headers: { ...(input ? { 'content-type': 'application/json' } : {}), ...(requestId ? {'x-desk-operation-id':requestId} : {}) },
+    headers: { ...(input ? { 'content-type': 'application/json' } : {}), ...(requestId ? {'x-desk-operation-id':requestId} : {}), ...(explicitLocal ? {'x-desk-workspace':'local'} : {}) },
     body: input ? JSON.stringify(input) : undefined,
     signal,
   };
@@ -72,10 +72,12 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }
   if (data.shared_pending) throw new SharedPending(data.operation_id);
+  if(source && method==='POST' && /^\/tasks\/[^/]+\/move$/.test(route))
+    return mapTask(source,sourceIndex(source),data) as T;
   if(!source)return data as T;
   const index=sourceIndex(source);
   if(route==='/compose'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
-  if(route==='/projects'&&method==='POST')return {...data,id:scopeId(source,data.id)} as T;
+  if(route==='/projects'&&method==='POST'||method==='PATCH'&&/^\/projects\/[^/]+$/.test(route))return {...data,id:scopeId(source,data.id)} as T;
   if(method==='PATCH'&&/^\/tasks\/[^/]+\/notes\/\d+$/.test(route))return mapEvent(source,index,data) as T;
   if(route.endsWith('/events') || /^\/tasks\/[^/]+\/subagents\/history$/.test(route)) {
     if(Array.isArray(data))return data.map(e=>mapEvent(source,index,e)) as T;
@@ -97,6 +99,10 @@ const removedProjects=new Set<string>();
 /** Keep the last remote snapshot current so a disconnect cannot erase SSE-only tasks/answers. */
 const refreshing=new Map<string,Set<HubMessage[]>>();
 function applyMessage(s:DeskState,m:HubMessage) {
+  if(m.type==='project') {
+    s.projects=[...s.projects.filter(p=>p.id!==m.project.id),m.project];
+    s.tasks=s.tasks.map(t=>t.project_id===m.project.id?{...t,project_name:m.project.name}:t);
+  }
   if(m.type==='task')s.tasks=[...s.tasks.filter(t=>t.id!==m.task.id),m.task];
   if(m.type==='approval')s.approvals=[...s.approvals.filter(a=>a.id!==m.approval.id),...(m.approval.status==='pending'?[m.approval]:[])];
   if(m.type==='question')s.questions=[...s.questions.filter(q=>q.id!==m.question.id),...(m.question.status==='pending'?[m.question]:[])];
@@ -106,7 +112,8 @@ function applyMessage(s:DeskState,m:HubMessage) {
   }
 }
 function remember(source:string,m:HubMessage) {
-  if(!['task','approval','question','removed'].includes(m.type))return;
+  if(!['project','task','approval','question','removed'].includes(m.type))return;
+  if(m.type==='project')projects=[...projects.filter(p=>p.id!==m.project.id),m.project];
   const s=snapshots.get(source);if(s)applyMessage(s,m);
   if(m.type==='removed'){
     for(const id of m.projectIds)removedProjects.add(id);
@@ -330,9 +337,10 @@ export const api = {
     if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
     return data as { path: string };
   },
+  renameProject: (id: string, name: string) => call<Project>('PATCH', `/projects/${id}`, { name }),
   createProject: (name: string, root_path: string) => call<Project>('POST', '/projects', { name, root_path }),
   compose: (text: string, source?: string, noteContext?: NoteContext, noteOnly?: boolean) =>
-    call<TaskView>('POST', '/compose', { text, note_context: noteContext, note_only: noteOnly }, undefined, composeSource(text, projects, source)),
+    call<TaskView>('POST', '/compose', { text, note_context: noteContext, note_only: noteOnly }, undefined, composeSource(text, projects, source), undefined, source === ''),
   createTask: (project_id: string, title: string, prompt: string) =>
     call<TaskView>('POST', '/tasks', { project_id, title, prompt }),
   /** Returns the task that got the message: a new one for #new or #fork. */
@@ -355,6 +363,10 @@ export const api = {
       return true;
     }),
   renameTask: (taskId: string, title: string) => call<TaskView>('PATCH', `/tasks/${taskId}`, { title }),
+  moveTask: (taskId: string, projectId: string) => {
+    if (splitId(taskId)[0] !== splitId(projectId)[0]) throw new Error('같은 작업공간의 프로젝트로만 이동할 수 있습니다');
+    return call<TaskView>('POST', `/tasks/${taskId}/move`, { project_id: projectId });
+  },
   cancelQueued: (taskId: string, queuedId: string) => call('DELETE', `/tasks/${taskId}/queue/${queuedId}`),
   /** Sends a waiting message at once: into the running turn, like #now. */
   sendQueuedNow: (taskId: string, queuedId: string) => call('POST', `/tasks/${taskId}/queue/${queuedId}/send`),

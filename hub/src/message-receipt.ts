@@ -10,7 +10,11 @@ export function messageReceipt(hub:Hub,peer:string,id:string,path:string,body:un
     const prior=hub.store.database.prepare('SELECT peer_id,digest,result FROM workspace_receipt WHERE id=?').get(id) as {peer_id:string;digest:string;result:string}|undefined;
     if(prior){if(prior.peer_id!==peer||prior.digest!==hash)throw new HttpError(409,'이미 사용한 전송 ID의 내용이 다릅니다');const result=JSON.parse(prior.result);if(!retryableStatus(result.status))return result;hub.store.database.prepare('DELETE FROM workspace_receipt WHERE id=?').run(id);}
     let result: WorkspaceResult;
-    try { result=hub.atomic(send); }
+    try { result=hub.atomic(()=>{
+      const response=send();
+      if(retryableStatus(response.status))throw new HttpError(response.status,response.body?.error ?? `HTTP ${response.status}`);
+      return response;
+    }); }
     catch (error) {
       if (!(error instanceof HttpError) || retryableStatus(error.status)) throw error;
       result={status:error.status,body:{error:error.message}};

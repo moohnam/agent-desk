@@ -47,6 +47,31 @@ test('renaming a shared task routes to its source and scopes the returned task',
  }finally{globalThis.fetch=original;}
 });
 
+test('task moves stay in their workspace and map the returned task without changing execution context', async () => {
+ const original=globalThis.fetch,source='move-source';
+ const requests:{path:string;body:any;operation:string|null}[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const path=String(input);
+  if(path==='/api/workspaces')return Response.json([{id:source,view_index:32,name:'workspace'}]);
+  requests.push({path,body:JSON.parse(String(init?.body)),operation:new Headers(init?.headers).get('x-desk-operation-id')});
+  return Response.json({...state().tasks[0],project_id:'destination',project_name:'destination',seq:7,cwd:'worker:/original'});
+ };
+ try {
+  await discoverSources(true);
+  const moved=await api.moveTask(scopeId(source,'task'),scopeId(source,'destination'));
+  assert.equal(moved.id,scopeId(source,'task'));
+  assert.equal(moved.project_id,scopeId(source,'destination'));
+  assert.equal(moved.cwd,'worker:/original');
+  assert.equal(moved.queued[0].id,scopeId(source,'queue'));
+  assert.deepEqual(requests.map(r=>[r.path,r.body]),[[`/api/workspaces/${source}/tasks/task/move`,{project_id:'destination'}]]);
+  assert.ok(requests[0].operation);
+  assert.throws(()=>api.moveTask(scopeId(source,'task'),'local-project'),/같은 작업공간/);
+  assert.throws(()=>api.moveTask('local-task',scopeId(source,'destination')),/같은 작업공간/);
+  assert.throws(()=>api.moveTask(scopeId(source,'task'),scopeId('other','destination')),/같은 작업공간/);
+  assert.equal(requests.length,1);
+ }finally{globalThis.fetch=original;}
+});
+
 test('shared note edits preserve the newest snapshot during a stale history read and deletion', async () => {
  const source = 'note-source';
  const index = 31;
@@ -384,4 +409,57 @@ test('question reservations and input boundary retain source event identity', ()
  assert.deepEqual(task.queued[0].async_question_ids,[eventId(3,2),eventId(3,3)]);
  assert.equal(task.queued[0].async_question_id,eventId(3,2));
  assert.equal(task.queued[0].async_question_watermark,eventId(3,4));
+});
+
+test('a project rename scopes the returned ID and refreshes cached names for mention routing while offline', async () => {
+ const original = globalThis.fetch;
+ const source = 'project-rename';
+ let offline = false;
+ const calls: string[] = [];
+ globalThis.fetch = async (input, init) => {
+   const path = new URL(String(input), 'http://desk').pathname; calls.push(path);
+   if (path === '/api/workspaces') return Response.json([{ id: source, name: 'rename', workspace_id: 'rename-workspace', view_index: 91 }]);
+   if (path === '/api/state') return Response.json({ ...state(), projects: [], tasks: [], approvals: [], questions: [] });
+   if (offline) throw Error('offline');
+   if (path.endsWith('/state')) return Response.json(state());
+   if (init?.method === 'PATCH') return Response.json({ ...state().projects[0], name: 'after' });
+   if (path.endsWith('/compose')) return Response.json(state().tasks[0]);
+   return Response.json([]);
+ };
+ try {
+   await discoverSources(true); await api.state();
+   const project = await api.renameProject(scopeId(source, 'project'), 'after');
+   assert.equal(project.id, scopeId(source, 'project'));
+   assert.equal(calls.at(-1), `/api/workspaces/${source}/projects/project`);
+   const mapped = mapMessage(source, 91, { type: 'project', project: { ...project, id: 'project' } })!;
+   assert.equal(mapped.type === 'project' && mapped.project.id, project.id);
+   api.remember(source, mapped);
+   await api.compose('@after hello');
+   assert.equal(calls.at(-1), `/api/workspaces/${source}/compose`);
+   offline = true;
+   const cached = await api.state();
+   assert.equal(cached.projects.find(p => p.id === project.id)?.name, 'after');
+   assert.equal(cached.tasks.find(t => t.project_id === project.id)?.project_name, 'after');
+ } finally { globalThis.fetch = original; }
+});
+
+
+test('only an explicit local compose selection sends its workspace choice to the gateway', async () => {
+ const original=globalThis.fetch;
+ const calls:{path:string;headers:Headers}[]=[];
+ globalThis.fetch=async(input,init)=>{
+   const path=String(input);
+   if(path==='/api/workspaces')return Response.json([]);
+   calls.push({path,headers:new Headers(init?.headers)});
+   if(path==='/api/state')return Response.json(state());
+   return Response.json(state().tasks[0]);
+ };
+ try {
+   await discoverSources(true);await api.state();
+   await api.compose('@same hello');
+   assert.equal(calls.at(-1)!.headers.get('x-desk-workspace'),null);
+   await api.compose('@same hello','');
+   assert.equal(calls.at(-1)!.path,'/api/compose');
+   assert.equal(calls.at(-1)!.headers.get('x-desk-workspace'),'local');
+ }finally{globalThis.fetch=original;}
 });

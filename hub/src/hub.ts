@@ -34,7 +34,7 @@ import { steeringSkillText } from './runner/skill-input.ts';
 import { collectSkillBundle } from './shared-skill-sync.ts';
 import { ASK_USER, type Answers, type LiveSession, type RunnerToHub, type SkillSnapshot } from '../../shared/protocol.ts';
 
-type MessageContext = Pick<UserPayload, 'channel_context' | 'note_context'>;
+type MessageContext = Pick<UserPayload, 'channel_context' | 'note_context' | 'request_mentions'>;
 type MessageOptions = { asyncQuestionId?: number; asyncQuestionText?: string; noteOnly?: boolean; codeReview?: boolean };
 
 function notePrompt(prompt: string, context?: NoteContext): string {
@@ -437,6 +437,7 @@ export class Hub extends DeskCore {
   /** With `create`, a missing directory is made (with its parents) instead of refused. */
   createProject(name: string, rootPath: string, create = false) {
     if (!name?.trim() || !rootPath?.trim()) throw new HttpError(400, 'name and root_path are required');
+    if (this.store.findProjectByName(name.trim())) throw new HttpError(409, '이미 사용 중인 프로젝트 이름입니다');
     rootPath = this.projectPath(rootPath);
     const remote = this.remotes.forPath(rootPath);
     if (!remote) {
@@ -451,6 +452,25 @@ export class Hub extends DeskCore {
     const project = { id: randomUUID(), name: name.trim(), root_path: rootPath, created_at: now() };
     this.store.createProject(project);
     return project;
+  }
+
+  renameProject(projectId: string, name: unknown) {
+    return this.atomic(() => {
+      const project = this.store.getProject(projectId);
+      if (!project) throw new HttpError(404, '프로젝트를 찾을 수 없습니다');
+      if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, '프로젝트 이름을 입력하세요');
+      const next = name.trim();
+      if (/[\s:@#\x00-\x1f\x7f]/u.test(next)) throw new HttpError(400, '프로젝트 이름에는 공백, @, #, : 또는 제어 문자를 쓸 수 없습니다');
+      const duplicate = this.store.listProjects().some(p => p.id !== projectId && p.name.toLowerCase() === next.toLowerCase());
+      if (duplicate) throw new HttpError(409, '이미 사용 중인 프로젝트 이름입니다');
+      if (next === project.name) return project;
+      this.requests.projectRenamed(project.name, next);
+      this.store.renameProject(projectId, next);
+      const updated = { ...project, name: next };
+      this.publish({ type: 'project', project: updated });
+      for (const task of this.store.listTasks()) if (task.project_id === projectId) this.publishTask(task.id);
+      return updated;
+    });
   }
 
   /**
@@ -559,6 +579,24 @@ export class Hub extends DeskCore {
       this.store.setTaskTitle(taskId, next, true);
       this.publishTask(taskId);
       return this.taskView(this.store.getTask(taskId)!);
+    });
+  }
+  moveTask(taskId: string, projectId: unknown): TaskView {
+    return this.atomic(() => {
+      const task = this.store.getTask(taskId);
+      if (!task) throw new HttpError(404, '작업을 찾을 수 없습니다');
+      if (typeof projectId !== 'string' || !projectId) throw new HttpError(400, '이동할 프로젝트를 선택하세요');
+      const target = this.store.getProject(projectId);
+      if (!target) throw new HttpError(404, '이동할 프로젝트를 찾을 수 없습니다');
+      if (task.project_id === projectId) return this.taskView(task);
+      const targetRunner = this.remotes.forPath(target.root_path)?.id;
+      const source = this.store.getProject(task.project_id)!;
+      if (this.remotes.forPath(source.root_path)?.id !== targetRunner || this.store.listSessions(taskId).some(session =>
+        (this.remotes.owns(session.runner_id) ? session.runner_id : undefined) !== targetRunner))
+        throw new HttpError(409, '다른 머신으로는 세션을 보존해 이동할 수 없습니다. 같은 머신의 프로젝트를 선택하세요');
+      const moved = this.store.moveTask(taskId, projectId);
+      this.publishTask(taskId);
+      return this.taskView(moved);
     });
   }
   private createTaskInner(projectId: string, title: string, text: string, mode: PermissionMode, engine0: EngineName | undefined, routed: boolean, context: MessageContext, createDirectory = false) {
@@ -727,13 +765,13 @@ export class Hub extends DeskCore {
           : this.store.openAsyncQuestions(taskId, session.id, true).length
             ? { async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0 } : {}),
         skills: c.skills, skill_snapshot: skillSnapshot, connector_context: this.connectorContext.getStore(), mode: c.mode ?? null, created_at: now(),
-        ...context,
+        ...context, request_local_mentions: this.requests.localMentionBindings(text),
       });
       if (receipt) receipt.queued_id = id;
       this.publishTask(taskId);
       this.drain(session.id);
     } else {
-      this.dispatch(session.id, c.body, c.skills, busy && c.delivery === 'now', skillSnapshot, undefined, input?.id);
+      this.dispatch(session.id, c.body, c.skills, busy && engine !== 'agy' && c.delivery === 'now', skillSnapshot, undefined, input?.id);
     }
     return taskId;
   }
@@ -757,7 +795,7 @@ export class Hub extends DeskCore {
     });
   }
 
-  scheduleReply(taskId: string, text: string, scheduledAt: unknown, acceptedAt = Date.now(), expectedSession?: unknown) {
+  scheduleReply(taskId: string, text: string, scheduledAt: unknown, acceptedAt = Date.now(), expectedSession?: unknown, requestMentions?: UserPayload['request_mentions']) {
     requireAdmission();
     const instant = scheduledReplyInstant(scheduledAt);
     if (!Number.isFinite(instant))
@@ -772,7 +810,7 @@ export class Hub extends DeskCore {
       throw new HttpError(400, scheduledReplyPlainText);
     if (this.remotes.canQueue(session.id) && body.includes(config.uploadsDir + '/'))
       throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에서 읽을 수 있는 경로를 입력하세요');
-    const q: ScheduledReply = { id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString() };
+    const q: ScheduledReply = { id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
     this.store.scheduleReply(q);
     this.publishTask(taskId);
     this.armScheduledReplies();
@@ -858,10 +896,11 @@ export class Hub extends DeskCore {
   }
 
   /** One conversation per channel; source snapshots never go through compose/tag parsing. */
-  sendChannelMessage(channelId: string, input: ChannelMessageInput) {
+  sendChannelMessage(channelId: string, input: ChannelMessageInput, requestMentions?: UserPayload['request_mentions']) {
     if (!input || typeof input.text !== 'string' || !input.text.trim() || Buffer.byteLength(input.text) > 32 * 1024)
       throw new HttpError(400, '질문을 입력해 주세요 (최대 32 KiB)');
     const context = channelContext(this.store, channelId, input.entry_ids);
+    const mentions = requestMentions !== undefined ? {request_mentions:requestMentions} : {};
     const c = this.parse(input.text);
     if (c.delivery === 'new' || c.delivery === 'fork') throw new HttpError(400, '채널 대화는 하나로 이어집니다. 별도 작업은 일반 작성창에서 시작해 주세요');
     if (!c.body && !c.skills.length) throw new HttpError(400, '자료에 대해 질문할 내용을 입력해 주세요');
@@ -870,12 +909,12 @@ export class Hub extends DeskCore {
     const receipt: MessageReceipt = {};
     if (existing) {
       if (input.project_id && input.project_id !== existing.project_id) throw new HttpError(409, '이 채널의 대화는 이미 다른 프로젝트에 연결되어 있습니다');
-      this.sendMessage(existing.id, input.text, false, receipt, { channel_context: context });
+      this.sendMessage(existing.id, input.text, false, receipt, { channel_context: context, ...mentions });
       return { task: this.taskView(this.store.getTask(existing.id)!), ...receipt };
     }
     if (typeof input.project_id !== 'string' || !input.project_id) throw new HttpError(400, '처음 대화할 프로젝트를 선택해 주세요');
     // Channel snapshots come from external publishers. Automatic approval here is opt-in via #auto.
-    const task = this.createTask(input.project_id, `${channel.name} · 채널 대화`, input.text, 'default', undefined, false, { channel_context: context });
+    const task = this.createTask(input.project_id, `${channel.name} · 채널 대화`, input.text, 'default', undefined, false, { channel_context: context, ...mentions });
     this.store.updateChannel(channelId, { conversation_task_id: task.id, updated_at: now() });
     this.publish({ type: 'channel', channel: this.store.getChannel(channelId)! });
     return { task };
@@ -1020,6 +1059,8 @@ export class Hub extends DeskCore {
       ...(q.async_question_id != null && { async_question_id: q.async_question_id }),
       ...(q.channel_context && { channel_context: q.channel_context }),
       ...(q.note_context && { note_context: q.note_context }),
+      ...(q.request_mentions && { request_mentions: q.request_mentions }),
+      ...(q.request_local_mentions && { request_local_mentions: q.request_local_mentions }),
     }).id;
   }
 
@@ -1076,7 +1117,7 @@ export class Hub extends DeskCore {
     if (this.store.origins.stopping(q.session_id) || this.foreignRun(q.session_id,this.store.origins.queued(q.id))) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     if (scheduled) this.store.dropScheduledReply(taskId, queuedId);
     if (!scheduled && !this.store.dequeue(q.id)) throw new HttpError(404, '대기 중인 메시지가 없습니다. 이미 보냈을 수 있습니다');
-    const steer = this.runner.has(q.session_id) && this.busy.has(q.session_id);
+    const steer = this.store.getSession(q.session_id)?.engine !== 'agy' && this.busy.has(q.session_id) && this.runner.has(q.session_id);
     if (steer && this.store.origins.run(q.session_id)?.peerId !== this.store.origins.queued(q.id)?.peerId) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     this.store.origins.restore(q.id, () => {
       const inputEventId = this.sendQueued(q, steer ? 'now' : 'later');
@@ -1323,7 +1364,10 @@ export class Hub extends DeskCore {
   }
 
   /** The working directory of a task's latest session, for resolving relative links in its replies. */
-  cwdOf(taskId: string): string | undefined { return this.store.latestSession(taskId)?.cwd ?? undefined; }
+  cwdOf(taskId: string): string | undefined { return this.store.latestSession(taskId)?.cwd; }
+
+  /** The session directory or, for a task moved before starting an engine, its preserved directory. */
+  taskCwdOf(taskId: string): string | undefined { return this.cwdOf(taskId) ?? this.store.taskCwd(taskId); }
 
   /**
    * A message sent while the agent's question waits: taken as the answer, as if "답하지 않기" were

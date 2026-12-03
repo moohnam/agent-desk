@@ -232,8 +232,8 @@ test('turn input correlation survives command validation, adapter delivery and r
   assert.equal(typeof checkRunnerToHub(out.at(-1)),'object');
   for(const inputEventId of [0,-1,1.5,'42',null]) {
     assert.equal(typeof checkHubToRunner({...command,inputEventId}),'string');
-    assert.equal(typeof checkRunnerToHub({type:'busy',sessionId:'turn-boundary',busy:true,inputEventId}),'string');
+    assert.deepEqual(checkRunnerToHub({type:'busy',sessionId:'turn-boundary',busy:true,inputEventId}),{type:'busy',sessionId:'turn-boundary',busy:true});
   }
-  assert.equal(typeof checkRunnerToHub({type:'busy',sessionId:'turn-boundary',busy:false,inputEventId:42}),'string');
+  assert.deepEqual(checkRunnerToHub({type:'busy',sessionId:'turn-boundary',busy:false,inputEventId:42}),{type:'busy',sessionId:'turn-boundary',busy:false});
   runner.handle({type:'close',sessionId:'turn-boundary'});
 });

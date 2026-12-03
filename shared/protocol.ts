@@ -37,7 +37,7 @@ export type HubToRunner =
    * The first message on a connection. The runner takes the connection as the hub's only with the
    * token (data/runner-token, which only this user can read), so another local process can't.
    */
-  | { type: 'auth'; token: string; protocolVersion: number; confirmOutput?: true }
+  | { type: 'auth'; release?: string | null; token: string; protocolVersion: number; confirmOutput?: true }
   /**
    * `skills`: desk skills (#tags) to apply to this message only. `skillsHome`: the desk plugin
    * directory (skills.ts) the session loads skills from; both engines read the same files.
@@ -115,7 +115,7 @@ export interface LiveSession {
 
 export type RunnerToHub =
   /** `protocolVersion`: absent from runners before it. */
-  | { type: 'hello'; runnerId: string; host: string; capabilities: Capabilities; sessions: LiveSession[]; protocolVersion?: number; outputStream?: string }
+  | { type: 'hello'; runnerId: string; host: string; capabilities: Capabilities; sessions: LiveSession[]; release?: string | null; protocolVersion?: number; outputStream?: string }
   | { type: 'usage'; sessionId: string; report: UsageReport }
   | { type: 'engine_session'; sessionId: string; engineSessionId: string }
   | { type: 'event'; sessionId: string; event: RunnerEvent }
@@ -229,7 +229,14 @@ export function checkRunnerToHub(m: unknown): RunnerToHub | string {
     case 'usage': return checkUsageReport(m.report) ? m as RunnerToHub : 'usage: bad report';
     case 'engine_session': return str(m.engineSessionId) ? m as RunnerToHub : 'engine_session: no id';
     case 'event': return isObj(m.event) && str(m.event.kind) ? m as RunnerToHub : 'event: no kind';
-    case 'busy': return typeof m.busy === 'boolean' && (m.inputEventId === undefined || m.busy === true && Number.isSafeInteger(m.inputEventId) && (m.inputEventId as number) > 0) ? m as RunnerToHub : 'busy: not a boolean';
+    case 'busy': {
+      if (typeof m.busy !== 'boolean') return 'busy: not a boolean';
+      if (m.inputEventId !== undefined && !(m.busy && Number.isSafeInteger(m.inputEventId) && (m.inputEventId as number) > 0)) {
+        const {inputEventId: ignored, ...state} = m;
+        return state as RunnerToHub;
+      }
+      return m as RunnerToHub;
+    }
     case 'background': return Array.isArray(m.tasks) ? m as RunnerToHub : 'background: no tasks';
     case 'subagent': return isObj(m.subagent) && validSubagentInfo(m.subagent) ? m as RunnerToHub : 'subagent: bad fields';
     case 'subagent_event': return str(m.subagentId) && m.subagentId && isObj(m.event) && validSubagentEvent(m.event)

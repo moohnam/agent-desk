@@ -1,3 +1,4 @@
+import { RUNTIME_VERSION, sameRuntimeVersion, VERSION_GUIDANCE } from './runtime-version.ts';
 import { taskCodeView } from './code-view.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
 import { SshEnrollment } from './ssh-enrollment.ts';
@@ -136,7 +137,11 @@ export class SharedWorkspace {
       throw new HttpError(401,'공유 작업공간 연결 권한이 없거나 취소되었습니다');
   }
   execute(peer: string, input: unknown): WorkspaceResult {
-    const op = operation(input), hash = digest(canonical(op));
+    const op = operation(input);
+    // Mention bindings are derived metadata. Replaying the same user operation must retain its
+    // original receipt even when a newer gateway can supply bindings that were absent before.
+    const {__desk_request_mentions: ignoredBindings, ...inputBody} = op.body;
+    const hash = digest(canonical({...op,body:inputBody}));
     if (!this.localAuthority && localAuthorityRoute(op.method,op.path)) throw new HttpError(400,'공유 작업공간에서 지원하지 않는 요청입니다');
     this.assertPeer(peer);
     const prior = this.db.prepare('SELECT digest,result,peer_id FROM workspace_receipt WHERE id=?').get(op.id) as {digest:string;result:string;peer_id:string}|undefined;
@@ -189,11 +194,13 @@ export class SharedWorkspace {
       const stamped = op.body.__desk_schedule_accepted_at;
       const acceptedAt = op.method === 'POST' && /^\/tasks\/[^/]+\/scheduled-replies$/.test(url.pathname)
         && typeof stamped === 'number' && Number.isSafeInteger(stamped) && stamped >= 0 ? stamped : undefined;
+      // Legacy gateways cannot prove which project a delayed mention originally named.
+      const inputBody = op.body.__desk_request_mentions === undefined ? {...op.body, __desk_request_mentions:[]} : op.body;
       const author=this.author(peer);
       try { result = this.hub.store.origins.with(author,()=>this.hub.atomic(()=>this.hub.withInputPeer(peer, ()=>this.hub.withConnectorIdentity(identity,()=>this.hub.withConnectorContext(connectorContext, ()=>this.hub.withInstructions(literalNote ? undefined : op.body.__desk_instructions, ()=>snapshot
         ? this.hub.withSkillSnapshot(snapshot,
-          () => workspaceApi(this.hub,op.method,url,op.body,acceptedAt))
-        : workspaceApi(this.hub,op.method,url,op.body,acceptedAt))))))); }
+          () => workspaceApi(this.hub,op.method,url,inputBody,acceptedAt))
+        : workspaceApi(this.hub,op.method,url,inputBody,acceptedAt))))))); }
       catch (e) {
         if (!(e instanceof HttpError) || retryableStatus(e.status)) throw e;
         result = {status:e.status,body:{error:e.message}};
@@ -212,7 +219,7 @@ export class SharedWorkspace {
       const href=url.searchParams.get('href');
       if(!href)throw new HttpError(400,'href is required');
       const taskId=url.searchParams.get('task_id');
-      const cwd=taskId?this.hub.cwdOf(taskId):undefined;
+      const cwd=taskId?this.hub.taskCwdOf(taskId):undefined;
       if(cwd && remoteLocation(cwd) && !/^(akb|lectern):/i.test(href))throw new HttpError(409,'원격 머신의 파일입니다. 해당 머신에서 이 경로를 열어 주세요');
       return linkTarget(href,cwd);
     }
@@ -255,6 +262,8 @@ export class SharedWorkspace {
         }
         const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
         const peer = this.authenticate(token,true);
+        res.setHeader('x-desk-release',RUNTIME_VERSION ?? 'unknown');
+        if (url.pathname !== '/v1/mcp' && !sameRuntimeVersion(req.headers['x-desk-release'])) throw new HttpError(426,VERSION_GUIDANCE);
         const assertAuthorized=()=>{if(this.authenticate(token,true)!==peer)throw new HttpError(401,'인증된 허브가 변경되었습니다');};
         if(this.ssh.enabled && this.isRuntime(peer) && url.pathname!=='/v1/mcp')throw new HttpError(403,'실행 엔진 전용 인증입니다');
         if (req.method === 'GET' && url.pathname === '/v1/identity') {
@@ -265,7 +274,7 @@ export class SharedWorkspace {
           const merges=this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_merge'").get()
             ? this.db.prepare('SELECT old_runner_id,target_runner_id,fingerprint FROM remote_merge WHERE activated_at IS NOT NULL').all()
             : [];
-          return json(res,200,{version:1,workspace_id:this.id,capabilities:{skill_snapshots:1,file_preview:1,file_permission:1,file_path:1,instructions:1,connectors:1,connector_tags:1,notes:1,note_cut:1,code_review_messages:1},...(migrated&&{migration:migrated}),merges});
+          return json(res,200,{version:1,workspace_id:this.id,projects:this.hub.store.listProjects().map(({id,name})=>({id,name})),capabilities:{project_rename:1,skill_snapshots:1,file_preview:1,file_permission:1,file_path:1,instructions:1,connectors:1,connector_tags:1,notes:1,note_cut:1,code_review_messages:1},...(migrated&&{migration:migrated}),merges});
         }
         if (req.headers['x-workspace-id'] !== this.id) return json(res,409,{code:'workspace_mismatch',error:'연결 대상 작업공간이 바뀌었습니다. 연결 설정을 확인하세요'});
         if (req.method==='GET' && url.pathname==='/v1/ssh/requests')
@@ -295,7 +304,7 @@ export class SharedWorkspace {
         if (req.method === 'GET' && url.pathname === '/v1/file-path') {
           const task = url.searchParams.get('task_id'), href = url.searchParams.get('href');
           if (!task || !href || href.length > 4096) throw new HttpError(400, '작업과 문서 경로가 필요합니다');
-          if (this.localAuthority && remoteLocation(this.hub.cwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
+          if (this.localAuthority && remoteLocation(this.hub.taskCwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
           const path = await workspaceDocumentPath(this.hub, task, href, url.searchParams.get('approved_path') ?? undefined, !this.localAuthority);
           assertAuthorized();
           return json(res, 200, { path });

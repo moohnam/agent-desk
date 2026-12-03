@@ -1,3 +1,5 @@
+import { HttpError } from '../../hub/src/errors.ts';
+import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync, unlinkSync } from 'node:fs';
@@ -19,7 +21,7 @@ import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
 import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import type { HubToRunner, RunnerToHub } from '../../shared/protocol.ts';
 
-const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' } });
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'desk-connectors-'));
   const requests: { url: URL; body: string; headers: Headers }[] = [];
@@ -214,14 +216,14 @@ test('HTTP connector APIs enforce local ownership, cross-origin checks and OAuth
     const status = await call(''); assert.equal(status.status, 200); assert.equal(status.headers.get('cache-control'), 'no-store');
     // fetch normalizes Host; use the HTTP client to exercise an authenticated non-local host.
     const remoteStatus = await new Promise<number | undefined>((resolve, reject) => {
-      const req = request(origin + '/api/connectors', { headers: { host: 'remote.example', authorization: `Bearer ${access.token}` } }, res => {
+      const req = request(origin + '/api/connectors', { headers: { host: 'remote.example', 'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization: `Bearer ${access.token}` } }, res => {
         res.resume(); res.on('end', () => resolve(res.statusCode));
       }); req.on('error', reject); req.end();
     });
     assert.equal(remoteStatus, 403);
     assert.equal((await call('/jira/connect', { method: 'POST', headers: { origin: 'https://attacker.invalid' } })).status, 403);
     assert.equal((await call('/jira/callback?state=unknown&code=no')).status, 400);
-    const started = await call('/jira/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const started = await call('/jira/connect', { method: 'POST', headers: { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }, body: '{}' });
     assert.equal(started.status, 200);
     const begin = await started.json() as { authorization_url: string; redirect_uri: string };
     assert.equal(begin.redirect_uri, origin + '/api/connectors/jira/callback');
@@ -230,9 +232,9 @@ test('HTTP connector APIs enforce local ownership, cross-origin checks and OAuth
     assert.equal(callback.status, 200); assert.equal(callback.headers.get('referrer-policy'), 'no-referrer');
     assert.match(await callback.text(), /연결했습니다/);
     const tools = await call('/jira/tools'); assert.equal(tools.status, 200);
-    const write = await call('/jira/read', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'createJiraIssue', arguments: {} }) });
+    const write = await call('/jira/read', { method: 'POST', headers: { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }, body: JSON.stringify({ tool: 'createJiraIssue', arguments: {} }) });
     assert.equal(write.status, 403);
-    assert.equal((await call('/jira/read', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'getJiraIssue', arguments: [] }) })).status, 400);
+    assert.equal((await call('/jira/read', { method: 'POST', headers: { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }, body: JSON.stringify({ tool: 'getJiraIssue', arguments: [] }) })).status, 400);
     assert.equal((await call('/jira', { method: 'DELETE' })).status, 200);
     assert.equal((await call('/jira/tools')).status, 409);
   } finally {
@@ -635,13 +637,13 @@ test('HTTP connector bridge binds gateway input to session MCP and returns a pro
     const owner = workspace.grant('gateway'), other = workspace.grant('other-gateway');
     const link = await links.attach({ name: 'workspace', url: remoteUrl, token: owner.token });
     const project = canonical.createProject('connector', f.dir);
-    const submitted = await fetch(`${gatewayUrl}/api/workspaces/${link.id}/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ project_id: project.id, prompt: '#claude #jira read TEST-1' }) });
+    const submitted = await fetch(`${gatewayUrl}/api/workspaces/${link.id}/tasks`, { method: 'POST', headers: { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }, body: JSON.stringify({ project_id: project.id, prompt: '#claude #jira read TEST-1' }) });
     assert.equal(submitted.status, 201, JSON.stringify(await submitted.clone().json()));
     const command = commands.find((command): command is Extract<HubToRunner, { type: 'start' }> => command.type === 'start');
     assert.ok(command?.connectorMcp);
     assert.equal(command.connectorMcp.url, remoteUrl + '/v1/connector-mcp');
     const rpc = (token: string, name: string, args: Record<string, unknown>) => fetch(command.connectorMcp!.url, {
-      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      method: 'POST', headers: { 'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     });
     assert.equal((await rpc(owner.token, 'desk_connector_list', {})).status, 403);
@@ -649,7 +651,7 @@ test('HTTP connector bridge binds gateway input to session MCP and returns a pro
     const end = Date.now() + 2000;
     while (!workspace.connectorBroker!.busy(command.sessionId) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(workspace.connectorBroker!.busy(command.sessionId), true);
-    const foreign = await fetch(remoteUrl + '/v1/connectors/poll', { headers: { authorization: `Bearer ${other.token}`, 'x-workspace-id': workspace.id } });
+    const foreign = await fetch(remoteUrl + '/v1/connectors/poll', { headers: { 'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization: `Bearer ${other.token}`, 'x-workspace-id': workspace.id } });
     assert.deepEqual(await foreign.json(), []);
     await links.pollConnectors(link.id);
     const result = await (await pending).json() as { result: { content: { text: string }[]; isError?: boolean } };
@@ -658,16 +660,16 @@ test('HTTP connector bridge binds gateway input to session MCP and returns a pro
     assert.ok(!JSON.stringify(command).includes('SUPER_SECRET'));
     assert.ok(!JSON.stringify(await submitted.json()).includes('capability'));
     say({type:'approval_request',sessionId:command.sessionId,approvalId:'bridge-question',toolName:'AskUserQuestion',input:{questions:[{question:'조회 대상'}]}});
-    const foreignAnswer=await fetch(remoteUrl+'/v1/operation',{method:'POST',headers:{authorization:`Bearer ${other.token}`,'x-workspace-id':workspace.id,'content-type':'application/json'},
+    const foreignAnswer=await fetch(remoteUrl+'/v1/operation',{method:'POST',headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${other.token}`,'x-workspace-id':workspace.id,'content-type':'application/json'},
       body:JSON.stringify({id:randomUUID(),method:'POST',path:'/approvals/bridge-question',body:{allow:true,answers:{'조회 대상':'PRIVATE-123'}}})});
     assert.equal(foreignAnswer.status,409);
     assert.equal(workspaceStore.getApproval('bridge-question')?.status,'pending');
-    const answer=await fetch(`${gatewayUrl}/api/workspaces/${link.id}/approvals/bridge-question`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({allow:true,answers:{'조회 대상':'TEST-1'}})});
+    const answer=await fetch(`${gatewayUrl}/api/workspaces/${link.id}/approvals/bridge-question`,{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({allow:true,answers:{'조회 대상':'TEST-1'}})});
     assert.equal(answer.status,200,JSON.stringify(await answer.json()));
     assert.equal(workspaceStore.getApproval('bridge-question')?.status,'allowed');
     say({type:'approval_request',sessionId:command.sessionId,approvalId:'bridge-old-account',toolName:'Bash',input:{command:'read'}});
     await f.connect();
-    const changedAccount=await fetch(`${gatewayUrl}/api/workspaces/${link.id}/approvals/bridge-old-account`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({allow:false,message:'다른 계정의 입력'})});
+    const changedAccount=await fetch(`${gatewayUrl}/api/workspaces/${link.id}/approvals/bridge-old-account`,{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({allow:false,message:'다른 계정의 입력'})});
     assert.equal(changedAccount.status,409);
     assert.equal(workspaceStore.getApproval('bridge-old-account')?.status,'pending');
   } finally {
@@ -688,14 +690,14 @@ test('HTTP connector direct hub uses the same request authority and session MCP 
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const project = hub.createProject('direct', f.dir);
-    const invalid = await fetch(origin + '/api/tasks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ project_id: 'missing', prompt: '#claude invalid' }) });
+    const invalid = await fetch(origin + '/api/tasks', { method: 'POST', headers: { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }, body: JSON.stringify({ project_id: 'missing', prompt: '#claude invalid' }) });
     assert.equal(invalid.status, 404);
     assert.equal((store.database.prepare('SELECT count(*) n FROM connector_grant').get() as { n: number }).n, 0);
-    const submitted = await fetch(origin + '/api/tasks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ project_id: project.id, prompt: '#claude #jira read issue' }) });
+    const submitted = await fetch(origin + '/api/tasks', { method: 'POST', headers: { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }, body: JSON.stringify({ project_id: project.id, prompt: '#claude #jira read issue' }) });
     assert.equal(submitted.status, 201, JSON.stringify(await submitted.json()));
     const command = commands.find((command): command is Extract<HubToRunner, { type: 'start' }> => command.type === 'start');
     assert.ok(command?.connectorMcp); assert.equal(command.connectorMcp.url, origin + '/v1/connector-mcp');
-    const response = await fetch(command.connectorMcp.url, { method: 'POST', headers: { authorization: `Bearer ${command.connectorMcp.token}`, 'content-type': 'application/json' },
+    const response = await fetch(command.connectorMcp.url, { method: 'POST', headers: { 'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization: `Bearer ${command.connectorMcp.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'desk_connector_read', arguments: { request_id:hub.connectorBroker!.stored(command.sessionId)!.requestId, service: 'jira', tool: 'getJiraIssue', arguments: { issueIdOrKey: 'TEST-1' } } } }) });
     assert.equal(response.status, 200);
     const result = await response.json() as { result: { content: { text: string }[]; isError?: boolean } };
@@ -703,12 +705,12 @@ test('HTTP connector direct hub uses the same request authority and session MCP 
     assert.match(result.result.content[0].text, /TEST-1/);
     assert.equal((store.database.prepare('SELECT count(*) n FROM connector_local_source').get() as { n: number }).n, 1);
     say({type:'approval_request',sessionId:command.sessionId,approvalId:'direct-question',toolName:'AskUserQuestion',input:{questions:[{question:'조회 대상'}]}});
-    const answer=await fetch(origin+'/api/approvals/direct-question',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({allow:true,answers:{'조회 대상':'TEST-1'}})});
+    const answer=await fetch(origin+'/api/approvals/direct-question',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({allow:true,answers:{'조회 대상':'TEST-1'}})});
     assert.equal(answer.status,200,JSON.stringify(await answer.json()));
     assert.equal(store.getApproval('direct-question')?.status,'allowed');
     say({type:'approval_request',sessionId:command.sessionId,approvalId:'direct-old-account',toolName:'Bash',input:{command:'read'}});
     await f.connect();
-    const changedAccount=await fetch(origin+'/api/approvals/direct-old-account',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({allow:false,message:'다른 계정의 입력'})});
+    const changedAccount=await fetch(origin+'/api/approvals/direct-old-account',{method:'POST',headers:{'content-type':'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown'},body:JSON.stringify({allow:false,message:'다른 계정의 입력'})});
     assert.equal(changedAccount.status,409);
     assert.equal(store.getApproval('direct-old-account')?.status,'pending');
   } finally {
@@ -723,17 +725,17 @@ test('HTTP connector grants recheck runner capability after a same-workspace dow
   let supported = true, submitted = 0, denied: {error:string;code?:string} | undefined;
   const server = createServer(async (req, res) => {
     if (req.url === '/v1/identity') {
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' });
       res.end(JSON.stringify({ version: 1, workspace_id: 'stable-workspace', capabilities: { connectors: supported ? 1 : undefined, connector_tags: supported ? 1 : undefined } }));
     } else if (req.url?.startsWith('/v1/receipts/')) {
-      res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"code":"receipt_not_found"}');
+      res.writeHead(404, { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }); res.end('{"code":"receipt_not_found"}');
     } else if (req.url === '/v1/operation') {
       for await (const _ of req) { /* Drain the operation without interpreting private fields. */ }
       submitted++;
       const rejection = denied; denied = undefined;
-      res.writeHead(rejection ? 403 : 201, { 'content-type': 'application/json' });
+      res.writeHead(rejection ? 403 : 201, { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' });
       res.end(JSON.stringify(rejection ?? {accepted:true}));
-    } else { res.writeHead(200, { 'content-type': 'application/json' }); res.end('[]'); }
+    } else { res.writeHead(200, { 'content-type': 'application/json','x-desk-release':RUNTIME_VERSION ?? 'unknown' }); res.end('[]'); }
   });
   try {
     await f.connect();
@@ -810,7 +812,7 @@ test('outbox retries freeze scoped grants and legacy recovery checks receipts be
   const authority=new ConnectorAuthority(store.database,f.connectors);links.connectorAuthority=authority;
   const received:string[]=[],receipts=new Map<string,unknown>();let fail=false;
   const server=createServer(async(req,res)=>{
-    res.setHeader('content-type','application/json');
+    res.setHeader('x-desk-release',RUNTIME_VERSION ?? 'unknown');res.setHeader('content-type','application/json');
     if(req.url==='/v1/identity')return res.end(JSON.stringify({version:1,workspace_id:'stable-workspace',capabilities:{connectors:1,connector_tags:1}}));
     if(req.url?.startsWith('/v1/receipts/')) {
       const prior=receipts.get(req.url.slice('/v1/receipts/'.length));res.statusCode=prior?200:404;return res.end(JSON.stringify(prior??{}));
@@ -824,6 +826,20 @@ test('outbox retries freeze scoped grants and legacy recovery checks receipts be
   try {
     await f.connect();await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
     const link=await links.attach({name:'runner',url:`http://127.0.0.1:${(server.address() as {port:number}).port}`,token:'a'.repeat(43)});
+    const originalIssue=authority.issue.bind(authority);
+    for(const status of [429,503]) {
+      const retryId=randomUUID(),before=received.length;
+      links.enqueue(link.id,{id:retryId,method:'POST',path:'/tasks/t/messages',body:{text:'#jira 조회'}});
+      authority.issue=()=>{throw new HttpError(status,'temporary grant limit');};
+      await links.flush(link.id);
+      assert.equal(received.length,before,'grant preparation must not dispatch or complete the operation');
+      assert.equal((store.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(retryId) as {status:number|null}).status,null);
+      authority.issue=originalIssue;
+      await links.flush(link.id);
+      assert.equal(received.length,before+1);
+      assert.equal(JSON.parse(received.at(-1)!).id,retryId);
+    }
+    received.length=0;
     const scoped=randomUUID();links.enqueue(link.id,{id:scoped,method:'POST',path:'/tasks/t/messages',body:{text:'#jira 조회'}});
     fail=true;await links.flush(link.id);fail=false;await links.flush(link.id);
     assert.equal(received.length,2);assert.equal(received[0],received[1]);

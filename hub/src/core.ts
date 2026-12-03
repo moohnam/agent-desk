@@ -76,14 +76,17 @@ export class DeskCore {
 
   taskView(task: Task): TaskView {
     const session = this.store.latestSessionWithRunnerLabel(task.id);
-    const pendingAsks = this.store.openAsyncQuestions(task.id, session?.id ?? null);
     const queued = this.store.queued({taskId: task.id});
-    const reservedCandidates = queued.some(q => q.async_question_watermark != null)
-      ? this.store.openAsyncQuestions(task.id, session?.id ?? null, true) : [];
+    const reservedCandidates = this.store.openAsyncQuestions(task.id, session?.id ?? null, true);
+    const watermark = Math.max(0, ...queued.map(q => q.async_question_watermark ?? 0));
+    const reservedIds = new Set(queued.map(q => q.async_question_id));
+    const pendingAsks = reservedCandidates.filter(a => a.event_id > watermark && !reservedIds.has(a.event_id));
+    const cwd = session?.cwd ?? this.store.taskCwd(task.id);
     return {
       ...task,
       title_revision: (task as Task & { title_revision?: number }).title_revision ?? 0,
       project_name: this.store.getProject(task.project_id)?.name ?? '?',
+      ...(cwd && { cwd }),
       engine: session?.engine ?? null,
       permission_mode: session?.permission_mode ?? null,
       model: session?.model ?? null,
@@ -145,8 +148,9 @@ export class DeskCore {
 
   /** Records an event of `kind` with that kind's payload (shared/events.ts) and publishes it. */
   addEvent<K extends EventKind>(sessionId: string, taskId: string, kind: K, payload: EventPayloads[K]): Event {
-    if (kind === 'user' && this.store.getSession(sessionId)) payload = {...payload, continues_turn: this.runner.has(sessionId) && this.busy.has(sessionId)
-      && (payload as EventPayloads['user']).delivery === 'now'};
+    const session = kind === 'user' ? this.store.getSession(sessionId) : undefined;
+    if (session) payload = {...payload, continues_turn: (payload as EventPayloads['user']).delivery === 'now'
+      && session.engine !== 'agy' && this.busy.has(sessionId) && this.runner.has(sessionId)};
     const event = this.store.addEvent(sessionId, taskId, kind, payload, this.eventTime);
     this.store.touchTask(taskId);
     // Live events come cut like the feed's (feedEvent); an open thread fetches clipped ones whole.
@@ -156,6 +160,7 @@ export class DeskCore {
   }
 
   requireRunner(sessionId?: string) {
+    this.runner.assertCompatible?.(sessionId);
     if (sessionId && this.runner.canQueue?.(sessionId)) return;
     if (!this.runner.connected) throw new HttpError(503, 'Runner에 연결되어 있지 않습니다. 잠시 후 다시 시도하세요');
   }

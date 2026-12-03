@@ -1,3 +1,4 @@
+import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, mkdtemp, realpath, rm, writeFile, symlink } from 'node:fs/promises';
@@ -32,7 +33,8 @@ test('metadata resolves the source real path within existing document permission
   await Promise.all([writeFile(source, '# original'), writeFile(external, '<h1>outside</h1>'), mkdir(join(project,'directory.md'))]);
   await symlink(source, join(project, 'alias.md'));
   const hub = {store:{getTask:(id:string)=>id==='idle-task'?{project_id:'project'}:undefined,
-    getProject:()=>({root_path:'user@runner:'+project})},cwdOf:(task:string)=>task === 'remote-task' ? 'user@runner:' + project : undefined} as unknown as Hub;
+    getProject:()=>({root_path:'user@runner:'+project})},cwdOf:(task:string)=>task === 'remote-task' ? 'user@runner:' + project : undefined,
+    taskCwdOf:()=>undefined} as unknown as Hub;
   assert.equal(await workspaceDocumentPath(hub,'remote-task','alias.md:12'), source);
   await assert.rejects(workspaceDocumentPath(hub,'idle-task','alias.md:50'),{status:409});
   assert.equal(await workspaceDocumentPath(hub,'idle-task','alias.md:50',undefined,true),source);
@@ -52,7 +54,7 @@ test('metadata resolves the source real path within existing document permission
 test('old runners never receive path requests and metadata reads do not enter the operation outbox', async () => {
   let supported = false, pathRequests = 0;
   const server = createServer((req,res) => {
-    res.setHeader('content-type','application/json');
+    res.setHeader('x-desk-release',RUNTIME_VERSION ?? 'unknown');res.setHeader('content-type','application/json');
     if (req.url === '/v1/identity') return res.end(JSON.stringify({version:1,workspace_id:'workspace',capabilities:supported ? {file_path:1} : {}}));
     if (req.url?.startsWith('/v1/file-path?')) { pathRequests++; return res.end(JSON.stringify({path:'/remote/original.md'})); }
     res.statusCode = 404; res.end('{}');

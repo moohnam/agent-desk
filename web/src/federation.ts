@@ -61,6 +61,7 @@ export function mapMessage(source:string,index:number,m:HubMessage):HubMessage|n
     case 'event': return {...m,event:mapEvent(source,index,m.event)};
     case 'event_updated': return {...m,event:mapEvent(source,index,m.event)};
     case 'event_removed': return {...m,task_id:scopeId(source,m.task_id),event_id:eventId(index,m.event_id)};
+    case 'project': return {...m,project:{...m.project,id:scopeId(source,m.project.id)}};
     case 'task': return {...m,task:mapTask(source,index,m.task)};
     case 'subagent': return {...m,subagent:mapSubagent(source,m.subagent)};
     case 'subagent_event': return {...m,event:mapEvent(source,index,m.event as HubEvent) as typeof m.event};
