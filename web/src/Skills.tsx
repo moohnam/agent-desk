@@ -1,3 +1,4 @@
+import { useConfirm } from './useConfirm.tsx';
 import { imeKey } from './keys.ts';
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api.ts';
@@ -36,6 +37,7 @@ description: ""
  * `desk` plugin) and Codex (as an extra skills root) both read; `#<name>` in a message uses one.
  */
 export function SkillsDialog({ onClose }: { onClose: () => void }) {
+  const { confirm, confirmation } = useConfirm();
   const skills = useSkills();
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -65,11 +67,11 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
     return () => { live = false; };
   }, [sel, path, creating]);
 
-  const leave = () => !savingRef.current && (!dirty || confirm('저장하지 않은 변경이 있습니다. 버릴까요?'));
-  const open = (name: string, file = 'SKILL.md') => { if (leave()) { setCreating(false); setSel(name); setPath(file); } };
+  const leave = async () => !savingRef.current && (!dirty || await confirm('저장하지 않은 변경이 있습니다. 버릴까요?')) && !savingRef.current;
+  const open = async (name: string, file = 'SKILL.md') => { if (await leave()) { setCreating(false); setSel(name); setPath(file); } };
 
-  const newSkill = () => {
-    if (!leave()) return;
+  const newSkill = async () => {
+    if (!await leave()) return;
     setLoading(false); setCreating(true); setSel(null); setPath('SKILL.md');
     setContent(NEW_SKILL_TEMPLATE); setSaved(''); setError(null); setNote(null);
     requestAnimationFrame(() => editor.current?.focus());
@@ -90,7 +92,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
 
   const addFile = async () => {
     const p = newPath.trim().replace(/^\/+/, '');
-    if (!sel || !p || loading || !leave()) return;
+    if (!sel || !p || loading || !await leave()) return;
     savingRef.current = true; setSaving(true); setError(null);
     try {
       await api.writeSkillFile(sel, p, p.startsWith('scripts/') || /\.(sh|bash)$/.test(p) ? SCRIPT_TEMPLATE : '');
@@ -119,7 +121,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal title="스킬" wide onClose={() => { if (leave()) onClose(); }}>
+    <>{confirmation}<Modal title="스킬" wide onClose={async () => { if (await leave()) onClose(); }}>
       <div className="skills">
         <aside className="sk-list">
           <button className="btn" onClick={newSkill} disabled={saving}>새 스킬</button>
@@ -143,7 +145,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
               {skill.files.map((f) => (
                 <button key={f.path} className={`sk-file${f.path === path ? ' on' : ''}`}
                   title={`${f.size} bytes${f.executable ? ' · 실행 가능' : ''}`}
-                  onClick={() => f.path !== path && leave() && setPath(f.path)}>
+                  onClick={async () => { if (f.path !== path && await leave()) setPath(f.path); }}>
                   {f.path}{f.executable ? ' *' : ''}
                 </button>
               ))}
@@ -172,6 +174,6 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
           <section className="sk-main sk-empty muted">왼쪽에서 스킬을 고르거나 새로 만드세요.</section>
         )}
       </div>
-    </Modal>
+    </Modal></>
   );
 }

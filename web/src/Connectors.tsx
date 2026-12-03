@@ -1,3 +1,4 @@
+import { useConfirm } from './useConfirm.tsx';
 import { useSettingsPanel } from './settingsPanel.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { connectorApi, type ConnectorAuthorization, type ConnectorService, type ConnectorStatus, type ConnectorTool } from './connectorApi.ts';
@@ -24,6 +25,7 @@ export function ConnectorsPanel({ local }: { local: boolean }) {
 }
 
 function LocalConnectors() {
+  const { confirm, confirmation } = useConfirm();
   const [items, setItems] = useState<ConnectorStatus[]>([]);
   const [details, setDetails] = useState<Partial<Record<ConnectorService, Details>>>({});
   const [loading, setLoading] = useState(true);
@@ -86,7 +88,8 @@ function LocalConnectors() {
   async function act(item: ConnectorStatus, action: 'connect' | 'disconnect' | 'tools') {
     const context = session.current;
     if (!context?.alive || context.busy) return;
-    if (action === 'disconnect' && !window.confirm(`${names[item.service]}의 승인 대기와 이 허브에 저장된 연결을 모두 해제할까요? 서비스 자체의 앱 권한은 별도로 철회해야 합니다.`)) return;
+    if (action === 'disconnect' && !await confirm(`${names[item.service]}의 승인 대기와 이 허브에 저장된 연결을 모두 해제할까요? 서비스 자체의 앱 권한은 별도로 철회해야 합니다.`)) return;
+    if (!context.alive || context.busy) return;
     context.busy = true;
     const controller = stopRequest(context);
     setLoading(false);
@@ -119,7 +122,7 @@ function LocalConnectors() {
     }
   }
 
-  return <>
+  return <>{confirmation}
     <p className="small muted">검색과 읽기 권한으로 연결합니다. 이 허브에서 보낸 입력은 최신 러너의 Codex·Claude 대화에서 연결을 사용할 수 있습니다. 계정 인증정보는 허브에만 보관합니다.</p>
     <div className="row">
       <button type="button" className="btn" disabled={loading || !!busy} onClick={() => { if (session.current) void refresh(session.current); }}>상태 새로고침</button>

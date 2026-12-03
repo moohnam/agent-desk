@@ -513,15 +513,17 @@ test('note forms keep IME Escape local and close once on the next plain Escape',
     const { [name]: component } = load('Note.tsx', {
       react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx }, './api.ts': { api: {} },
       './Compose.tsx': { ResizableEditor: () => null },
+      './useConfirm.tsx': { useConfirm: () => ({ confirm: async () => false, confirmation: null }) },
       './drafts.ts': { getDraft: (key: string) => key.startsWith('reply:') ? { text: 'draft' } : undefined, setDraft() {}, useDraftSync() {} },
       './workspace.ts': {},
     });
     let closed = 0;
     const close = () => { closed++; };
-    const form = h.render(() => component({
+    const rendered = h.render(() => component({
       task: { id: 'note' }, post: { event: { payload: { text: 'saved note' } } },
       inputRef: { current: null }, onEscape: close, onClose: close,
     }));
+    const form = rendered.type === 'form' ? rendered : rendered.props.children.find((child: any) => child?.type === 'form');
     for (const { composing, repeat, metaKey, expected } of [
       { composing: true, expected: 0 }, { metaKey: true, expected: 0 },
       { repeat: true, expected: 0 }, { expected: 1 },

@@ -1,3 +1,4 @@
+import { useConfirm } from './useConfirm.tsx';
 import { useDiffWrap, setDiffWrap } from './diffWrap.ts';
 import { PromptTemplates } from './PromptTemplates.tsx';
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -56,6 +57,7 @@ export function SettingsDialog({ local, onClose, channels, onOpenChannel, tasks,
   floatingThread:boolean; onThreadLayoutChange?:(floating:boolean)=>void;
   onChanged:()=>Promise<unknown>; manageChannels?:boolean; updates:UpdatesState; updateAvailable:boolean; runnerProblem?:RunnerConnectionProblem;
 }) {
+  const { confirm, confirmation } = useConfirm();
   const diffWrap=useDiffWrap();
   const [section,setSection]=useState<typeof SECTIONS[number]['id']>('appearance');
   const editorMode = useEditorMode();
@@ -63,13 +65,13 @@ export function SettingsDialog({ local, onClose, channels, onOpenChannel, tasks,
   const guards=useRef(new Map<string,PanelGuard>());
   const register=useCallback((id:string,state:PanelGuard)=>{guards.current.set(id,state);return()=>{guards.current.delete(id);};},[]);
   const versionContext=useMemo(()=>({active:section==='version',register}),[section,register]);
-  const canClose=()=>{
+  const canClose=async()=>{
     if([...guards.current.values()].some(state=>state.busy)){setNotice('처리가 끝난 뒤 닫아 주세요.');return false;}
-    return ![...guards.current.values()].some(state=>state.dirty)||window.confirm('저장하지 않은 설정이 있습니다. 버리고 닫을까요?');
+    return ![...guards.current.values()].some(state=>state.dirty)||await confirm('저장하지 않은 설정이 있습니다. 버리고 닫을까요?');
   };
-  const close=()=>{if(canClose())onClose();};
+  const close=async()=>{if(await canClose())onClose();};
   const panel=(id:typeof section,title:string,description:string,children:ReactNode,preload=false)=><SettingSection title={title} description={description} visible={section===id} register={register} preload={preload}>{children}</SettingSection>;
-  return <Modal title="설정" wide onClose={close}>
+  return <>{confirmation}<Modal title="설정" wide onClose={close}>
     <div className="settings-layout">
       <nav className="settings-nav" aria-label="설정 항목">
         {SECTIONS.map(({id,label,Icon})=>{
@@ -106,11 +108,11 @@ export function SettingsDialog({ local, onClose, channels, onOpenChannel, tasks,
         </section>
         <section className="settings-content" hidden={section!=='connections'} aria-label="연동">
           {panel('connections','외부 서비스','Slack · Jira · Confluence 연결',<ConnectorsPanel local={local}/>)}
-          {manageChannels&&panel('connections','RSS·Atom / 봇 알림','구독·수신 채널 관리',<ChannelsDialog channels={channels} onClose={close} onChanged={onChanged} onOpen={channel=>{if(canClose())onOpenChannel(channel);}}/>)}
+          {manageChannels&&panel('connections','RSS·Atom / 봇 알림','구독·수신 채널 관리',<ChannelsDialog channels={channels} onClose={close} onChanged={onChanged} onOpen={async channel=>{if(await canClose())onOpenChannel(channel);}}/>)}
         </section>
         <section className="settings-content" hidden={section!=='runners'} aria-label="러너·세션">
           {runnerProblem && <p className="error small" role="status">{runnerGuidance[runnerProblem]}</p>}
-          {panel('runners','열린 세션','현재 실행 중인 엔진과 터미널 세션',<SessionsPanel tasks={tasks} onOpen={id=>{if(canClose()){onOpenSession(id);onClose();}}}/>)}
+          {panel('runners','열린 세션','현재 실행 중인 엔진과 터미널 세션',<SessionsPanel tasks={tasks} onOpen={async id=>{if(await canClose()){onOpenSession(id);onClose();}}}/>)}
           {local?panel('runners','러너 연결 관리','원격 머신 등록과 공유 러너 연결',<RunnersDialog onClose={close}/>):<p className="muted small">러너 등록과 연결 관리는 허브가 실행 중인 기기에서 할 수 있습니다.</p>}
           {panel('runners','공유 러너 전달 내역','연결 대기 또는 처리에 실패한 요청',<WorkspaceDeliveries/>)}
         </section>
@@ -121,5 +123,5 @@ export function SettingsDialog({ local, onClose, channels, onOpenChannel, tasks,
         </section>
       </div>
     </div>
-  </Modal>;
+  </Modal></>;
 }

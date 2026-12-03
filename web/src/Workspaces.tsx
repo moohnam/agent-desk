@@ -1,3 +1,4 @@
+import { useConfirm } from './useConfirm.tsx';
 import { useSettingsPanel } from './settingsPanel.tsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { SharedWorkspaceView, WorkspaceDelivery, SshPeerView, OutgoingConnectRequest, WorkspaceConnectRequest } from '../../shared/workspace.ts';
@@ -173,6 +174,7 @@ export function WorkspaceConnections() {
 
 export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;onClose:()=>void;
   requestsView?:ReturnType<typeof useWorkspaceRequests>}) {
+  const { confirm, confirmation } = useConfirm();
   const [peers,setPeers]=useState<SshPeerView[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [name,setName]=useState(''),[ownerName,setOwnerName]=useState(''),[publicKey,setPublicKey]=useState('');
   const base=`/${workspaceId}/ssh-peers`;
@@ -184,7 +186,7 @@ export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;
   const refresh=()=>workspaceCall<SshPeerView[]>(base).then(setPeers);
   useEffect(()=>{void refresh().catch(e=>setError(e.message));},[workspaceId]);
   const perform=async(work:()=>Promise<unknown>)=>{if(busy)return;setBusy(true);setError('');try{await work();await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
-  return <Modal title="공유 러너 허브 승인" onClose={onClose}><div className="form">
+  return <>{confirmation}<Modal title="공유 러너 허브 승인" onClose={onClose}><div className="form">
     <p className="small">첫 관리자 허브에서만 승인할 수 있습니다. 연결 권한을 취소하면 해당 허브가 요청한 실행을 중단하고 대기 입력을 취소합니다.</p>
     {requests.map(request=><div key={request.id} className="field-group">
       <strong>연결 요청 · {request.name} · {request.ownerName}</strong><p className="small">{request.fingerprint}</p>
@@ -194,7 +196,7 @@ export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;
       </div>
     </div>)}
     {peers.map(p=><div className="field-group" key={p.peerId}><strong>{p.name} · {p.ownerName}</strong><p className="small">{p.admin?'관리자':p.revoked?'연결 취소됨':'승인됨'} · {p.fingerprint}</p>
-      {!p.admin&&!p.revoked&&<button className="btn" disabled={busy} onClick={()=>{if(window.confirm(`${p.name}의 실행과 대기 입력을 중단하고 연결 권한을 취소할까요?`))void perform(()=>workspaceCall(`${base}/${p.peerId}`,'DELETE'));}}>연결 권한 취소</button>}
+      {!p.admin&&!p.revoked&&<button className="btn" disabled={busy} onClick={async()=>{if(await confirm(`${p.name}의 실행과 대기 입력을 중단하고 연결 권한을 취소할까요?`))void perform(()=>workspaceCall(`${base}/${p.peerId}`,'DELETE'));}}>연결 권한 취소</button>}
     </div>)}
     <form className="form" onSubmit={e=>{e.preventDefault();void perform(async()=>{await workspaceCall(base,'POST',{name,ownerName,publicKey});setName('');setOwnerName('');setPublicKey('');});}}>
       <label>허브 이름<input className="input" required value={name} onChange={e=>setName(e.target.value)}/></label>
@@ -203,5 +205,5 @@ export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;
       <button className="btn" disabled={busy}>허브 연결 승인</button>
     </form>
     {error&&<p className="error">{error}</p>}
-  </div></Modal>;
+  </div></Modal></>;
 }
