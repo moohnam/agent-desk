@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { resolve, extname, sep } from 'node:path';
 import { spawn } from 'node:child_process';
-import { createServer } from 'vite';
+import { build } from 'vite';
+import { createServer } from 'node:http';
 import react from '@vitejs/plugin-react';
 import puppeteer from 'puppeteer-core';
 
@@ -61,12 +62,22 @@ createRoot(document.getElementById('root')).render(<App/>);
 (${exercise.toString()})(kind=>show(kind));`;
   await writeFile(resolve(root,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="/main.jsx"></script>');
   await writeFile(resolve(root,'main.jsx'),main);
-  const server=await createServer({root,configFile:false,plugins:[{name:'fixture-api',configureServer(s){s.middlewares.use(api);}},react()],
+  await build({root,configFile:false,plugins:[react()],logLevel:'error',
     resolve:{dedupe:['react','react-dom'],alias:{react:resolve(source,'../../node_modules/react'),'react-dom':resolve(source,'../../node_modules/react-dom')}},
-    cacheDir:resolve(root,'cache'),server:{host:'127.0.0.1',port:0,fs:{allow:[root,resolve(source,'../..')]}}});
+    build:{outDir:resolve(root,'dist'),minify:false}});
+  const dist=resolve(root,'dist');
+  const server=createServer((req,res)=>api(req,res,async()=>{
+    try {
+      const pathname=new URL(req.url,'http://localhost').pathname;
+      const file=resolve(dist,pathname==='/'?'index.html':'.'+pathname);
+      if(!file.startsWith(dist+sep))throw Error('outside fixture');
+      res.setHeader('content-type',({'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css'})[extname(file)]??'application/octet-stream');
+      res.end(await readFile(file));
+    }catch{res.writeHead(404).end();}
+  }));
   let browser,child,timer,stderr='';
   try {
-    await server.listen();const url=server.resolvedUrls.local[0];
+    await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});const url=`http://127.0.0.1:${server.address().port}/`;
     if(process.env.DESK_CONFIRM_NATIVE){
       child=spawn(process.env.DESK_CONFIRM_NATIVE,[],{env:{...process.env,AGENT_DESK_URL:url,AGENT_DESK_HOME:resolve(source,'../..'),AGENT_DESK_MANAGED_RUNNERS:'1',AGENT_DESK_UPDATE_CONFIG:resolve(root,'no-update-config.json')},stdio:['ignore','ignore','pipe']});
       child.stderr.on('data',c=>stderr+=c);
@@ -83,7 +94,7 @@ createRoot(document.getElementById('root')).render(<App/>);
     console.log(JSON.stringify(report));
   }finally{
     clearTimeout(timer);if(child&&child.exitCode===null){child.kill('SIGTERM');await new Promise(r=>child.once('exit',r));}
-    await browser?.close();await server.close();await rm(root,{recursive:true,force:true});
+    await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true});
   }
 });
 
@@ -115,5 +126,5 @@ async function exercise(show) {
       await open(kind);await wait(()=>button(label));const before=await count();await click(label);await decision(false);check(await count()===before,kind+' 취소가 요청 전송');await click(label);await decision(true);await wait(()=>document.body.textContent.includes('시험 오류'));check(await count()===before+1,kind+' 중복 요청');await wait(()=>!button(label).disabled);await click(label);await decision(true);await wait(()=>!button(label).disabled);check(await count()===before+2,kind+' 재시도 횟수');passed.push(kind+' 확인/취소/실패 후 재시도');
     }
     await fetch('/report',{method:'POST',body:JSON.stringify({native:!!window.__TAURI__,ua:navigator.userAgent,passed})});
-  }catch(e){await fetch('/report',{method:'POST',body:JSON.stringify({error:e.stack,passed,text:document.body.textContent.slice(-1800)})});}
+  }catch(e){await fetch('/report',{method:'POST',body:JSON.stringify({error:e.message+'\n'+e.stack,passed,text:document.body.textContent.slice(-1800)})});}
 }
