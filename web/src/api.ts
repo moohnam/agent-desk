@@ -20,6 +20,14 @@ export const workspaceOperationId = () => Array.from(crypto.getRandomValues(new 
 
 export class CodeSendRejected extends Error {}
 
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, target?:string, operationId?: string): Promise<T> {
   let source=target??'';
   const url=new URL(path,'http://desk');
@@ -72,7 +80,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   if (!res.ok) {
     if (codeReview && res.status >= 400 && res.status < 500 && ![408,425,429].includes(res.status) && typeof data.error === 'string')
       throw new CodeSendRejected(data.error);
-    throw new Error(data.error ?? `HTTP ${res.status}`);
+    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`);
   }
   if (data.shared_pending) throw new SharedPending(data.operation_id);
   if(!source)return data as T;

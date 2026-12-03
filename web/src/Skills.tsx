@@ -4,7 +4,7 @@ import { readSkillRecovery, writeSkillRecovery, clearSkillRecovery } from './ski
 import { useConfirm } from './useConfirm.tsx';
 import { imeKey } from './keys.ts';
 import { useEffect, useRef, useState } from 'react';
-import { api } from './api.ts';
+import { api, ApiError } from './api.ts';
 import { Modal } from './Modal.tsx';
 import { refreshSkills, useSkills } from './skills.ts';
 
@@ -96,7 +96,13 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
     savingRef.current = true; setSaving(true); setError(null);
     try {
       const file = await api.readSkillFile(recovery.name, recovery.path);
-      if (file.content !== recovery.content) { setServerContent(file.content); setRevision(file.revision); remember({...recovery, revision: file.revision}); setError('서버 내용이 초안과 다릅니다. 아래 서버 내용을 확인하세요. 다시 저장하면 보관한 초안으로 덮어씁니다.'); return; }
+      if (file.content !== recovery.content) {
+        setCreating(false); setSel(recovery.name);
+        setServerContent(file.content); setRevision(file.revision);
+        remember({...recovery, creating: false, revision: file.revision});
+        setError('서버 내용이 초안과 다릅니다. 아래 서버 내용을 확인하세요. 다시 저장하면 보관한 초안으로 덮어씁니다.');
+        return;
+      }
       setCreating(false); setSel(recovery.name); setSaved(recovery.content); setRevision(file.revision); remember(undefined); setNote('서버에 저장된 내용을 확인했습니다.');
       void refreshSkills();
     } catch (e) { setError(message(e)); }
@@ -113,7 +119,12 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
       } else { const result = await api.writeSkillFile(sel!, path, content, revision); setRevision(result.file_revision); }
       setSaved(content); remember(undefined); setNote('저장했습니다');
       void refreshSkills();
-    } catch (e) { if (e instanceof RequestTimeout) remember(attempt); setError(message(e)); }
+    } catch (e) {
+      if (e instanceof RequestTimeout || e instanceof ApiError && e.status === 409) {
+        remember(attempt); setServerContent(undefined);
+      }
+      setError(message(e));
+    }
     finally { savingRef.current = false; setSaving(false); }
   };
 
