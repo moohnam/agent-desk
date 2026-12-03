@@ -114,7 +114,7 @@ async function exercise(show) {
   const q=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
   const button=(text,scope=document)=>[...scope.querySelectorAll('button')].find(b=>b.textContent.trim()===text);
   const click=async(text,scope=document)=>{const b=await wait(()=>button(text,scope));check(!b.disabled,'버튼 비활성: '+text);b.click();await pause();};
-  const edit=async(selector)=>{const e=await wait(()=>q(selector)&&!q(selector).disabled&&q(selector));Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,'수정한 초안');e.dispatchEvent(new Event('input',{bubbles:true}));await pause();};
+  const edit=async(selector)=>{const e=await wait(()=>q(selector)?.value==='원문'&&!q(selector).disabled&&q(selector));Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,'수정한 초안');e.dispatchEvent(new Event('input',{bubbles:true}));await pause();};
   const confirmation=()=>q('[role="dialog"][aria-label="확인"]');
   const decision=async(yes)=>{await wait(confirmation);await click(yes?'확인':'취소',confirmation());await wait(()=>!confirmation());};
   const open=async(kind)=>{show('');await pause();show(kind);await pause();};
@@ -150,7 +150,7 @@ async function exerciseTimeout(show) {
   try {
     await wait(()=>q('#closed'));
     await open('skills');
-    const field=await wait(()=>q('textarea')&&!q('textarea').disabled&&q('textarea'));
+    const field=await wait(()=>q('textarea')?.value==='원문'&&!q('textarea').disabled&&q('textarea'));
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'응답이 없어도 보존할 초안');field.dispatchEvent(new Event('input',{bubbles:true}));await pause();
     await click('저장');await wait(()=>button('저장 결과 확인')&&!button('저장 결과 확인').disabled);
     check(await count()===1,'저장 자동 재전송');
