@@ -21,6 +21,8 @@ import { createHttpServer } from '../../hub/src/http.ts';
 function owner(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `desk-broker-${name}-`));
   const store = new Store(join(dir, 'owner.db'));
+  store.database.exec('CREATE TABLE workspace_identity (id TEXT PRIMARY KEY)');
+  store.database.prepare('INSERT INTO workspace_identity VALUES (?)').run(dir);
   const sent: unknown[] = [];
   const hub = new Hub(store, { skills: new SkillStore(join(dir, 'skills')),
     runner: () => ({ connected: true, id: name, engines: new Set(['claude']), has: () => false,
@@ -32,7 +34,7 @@ function owner(name: string) {
   return { dir, store, hub, task, session, sent, close() { hub.dispose(); store.database.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 function peer(o: ReturnType<typeof owner>) {
-  return { task_id: o.task.id, session_id: o.session.id, project_name: o.task.project_name,
+  return { workspace_id:o.dir, project_id:o.task.project_id, task_id: o.task.id, session_id: o.session.id, project_name: o.task.project_name,
     seq: o.task.seq, title: o.task.title, cwd: o.session.cwd };
 }
 function rpc(links: WorkspaceLinks, body: unknown) {
@@ -145,11 +147,38 @@ test('cross-source approval denial never reaches target; only a verified user me
     from.hub.resolveApproval(r.approval_id!, false, '지금은 안 됩니다');
     assert.equal(from.store.getRequest(id)?.status, 'denied');
     assert.equal(to.store.getRequest(id), undefined);
-    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@answering#${to.task.seq}에게 질문하세요` });
+    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@answering#${to.task.seq}에게 질문하세요`, request_mentions:[{name:'answering',workspace_id:to.dir,project_id:to.task.project_id}] });
     const next = from.hub.requests.requestCross(randomUUID(), { text: '질문 2', fromTaskId: from.task.id, target: peer(to), explicitMention: true });
     assert.equal(next.status, 'queued');
     assert.equal(next.approval_id, null);
   } finally { from.close(); to.close(); }
+});
+
+test('cross-source stale or unbound mentions require approval after target-side name reuse', () => {
+  const from=owner('binding-origin'), to=owner('binding-target');
+  try {
+    const original=peer(to);
+    from.hub.addEvent(from.session.id,from.task.id,'user',{text:`@binding-target#1에 물어보세요`,
+      request_mentions:[{name:'binding-target',workspace_id:to.dir,project_id:to.task.project_id}]});
+    to.hub.renameProject(to.task.project_id,'renamed-target');
+    const replacementProject=to.hub.createProject('binding-target',to.dir);
+    const replacement=to.hub.createTask(replacementProject.id,'replacement','실행','default','claude');
+    const current={...peer(to),task_id:replacement.id,project_id:replacementProject.id,project_name:'binding-target',seq:replacement.seq};
+    const stale=from.hub.requests.requestCross(randomUUID(),{text:'대상이 달라진 이전 멘션',fromTaskId:from.task.id,target:current,explicitMention:true});
+    assert.equal(stale.status,'approval'); assert.ok(stale.approval_id);
+    from.hub.addEvent(from.session.id,from.task.id,'user',{text:'@binding-target#1에 물어보세요'});
+    const unbound=from.hub.requests.requestCross(randomUUID(),{text:'대상 근거 없는 과거 형식',fromTaskId:from.task.id,target:current,explicitMention:true});
+    assert.equal(unbound.status,'approval');
+    from.hub.addEvent(from.session.id,from.task.id,'user',{text:'@binding-target#1에 다시 물어보세요',
+      request_mentions:[{name:'binding-target',workspace_id:to.dir,project_id:replacementProject.id}]});
+    const verified=from.hub.requests.requestCross(randomUUID(),{text:'현재 대상이 확인된 새 멘션',fromTaskId:from.task.id,target:current,explicitMention:true});
+    assert.equal(verified.status,'queued'); assert.equal(verified.approval_id,null);
+    from.hub.addEvent(from.session.id,from.task.id,'user',{text:'@binding-target#1에 물어보세요',
+      request_mentions:[{name:'binding-target',workspace_id:'different-workspace',project_id:replacementProject.id}]});
+    const wrongWorkspace=from.hub.requests.requestCross(randomUUID(),{text:'다른 작업공간의 같은 식별자',fromTaskId:from.task.id,target:current,explicitMention:true});
+    assert.equal(wrongWorkspace.status,'approval');
+    assert.notEqual(original.project_id,current.project_id);
+  } finally {from.close();to.close();}
 });
 
 test('cross-source receive rejects an Antigravity target before storing a question', () => {
@@ -185,7 +214,7 @@ test('a later user mention does not approve an earlier cross-source request', as
         const response = hub.atomic(() => handleWorkspaceBroker(hub, path.split('/').at(-1)!, body));
         if (id === 'target' && path.endsWith('/lookup') && body.kind === 'target' && !addedLaterMention) {
           addedLaterMention = true;
-          from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@${to.task.project_name}#${to.task.seq}에게 물어보세요` });
+          from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@${to.task.project_name}#${to.task.seq}에게 물어보세요`, request_mentions:[{name:to.task.project_name,workspace_id:to.dir,project_id:to.task.project_id}] });
         }
         return response;
       } catch (e) { return { status: e instanceof HttpError ? e.status : 500, body: { error: e instanceof Error ? e.message : String(e) } }; }
@@ -214,7 +243,7 @@ test('cross-source cycle detection includes local requests between remote edges'
       catch (e) { return { status: e instanceof HttpError ? e.status : 500, body: { error: e instanceof Error ? e.message : String(e) } }; }
     }, proxyMcp: async () => { throw Error('unexpected proxy'); } } as unknown as WorkspaceLinks;
   try {
-    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@${to.task.project_name}#${to.task.seq}에게 물어보세요` });
+    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@${to.task.project_name}#${to.task.seq}에게 물어보세요`, request_mentions:[{name:to.task.project_name,workspace_id:to.dir,project_id:to.task.project_id}] });
     const first = await rpc(links, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'desk_request',
       arguments: { to: to.task.id, question: 'A에서 B로', task_id: from.task.id, timeout_sec: 1 } } });
     const firstId = /question_id: "([^"]+)"/.exec(first.content[0].text)![1];
@@ -279,7 +308,7 @@ test('a lost receive reply reuses the delivered target request', async () => {
       } catch (e) { return { status: e instanceof HttpError ? e.status : 500, body: { error: e instanceof Error ? e.message : String(e) } }; }
     }, proxyMcp: async () => { throw Error('unexpected proxy'); } } as unknown as WorkspaceLinks;
   try {
-    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@${to.task.project_name}#${to.task.seq}에게 물어보세요` });
+    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@${to.task.project_name}#${to.task.seq}에게 물어보세요`, request_mentions:[{name:to.task.project_name,workspace_id:to.dir,project_id:to.task.project_id}] });
     const first = await rpc(links, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'desk_request',
       arguments: { to: to.task.id, question: '한 번만 전달', task_id: from.task.id, timeout_sec: 1 } } });
     const id = /question_id: "([^"]+)"/.exec(first.content[0].text)![1];
@@ -325,7 +354,7 @@ test('target outage leaves a durable pending request and wait delivers it after 
       catch (e) { return { status: e instanceof HttpError ? e.status : 500, body: { error: e instanceof Error ? e.message : String(e) } }; }
     }, proxyMcp: async () => { throw Error('unexpected proxy'); } } as unknown as WorkspaceLinks;
   try {
-    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@outage-target#1에게 확인하세요` });
+    from.hub.addEvent(from.session.id, from.task.id, 'user', { text: `@outage-target#1에게 확인하세요`, request_mentions:[{name:'outage-target',workspace_id:to.dir,project_id:to.task.project_id}] });
     const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'desk_request',
       arguments: { to: '@outage-target#1', question: '상태?', task_id: from.task.id, timeout_sec: 1 } } };
     const pending = await rpc(links, request);
@@ -450,8 +479,13 @@ test('HTTP gateway sends a cross-source MCP request through authenticated worksp
     assert.equal(from.store.getRequest(id)?.status, 'answered');
     assert.equal(gatewayStore.listTasks().length, 0, 'gateway never owns a canonical task');
     from.store.updateSession(from.session.id,{engine_session_id:'http-origin-engine'});
-    from.hub.addEvent(from.session.id,from.task.id,'user',{text:'@http-target#1 문의'});
-    const credential = (from.sent[0] as {requestCredential:string}).requestCredential;
+    const userInput = await fetch(`${gatewayUrl}/api/tasks/${from.task.id}/messages`, {method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({text:'@http-target#1 문의'})});
+    assert.equal(userInput.status,202,await userInput.text());
+    from.hub.busy.delete(from.session.id); // This fixture has no running engine to report the turn idle.
+    assert.deepEqual((from.store.lastEventOf(from.task.id,'user')!.payload as {request_mentions:unknown}).request_mentions,
+      [{name:'http-target',workspace_id:targetWorkspace.id,project_id:to.task.project_id}]);
+    const credential = (from.sent.filter(command=>(command as {type:string}).type==='start').at(-1) as {requestCredential:string}).requestCredential;
     from.hub.requests.bindEngine(from.session,signRequest(credential,['bound',from.session.id]));
     for (const target of ['@http-origin#1','@http-target#1']) {
       for (const identity of [{task_id:from.task.id},{session_id:' http-origin-engine '},{session_id:'http-origin-engine'}]) {

@@ -453,6 +453,125 @@ for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: two ordinary 
  }finally{streamController?.abort();for(const g of [...gateways])await closeGateway(g);await stop(authority);f.close();}
 });
 
+test('gateway input captures unique stable mention identities and rejects client-supplied bindings', async () => {
+  const store=new Store(':memory:'),links=new WorkspaceLinks(store);
+  try {
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('origin','origin','http://localhost/','origin-workspace','hidden');
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('target','target','http://localhost/','target-workspace','hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('target',JSON.stringify([{id:'stable-project',name:'target'}]));
+    const id=randomUUID();
+    links.enqueue('origin',{id,method:'POST',path:'/tasks/asker/messages',body:{text:'@target#1에 물어보세요'}});
+    const payload=JSON.parse((store.database.prepare('SELECT payload FROM workspace_delivery WHERE id=?').get(id) as {payload:string}).payload);
+    assert.deepEqual(payload.body.__desk_request_mentions,[{name:'target',workspace_id:'target-workspace',project_id:'stable-project'}]);
+    assert.throws(()=>links.enqueue('origin',{id:randomUUID(),method:'POST',path:'/compose',body:{text:'@target 물어봐',__desk_request_mentions:payload.body.__desk_request_mentions}}),{status:400});
+  }finally{await links.close();store.database.close();}
+});
+
+test('project owner lookup uses the persisted cache without probing an offline workspace on each mention', async () => {
+  const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+  let reads = 0;
+  try {
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('remote', 'remote', 'http://localhost/', 'workspace', 'hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('remote', JSON.stringify([{id:'project',name:'current'}]));
+    (links as any).request = async () => { reads++; throw Error('offline'); };
+    for (let n=0;n<5;n++) assert.equal(await links.projectOwner('current'),'remote');
+    assert.equal(await links.projectOwner('old-name'),undefined);
+    assert.equal(reads,0);
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('local-authority', 'local', 'http://localhost/', 'local-workspace', 'hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('local-authority', JSON.stringify([{id:'local-project',name:'current'}]));
+    await assert.rejects(links.projectOwner('current'), {status:409});
+    assert.equal(reads,0,'ambiguous cached names do not silently select a source');
+  } finally { await links.close(); store.database.close(); }
+});
+
+for (const entry of ['read', 'proxy'] as const) {
+  for (const update of ['rename', 'sse'] as const) {
+    test(`a delayed ${entry} state cannot roll back project routing after ${update}`, async () => {
+      const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+      let current = {id:'project', name:'old'};
+      const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const authority = createServer(async (req,res) => {
+        const reply = (body:unknown) => res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(body));
+        if (req.url === '/v1/identity') {reply({version:1,workspace_id:'workspace',projects:[current],capabilities:{project_rename:1}});return;}
+        if (req.url?.startsWith('/v1/read?')) {
+          const snapshot = {...current}; started.resolve(); await release.promise; reply({projects:[snapshot]});return;
+        }
+        if (req.url === '/v1/operation') {
+          current = {...current, name:'new'};reply(current);return;
+        }
+        res.writeHead(404).end();
+      });
+      const url = await listen(authority);
+      let gateway:Server|undefined;
+      try {
+        const link = await links.attach({name:'runner', url, token:'a'.repeat(32)});
+        let pending:Promise<unknown>;
+        if (entry === 'read') pending = links.read(link.id, '/state');
+        else {
+          gateway = createServer((req,res) => {void links.proxy(link.id, '/state', req,res).catch(e => res.destroy(e));});
+          pending = listen(gateway).then(base => fetch(base).then(reply => reply.json()));
+        }
+        await started.promise;
+        if (update === 'rename') {
+          links.enqueue(link.id, {id:randomUUID(), method:'PATCH', path:'/projects/project', body:{name:'new'}});
+          await links.flush(link.id);
+        } else (links as any).rememberProjectMessage(link.id, {type:'project', project:{...current,name:'new'}});
+        assert.equal(await links.projectOwner('new'), link.id);
+        release.resolve();await pending;
+        assert.equal(await links.projectOwner('new'), link.id);
+        assert.equal(await links.projectOwner('old'), undefined);
+      } finally {release.resolve();await links.close();store.database.close();if (gateway) await stop(gateway);await stop(authority);}
+    });
+  }
+}
+
+test('a successful old project receipt refreshes current names instead of replaying stale metadata', async () => {
+  const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let current = {id:'project', name:'before'};
+  const authority = createServer(async (req,res) => {
+    const reply = (body:unknown) => res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));
+    if (req.url === '/v1/identity') {reply({version:1,workspace_id:'workspace',projects:[current],capabilities:{project_rename:1}});return;}
+    if (req.url === '/v1/operation') {started.resolve();await release.promise;reply({...current,name:'old-receipt'});return;}
+    res.writeHead(404).end();
+  });
+  try {
+    const link = await links.attach({name:'runner',url:await listen(authority),token:'a'.repeat(32)});
+    links.enqueue(link.id,{id:randomUUID(),method:'PATCH',path:'/projects/project',body:{name:'old-receipt'}});
+    const pending = links.flush(link.id);await started.promise;
+    current = {...current,name:'latest'};
+    (links as any).rememberProjectMessage(link.id,{type:'project',project:current});
+    release.resolve();await pending;
+    assert.equal(await links.projectOwner('latest'),link.id);
+    assert.equal(await links.projectOwner('old-receipt'),undefined);
+  } finally {release.resolve();await links.close();store.database.close();await stop(authority);}
+});
+
+test('a gateway persists project renames, replays receipts, and returns duplicate name failures', async () => {
+  const f = fixture(), authority = f.runtime.workspace.server(), url = await listen(authority);
+  const store = new Store(join(f.dir, 'rename-gateway.db')), links = new WorkspaceLinks(store);
+  try {
+    const peer = f.runtime.workspace.grant('rename');
+    const link = await links.attach({ name: 'runner', url, token: peer.token });
+    const project = f.runtime.hub.createProject('before', f.project);
+    f.runtime.hub.createProject('taken', f.project);
+    const op = { id: randomUUID(), method: 'PATCH', path: `/projects/${project.id}`, body: { name: 'after' } };
+    links.enqueue(link.id, op); await links.flush(link.id);
+    assert.equal((store.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(op.id) as {status:number}).status, 200);
+    assert.equal(f.runtime.hub.store.getProject(project.id)?.name, 'after');
+    f.runtime.hub.renameProject(project.id, 'newer');
+    assert.equal(f.runtime.workspace.execute(peer.id, op).body.name, 'after');
+    assert.equal(f.runtime.hub.store.getProject(project.id)?.name, 'newer', 'receipt replay cannot apply the older name again');
+    const refused = { ...op, id: randomUUID(), body: { name: 'TAKEN' } };
+    links.enqueue(link.id, refused); await links.flush(link.id);
+    const refusal = links.deliveries(link.id).find(row => row.id === refused.id)!;
+    assert.equal(refusal.status, 409);
+    assert.match(refusal.error, /이미 사용/);
+    const reopened = new Store(join(f.dir, 'runner', 'workspace.db'));
+    try { assert.equal(reopened.getProject(project.id)?.name, 'newer'); } finally { reopened.database.close(); }
+  } finally { await links.close(); store.database.close(); await stop(authority); f.close(); }
+});
+
 test('a workspace gateway delivers note operations without reading connector or skill tags in their contents', async () => {
   const f = fixture(), authority = f.runtime.workspace.server(), url = await listen(authority);
   const store = new Store(join(f.dir, 'notes-gateway.db'));
@@ -547,6 +666,12 @@ test('a rolled-back workspace preserves receipts and rejects only new unsupporte
       { status: number; result: string };
     assert.equal(review.status,409);
     assert.equal(JSON.parse(review.result).feature,'code_review_messages');
+    const renameId = randomUUID();
+    links.enqueue('test', { id: renameId, method: 'PATCH', path: '/projects/project', body: { name: 'after' } });
+    await links.flush('test');
+    const rename = links.deliveries('test').find(row => row.id === renameId)!;
+    assert.equal(rename.status, 409);
+    assert.match(rename.error, /프로젝트 이름 변경.*지원하지 않습니다.*업데이트/);
     assert.equal(requests.filter(path=>path==='/v1/operation').length,1);
   } finally {
     await links.close(); store.database.close();

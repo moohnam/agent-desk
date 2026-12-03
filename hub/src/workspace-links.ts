@@ -26,7 +26,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { closeRequestBroker } from './request-broker.ts';
 import type { SkillStore } from './skills.ts';
 import { collectSkillBundle, collectSkillVersion, EMPTY_SKILL_BUNDLE, type SkillBundle } from './shared-skill-sync.ts';
-import { parseComposeTarget, RESERVED_TAGS } from '../../shared/compose.ts';
+import { parseComposeTarget, mentionsIn, RESERVED_TAGS } from '../../shared/compose.ts';
 import { hasScheduledReply, scheduledReplyHint, scheduledReplyInstant } from '../../shared/scheduled-reply.ts';
 
 type Link = { id:string; name:string; url:string; workspace_id:string; token:string; publicKey?:string };
@@ -60,6 +60,10 @@ export class WorkspaceLinks {
   private syncing = new Map<string,Promise<void>>();
   private connectorPolling = new Map<string,Promise<void>>();
   private lastSync = new Map<string,number>();
+  private projectNameSync = new Map<string,Promise<void>>();
+  private initialProjectNames = new Map<string,Promise<void>>();
+  private projectNameVersions = new Map<string,number>();
+  private projectNameChecked = new Map<string,number>();
   private sourceCache?:{at:number;versions:Map<string,SkillBundle>};
   private readonly startingEnrollment = new Set<string>();
   private enrollmentPoll?: Promise<void>;
@@ -77,6 +81,7 @@ export class WorkspaceLinks {
     this.skills=skills;
     this.db.exec(`PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS workspace_link(id TEXT PRIMARY KEY,name TEXT NOT NULL,url TEXT NOT NULL,workspace_id TEXT NOT NULL UNIQUE,token TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_project_names(link_id TEXT PRIMARY KEY,projects_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_ssh_outgoing(id TEXT PRIMARY KEY,link_id TEXT NOT NULL,link_binding TEXT NOT NULL,url TEXT NOT NULL,
         workspace_id TEXT NOT NULL,name TEXT NOT NULL,key TEXT NOT NULL,remote_id TEXT NOT NULL,status TEXT NOT NULL,expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_ssh_link(link_id TEXT PRIMARY KEY,public_key TEXT NOT NULL);
@@ -94,6 +99,7 @@ export class WorkspaceLinks {
       this.db.exec('ALTER TABLE workspace_delivery_attempt ADD COLUMN unsent_attempts INTEGER');
     this.timer=setInterval(()=>{for(const link of this.rows()){
       void this.flush(link.id);
+      if (Date.now() - (this.projectNameChecked.get(link.id) ?? 0) > 5000) void this.syncProjectNames(link.id);
       void this.pollConnectors(link.id);
       if(Date.now()-(this.lastSync.get(link.id)??0)>15_000)void this.syncSkills(link.id);
     }
@@ -102,8 +108,9 @@ export class WorkspaceLinks {
         this.enrollmentPoll = this.pollEnrollment().catch(()=>{}).finally(()=>{ this.enrollmentPoll=undefined; });
       }
     },1500);this.timer.unref();
+    for (const link of this.rows()) this.initialProjectNames.set(link.id, this.syncProjectNames(link.id));
   }
-  async close() { this.stopped=true;clearInterval(this.timer);await closeRequestBroker(this);for(const c of this.requests.keys())c.abort();await Promise.all([...this.flushing.values(),...this.syncing.values(),...this.connectorPolling.values()]);await this.enrollmentPoll;await this.files.close(); }
+  async close() { this.stopped=true;clearInterval(this.timer);await closeRequestBroker(this);for(const c of this.requests.keys())c.abort();await Promise.all([...this.flushing.values(),...this.syncing.values(),...this.connectorPolling.values(),...this.projectNameSync.values()]);await this.enrollmentPoll;await this.files.close(); }
   private rows() {return (this.db.prepare('SELECT * FROM workspace_link').all() as Link[]).map(l=>this.withSsh(l));}
   private withSsh(link:Link){const key=this.db.prepare('SELECT public_key FROM workspace_ssh_link WHERE link_id=?').get(link.id) as {public_key:string}|undefined;return {...link,...(key?{publicKey:key.public_key}:{})};}
   private link(id:string) {const link=this.db.prepare('SELECT * FROM workspace_link WHERE id=?').get(id) as Link|undefined;if(!link)throw new HttpError(404,'공유 작업공간 연결이 없습니다');return this.withSsh(link);}
@@ -125,12 +132,63 @@ export class WorkspaceLinks {
     }
     return undefined;
   }
-  projectOwner(name:string):string|undefined {
-    const owners=(this.db.prepare('SELECT link_id,legacy_json FROM remote_legacy').all() as {link_id:string;legacy_json:string}[])
-      .filter(row=>Object.values((JSON.parse(row.legacy_json) as {legacy_project_names?:Record<string,string>}).legacy_project_names??{})
-        .some(value=>value.toLowerCase()===name.toLowerCase())).map(row=>row.link_id);
-    if(owners.length>1)throw new HttpError(409,'같은 이름의 프로젝트가 여러 원격 작업공간에 있습니다');
-    return owners[0];
+  private rememberProjectNames(id: string, projects: unknown) {
+    if (!Array.isArray(projects) || projects.some(p => !p || typeof p.id !== 'string' || typeof p.name !== 'string')) return;
+    this.projectNameChecked.set(id, Date.now());
+    const names = projects.map(({id,name}) => ({id,name})).sort((a,b) => a.id.localeCompare(b.id));
+    const value = JSON.stringify(names);
+    const changed = this.db.prepare('INSERT INTO workspace_project_names VALUES(?,?) ON CONFLICT(link_id) DO UPDATE SET projects_json=excluded.projects_json WHERE projects_json<>excluded.projects_json').run(id,value).changes;
+    if (changed) this.projectNameVersions.set(id, (this.projectNameVersions.get(id) ?? 0) + 1);
+  }
+  private rememberProjectMessage(id: string, message: HubMessage) {
+    if (message.type !== 'project' && message.type !== 'removed') return;
+    const held = this.db.prepare('SELECT projects_json FROM workspace_project_names WHERE link_id=?').get(id) as {projects_json:string}|undefined;
+    if (!held) return;
+    const projects = JSON.parse(held.projects_json) as {id:string;name:string}[];
+    this.rememberProjectNames(id, message.type === 'project'
+      ? [...projects.filter(p => p.id !== message.project.id), message.project]
+      : projects.filter(p => !message.projectIds.includes(p.id)));
+  }
+  private requestMentionBindings(text: string) {
+    const names = new Set(mentionsIn(text).map(m => m.name.toLowerCase()));
+    const candidates = new Map<string, import('../../shared/events.ts').RequestMentionBinding[]>();
+    for (const link of this.rows()) {
+      const held = this.db.prepare('SELECT projects_json FROM workspace_project_names WHERE link_id=?').get(link.id) as {projects_json:string}|undefined;
+      for (const project of held ? JSON.parse(held.projects_json) as {id:string;name:string}[] : []) {
+        const name = project.name.toLowerCase(); if (!names.has(name)) continue;
+        candidates.set(name, [...(candidates.get(name) ?? []), {name,workspace_id:link.workspace_id,project_id:project.id}]);
+      }
+    }
+    return [...candidates.values()].filter(matches => matches.length === 1).flat().slice(0,100);
+  }
+  private syncProjectNames(id: string): Promise<void> {
+    const held = this.projectNameSync.get(id); if (held) return held;
+    this.projectNameChecked.set(id, Date.now());
+    const link = this.link(id), version = this.projectNameVersions.get(id);
+    const work = (async () => {
+      try {
+        const reply = await this.request(link, '/v1/identity', {}, false, 1500);
+        const current = this.rows().find(row => row.id === id);
+        if (!this.stopped && this.projectNameVersions.get(id) === version && current?.workspace_id === link.workspace_id && 'status' in reply && reply.status === 200 && reply.body?.workspace_id === link.workspace_id)
+          this.rememberProjectNames(id, reply.body.projects);
+      } catch { /* Keep the last authenticated names while this source is offline. */ }
+    })().finally(() => this.projectNameSync.delete(id));
+    this.projectNameSync.set(id, work);
+    return work;
+  }
+  async projectOwner(name:string):Promise<string|undefined> {
+    // Only startup recovery can delay a lookup. Normal lookups use the last authenticated names;
+    // writes, SSE, snapshots and the background metadata check keep that cache current.
+    await Promise.all(this.initialProjectNames.values());
+    const links = this.rows();
+    const owners = links.filter(link => {
+      const held = this.db.prepare('SELECT projects_json FROM workspace_project_names WHERE link_id=?').get(link.id) as {projects_json:string}|undefined;
+      const projects = held ? JSON.parse(held.projects_json) as {name:string}[]
+        : this.legacy(link.id).flatMap(row => Object.values((JSON.parse(row.legacy_json) as {legacy_project_names?:Record<string,string>}).legacy_project_names ?? {}).map(name => ({name})));
+      return projects.some(project => project.name.toLowerCase() === name.toLowerCase());
+    });
+    if (owners.length > 1) throw new HttpError(409,'같은 이름의 프로젝트가 여러 작업공간에 있습니다. 실행할 작업공간을 지정하세요');
+    return owners[0]?.id;
   }
   list():SharedWorkspaceView[] {return this.rows().map(({token,...link})=>({...link,
     route_addresses:this.legacy(link.id).map(row=>row.address),
@@ -294,6 +352,7 @@ export class WorkspaceLinks {
       this.usageCache.delete(link.id);
       for(const [controller,source] of this.requests)if(source===id)controller.abort();
     }
+    this.rememberProjectNames(link.id, reply.body.projects);
     this.sourceCache=undefined;void this.syncSkills(link.id);
     return this.list().find(l=>l.id===link.id)!;
   }
@@ -327,6 +386,7 @@ export class WorkspaceLinks {
       this.db.prepare('INSERT INTO workspace_view_index(link_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM workspace_view_index WHERE link_id=?)').run(link.id,link.id);
       this.db.exec('COMMIT');
     }catch(e){this.db.exec('ROLLBACK');throw e;}
+    this.rememberProjectNames(link.id, reply.body.projects);
     this.sourceCache=undefined;void this.syncSkills(link.id);
     return this.list().find(view=>view.id===runnerId)!;
   }
@@ -352,6 +412,7 @@ export class WorkspaceLinks {
         .run(oldRunnerId,linkId,marker.address,marker.fingerprint,marker.legacy_json);
       this.db.exec('COMMIT');
     }catch(e){this.db.exec('ROLLBACK');throw e;}
+    this.rememberProjectNames(link.id, reply.body.projects);
     return this.list().find(view=>view.id===linkId)!;
   }
   /** The gateway's default source retains its identity while it is temporarily offline. */
@@ -361,6 +422,7 @@ export class WorkspaceLinks {
     if(old){
       if(!/^[A-Za-z0-9_-]{32,256}$/.test(token))throw new HttpError(400,'로컬 작업공간 토큰 형식이 잘못되었습니다');
       this.db.prepare('UPDATE workspace_link SET url=?,token=? WHERE id=?').run(address(url),token,id);
+      this.initialProjectNames.set(id,this.syncProjectNames(id));
       this.sourceCache=undefined;void this.syncSkills(id);
     }else await this.attach({name:'local',url,token},id);
     return id;
@@ -449,6 +511,7 @@ export class WorkspaceLinks {
     if(this.flushing.has(id)||this.list().find(l=>l.id===id)!.pending)throw new HttpError(409,'전달 중이거나 미전달 입력이 있어 연결을 제거할 수 없습니다');
     this.db.prepare('DELETE FROM workspace_delivery WHERE link_id=?').run(id);
     this.db.prepare('DELETE FROM workspace_link WHERE id=?').run(id);
+    this.db.prepare('DELETE FROM workspace_project_names WHERE link_id=?').run(id);
     this.invalidateRemovals();
     this.db.prepare('DELETE FROM workspace_ssh_link WHERE link_id=?').run(id);
     this.sshSessions.delete(id);
@@ -482,8 +545,10 @@ export class WorkspaceLinks {
   }
   async read(id:string,path:string,timeout?:number,signal?:AbortSignal) {
     const usage = /^\/runner-usage(?:\?|$)/.test(path);
+    const version = this.projectNameVersions.get(id);
     const reply=await this.request(this.link(id),`/v1/read?path=${encodeURIComponent(path)}`,{signal},false,timeout,usage);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
+    if (path === '/state' && reply.status === 200 && this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, reply.body?.projects);
     return reply;
   }
   async runnerUsageTargets(id: string, signal?: AbortSignal): Promise<UsageTarget[]> {
@@ -633,7 +698,7 @@ export class WorkspaceLinks {
   }
   enqueue(id:string,input:unknown) {
     const link = this.link(id);const op=operation(input),hash=digest(canonical(op));const old=this.result(op.id);
-    if('__desk_instructions' in op.body||'__desk_skill_ref' in op.body||'__desk_skill_bundle' in op.body||'__desk_connector_grant' in op.body||'__desk_connector_selection' in op.body||'__desk_connector_identity' in op.body||'__desk_schedule_accepted_at' in op.body)
+    if('__desk_request_mentions' in op.body||'__desk_instructions' in op.body||'__desk_skill_ref' in op.body||'__desk_skill_bundle' in op.body||'__desk_connector_grant' in op.body||'__desk_connector_selection' in op.body||'__desk_connector_identity' in op.body||'__desk_schedule_accepted_at' in op.body)
       throw new HttpError(400,'내부 지침·스킬 필드는 작업공간 연결에서만 설정합니다');
     if(old&&(old.digest!==hash||old.link_id!==id))throw new HttpError(409,'같은 명령 ID의 내용 또는 대상이 바뀌었습니다');
     if(!old){
@@ -661,7 +726,9 @@ export class WorkspaceLinks {
       }
       this.db.exec('SAVEPOINT connector_enqueue');
       try {
-      if (!literalNote && connectorUserInput(op.method, op.path)) {
+      if (!literalNote && (connectorUserInput(op.method, op.path) || op.method === 'POST' && /^\/tasks\/[^/]+\/scheduled-replies$/.test(path))) {
+        const bindings = text ? this.requestMentionBindings(text) : [];
+        preparedOp.body.__desk_request_mentions = bindings;
         if(this.connectorAuthority)preparedOp.body.__desk_connector_identity=this.connectorAuthority.identity();
         const scopes=connectorInputScopes(op.method,op.path,op.body);
         if (scopes.length) {
@@ -700,18 +767,24 @@ export class WorkspaceLinks {
         if(this.stopped)break;
         try {
           const op=JSON.parse(row.payload) as WorkspaceOperation;
-          const complete = (status: number, body: unknown) => {
+          const complete = async (status: number, body: unknown) => {
             this.db.prepare('UPDATE workspace_delivery_attempt SET completed_at=? WHERE id=?').run(new Date().toISOString(),row.id);
             // Drop prompts and secret answers once delivery is confirmed. Keep the receipt and digest.
             this.db.prepare('UPDATE workspace_delivery SET status=?,result=?,payload=?,prepared_payload=NULL WHERE id=?')
               .run(status,JSON.stringify(body),status<400?JSON.stringify({id:op.id,method:op.method,path:op.path}):row.payload,row.id);
+            if (status < 400 && (op.method === 'PATCH' && /^\/projects\/[^/]+$/.test(op.path) || op.method === 'POST' && op.path === '/projects')) {
+              // A successful receipt may describe a rename older than our cache. Read current metadata.
+              this.projectNameVersions.set(id, (this.projectNameVersions.get(id) ?? 0) + 1);
+              await this.projectNameSync.get(id);
+              await this.syncProjectNames(id);
+            }
             if (op.method === 'DELETE' && removalPath(op.path)) this.invalidateRemovals();
           };
           const receipt = async () => {
             const reply = await this.request(this.link(id), '/v1/receipts/' + encodeURIComponent(op.id));
             if (this.stopped) return 'unavailable';
             if ('status' in reply && reply.status === 200 && Number.isInteger(reply.body?.status) && reply.body.status >= 200 && reply.body.status < 500) {
-              complete(reply.body.status, reply.body.body);
+              await complete(reply.body.status, reply.body.body);
               return 'recorded';
             }
             if ('status' in reply && reply.status === 404 && (!mayHaveSent || reply.body?.code === 'receipt_not_found' || reply.body?.error === '처리 기록이 없습니다')) return 'missing';
@@ -720,9 +793,17 @@ export class WorkspaceLinks {
           };
           const unsupported = async (feature: string, error: string) => {
             const state = await receipt();
-            if (state === 'missing') complete(409,{code:'unsupported_feature',feature,error});
+            if (state === 'missing') await complete(409,{code:'unsupported_feature',feature,error});
             return state !== 'unavailable';
           };
+          if (workspaceRoute(op.method, op.path) === 'PATCH /projects/:id') {
+            const identity = await this.request(this.link(id), '/v1/identity');
+            if (!('status' in identity) || identity.status !== 200) { failure('project_rename_capability_unavailable'); break; }
+            if (identity.body?.capabilities?.project_rename !== 1) {
+              if (!await unsupported('project_rename', '공유 러너가 프로젝트 이름 변경을 지원하지 않습니다. 러너를 업데이트한 뒤 다시 시도해 주세요')) break;
+              continue;
+            }
+          }
           const literalNote = isNoteInput(op.method, op.path, op.body);
           const codeReview = workspaceRoute(op.method, op.path) === 'POST /tasks/:id/messages' && op.body.code_review === true;
           if (literalNote || op.body.note_context !== undefined || codeReview) {
@@ -749,7 +830,7 @@ export class WorkspaceLinks {
             if(state==='unavailable')break;
             if(state==='recorded')continue;
             if(connectorInputScopes(op.method,op.path,op.body).length) {
-              complete(409,{error:'업데이트 전 입력의 권한은 자동 승계하지 않습니다. 내용을 확인하고 태그와 함께 다시 보내세요'});
+              await complete(409,{error:'업데이트 전 입력의 권한은 자동 승계하지 않습니다. 내용을 확인하고 태그와 함께 다시 보내세요'});
               continue;
             }
             if(connectorGrant.capability)this.connectorAuthority?.revoke(connectorGrant.capability);
@@ -761,7 +842,7 @@ export class WorkspaceLinks {
             // A lost response must not turn an already committed input into an expiry error.
             const state=await receipt();
             if(state==='unavailable')break;
-            if(state==='missing')complete(409,{error:'대기 중 외부 연결 허가가 만료되었습니다. 현재 연결을 확인하고 입력을 다시 보내주세요'});
+            if(state==='missing')await complete(409,{error:'대기 중 외부 연결 허가가 만료되었습니다. 현재 연결을 확인하고 입력을 다시 보내주세요'});
             continue;
           }
           if (selection || op.body.__desk_connector_grant) {
@@ -828,7 +909,7 @@ export class WorkspaceLinks {
             && (r.body?.code==='connector_permission' || r.body?.error==='사용자 입력과 외부 연결 허가가 일치하지 않거나 만료되었습니다'
               || r.body?.error==='입력 태그와 외부 조회 권한 범위가 일치하지 않습니다');
           if(!('status' in r)||r.status>=500||r.status===401||r.status===403&&!requestDenied||(r.status===409&&r.body?.code==='workspace_mismatch')){failure('status' in r?`http_${r.status}`:'invalid_response');break;}
-          complete(r.status, r.body);
+          await complete(r.status, r.body);
         }catch(error){failure(error instanceof Error ? error.name : 'request_failed');break;}
       }
     })().finally(()=>this.flushing.delete(id));
@@ -846,6 +927,7 @@ export class WorkspaceLinks {
         if(signal.aborted||reply.signal.aborted)return;
         const message=JSON.parse(data) as HubMessage;
         if(!message||typeof message.type!=='string')throw new Error('invalid stream message');
+        this.rememberProjectMessage(id, message);
         receive(message);
       });
     }finally{reply.release();}
@@ -872,8 +954,12 @@ export class WorkspaceLinks {
       else {release();res.end();}return;
     }
     if(req.method==='GET'||req.method==='HEAD') {
+      const version = this.projectNameVersions.get(id);
       const r=await this.request(link,`/v1/read?path=${encodeURIComponent(path)}`);
-      if('status' in r)return json(res,r.status,r.body);return;
+      if('status' in r){
+        if (path === '/state' && r.status === 200 && this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, r.body?.projects);
+        return json(res,r.status,r.body);
+      }return;
     }
     const requestId=req.headers['x-desk-operation-id'];
     const limit = workspaceRoute(req.method!,path) === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined;

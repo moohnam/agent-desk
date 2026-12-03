@@ -56,6 +56,7 @@ const routes = [
   'GET /models',
   'PUT /settings',
   'POST /projects',
+  'PATCH /projects/:id',
   'POST /tasks',
   'POST /compose',
   'GET /feed',
@@ -129,6 +130,14 @@ export function isNoteInput(method: string, path: string, body: Record<string, u
   if (route === 'POST /compose') return body.note_only === true || !!parseNoteCompose(body.text) || !!hub?.noteReplyTarget(body.text);
   return route === 'POST /tasks/:id/messages' && (body.note_only === true || hub?.store.getTask(path.split('/')[2])?.kind === 'note');
 }
+function inputContext(body: Record<string, any>) {
+  const bindings = body.__desk_request_mentions;
+  if (bindings !== undefined && (!Array.isArray(bindings) || bindings.length > 100 || bindings.some(b => !b
+      || typeof b.name !== 'string' || typeof b.workspace_id !== 'string' || typeof b.project_id !== 'string')))
+    throw new HttpError(400, '사용자 멘션의 대상 정보가 잘못되었습니다');
+  return { ...noteContext(body.note_context), ...(bindings !== undefined ? {request_mentions: bindings} : {}) };
+}
+
 /** Existing-session controls must work even if the defaults file or a new runner feature is unavailable. */
 export function needsDefaultInstructions(method: string, path: string, body: Record<string, unknown>): boolean {
   const route = workspaceRoute(method, path);
@@ -145,7 +154,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
   const id = parts[2];
   const route = workspaceRoute(method, url.pathname);
   const required = route === 'POST /compose' || route === 'POST /tasks/:id/messages' || route === 'POST /tasks/:id/scheduled-replies' || route === 'POST /tasks/:id/reset' || route === 'PATCH /tasks/:id/notes/:id' ? ['text']
-    : route === 'POST /projects' ? ['name','root_path'] : route === 'POST /tasks' ? ['project_id','prompt']
+    : route === 'PATCH /projects/:id' ? ['name'] : route === 'POST /projects' ? ['name','root_path'] : route === 'POST /tasks' ? ['project_id','prompt']
     : route === 'POST /questions/:id' ? ['answer'] : [];
   if (required.some(key=>typeof body[key] !== 'string')) throw new HttpError(400,'필수 입력은 문자열이어야 합니다');
   if (body.title !== undefined && typeof body.title !== 'string') throw new HttpError(400,'제목은 문자열이어야 합니다');
@@ -164,13 +173,15 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           const b = body;
           return reply(201, hub.createProject(b.name, b.root_path));
         }
+        case 'PATCH /projects/:id':
+          return reply(200, hub.renameProject(id, body.name));
         case 'POST /tasks': {
           const b = body;
-          return reply(201, hub.createTask(b.project_id, b.title, b.prompt, b.permission_mode));
+          return reply(201, hub.createTask(b.project_id, b.title, b.prompt, b.permission_mode, undefined, false, inputContext(b)));
         }
         case 'POST /compose': {
           const b = body;
-          return reply(201, hub.compose(b.text, noteContext(b.note_context), b.note_only === true));
+          return reply(201, hub.compose(b.text, inputContext(b), b.note_only === true));
         }
         case 'GET /feed': {
           // A column's events (feedFilter); tool payloads come cut (feedEvent).
@@ -231,13 +242,13 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         case 'POST /tasks/:id/messages': {
           const b = body;
           const receipt: MessageReceipt = {};
-          const task_id = hub.sendMessage(id, b.text, false, receipt, noteContext(b.note_context), {
+          const task_id = hub.sendMessage(id, b.text, false, receipt, inputContext(b), {
             noteOnly: b.note_only === true, codeReview: b.code_review === true,
           });
           return reply(202, { ok: true, task_id, ...receipt });
         }
         case 'POST /tasks/:id/scheduled-replies':
-          return reply(202, hub.scheduleReply(id, body.text, body.scheduled_at, scheduleAcceptedAt, body.session_id));
+          return reply(202, hub.scheduleReply(id, body.text, body.scheduled_at, scheduleAcceptedAt, body.session_id, inputContext(body).request_mentions));
         case 'PATCH /tasks/:id/notes/:id':
           return reply(200, hub.updateNote(id, noteEventId(parts[4]), body.text));
         case NOTE_CUT_ROUTE:
@@ -304,7 +315,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         case 'GET /channels/:id/entries': return reply(200, hub.channels.entries(id,
           intParam(url,'limit',60,200), intParam(url,'before',undefined), url.searchParams.get('q') ?? ''));
         case 'POST /channels/:id/read': return reply(200, hub.channels.read(id,body.through_id));
-        case 'POST /channels/:id/messages': return reply(200, hub.sendChannelMessage(id,body as any));
+        case 'POST /channels/:id/messages': return reply(200, hub.sendChannelMessage(id,body as any,inputContext(body).request_mentions));
         case 'GET /skills': return reply(200, hub.skills.list());
         case 'POST /skills': return reply(201, body.content !== undefined ? hub.skills.createFromContent(body.content) : hub.skills.create(String(body.name ?? ''),body.description ?? ''));
         case 'GET /skills/:id': return reply(200, hub.skills.get(id));

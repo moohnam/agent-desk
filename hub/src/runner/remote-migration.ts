@@ -123,6 +123,8 @@ const select=(db:DatabaseSync,table:Table,where='1',args:(string|number)[]=[]):R
   // Keep the fingerprint identical for ordinary rows in bundles produced before notes were added.
   const optional = table === 'task' ? 'kind' : table === 'queued' ? 'note_context_json' : undefined;
   if (optional) for (const row of rows) if (row[optional] === null) delete row[optional];
+  if (table === 'queued') for (const row of rows) for (const field of ['request_mentions_json', 'request_local_mentions_json'])
+    if (row[field] === null) delete row[field];
   return rows;
 };
 const hasTable=(db:DatabaseSync,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
@@ -356,7 +358,7 @@ export function importEmptyRemoteProjects(bundle:RemoteTransfer,target:DatabaseS
     sharedJournal.assertRunner(String(runners[0].id));
     if(runners[0].journal_id&&runners[0].journal_id!==sharedJournal.id)throw new Error('기존 공유 전달 DB ID가 다릅니다');
     for(const project of bundle.rows.project) {
-      if(target.prepare('SELECT 1 FROM project WHERE id=? OR lower(name)=lower(?) OR root_path=?').get(project.id,project.name,project.root_path))
+      if(select(target,'project').some(held => held.id === project.id || String(held.name).toLowerCase() === String(project.name).toLowerCase() || held.root_path === project.root_path))
         throw new Error(`기존 공유 프로젝트와 이관 프로젝트 ${project.id}가 충돌합니다`);
       insert(target,'project',project);
     }

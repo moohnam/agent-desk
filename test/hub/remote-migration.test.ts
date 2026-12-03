@@ -112,19 +112,22 @@ test('remote transfer preserves notes and queued note snapshots without changing
   const f = fixture(), target = new Store(join(f.dir, 'target.db'));
   try {
     const ordinary = exportRemoteTransfer(f.source.database, f.runnerId);
-    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json');
+    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json; ALTER TABLE queued DROP COLUMN request_local_mentions_json');
     const legacy = exportRemoteTransfer(f.source.database, f.runnerId);
     assert.equal(legacy.fingerprint, ordinary.fingerprint);
 
     // Write through the current store after updating the source schema in place.
-    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT');
+    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT; ALTER TABLE queued ADD COLUMN request_local_mentions_json TEXT');
     const note = f.hub.compose('@remote #note 수집');
     f.hub.sendMessage(note.id, '#slack 원문');
     const context = [{ title: note.title, text: '#slack 원문' }];
     f.source.database.prepare('UPDATE queued SET note_context_json = ? WHERE id = ?').run(JSON.stringify(context), 'queued-remote');
+    const mentionBindings = [{name:'local', project_id:'project-local'}];
+    f.source.database.prepare('UPDATE queued SET request_local_mentions_json=? WHERE id=?').run(JSON.stringify(mentionBindings),'queued-remote');
     const bundle = exportRemoteTransfer(f.source.database, f.runnerId);
     importRemoteTransfer(bundle, target, f.journal);
     verifyRemoteImport(bundle, target.database, f.journal);
+    assert.deepEqual(target.queued({taskId:'task-remote'})[0].request_local_mentions,mentionBindings);
     assert.equal(target.getTask(note.id)?.kind, 'note');
     assert.deepEqual(target.listSessions(note.id), []);
     assert.deepEqual(target.listEvents(note.id)[0].payload, { text: '#slack 원문', revision: 0 });
@@ -599,6 +602,12 @@ test('empty legacy project merges into existing shared source without changing i
     collision.fingerprint=createHash('sha256').update(JSON.stringify({runnerId:collision.runner_id,address:collision.address,
       rows:collision.rows,legacy:collision.legacy,skills:collision.skills})).digest('hex');
     assert.throws(()=>importEmptyRemoteProjects(collision,target!.database,oldJournal,sharedJournal!),/충돌/);
+    target.renameProject('existing-project','équipe');
+    collision.rows.project[0].name='ÉQUIPE';
+    collision.fingerprint=createHash('sha256').update(JSON.stringify({runnerId:collision.runner_id,address:collision.address,
+      rows:collision.rows,legacy:collision.legacy,skills:collision.skills})).digest('hex');
+    assert.throws(()=>importEmptyRemoteProjects(collision,target!.database,oldJournal,sharedJournal!),/충돌/);
+    target.renameProject('existing-project','existing');
     importEmptyRemoteProjects(bundle,target.database,oldJournal,sharedJournal);
     importEmptyRemoteProjects(bundle,target.database,oldJournal,sharedJournal);
     assert.equal(bundle.rows.task_number?.[0].last_seq,1);
@@ -688,9 +697,9 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     const access=new Access(join(f.dir,'access-token'),4317,join(f.dir,'devices.json'));
     gatewayServer=createHttpServer(gatewayHub,access,join(f.dir,'uploads'),{workspaces:links,localAuthorityId:'local-authority'});
     await new Promise<void>((resolve,reject)=>gatewayServer!.once('error',reject).listen(0,'127.0.0.1',resolve));
-    const gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
-    const api=async(path:string,body:unknown)=>{
-      const response=await fetch(gatewayUrl+'/api'+path,{method:'POST',headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID()},body:JSON.stringify(body)});
+    let gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
+    const api=async(path:string,body:unknown,method='POST',explicitLocal=false)=>{
+      const response=await fetch(gatewayUrl+'/api'+path,{method,headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID(),...(explicitLocal?{'x-desk-workspace':'local'}:{})},body:JSON.stringify(body)});
       return {status:response.status,body:await response.json() as any};
     };
     const newDir=join(f.dir,'new');mkdirSync(newDir);
@@ -705,7 +714,52 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     assert.equal(oldReply.status,202,JSON.stringify(oldReply.body));
     assert.ok(remote.hub.store.queued({taskId:'task-remote'}).length||remote.hub.store.listEvents('task-remote').length>1);
     assert.equal(gateway.listTasks().length,0);
+    const renamed = await api('/projects/project-remote', {name:'renamed'}, 'PATCH');
+    assert.equal(renamed.status,200,JSON.stringify(renamed.body));
+    assert.equal(await links.projectOwner('remote'),undefined);
+    assert.equal(await links.projectOwner('renamed'),f.runnerId);
+    const reused = await api('/projects',{name:'remote',root_path:f.dir});
+    assert.equal(reused.status,201);
+    const newName = await api('/compose',{text:'@renamed #note 원격 이름'});
+    const oldName = await api('/compose',{text:'@remote #note 재사용한 로컬 이름'});
+    assert.equal(newName.status,201,JSON.stringify(newName.body));
+    assert.equal(oldName.status,201,JSON.stringify(oldName.body));
+    assert.ok(remote.hub.store.getTask(newName.body.id));
+    assert.ok(authority.hub.store.getTask(oldName.body.id));
+    // A different gateway changes the authority directly; its next metadata check refreshes names.
+    remote.hub.renameProject('project-remote','other-hub');
+    const until=Date.now()+9000;
+    while(await links.projectOwner('other-hub')!==f.runnerId){
+      if(Date.now()>until)throw new Error('project names did not refresh');
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal((await api('/compose',{text:'@other-hub #note 다른 허브 변경'})).status,201);
+    // Recover current names after a gateway restart without requiring a browser SSE connection.
+    gatewayServer!.closeAllConnections();
+    await new Promise<void>(resolve=>gatewayServer!.close(()=>resolve()));gatewayServer=undefined;
+    await links.close(); links=new WorkspaceLinks(gateway);
+    gatewayServer=createHttpServer(gatewayHub,access,join(f.dir,'uploads'),{workspaces:links,localAuthorityId:'local-authority'});
+    await new Promise<void>((resolve,reject)=>gatewayServer!.once('error',reject).listen(0,'127.0.0.1',resolve));
+    gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
+    assert.equal((await api('/compose',{text:'@other-hub #note 재연결'})).status,201);
+    assert.equal((await api('/compose',{text:'@remote #note 로컬 이름 유지'})).status,201);
+    const localTwin=await api('/projects',{name:'other-hub',root_path:f.dir});
+    assert.equal(localTwin.status,201);
+    const automatic=await api('/compose',{text:'@other-hub #note 자동 중복'});
+    assert.equal(automatic.status,409,'automatic duplicate names need an explicit workspace');
+    const localSelected=await api('/compose',{text:'@other-hub #note 로컬 선택'},'POST',true);
+    assert.equal(localSelected.status,201,JSON.stringify(localSelected.body));
+    assert.ok(authority.hub.store.getTask(localSelected.body.id));
+    assert.equal(remote.hub.store.getTask(localSelected.body.id),undefined);
+    const remoteSelected=await api('/workspaces/'+f.runnerId+'/compose',{text:'@other-hub #note 공유 선택'});
+    assert.equal(remoteSelected.status,201,JSON.stringify(remoteSelected.body));
+    assert.ok(remote.hub.store.getTask(remoteSelected.body.id));
+    assert.equal(authority.hub.store.getTask(remoteSelected.body.id),undefined);
+    assert.equal((await api('/projects/'+localTwin.body.id,{name:'local-twin'},'PATCH')).status,200);
     await new Promise<void>(resolve=>remoteServer!.close(()=>resolve()));remoteServer=undefined;
+    const cachedAt=Date.now();
+    for(let repeat=0;repeat<5;repeat++)assert.equal(await links.projectOwner('other-hub'),f.runnerId);
+    assert.ok(Date.now()-cachedAt<1000,'cached lookups do not wait for an offline workspace');
     const offlineDir=join(f.dir,'offline');mkdirSync(offlineDir);
     const offline=await api('/compose',{text:`@offline:user@worker:${offlineDir} #codex queued`});
     assert.equal(offline.status,202,JSON.stringify(offline.body));

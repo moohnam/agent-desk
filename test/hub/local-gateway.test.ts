@@ -316,3 +316,20 @@ test('local gateway forwards compose and retains one offline message across its 
     rmSync(dir, {recursive: true, force: true});
   }
 });
+
+
+test('a legacy hub accepts the explicit local compose header without a local authority connection', async () => {
+  const dir=mkdtempSync(join(tmpdir(),'desk-legacy-local-selection-')),store=new Store(':memory:');
+  const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:()=>({connected:false,id:null,engines:new Set(),has:()=>false,handle:()=>{}})});
+  const links=new WorkspaceLinks(store);
+  const server=createHttpServer(hub,new Access(join(dir,'token'),4317),join(dir,'uploads'),{workspaces:links});
+  try {
+    hub.createProject('same',dir);
+    const url=await listen(server);
+    for(const explicit of [false,true]) {
+      const response=await fetch(url+'/api/compose',{method:'POST',headers:{'content-type':'application/json',...(explicit?{'x-desk-workspace':'local'}:{})},body:JSON.stringify({text:'@same #note 레거시 로컬 선택'})});
+      assert.equal(response.status,201,await response.text());
+    }
+    assert.equal(store.listTasks().length,2);
+  }finally{await stop(server);await links.close();hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}
+});

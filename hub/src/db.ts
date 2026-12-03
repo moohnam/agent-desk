@@ -1,3 +1,4 @@
+import { HttpError } from './errors.ts';
 import { InputOrigin } from './input-origin.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
@@ -107,9 +108,11 @@ export interface Queued {
   skill_snapshot?: import('../../shared/protocol.ts').SkillSnapshot;
   channel_context?: ChannelContext;
   note_context?: NoteContext;
+  request_mentions?: import('../../shared/events.ts').RequestMentionBinding[];
+  request_local_mentions?: import('../../shared/events.ts').LocalRequestMention[];
   connector_context?: import('./connector-broker.ts').ConnectorExecutionContext | null;
 }
-export type ScheduledReply = Pick<Queued, 'id' | 'task_id' | 'session_id' | 'text' | 'created_at'> & { scheduled_at: string };
+export type ScheduledReply = Pick<Queued, 'id' | 'task_id' | 'session_id' | 'text' | 'created_at' | 'request_local_mentions' | 'request_mentions'> & { scheduled_at: string };
 /**
  * A question one agent asks another task's agent through the desk. `approval_id`: the card the user
  * allows it with (none when the user named the target with @); `queued_id`: the waiting message it
@@ -259,6 +262,13 @@ export class Store {
     if (!queuedCols.some((c) => c.name === 'connector_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN connector_context_json TEXT');
     if (!queuedCols.some((c) => c.name === 'skill_snapshot_json')) this.db.exec('ALTER TABLE queued ADD COLUMN skill_snapshot_json TEXT');
     if (!queuedCols.some((c) => c.name === 'note_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN note_context_json TEXT');
+    if (!queuedCols.some((c) => c.name === 'request_mentions_json')) this.db.exec('ALTER TABLE queued ADD COLUMN request_mentions_json TEXT');
+    for (const table of ['queued', 'scheduled_reply']) {
+      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as {name:string}[];
+      if (!columns.some(c => c.name === 'request_local_mentions_json')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN request_local_mentions_json TEXT`);
+    }
+    const scheduledColumns = this.db.prepare('PRAGMA table_info(scheduled_reply)').all() as {name:string}[];
+    if (!scheduledColumns.some(c => c.name === 'request_mentions_json')) this.db.exec('ALTER TABLE scheduled_reply ADD COLUMN request_mentions_json TEXT');
     const channelCols = this.db.prepare('PRAGMA table_info(channel)').all() as { name: string }[];
     if (!channelCols.some((c) => c.name === 'conversation_task_id')) this.db.exec('ALTER TABLE channel ADD COLUMN conversation_task_id TEXT REFERENCES task(id) ON DELETE SET NULL');
     // After the migrations above, since some index columns they add.
@@ -357,7 +367,9 @@ export class Store {
     return Number(this.db.prepare('DELETE FROM channel_entry WHERE channel_id = ? AND id < ?').run(id, cut.id).changes);
   }
   findProjectByName(name: string): Project | undefined {
-    return this.db.prepare('SELECT * FROM project WHERE lower(name) = lower(?)').get(name) as unknown as Project | undefined;
+    const matches = this.listProjects().filter(project => project.name.toLowerCase() === name.toLowerCase());
+    if (matches.length > 1) throw new HttpError(409, '같은 이름의 프로젝트가 여러 개입니다. 프로젝트 ID로 대상을 지정하거나 이름을 바꿔 주세요');
+    return matches[0];
   }
   latestTaskOfProject(projectId: string): Task | undefined {
     return readTask(this.db.prepare('SELECT * FROM task WHERE project_id = ? AND kind IS NULL ORDER BY updated_at DESC LIMIT 1').get(projectId));
@@ -365,6 +377,9 @@ export class Store {
 
   createProject(p: Project) {
     this.db.prepare('INSERT INTO project VALUES (?, ?, ?, ?)').run(p.id, p.name, p.root_path, p.created_at);
+  }
+  renameProject(id: string, name: string) {
+    this.db.prepare('UPDATE project SET name = ? WHERE id = ?').run(name, id);
   }
   listProjects(): Project[] {
     return this.db.prepare('SELECT * FROM project ORDER BY created_at').all() as unknown as Project[];
@@ -754,9 +769,9 @@ export class Store {
 
   enqueue(q: Queued) {
     this.origins.remember(q.id);
-    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, ord)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
-      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null);
+    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, request_mentions_json, request_local_mentions_json, ord)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
+      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null, q.request_mentions ? JSON.stringify(q.request_mentions) : null, q.request_local_mentions ? JSON.stringify(q.request_local_mentions) : null);
   }
   /** Hands a session's waiting messages to the session that replaced it. */
   moveQueued(fromSession: string, toSession: string) {
@@ -766,8 +781,8 @@ export class Store {
   queued(by: { sessionId?: string; taskId?: string } = {}): Queued[] {
     const [where, arg] = by.sessionId ? ['WHERE session_id = ?', by.sessionId] : by.taskId ? ['WHERE task_id = ?', by.taskId] : ['', null];
     const stmt = this.db.prepare(`SELECT * FROM queued ${where} ORDER BY ord, created_at, rowid`);
-    const rows = (arg ? stmt.all(arg) : stmt.all()) as unknown as (Omit<Queued, 'skills' | 'skill_snapshot'> & { skills_json: string; channel_context_json: string | null; skill_snapshot_json: string | null; connector_context_json: string | null; note_context_json: string | null; ord: number })[];
-    return rows.map(({ skills_json, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, ord: _, ...q }) => ({ ...q, ...(connector_context_json !== null ? {connector_context:JSON.parse(connector_context_json)} : {}), skills: JSON.parse(skills_json), ...(channel_context_json ? { channel_context: JSON.parse(channel_context_json) } : {}), ...(skill_snapshot_json ? { skill_snapshot: JSON.parse(skill_snapshot_json) } : {}), ...(note_context_json ? { note_context: JSON.parse(note_context_json) } : {}) }));
+    const rows = (arg ? stmt.all(arg) : stmt.all()) as unknown as (Omit<Queued, 'skills' | 'skill_snapshot'> & { skills_json: string; channel_context_json: string | null; skill_snapshot_json: string | null; connector_context_json: string | null; note_context_json: string | null; request_mentions_json: string | null; request_local_mentions_json: string | null; ord: number })[];
+    return rows.map(({ skills_json, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, request_mentions_json, request_local_mentions_json, ord: _, ...q }) => ({ ...q, ...(connector_context_json !== null ? {connector_context:JSON.parse(connector_context_json)} : {}), skills: JSON.parse(skills_json), ...(channel_context_json ? { channel_context: JSON.parse(channel_context_json) } : {}), ...(skill_snapshot_json ? { skill_snapshot: JSON.parse(skill_snapshot_json) } : {}), ...(note_context_json ? { note_context: JSON.parse(note_context_json) } : {}), ...(request_mentions_json ? { request_mentions: JSON.parse(request_mentions_json) } : {}), ...(request_local_mentions_json ? {request_local_mentions: JSON.parse(request_local_mentions_json)} : {}) }));
   }
   /** Puts waiting messages in the order of `ids` (all of one task's), reusing their order slots. */
   reorderQueued(ids: string[]) {
@@ -785,28 +800,34 @@ export class Store {
 
   scheduleReply(q: ScheduledReply) {
     this.origins.remember(q.id);
-    this.db.prepare('INSERT INTO scheduled_reply (id, task_id, session_id, text, created_at, scheduled_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(q.id, q.task_id, q.session_id, q.text, q.created_at, q.scheduled_at);
+    this.db.prepare('INSERT INTO scheduled_reply (id, task_id, session_id, text, created_at, scheduled_at, request_local_mentions_json, request_mentions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(q.id, q.task_id, q.session_id, q.text, q.created_at, q.scheduled_at, q.request_local_mentions ? JSON.stringify(q.request_local_mentions) : null, q.request_mentions ? JSON.stringify(q.request_mentions) : null);
+  }
+  private readScheduledReply(row: unknown): ScheduledReply | undefined {
+    if (!row) return undefined;
+    const {request_local_mentions_json, request_mentions_json, ...reply} = row as ScheduledReply & {request_local_mentions_json?: string | null; request_mentions_json?: string | null};
+    return {...reply, ...(request_local_mentions_json ? {request_local_mentions: JSON.parse(request_local_mentions_json)} : {}),
+      ...(request_mentions_json ? {request_mentions: JSON.parse(request_mentions_json)} : {})};
   }
   scheduledReplies(taskId: string): ScheduledReply[] {
-    return this.db.prepare('SELECT * FROM scheduled_reply WHERE task_id = ? ORDER BY scheduled_at, rowid').all(taskId) as unknown as ScheduledReply[];
+    return this.db.prepare('SELECT * FROM scheduled_reply WHERE task_id = ? ORDER BY scheduled_at, rowid').all(taskId).map(row => this.readScheduledReply(row)!);
   }
   nextScheduledReply(): ScheduledReply | undefined {
-    return this.db.prepare(`SELECT r.* FROM scheduled_reply r JOIN session s ON s.id=r.session_id
+    return this.readScheduledReply(this.db.prepare(`SELECT r.* FROM scheduled_reply r JOIN session s ON s.id=r.session_id
       WHERE NOT EXISTS (SELECT 1 FROM remote_runner p WHERE p.id=s.runner_id)
-      ORDER BY r.scheduled_at, r.rowid LIMIT 1`).get() as unknown as ScheduledReply | undefined;
+      ORDER BY r.scheduled_at, r.rowid LIMIT 1`).get());
   }
   dueScheduledReplies(at: string, runnerId?: string): ScheduledReply[] {
     const owner = runnerId ? 's.runner_id=?' : 'NOT EXISTS (SELECT 1 FROM remote_runner p WHERE p.id=s.runner_id)';
     return this.db.prepare(`SELECT r.* FROM scheduled_reply r JOIN session s ON s.id=r.session_id
-      WHERE r.scheduled_at <= ? AND ${owner} ORDER BY r.scheduled_at, r.rowid`).all(at, ...(runnerId ? [runnerId] : [])) as unknown as ScheduledReply[];
+      WHERE r.scheduled_at <= ? AND ${owner} ORDER BY r.scheduled_at, r.rowid`).all(at, ...(runnerId ? [runnerId] : [])).map(row => this.readScheduledReply(row)!);
   }
   queuedScheduledSessions(runnerId: string): string[] {
     return (this.db.prepare(`SELECT DISTINCT q.session_id FROM queued q JOIN session s ON s.id=q.session_id
       WHERE q.kind='scheduled' AND s.runner_id=?`).all(runnerId) as { session_id: string }[]).map(q => q.session_id);
   }
   dropScheduledReply(taskId: string, id: string): ScheduledReply | undefined {
-    return this.db.prepare('DELETE FROM scheduled_reply WHERE task_id = ? AND id = ? RETURNING *').get(taskId, id) as unknown as ScheduledReply | undefined;
+    return this.readScheduledReply(this.db.prepare('DELETE FROM scheduled_reply WHERE task_id = ? AND id = ? RETURNING *').get(taskId, id));
   }
   dropScheduledReplies(sessionId: string) {
     const future = this.db.prepare('DELETE FROM scheduled_reply WHERE session_id = ?').run(sessionId);
