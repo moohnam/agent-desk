@@ -160,7 +160,6 @@ export class DeskCore {
   }
 
   requireRunner(sessionId?: string) {
-    this.runner.assertCompatible?.(sessionId);
     if (sessionId && this.runner.canQueue?.(sessionId)) return;
     if (!this.runner.connected) throw new HttpError(503, 'Runner에 연결되어 있지 않습니다. 잠시 후 다시 시도하세요');
   }

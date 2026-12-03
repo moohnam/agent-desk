@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION, sameRuntimeVersion, VERSION_GUIDANCE } from './runtime-version.ts';
 import { taskCodeView } from './code-view.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
 import { SshEnrollment } from './ssh-enrollment.ts';
@@ -262,8 +261,6 @@ export class SharedWorkspace {
         }
         const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
         const peer = this.authenticate(token,true);
-        res.setHeader('x-desk-release',RUNTIME_VERSION ?? 'unknown');
-        if (url.pathname !== '/v1/mcp' && !sameRuntimeVersion(req.headers['x-desk-release'])) throw new HttpError(426,VERSION_GUIDANCE);
         const assertAuthorized=()=>{if(this.authenticate(token,true)!==peer)throw new HttpError(401,'인증된 허브가 변경되었습니다');};
         if(this.ssh.enabled && this.isRuntime(peer) && url.pathname!=='/v1/mcp')throw new HttpError(403,'실행 엔진 전용 인증입니다');
         if (req.method === 'GET' && url.pathname === '/v1/identity') {

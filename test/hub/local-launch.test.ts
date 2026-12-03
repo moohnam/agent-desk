@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -252,7 +251,7 @@ if(process.env.AGENT_DESK_DB!==${JSON.stringify(dbPath)})process.exit(5);
 const token=readFileSync(${JSON.stringify(tokenFile)},'utf8').trim();
 createServer((req,res)=>{
   const correct=req.headers.authorization==='Bearer '+token;
-  res.writeHead(correct?200:401,{'content-type':'application/json','x-desk-release':${JSON.stringify(RUNTIME_VERSION ?? 'unknown')}});
+  res.writeHead(correct?200:401,{'content-type':'application/json'});
   res.end(JSON.stringify(correct?{version:1,workspace_id:${JSON.stringify(workspace.id)}}:{}));
 }).listen(Number(process.env.AGENT_DESK_SHARED_PORT),'127.0.0.1');
 `);
@@ -267,7 +266,7 @@ createServer((req,res)=>{
       }) as typeof spawn});
     assert.ok(child?.pid);
     assert.equal(existsSync(join(dir,'local-runtime.log')),true);
-    assert.equal((await fetch(`http://127.0.0.1:${port}/v1/identity`,{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${readFileSync(tokenFile,'utf8').trim()}`}})).status,200);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/v1/identity`,{headers:{authorization:`Bearer ${readFileSync(tokenFile,'utf8').trim()}`}})).status,200);
   } finally {
     if(child?.pid && child.exitCode === null) {
       const exited = new Promise<void>(resolve => child!.once('exit',() => resolve()));

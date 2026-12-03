@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter, once } from 'node:events';
@@ -295,7 +294,7 @@ test('an older local runner accepts ordinary starts on an IPv6 hub without recei
   const events = new EventEmitter();
   const server = createServer(socket => readLines(socket, message => {
     if ((message as HubToRunner).type === 'auth') writeLine(socket, {
-      type:'hello',release:RUNTIME_VERSION, runnerId: 'legacy', host: 'local', sessions: [], protocolVersion: 1,
+      type:'hello', runnerId: 'legacy', host: 'local', sessions: [], protocolVersion: 1,
       capabilities: { engines: ['codex'], connectorMcp: true },
     } satisfies RunnerToHub);
     else { commands.push(message); events.emit('command'); }

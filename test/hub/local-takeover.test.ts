@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
@@ -34,7 +33,7 @@ function source(dir:string, lease=false) {
 }
 
 const hello=(id=runnerId):Extract<RunnerToHub,{type:'hello'}>=>({
-  type:'hello',release:RUNTIME_VERSION,runnerId:id,host:hostname(),capabilities:{engines:['claude'],close:true},protocolVersion:1,
+  type:'hello',runnerId:id,host:hostname(),capabilities:{engines:['claude'],close:true},protocolVersion:1,
   sessions:[{sessionId,busy:true,approvals:[{approvalId,toolName:'Bash',input:{}}]}],
 });
 

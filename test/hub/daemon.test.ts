@@ -1,9 +1,7 @@
-import { RunnerClient } from '../../hub/src/runner/client.ts';
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { connect, createServer, type Socket } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -56,7 +54,7 @@ test('the token file is made readable by this user only', () => {
 });
 
 test('a hub with the token gets the hello with the version and engines', async () => {
-  const s = session({ type: 'auth', release:RUNTIME_VERSION, token: runnerToken(tokenFile), protocolVersion: PROTOCOL_VERSION });
+  const s = session({ type: 'auth', token: runnerToken(tokenFile), protocolVersion: PROTOCOL_VERSION });
   await s.wait();
   assert.equal(s.lines[0]?.type, 'hello');
   assert.equal(s.lines[0].protocolVersion, PROTOCOL_VERSION);
@@ -65,10 +63,10 @@ test('a hub with the token gets the hello with the version and engines', async (
 });
 
 test('a connection without the token is dropped and leaves the hub connected', async () => {
-  const hub = session({ type: 'auth', release:RUNTIME_VERSION, token: runnerToken(tokenFile), protocolVersion: PROTOCOL_VERSION });
+  const hub = session({ type: 'auth', token: runnerToken(tokenFile), protocolVersion: PROTOCOL_VERSION });
   await hub.wait();
   const intruder = session({ type: 'start', sessionId: 's1', engine: 'claude', cwd: '/tmp', prompt: 'x', permissionMode: 'auto' });
-  const wrong = session({ type: 'auth', release:RUNTIME_VERSION, token: 'x'.repeat(64), protocolVersion: PROTOCOL_VERSION });
+  const wrong = session({ type: 'auth', token: 'x'.repeat(64), protocolVersion: PROTOCOL_VERSION });
   await hub.wait();
   assert.ok(intruder.closed && wrong.closed);
   assert.deepEqual(intruder.lines, []);
@@ -77,7 +75,7 @@ test('a connection without the token is dropped and leaves the hub connected', a
 });
 
 test('a second hub with the token replaces the first', async () => {
-  const auth = { type: 'auth', release:RUNTIME_VERSION, token: runnerToken(tokenFile), protocolVersion: PROTOCOL_VERSION };
+  const auth = { type: 'auth', token: runnerToken(tokenFile), protocolVersion: PROTOCOL_VERSION };
   const first = session(auth);
   await first.wait();
   const second = session(auth);
@@ -93,31 +91,6 @@ test('malformed commands and runner messages are named, not passed on', () => {
   assert.equal(typeof checkHubToRunner({ type: 'nope', sessionId: 's' }), 'string');
   assert.equal(typeof checkHubToRunner({ type: 'send', sessionId: 's', text: 'hi' }), 'object');
   assert.equal(typeof checkRunnerToHub({ type: 'busy', sessionId: 's', busy: 'yes' }), 'string');
-  assert.equal(typeof checkRunnerToHub({ type:'hello',release:RUNTIME_VERSION, runnerId: 'r', sessions: [], capabilities: {} }), 'string');
+  assert.equal(typeof checkRunnerToHub({ type: 'hello', runnerId: 'r', sessions: [], capabilities: {} }), 'string');
   assert.equal(typeof checkRunnerToHub({ type: 'event', sessionId: 's', event: { kind: 'assistant', text: 'hi' } }), 'object');
-});
-
-
-test('a mismatched or missing release cannot take over an authenticated daemon connection',async()=>{
- const current=session({type:'auth',release:RUNTIME_VERSION,token:runnerToken(tokenFile),protocolVersion:PROTOCOL_VERSION});await current.wait();
- for(const release of [undefined,'0'.repeat(40)]){
-  const old=session({type:'auth',release,token:runnerToken(tokenFile),protocolVersion:PROTOCOL_VERSION});await old.wait();
-  assert.equal(old.lines[0]?.type,'version_mismatch');assert.ok(old.closed);
-  assert.equal(current.closed,false);
- }
- current.socket.destroy();
-});
-
-
-test('new hubs reject missing or different releases in hello before becoming connected',async()=>{
- for(const release of [undefined,'0'.repeat(40)]){
-  const server=createServer(socket=>socket.once('data',()=>socket.write(JSON.stringify({type:'hello',runnerId:'old',host:'host',release,protocolVersion:PROTOCOL_VERSION,capabilities:{engines:[]},sessions:[]})+'\n')));
-  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
-  const messages:unknown[]=[];let problem:string|undefined;
-  const client=new RunnerClient(m=>messages.push(m),(_connected,p)=>{problem=p;},{host:'127.0.0.1',port:(server.address() as {port:number}).port,token:()=>runnerToken(tokenFile),spawnIfMissing:false});
-  try{
-   const end=Date.now()+3000;while(problem!=='version'&&Date.now()<end)await new Promise(r=>setTimeout(r,10));
-   assert.equal(problem,'version');assert.equal(client.connected,false);assert.deepEqual(messages,[]);
-  }finally{client.close();await new Promise<void>(r=>server.close(()=>r()));}
- }
 });

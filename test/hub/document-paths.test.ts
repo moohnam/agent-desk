@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, mkdtemp, realpath, rm, writeFile, symlink } from 'node:fs/promises';
@@ -54,7 +53,7 @@ test('metadata resolves the source real path within existing document permission
 test('old runners never receive path requests and metadata reads do not enter the operation outbox', async () => {
   let supported = false, pathRequests = 0;
   const server = createServer((req,res) => {
-    res.setHeader('x-desk-release',RUNTIME_VERSION ?? 'unknown');res.setHeader('content-type','application/json');
+    res.setHeader('content-type','application/json');
     if (req.url === '/v1/identity') return res.end(JSON.stringify({version:1,workspace_id:'workspace',capabilities:supported ? {file_path:1} : {}}));
     if (req.url?.startsWith('/v1/file-path?')) { pathRequests++; return res.end(JSON.stringify({path:'/remote/original.md'})); }
     res.statusCode = 404; res.end('{}');

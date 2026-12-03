@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, truncateSync } from 'node:fs';
@@ -24,7 +23,7 @@ test('revoking a workspace peer interrupts its active file response',async()=>{
   const server=workspace.server();
   try {
     const url=await listen(server);
-    const response=await fetch(`${url}/v1/file?task_id=${task.id}&href=large.bin`,{headers:{'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${peer.token}`,'x-workspace-id':workspace.id}});
+    const response=await fetch(`${url}/v1/file?task_id=${task.id}&href=large.bin`,{headers:{authorization:`Bearer ${peer.token}`,'x-workspace-id':workspace.id}});
     assert.equal(response.status,200);
     workspace.revoke(peer.id);
     let received=0;

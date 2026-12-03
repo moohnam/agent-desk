@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -131,7 +130,7 @@ test('an older target receives plain work but keeps tagged work with a clear upd
   const links=new WorkspaceLinks(store,f.source);
   let operations=0,supportsSnapshots=true;
   const old=createServer((req,res)=>{
-    res.setHeader('x-desk-release',RUNTIME_VERSION ?? 'unknown');res.setHeader('content-type','application/json');
+    res.setHeader('content-type','application/json');
     if(req.url==='/v1/identity')return res.end(JSON.stringify({version:1,workspace_id:'legacy-target',capabilities:{skill_snapshots:supportsSnapshots?1:0}}));
     if(req.url==='/v1/skills/manifest'){res.statusCode=supportsSnapshots?200:404;return res.end(supportsSnapshots?'{"hashes":{}}':'{}');}
     if(req.url==='/v1/operation'){operations++;res.statusCode=201;return res.end(JSON.stringify({id:'accepted'}));}

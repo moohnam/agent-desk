@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -102,8 +101,8 @@ test('wire validation rejects malformed catalog metadata while old runner hello 
   assert.ok(checkModelCatalogs({claude:catalog('claude',[fable()])}));
   assert.equal(checkModelCatalogs({claude:{...catalog('claude',[fable()]),models:[fable(),fable()]}}),false);
   assert.equal(checkModelCatalogs({claude:catalog('claude',[{...fable(),efforts:['nonsense' as any]}])}),false);
-  assert.equal(typeof checkRunnerToHub({type:'hello',release:RUNTIME_VERSION,runnerId:'r',host:'r',sessions:[],capabilities:{engines:['claude']}}),'object');
-  assert.equal(typeof checkRunnerToHub({type:'hello',release:RUNTIME_VERSION,runnerId:'r',host:'r',sessions:[],capabilities:{engines:['claude'],modelCatalogs:{claude:null}}}),'string');
+  assert.equal(typeof checkRunnerToHub({type:'hello',runnerId:'r',host:'r',sessions:[],capabilities:{engines:['claude']}}),'object');
+  assert.equal(typeof checkRunnerToHub({type:'hello',runnerId:'r',host:'r',sessions:[],capabilities:{engines:['claude'],modelCatalogs:{claude:null}}}),'string');
 });
 
 function fixture() {
@@ -116,7 +115,7 @@ function fixture() {
     say=onMessage;
     return {connected:true,id:'local-test',engines:new Set(['claude','codex','agy']),has:id=>live.has(id),handle:cmd=>{sent.push(cmd);if(cmd.type==='start')live.add(cmd.sessionId);}};
   }});
-  const hello=(catalogs?:ModelCatalogs)=>say({type:'hello',release:RUNTIME_VERSION,runnerId:'local-test',host:'local',capabilities:{engines:['claude','codex','agy'],close:true,...(catalogs?{modelCatalogs:catalogs}:{})},sessions:[...live].map(sessionId=>({sessionId,busy:true,approvals:[]}))});
+  const hello=(catalogs?:ModelCatalogs)=>say({type:'hello',runnerId:'local-test',host:'local',capabilities:{engines:['claude','codex','agy'],close:true,...(catalogs?{modelCatalogs:catalogs}:{})},sessions:[...live].map(sessionId=>({sessionId,busy:true,approvals:[]}))});
   hello();
   return {hub,store,dir,sent,say,hello,close:()=>{hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}};
 }
@@ -164,7 +163,7 @@ test('remote catalog versions route independently and old runners still accept o
     assert.throws(()=>f.hub.setSettings({claude:{model:catalogModelName('claude',fable().id)}}),/아직 확인/);
     f.hello({claude:catalog('claude',[fable('5-1')])});
     const peer=f.hub.remotes.register('remote').runner;
-    f.hub.remotes.exchange(peer.id,{version:1,release:RUNTIME_VERSION,journalId:'fixture',commandAck:0,events:[],more:false,sessions:[],engines:['claude'],modelCatalogs:{claude:catalog('claude',[fable('5-2')])}});
+    f.hub.remotes.exchange(peer.id,{version:1,journalId:'fixture',commandAck:0,events:[],more:false,sessions:[],engines:['claude'],modelCatalogs:{claude:catalog('claude',[fable('5-2')])}});
     f.hub.setSettings({claude:{model:null,effort:null}});
     const local=f.hub.compose(`@local:${f.dir} #fable local`);
     const remote=f.hub.compose('@remote:remote:/project #fable remote');
@@ -216,7 +215,7 @@ test('settings accept a model from the workspace union but each runner revalidat
   try {
     f.hello({claude:catalog('claude',[fable('5-1')])});
     const peer=f.hub.remotes.register('remote').runner;
-    const input={version:1 as const,release:RUNTIME_VERSION,journalId:'fixture',commandAck:0,events:[],more:false,sessions:[],engines:['claude']};
+    const input={version:1 as const,journalId:'fixture',commandAck:0,events:[],more:false,sessions:[],engines:['claude']};
     f.hub.remotes.exchange(peer.id,{...input,modelCatalogs:{claude:catalog('claude',[fable('5-2')])}});
     const remoteOnly=catalogModelName('claude',fable('5-2').id);
     assert.equal(f.hub.setSettings({claude:{model:remoteOnly}}).claude.model,remoteOnly);

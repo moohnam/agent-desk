@@ -22,9 +22,9 @@ export function RunnersDialog({ onClose }: { onClose: () => void }) {
     <div className="form">
       <p>프로젝트 경로에 <code>ws20:~/project</code>를 쓰면 등록된 머신에서 실행합니다. 같은 호스트에 러너가 여러 개면 <code>moohnam@ws20:~/project</code>처럼 계정을 지정하세요. 같은 저장소라도 머신과 디렉터리가 다르면 별도 프로젝트로 등록하세요.</p>
       {runners.map(r=><div className="field-group" key={r.id}>
-        <strong>{r.address}</strong> · {r.problem==='version'?'버전 불일치 · 업데이트 필요':r.connected?'연결됨':'연결 대기'} · 미수신 명령 {r.pending}개
+        <strong>{r.address}</strong> · {r.connected?'연결됨':'연결 대기'} · 미수신 명령 {r.pending}개
         <button className="btn" disabled={busy||!!receipt} onClick={async()=>{if(busy)return;setBusy(true);try{setReceipt(await api.rotateRunner(r.id));}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}}>연결 토큰 재발급</button>
-        <div className="muted small">{r.problem==='version'?'허브와 러너를 같은 버전으로 업데이트한 뒤 다시 연결하세요.':r.last_seen?`마지막 연결 ${new Date(r.last_seen).toLocaleString()}`:'러너 머신에서 실행 상태와 로그를 확인하세요. 인증 오류가 있으면 허브 주소와 연결 토큰 설정을 확인하세요.'}</div>
+        <div className="muted small">{r.last_seen?`마지막 연결 ${new Date(r.last_seen).toLocaleString()}`:'러너 머신에서 실행 상태와 로그를 확인하세요. 인증 오류가 있으면 허브 주소와 연결 토큰 설정을 확인하세요.'}</div>
       </div>)}
       <form className="form" onSubmit={async e=>{
         e.preventDefault();if(busy)return;setBusy(true);setError('');

@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION, sameRuntimeVersion, VERSION_GUIDANCE } from '../runtime-version.ts';
 // Runner daemon: owns the engine sessions and outlives hub restarts. The hub connects over
 // loopback TCP and proves itself with the runner token; while no hub is connected, messages are
 // buffered and replayed on reconnect.
@@ -66,7 +65,7 @@ const server = createServer((socket) => {
     if (!authed) {
       if (stopping) { socket.destroy(); return; }
       // Until it shows the token the connection is nobody's: the hub already connected keeps its place.
-      const auth = m as { type?: string; release?: unknown; token?: unknown; protocolVersion?: unknown; confirmOutput?: unknown };
+      const auth = m as { type?: string; token?: unknown; protocolVersion?: unknown; confirmOutput?: unknown };
       if (auth?.type !== 'auth' || !sameToken(auth.token, token)) {
         if (Date.now() - lastAuthWarning >= 60_000) {
           lastAuthWarning = Date.now();
@@ -74,12 +73,9 @@ const server = createServer((socket) => {
         }
         socket.destroy(); return;
       }
-      if (auth.protocolVersion !== PROTOCOL_VERSION || !sameRuntimeVersion(auth.release)) {
-        writeLine(socket,{type:'version_mismatch',message:VERSION_GUIDANCE});
-        socket.end(); return;
-      }
       authed = true;
       clearTimeout(timer);
+      if (auth.protocolVersion !== PROTOCOL_VERSION) console.warn('허브와 로컬 러너의 프로토콜 버전이 다릅니다. 필요한 기능이 지원되는지 확인하세요.');
       adopt(socket, auth.confirmOutput === true);
       return;
     }
@@ -111,7 +107,7 @@ function adopt(socket: Socket, confirmOutput: boolean) {
 function hello(link: HubLink): RunnerToHub {
   return {
     type: 'hello', runnerId: runner.id, host: hostname(), capabilities: { ...runner.capabilities, ipv6Mcp: true }, sessions: runner.snapshot(),
-    protocolVersion: PROTOCOL_VERSION, release: RUNTIME_VERSION, ...(link.confirmOutput && { outputStream }),
+    protocolVersion: PROTOCOL_VERSION, ...(link.confirmOutput && { outputStream }),
   };
 }
 

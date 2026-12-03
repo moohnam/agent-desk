@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION, sameRuntimeVersion, VERSION_GUIDANCE } from './runtime-version.ts';
 import { signRequest, toolFields } from './request-proof.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
 import { enrollmentCall, requestEnrollment, sshLogin } from './ssh-client.ts';
@@ -313,20 +312,11 @@ export class WorkspaceLinks {
 
   private async request(link:Link,path:string,init:RequestInit={},stream=false,timeoutMs=3000,preserveErrorStatus=false):Promise<{status:number;body:any}|{response:Response;release:()=>void;signal:AbortSignal}> {
     if(this.stopped)throw new Error('종료 중입니다');
-    // Recheck a restarted/downgraded gateway before sending a mutation.
-    if (init.method && !['GET','HEAD'].includes(init.method.toUpperCase())) {
-      const identity = await this.request(link,'/v1/identity',{},false,timeoutMs);
-      if (!('status' in identity)) throw new HttpError(426,VERSION_GUIDANCE);
-      if (identity.status !== 200) throw new HttpError(identity.status,identity.body?.error ?? '연결 대상 확인에 실패했습니다');
-    }
     const controller=new AbortController();this.requests.set(controller,link.id);
     const timer=setTimeout(()=>controller.abort(),link.publicKey?Math.max(timeoutMs,20000):timeoutMs);
     try {
-      const response=await fetch(new URL(path,link.url),{...init,redirect:'error',headers:{'content-type':'application/json',...init.headers,'x-desk-release':RUNTIME_VERSION ?? 'unknown',authorization:`Bearer ${await this.connectionToken(link,controller.signal)}`,'x-workspace-id':link.workspace_id},signal:init.signal ? AbortSignal.any([controller.signal,init.signal]) : controller.signal});
+      const response=await fetch(new URL(path,link.url),{...init,redirect:'error',headers:{'content-type':'application/json',...init.headers,authorization:`Bearer ${await this.connectionToken(link,controller.signal)}`,'x-workspace-id':link.workspace_id},signal:init.signal ? AbortSignal.any([controller.signal,init.signal]) : controller.signal});
       if(response.status===401)this.sshSessions.delete(link.id);
-      if(response.status!==401 && response.status!==403 && (!sameRuntimeVersion(response.headers.get('x-desk-release')) || response.status===426)) {
-        await response.body?.cancel(); throw new HttpError(426,VERSION_GUIDANCE);
-      }
       if(stream){clearTimeout(timer);return {response,signal:controller.signal,release:()=>{controller.abort();this.requests.delete(controller);}};}
       const body=await response.json().catch(error=>{if(!preserveErrorStatus||response.ok)throw error;return null;});
       return {status:response.status,body};
@@ -922,7 +912,7 @@ export class WorkspaceLinks {
               || r.body?.error==='입력 태그와 외부 조회 권한 범위가 일치하지 않습니다');
           if(!('status' in r)||retryableStatus(r.status)||r.status===401||r.status===403&&!requestDenied||(r.status===409&&r.body?.code==='workspace_mismatch')){failure('status' in r?`http_${r.status}`:'invalid_response');break;}
           await complete(r.status, r.body);
-        }catch(error){failure(error instanceof HttpError && error.status===426 ? VERSION_GUIDANCE : error instanceof Error ? error.name : 'request_failed');break;}
+        }catch(error){failure(error instanceof Error ? error.name : 'request_failed');break;}
       }
     })().finally(()=>this.flushing.delete(id));
     this.flushing.set(id,pending);return pending;

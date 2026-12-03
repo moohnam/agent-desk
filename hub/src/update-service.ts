@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,12 @@ const exec = promisify(execFile);
 const sha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = fileURLToPath(new URL('./update-cli.ts', import.meta.url));
-import { RUNTIME_VERSION as STARTED_SHA } from './runtime-version.ts';
+/** Capture the source checkout once, before a later git checkout can mislabel this running hub. */
+const STARTED_SHA = (() => {
+  if (sha(process.env.AGENT_DESK_RELEASE_SHA)) return process.env.AGENT_DESK_RELEASE_SHA;
+  try { const value = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: ROOT, encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); return sha(value) ? value : null; }
+  catch { return null; }
+})();
 
 interface WorkerView {
   state: UpdateWorker['state'];

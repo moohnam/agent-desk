@@ -1,4 +1,3 @@
-import { RUNTIME_VERSION } from '../../hub/src/runtime-version.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer, type ServerResponse } from 'node:http';
@@ -21,7 +20,6 @@ test('upstream stream authenticates, rotates credentials, and releases requests 
   let token = 'a'.repeat(32), invalidHeaders = 0;
   const live = new Set<ServerResponse>();
   const server = createServer((req, res) => {
-    res.setHeader('x-desk-release',RUNTIME_VERSION ?? 'unknown');
     if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401); res.end('{}'); return; }
     if (req.url === '/v1/identity') { res.end(JSON.stringify({version: 1, workspace_id: 'peer'})); return; }
     if (req.headers['x-workspace-id'] !== 'peer') invalidHeaders++;
