@@ -491,7 +491,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       }, false, 'emacs'));
     }
 
-    for (const scenario of ['live-race', 'upward', 'failure']) {
+    for (const scenario of ['live-race', 'upward', 'upward-pending-event', 'failure']) {
       await t.test(`historical task discovery ignores live cards (${scenario})`, () => withPage(async page => {
         await page.setViewport({width:1440,height:180});
         await page.setExtraHTTPHeaders({'x-desk-fixture':'grouped-deep'});
@@ -516,7 +516,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         assert.ok(held,'first historical page is in flight');
         await page.evaluate(()=>fetch('/__fixture/grouped-live?task=t0',{method:'POST'}));
         await page.waitForFunction(()=>document.querySelector('[data-col="grouped"]')?.textContent.includes('재시도 보호 2'));
-        if(scenario==='upward') {
+        if(scenario.startsWith('upward')) {
+          if(scenario==='upward-pending-event')await page.$eval(feed,element=>{
+            // The DOM position can change before React receives the scroll event.
+            // Hold delivery until the HTTP response has triggered the next render.
+            const hold=event=>event.stopImmediatePropagation();
+            element.addEventListener('scroll',hold,true);
+            element.releaseScroll=()=>{element.removeEventListener('scroll',hold,true);element.dispatchEvent(new Event('scroll'));};
+          });
           await page.$eval(feed,element=>{element.scrollTop=0;});
           await new Promise(resolve=>setTimeout(resolve,100));
         }
@@ -526,7 +533,13 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           await page.waitForSelector('[data-col="grouped"] .older-posts button:enabled');
           await new Promise(resolve=>setTimeout(resolve,400));
           assert.equal(older,1,'upward movement or failure stops automatic continuation');
-          if(scenario==='upward') return;
+          if(scenario.startsWith('upward')) {
+            if(scenario==='upward-pending-event')await page.$eval(feed,element=>element.releaseScroll());
+            await page.click('[data-col="grouped"] .older-posts button');
+            await page.waitForFunction(()=>document.querySelector('[data-col="grouped"] .older-posts button')?.disabled===false);
+            assert.ok(older>1,'manual history loading remains available after moving upward');
+            return;
+          }
           await page.click('[data-col="grouped"] .older-posts button');
         }
         await page.waitForFunction(()=>Array.from(document.querySelectorAll('[data-col="grouped"] .ctx .ttl'))
