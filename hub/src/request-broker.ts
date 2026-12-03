@@ -12,7 +12,7 @@ import { expandHome } from './paths.ts';
 import type { WorkspaceLinks } from './workspace-links.ts';
 
 type Lookup = { peer: CrossPeer; source: 'app' | 'external'; last_user_event_id: number | null;
-  last_user_message_id: number | null; boundMcp?: boolean };
+  last_user_message_id: number | null; mention_bindings_supported?: boolean; boundMcp?: boolean };
 type LocalEdge = { from: string; to: string };
 type Call = { status: number; body: any };
 type BrokerRow = { id: string; fingerprint: string; origin: string; target: string; from_json: string;
@@ -24,7 +24,10 @@ export function handleWorkspaceBroker(hub: Hub, action: string, body: Record<str
   const peerOf = (taskId: string): Lookup | undefined => {
     const task = hub.store.getTask(taskId), session = task && hub.store.latestSession(task.id);
     if (!task || !session) return undefined;
-    return { peer: { task_id: task.id, session_id: session.id,
+    const identity = hub.store.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_identity'").get()
+      ? hub.store.database.prepare('SELECT id FROM workspace_identity').get() as {id:string}|undefined : undefined;
+    return { mention_bindings_supported:true, peer: { task_id: task.id, session_id: session.id,
+      project_id:task.project_id, ...(identity && {workspace_id:identity.id}),
       project_name: hub.store.getProject(task.project_id)?.name ?? '?', seq: task.seq,
       title: task.title, cwd: session.cwd }, source: session.source,
       last_user_event_id: hub.store.lastEventOf(task.id, 'user')?.id ?? null,
@@ -213,9 +216,11 @@ class RequestBroker {
     let row = this.db.prepare('SELECT * FROM broker_request WHERE fingerprint=?').get(fingerprint) as BrokerRow | undefined;
     if (!row) {
       const id = randomUUID(), at = new Date().toISOString();
+      // Older origins only compare names; an unbound event must use their approval path.
+      const userEventId = from.result.mention_bindings_supported ? from.result.last_user_event_id : null;
       this.db.prepare('INSERT INTO broker_request VALUES (?,?,?,?,?,?,?,?,?,?,?)')
         .run(id, fingerprint, from.source, to.source,
-          JSON.stringify({ ...from.result.peer, proof:a.session_id && a.timeout_sec === undefined ? signRequest(resumeToken,['cross',id,from.result.peer.session_id,to.result.peer.task_id,a.question.trim()]) : undefined, user_event_id: from.result.last_user_event_id }), JSON.stringify(to.result.peer),
+          JSON.stringify({ ...from.result.peer, proof:a.session_id && a.timeout_sec === undefined ? signRequest(resumeToken,['cross',id,from.result.peer.session_id,to.result.peer.task_id,a.question.trim()]) : undefined, user_event_id: userEventId }), JSON.stringify(to.result.peer),
           String(a.question ?? '').trim(), 'new', null, at, at);
       row = this.row(id)!;
     }

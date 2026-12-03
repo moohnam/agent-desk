@@ -408,7 +408,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if(typeof b.task_id!=='string'||!b.task_id||typeof b.href!=='string'||b.href.length>4096||typeof b.source!=='string')throw new HttpError(400,'작업과 파일 링크가 필요합니다');
         if(b.approved_path!==undefined&&(typeof b.approved_path!=='string'||!isAbsolute(b.approved_path)||b.approved_path.length>4096||/[\x00-\x1f]/.test(b.approved_path)))throw new HttpError(400,'확인한 문서의 절대 경로가 필요합니다');
         const source=b.source||workspaces.legacyOwner('task',b.task_id)||'';
-        if(!source&&!localAuthorityId&&remoteLocation(hub.cwdOf(b.task_id)??''))throw new HttpError(409,'원격 작업공간 연결이 필요합니다');
+        if(!source&&!localAuthorityId&&remoteLocation(hub.taskCwdOf(b.task_id)??''))throw new HttpError(409,'원격 작업공간 연결이 필요합니다');
         const token=access.token;
         const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))
           && (!source||workspaces.list().some(w=>w.id===source));
@@ -427,7 +427,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         let canReveal = process.platform === 'darwin' && local && !source && localOrigin(req.headers.origin);
         if (reveal && !canReveal) throw new HttpError(403, 'Finder에서는 이 Mac의 파일만 볼 수 있습니다.');
         const approved = previews.approvedPath(typeof previewId === 'string' ? previewId : null, source, task, href);
-        if (!source && !localAuthorityId && remoteLocation(hub.cwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
+        if (!source && !localAuthorityId && remoteLocation(hub.taskCwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
         const path = source || localAuthorityId ? await workspaces.documentPath(source || localAuthorityId!, task, href, approved)
           : await workspaceDocumentPath(hub, task, href, approved);
         if (canReveal && localAuthorityId) {
@@ -545,12 +545,12 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
               const location=remoteLocation(body.root_path);
               if(location)owner=workspaces.remoteOwner(location.address)??owner;
             }
-            if(workspaceUrl.pathname==='/compose'&&typeof body.text==='string'){
+            if(workspaceUrl.pathname==='/compose'&&typeof body.text==='string'&&req.headers['x-desk-workspace']!=='local'){
               const mention=(parseNoteCompose(body.text)??parseCompose(body.text)).mention;
               const path=mention?.path;
               const location=path&&remoteLocation(path);
               if(location)owner=workspaces.remoteOwner(location.address)??owner;
-              else if(mention)owner=workspaces.projectOwner(mention.name)??owner;
+              else if(mention)owner=await workspaces.projectOwner(mention.name)??owner;
             }
           }
           return await workspaces.proxy(owner??localAuthorityId,workspaceUrl.pathname+url.search,req,res,undefined,body);
@@ -708,7 +708,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           if (!localOrigin(req.headers.origin)) throw new HttpError(403, 'forbidden');
           const b = await readJson(req);
           if (typeof b.href !== 'string' || !b.href) throw new HttpError(400, 'href is required');
-          if (!localAuthorityId && typeof b.task_id === 'string' && remoteLocation(hub.cwdOf(b.task_id) ?? '') && !/^(akb|lectern):/i.test(b.href)) throw new HttpError(409, '원격 머신의 파일입니다. 해당 머신에서 이 경로를 열어 주세요');
+          if (!localAuthorityId && typeof b.task_id === 'string' && remoteLocation(hub.taskCwdOf(b.task_id) ?? '') && !/^(akb|lectern):/i.test(b.href)) throw new HttpError(409, '원격 머신의 파일입니다. 해당 머신에서 이 경로를 열어 주세요');
           const target = localAuthorityId
             ? await (async()=>{
               const path='/open-target?'+new URLSearchParams({href:b.href,...(typeof b.task_id==='string'?{task_id:b.task_id}:{})});
@@ -716,7 +716,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
               if(response.status!==200)throw new HttpError(response.status,response.body?.error??'링크를 열지 못했습니다');
               return response.body as ReturnType<typeof linkTarget>;
             })()
-            : linkTarget(b.href, typeof b.task_id === 'string' ? hub.cwdOf(b.task_id) : undefined);
+            : linkTarget(b.href, typeof b.task_id === 'string' ? hub.taskCwdOf(b.task_id) : undefined);
           await (options.openTarget ?? openTarget)(target);
           return send(res, 200, { ok: true, ...target });
         }

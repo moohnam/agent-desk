@@ -112,19 +112,22 @@ test('remote transfer preserves notes and queued note snapshots without changing
   const f = fixture(), target = new Store(join(f.dir, 'target.db'));
   try {
     const ordinary = exportRemoteTransfer(f.source.database, f.runnerId);
-    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json');
+    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json; ALTER TABLE queued DROP COLUMN request_local_mentions_json');
     const legacy = exportRemoteTransfer(f.source.database, f.runnerId);
     assert.equal(legacy.fingerprint, ordinary.fingerprint);
 
     // Write through the current store after updating the source schema in place.
-    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT');
+    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT; ALTER TABLE queued ADD COLUMN request_local_mentions_json TEXT');
     const note = f.hub.compose('@remote #note 수집');
     f.hub.sendMessage(note.id, '#slack 원문');
     const context = [{ title: note.title, text: '#slack 원문' }];
     f.source.database.prepare('UPDATE queued SET note_context_json = ? WHERE id = ?').run(JSON.stringify(context), 'queued-remote');
+    const mentionBindings = [{name:'local', project_id:'project-local'}];
+    f.source.database.prepare('UPDATE queued SET request_local_mentions_json=? WHERE id=?').run(JSON.stringify(mentionBindings),'queued-remote');
     const bundle = exportRemoteTransfer(f.source.database, f.runnerId);
     importRemoteTransfer(bundle, target, f.journal);
     verifyRemoteImport(bundle, target.database, f.journal);
+    assert.deepEqual(target.queued({taskId:'task-remote'})[0].request_local_mentions,mentionBindings);
     assert.equal(target.getTask(note.id)?.kind, 'note');
     assert.deepEqual(target.listSessions(note.id), []);
     assert.deepEqual(target.listEvents(note.id)[0].payload, { text: '#slack 원문', revision: 0 });
@@ -132,6 +135,95 @@ test('remote transfer preserves notes and queued note snapshots without changing
   } finally {
     target.database.close(); f.hub.dispose(); f.source.database.close(); f.journal.close(); rmSync(f.dir, { recursive: true, force: true });
   }
+});
+
+test('remote cutover preserves vacant project numbers and the origin of moved notes',()=>{
+  const f=fixture(),target=new Store(join(f.dir,'moved-target.db'));
+  try {
+    const destination=f.hub.createProject('destination',`user@worker:${f.dir}/destination`);
+    f.hub.moveTask('task-remote',destination.id);
+    const note=f.hub.compose('@remote #note moved note');
+    f.hub.sendMessage(note.id,'[report](report.md)');
+    f.hub.moveTask(note.id,destination.id);
+    assert.equal(f.source.taskBySeq('project-remote',note.seq),undefined);
+    const bundle=exportRemoteTransfer(f.source.database,f.runnerId);
+    assert.deepEqual(bundle.rows.task_number?.map(row=>[row.project_id,row.last_seq]),[['project-remote',2]]);
+    assert.equal(bundle.rows.task_cwd?.[0].cwd,`user@worker:${f.dir}`);
+    importRemoteTransfer(bundle,target,f.journal);
+    target.database.prepare('UPDATE task_number SET last_seq=0 WHERE project_id=?').run('project-remote');
+    assert.throws(()=>verifyRemoteImport(bundle,target.database,f.journal),/task_number/);
+    target.database.prepare('UPDATE task_number SET last_seq=2 WHERE project_id=?').run('project-remote');
+    target.database.prepare('UPDATE task_cwd SET cwd=? WHERE task_id=?').run('user@worker:/wrong',note.id);
+    assert.throws(()=>verifyRemoteImport(bundle,target.database,f.journal),/task_cwd/);
+    target.database.prepare('UPDATE task_cwd SET cwd=? WHERE task_id=?').run(`user@worker:${f.dir}`,note.id);
+    const verified=verifyRemoteImport(bundle,target.database,f.journal);
+    let committed=commitRemoteTransfer(f.source.database,bundle,verified);
+    const aborted=abortRemoteImport(bundle,target.database,f.journal);
+    assert.equal(target.database.prepare('SELECT count(*) n FROM task_number').get()?.n,0);
+    assert.equal(target.database.prepare('SELECT count(*) n FROM task_cwd').get()?.n,0);
+    rollbackRemoteTransfer(f.source.database,bundle,committed,aborted);
+    assert.equal(f.source.taskCwd(note.id),`user@worker:${f.dir}`);
+    assert.equal(exportRemoteTransfer(f.source.database,f.runnerId).fingerprint,bundle.fingerprint);
+    importRemoteTransfer(bundle,target,f.journal);
+    committed=commitRemoteTransfer(f.source.database,bundle,verifyRemoteImport(bundle,target.database,f.journal));
+    activateRemoteImport(target.database,f.runnerId,committed);
+    assert.equal(target.taskCwd(note.id),`user@worker:${f.dir}`);
+    assert.equal(target.createTask({id:'after-cutover',project_id:'project-remote',title:'new task',status:'idle',
+      checkpoint_md:null,created_by:'me',created_at:'2026-12-03',updated_at:'2026-12-03'}).seq,3);
+    assert.equal(target.taskBySeq('project-remote',1),undefined);
+    assert.equal(target.taskBySeq('project-remote',note.seq),undefined);
+  }finally{target.database.close();f.hub.dispose();f.source.database.close();f.journal.close();rmSync(f.dir,{recursive:true,force:true});}
+});
+
+for (const format of ['current','legacy']) for (const destination of ['target','rollback'])
+test(`occupied project maxima survive later deletion after ${format} transfer to ${destination}`,()=>{
+  const f=fixture(),target=new Store(join(f.dir,'occupied-target.db'));
+  try {
+    const other=f.hub.createProject('other',`user@worker:${f.dir}/other`);
+    f.hub.moveTask('task-remote',other.id);
+    const covering=f.source.createTask({...f.source.getTask('task-remote')!,id:'covering',project_id:'project-remote',title:'covering'});
+    assert.equal(covering.seq,2);
+    if(format==='legacy')f.source.database.exec('DROP TABLE task_number; DROP TABLE task_cwd');
+    const bundle=exportRemoteTransfer(f.source.database,f.runnerId);
+    assert.equal(bundle.rows.task_number,undefined,'ordinary maxima keep the old transfer format');
+    importRemoteTransfer(bundle,target,f.journal);
+    assert.equal(target.database.prepare('SELECT last_seq FROM task_number WHERE project_id=?').get('project-remote')?.last_seq,2);
+    target.database.prepare('DELETE FROM task_number WHERE project_id=?').run('project-remote');
+    assert.throws(()=>verifyRemoteImport(bundle,target.database,f.journal),/task_number/);
+    importRemoteTransfer(bundle,target,f.journal);
+    const verified=verifyRemoteImport(bundle,target.database,f.journal);
+    const committed=commitRemoteTransfer(f.source.database,bundle,verified);
+    let store=target;
+    if(destination==='rollback'){
+      const aborted=abortRemoteImport(bundle,target.database,f.journal);
+      rollbackRemoteTransfer(f.source.database,bundle,committed,aborted);store=f.source;
+    }else activateRemoteImport(target.database,f.runnerId,committed);
+    store.deleteTasks(['covering']);
+    const created=store.createTask({...covering,id:'unrelated'});
+    assert.equal(created.seq,3);
+    assert.equal(store.taskBySeq('project-remote',1),undefined);
+    assert.equal(store.taskBySeq('project-remote',2),undefined);
+    store.deleteTasks(['task-remote']);
+    assert.equal(store.createTask({...covering,id:'new-other',project_id:other.id}).seq,2);
+  }finally{target.database.close();f.hub.dispose();f.source.database.close();f.journal.close();rmSync(f.dir,{recursive:true,force:true});}
+});
+
+test('transfers from before task number and note origin tables remain compatible',()=>{
+  const f=fixture(),target=new Store(join(f.dir,'old-format-target.db'));
+  try {
+    const ordinary=exportRemoteTransfer(f.source.database,f.runnerId);
+    f.source.database.exec('DROP TABLE task_number; DROP TABLE task_cwd');
+    const oldFormat=exportRemoteTransfer(f.source.database,f.runnerId);
+    assert.equal(oldFormat.fingerprint,ordinary.fingerprint);
+    assert.equal(oldFormat.rows.task_number,undefined);
+    assert.equal(oldFormat.rows.task_cwd,undefined);
+    importRemoteTransfer(oldFormat,target,f.journal);
+    const verified=verifyRemoteImport(oldFormat,target.database,f.journal);
+    const committed=commitRemoteTransfer(f.source.database,oldFormat,verified);
+    activateRemoteImport(target.database,f.runnerId,committed);
+    assert.equal(target.createTask({id:'old-format-new',project_id:'project-remote',title:'new',status:'idle',
+      checkpoint_md:null,created_by:'me',created_at:'2026-12-03',updated_at:'2026-12-03'}).seq,2);
+  }finally{target.database.close();f.hub.dispose();f.source.database.close();f.journal.close();rmSync(f.dir,{recursive:true,force:true});}
 });
 
 test('tampered or changed transfer, wrong journal and live lease refuse import',()=>{
@@ -481,6 +573,9 @@ test('empty legacy project merges into existing shared source without changing i
   let oldJournal=new RemoteJournal(oldJournalPath);oldJournal.bind('https://old-hub.example/',oldId);
   source.database.prepare('UPDATE remote_runner SET journal_id=? WHERE id=?').run(oldJournal.id,oldId);
   source.createProject({id:'legacy-project',name:'legacy',root_path:`user@worker:${dir}/legacy`,created_at:'2026-01-01T00:00:00Z'});
+  source.createTask({id:'old-vacated-task',project_id:'legacy-project',title:'vacated',status:'done',checkpoint_md:null,
+    created_by:'user',created_at:'2026-01-01',updated_at:'2026-01-01'});
+  source.deleteTasks(['old-vacated-task']);
   const sharedDir=join(dir,'shared');const skills=new SkillStore(join(dir,'shared-skills'));
   let runtime:SharedRuntime|undefined,server:Server|undefined,links:WorkspaceLinks|undefined,gateway:Store|undefined,target:Store|undefined,sharedJournal:RemoteJournal|undefined;
   try{
@@ -494,6 +589,7 @@ test('empty legacy project merges into existing shared source without changing i
     const bundle=exportRemoteTransfer(source.database,oldId);
     assert.equal(bundle.rows.task.length,0);
     target=new Store(join(sharedDir,'workspace.db'));
+    target.database.prepare('DELETE FROM task_number WHERE project_id=?').run('existing-project');
     sharedJournal=new RemoteJournal(join(sharedDir,'delivery.db'));
     oldJournal.claim();sharedJournal.claim();
     const nonempty=structuredClone(bundle);
@@ -506,8 +602,18 @@ test('empty legacy project merges into existing shared source without changing i
     collision.fingerprint=createHash('sha256').update(JSON.stringify({runnerId:collision.runner_id,address:collision.address,
       rows:collision.rows,legacy:collision.legacy,skills:collision.skills})).digest('hex');
     assert.throws(()=>importEmptyRemoteProjects(collision,target!.database,oldJournal,sharedJournal!),/충돌/);
+    target.renameProject('existing-project','équipe');
+    collision.rows.project[0].name='ÉQUIPE';
+    collision.fingerprint=createHash('sha256').update(JSON.stringify({runnerId:collision.runner_id,address:collision.address,
+      rows:collision.rows,legacy:collision.legacy,skills:collision.skills})).digest('hex');
+    assert.throws(()=>importEmptyRemoteProjects(collision,target!.database,oldJournal,sharedJournal!),/충돌/);
+    target.renameProject('existing-project','existing');
     importEmptyRemoteProjects(bundle,target.database,oldJournal,sharedJournal);
     importEmptyRemoteProjects(bundle,target.database,oldJournal,sharedJournal);
+    assert.equal(bundle.rows.task_number?.[0].last_seq,1);
+    target.database.prepare('UPDATE task_number SET last_seq=0 WHERE project_id=?').run('legacy-project');
+    assert.throws(()=>verifyEmptyRemoteMerge(bundle,target!.database,oldJournal,sharedJournal!),/예약 번호/);
+    target.database.prepare('UPDATE task_number SET last_seq=1 WHERE project_id=?').run('legacy-project');
     const aborted=abortEmptyRemoteMerge(bundle,target.database,oldJournal,sharedJournal);
     assert.deepEqual(abortEmptyRemoteMerge(bundle,target.database,oldJournal,sharedJournal),aborted);
     assert.equal(target.getProject('legacy-project'),undefined);
@@ -515,6 +621,10 @@ test('empty legacy project merges into existing shared source without changing i
     const verified=verifyEmptyRemoteMerge(bundle,target.database,oldJournal,sharedJournal);
     assert.equal(target.getProject('existing-project')?.name,'existing');
     assert.equal(target.listTasks().length,2);
+    assert.equal(target.database.prepare('SELECT last_seq FROM task_number WHERE project_id=?').get('existing-project')?.last_seq,2);
+    target.deleteTasks(['old-task-b']);
+    assert.equal(target.createTask({id:'new-existing-task',project_id:'existing-project',title:'after old maximum deletion',status:'done',
+      checkpoint_md:null,created_by:'user',created_at:'2026-12-03',updated_at:'2026-12-03'}).seq,3);
     sharedJournal.close();sharedJournal=undefined;oldJournal.close();
     target.database.close();target=undefined;
     assert.throws(()=>new SharedRuntime(sharedDir,'user@worker',{skills}),/아직 활성화/);
@@ -528,6 +638,8 @@ test('empty legacy project merges into existing shared source without changing i
     assert.equal(runtime.journal.id,sharedJournalId);
     assert.equal(runtime.hub.store.listTasks().length,2);
     assert.equal(runtime.hub.store.getProject('legacy-project')?.name,'legacy');
+    assert.equal(runtime.hub.store.createTask({id:'after-empty-merge',project_id:'legacy-project',title:'new',status:'idle',
+      checkpoint_md:null,created_by:'user',created_at:'2026-12-03',updated_at:'2026-12-03'}).seq,2);
     server=runtime.workspace.server();
     await new Promise<void>((resolve,reject)=>server!.once('error',reject).listen(0,'127.0.0.1',resolve));
     const port=(server.address() as {port:number}).port;
@@ -585,9 +697,9 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     const access=new Access(join(f.dir,'access-token'),4317,join(f.dir,'devices.json'));
     gatewayServer=createHttpServer(gatewayHub,access,join(f.dir,'uploads'),{workspaces:links,localAuthorityId:'local-authority'});
     await new Promise<void>((resolve,reject)=>gatewayServer!.once('error',reject).listen(0,'127.0.0.1',resolve));
-    const gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
-    const api=async(path:string,body:unknown)=>{
-      const response=await fetch(gatewayUrl+'/api'+path,{method:'POST',headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID()},body:JSON.stringify(body)});
+    let gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
+    const api=async(path:string,body:unknown,method='POST',explicitLocal=false)=>{
+      const response=await fetch(gatewayUrl+'/api'+path,{method,headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID(),...(explicitLocal?{'x-desk-workspace':'local'}:{})},body:JSON.stringify(body)});
       return {status:response.status,body:await response.json() as any};
     };
     const newDir=join(f.dir,'new');mkdirSync(newDir);
@@ -602,7 +714,52 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     assert.equal(oldReply.status,202,JSON.stringify(oldReply.body));
     assert.ok(remote.hub.store.queued({taskId:'task-remote'}).length||remote.hub.store.listEvents('task-remote').length>1);
     assert.equal(gateway.listTasks().length,0);
+    const renamed = await api('/projects/project-remote', {name:'renamed'}, 'PATCH');
+    assert.equal(renamed.status,200,JSON.stringify(renamed.body));
+    assert.equal(await links.projectOwner('remote'),undefined);
+    assert.equal(await links.projectOwner('renamed'),f.runnerId);
+    const reused = await api('/projects',{name:'remote',root_path:f.dir});
+    assert.equal(reused.status,201);
+    const newName = await api('/compose',{text:'@renamed #note 원격 이름'});
+    const oldName = await api('/compose',{text:'@remote #note 재사용한 로컬 이름'});
+    assert.equal(newName.status,201,JSON.stringify(newName.body));
+    assert.equal(oldName.status,201,JSON.stringify(oldName.body));
+    assert.ok(remote.hub.store.getTask(newName.body.id));
+    assert.ok(authority.hub.store.getTask(oldName.body.id));
+    // A different gateway changes the authority directly; its next metadata check refreshes names.
+    remote.hub.renameProject('project-remote','other-hub');
+    const until=Date.now()+9000;
+    while(await links.projectOwner('other-hub')!==f.runnerId){
+      if(Date.now()>until)throw new Error('project names did not refresh');
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal((await api('/compose',{text:'@other-hub #note 다른 허브 변경'})).status,201);
+    // Recover current names after a gateway restart without requiring a browser SSE connection.
+    gatewayServer!.closeAllConnections();
+    await new Promise<void>(resolve=>gatewayServer!.close(()=>resolve()));gatewayServer=undefined;
+    await links.close(); links=new WorkspaceLinks(gateway);
+    gatewayServer=createHttpServer(gatewayHub,access,join(f.dir,'uploads'),{workspaces:links,localAuthorityId:'local-authority'});
+    await new Promise<void>((resolve,reject)=>gatewayServer!.once('error',reject).listen(0,'127.0.0.1',resolve));
+    gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
+    assert.equal((await api('/compose',{text:'@other-hub #note 재연결'})).status,201);
+    assert.equal((await api('/compose',{text:'@remote #note 로컬 이름 유지'})).status,201);
+    const localTwin=await api('/projects',{name:'other-hub',root_path:f.dir});
+    assert.equal(localTwin.status,201);
+    const automatic=await api('/compose',{text:'@other-hub #note 자동 중복'});
+    assert.equal(automatic.status,409,'automatic duplicate names need an explicit workspace');
+    const localSelected=await api('/compose',{text:'@other-hub #note 로컬 선택'},'POST',true);
+    assert.equal(localSelected.status,201,JSON.stringify(localSelected.body));
+    assert.ok(authority.hub.store.getTask(localSelected.body.id));
+    assert.equal(remote.hub.store.getTask(localSelected.body.id),undefined);
+    const remoteSelected=await api('/workspaces/'+f.runnerId+'/compose',{text:'@other-hub #note 공유 선택'});
+    assert.equal(remoteSelected.status,201,JSON.stringify(remoteSelected.body));
+    assert.ok(remote.hub.store.getTask(remoteSelected.body.id));
+    assert.equal(authority.hub.store.getTask(remoteSelected.body.id),undefined);
+    assert.equal((await api('/projects/'+localTwin.body.id,{name:'local-twin'},'PATCH')).status,200);
     await new Promise<void>(resolve=>remoteServer!.close(()=>resolve()));remoteServer=undefined;
+    const cachedAt=Date.now();
+    for(let repeat=0;repeat<5;repeat++)assert.equal(await links.projectOwner('other-hub'),f.runnerId);
+    assert.ok(Date.now()-cachedAt<1000,'cached lookups do not wait for an offline workspace');
     const offlineDir=join(f.dir,'offline');mkdirSync(offlineDir);
     const offline=await api('/compose',{text:`@offline:user@worker:${offlineDir} #codex queued`});
     assert.equal(offline.status,202,JSON.stringify(offline.body));

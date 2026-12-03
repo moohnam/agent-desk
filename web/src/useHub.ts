@@ -71,6 +71,21 @@ export function useHub() {
     commitTasks(prev => new Map(prev).set(taskId, updated));
   }, [commitTasks]);
 
+  const projectRefresh = useRef<Map<string, Project> | null>(null);
+  const updateProject = useCallback((project: Project, expected?: Project) => {
+    if (deletedProjects.current.has(project.id)) return;
+    // An HTTP reply may arrive after another window's newer SSE rename, including A → B → A.
+    if (expected && currentProjects.current.find(p => p.id === project.id) !== expected) return;
+    api.remember(splitId(project.id)[0], { type: 'project', project });
+    projectRefresh.current?.set(project.id, project);
+    const next = [...currentProjects.current.filter(p => p.id !== project.id), project];
+    currentProjects.current = next;
+    setProjects(next);
+    commitTasks(prev => new Map([...prev].map(([id, task]) => [id, task.project_id === project.id ? { ...task, project_name: project.name } : task])));
+    for (const [id, task] of taskRefresh.current ?? []) if (task?.project_id === project.id)
+      taskRefresh.current!.set(id, { ...task, project_name: project.name });
+  }, [commitTasks]);
+
   const approvalRefresh=useRef<Map<string,Approval>|null>(null);
   const questionRefresh=useRef<Map<string,Question>|null>(null);
   const refreshingState = useRef<Promise<void> | null>(null);
@@ -89,6 +104,8 @@ export function useHub() {
         refreshQueue.current.delete(scope);
         const targeted = (id: string) => scope === undefined || splitId(id)[0] === scope;
         const channelUpdates = new Map<string, Channel | null>();
+        const projectUpdates = new Map<string, Project>();
+        projectRefresh.current = projectUpdates;
         const taskUpdates = new Map<string, TaskView | null>();
         const approvalUpdates=new Map<string,Approval>(),questionUpdates=new Map<string,Question>();
         approvalRefresh.current=approvalUpdates;questionRefresh.current=questionUpdates;
@@ -119,10 +136,18 @@ export function useHub() {
             const previews = [...nextTasks.values()].filter(task => targeted(task.id)).flatMap(task => task.last_event ?? []);
             setEvents((prev) => mergeEvents(prev.filter(e => !deleted.current.has(e.task_id)),
               visibleNoteEvents(previews.filter(e => !deleted.current.has(e.task_id))), FEED_CAP));
-            const nextProjects = s.projects.filter(p => !deletedProjects.current.has(p.id));
+            const projectMap = new Map(s.projects.map(p => [p.id, p]));
+            for (const [id, project] of projectUpdates) if (targeted(id)) projectMap.set(id, project);
+            const nextProjects = [...projectMap.values()].filter(p => !deletedProjects.current.has(p.id));
+            for (const [id, task] of nextTasks) {
+              const project = projectUpdates.get(task.project_id);
+              if (project) nextTasks.set(id, { ...task, project_name: project.name });
+            }
             if (scope === undefined || s.availableSources?.includes(scope)) {
               assignProjectColors(nextProjects);
-              setProjects(prev => scope === undefined ? nextProjects : [...prev.filter(p => !targeted(p.id)), ...nextProjects]);
+              const next = scope === undefined ? nextProjects : [...currentProjects.current.filter(p => !targeted(p.id)), ...nextProjects];
+              currentProjects.current = next;
+              setProjects(next);
             }
             if (available.has('') && channelRefresh.current === channelUpdates) {
               const next = new Map((s.channels ?? []).map((channel) => [channel.id, channel]));
@@ -160,6 +185,7 @@ export function useHub() {
           failure ??= error;
         } finally {
           if (channelRefresh.current === channelUpdates) channelRefresh.current = null;
+          if (projectRefresh.current === projectUpdates) projectRefresh.current = null;
           if (taskRefresh.current === taskUpdates) taskRefresh.current = null;
           if(approvalRefresh.current===approvalUpdates)approvalRefresh.current=null;
           if(questionRefresh.current===questionUpdates)questionRefresh.current=null;
@@ -188,7 +214,8 @@ export function useHub() {
       const events: HubEvent[] = [];
       const channelEntries: ChannelEntry[] = [];
       for (const m of ms) {
-        if (m.type === 'channel') { channelRefresh.current?.set(m.channel.id, m.channel); setChannels((prev) => new Map(prev).set(m.channel.id, m.channel)); }
+        if (m.type === 'project') updateProject(m.project);
+        else if (m.type === 'channel') { channelRefresh.current?.set(m.channel.id, m.channel); setChannels((prev) => new Map(prev).set(m.channel.id, m.channel)); }
         else if (m.type === 'channel_entry') channelEntries.push(m.entry);
         else if (m.type === 'channel_removed') { channelRefresh.current?.set(m.channel_id, null); setChannels((prev) => { const next = new Map(prev); next.delete(m.channel_id); return next; }); }
         else if (m.type === 'task') { tasks.set(m.task.id, m.task); taskRefresh.current?.set(m.task.id, m.task); }
@@ -239,6 +266,9 @@ export function useHub() {
       }
       // A task's update can come in the same batch as its deletion.
       for (const id of tasks.keys()) if (deleted.current.has(id)) tasks.delete(id);
+      // A move brings its existing history into the new project's feed without creating events.
+      if ([...tasks].some(([id, task]) => currentTasks.current.has(id)
+        && currentTasks.current.get(id)!.project_id !== task.project_id)) setSynced(n => n + 1);
       for (const id of tasks.keys()) knownTasks.current.add(id);
       if (tasks.size || runnerUpdates.size) commitTasks(prev => {
         const next = new Map(prev);
@@ -315,7 +345,7 @@ export function useHub() {
     void discoverSources(true).then(update,()=>{});
     return()=>{subscribed.current=false;refreshQueue.current.clear();unsubscribe();unsubscribeNotes();clearInterval(poll);
       for(const [id, es] of streams){cancelRecovery(id);es.close();}clearTimeout(timer);clearTimeout(projectTimer);};
-  }, [refresh, commitTasks]);
+  }, [refresh, commitTasks, updateProject]);
 
   const onEvent = useCallback((fn: (e: HubEvent, task?: TaskView) => void) => {
     listeners.current.add(fn);
@@ -331,7 +361,7 @@ export function useHub() {
     channelListeners.current.add(fn);
     return () => { channelListeners.current.delete(fn); };
   }, []);
-  return { projects, channels, onChannelEntry, tasks, updateTaskTitle, approvals, questions, events, connected, runnerConnected, runnerProblem, local, access, synced, sourceSynced, gone, availableSources, refresh, onEvent, onEventBatch };
+  return { projects, updateProject, channels, onChannelEntry, tasks, updateTaskTitle, approvals, questions, events, connected, runnerConnected, runnerProblem, local, access, synced, sourceSynced, gone, availableSources, refresh, onEvent, onEventBatch };
 }
 
 /** The event kinds a post kind comes from (postKind in posts.ts). */

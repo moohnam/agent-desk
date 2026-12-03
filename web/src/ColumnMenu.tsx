@@ -8,7 +8,7 @@ import { SORT_LABEL, type View, type ViewSort } from './views.ts';
 export const AUTO_ORDER: Partial<Record<View, string>> = { project: '최근 만든 작업순' };
 
 /** The ⋯ menu: width presets plus column actions, anchored under its button. */
-export function ColumnMenu({ x, y, width, thread, floating, onFloat, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+export function ColumnMenu({ x, y, width, thread, floating, onFloat, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
   x: number; y: number; width: number; thread: boolean; canLeft: boolean;
   /** Thread: whether it takes the right half beside the deck; `onFloat` toggles that (not on a phone). */
   floating?: boolean; onFloat?: () => void;
@@ -18,7 +18,7 @@ export function ColumnMenu({ x, y, width, thread, floating, onFloat, fixed, reor
   reorderable: boolean; sort?: ViewSort | null; onSort: (sort: ViewSort | null) => void;
   /** A built view's own order (shown when no sort is picked and no column moved); undefined elsewhere. */
   autoOrder?: { label: string; on: boolean };
-  onClose: () => void; onRename?: () => void;
+  onClose: () => void; onRename?: () => void; onRenameProject?: () => void;
   /** A user column: whether it shows one card per task; undefined for others (search). */
   byTask?: boolean; onByTask: () => void; onSplit: () => void;
   /** Thread: the columns of tasks this task can join. */
@@ -66,6 +66,7 @@ export function ColumnMenu({ x, y, width, thread, floating, onFloat, fixed, reor
         </>
       ) : (
         <>
+          {onRenameProject && <button className="item" onClick={onRenameProject}>프로젝트 이름 바꾸기</button>}
           {onRename && <button className="item" onClick={onRename}>이름 바꾸기</button>}
           {!fixed && <button className="item" onClick={onEdit}>작업·필터 편집 <kbd>e</kbd></button>}
           {byTask != null && <>
