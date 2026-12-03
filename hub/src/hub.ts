@@ -762,8 +762,7 @@ export class Hub extends DeskCore {
       this.store.enqueue({
         id, task_id: taskId, session_id: session.id, text: text.trim(), body: c.body,
         ...(asyncQuestionId !== undefined ? { async_question_id: asyncQuestionId }
-          : this.store.openAsyncQuestions(taskId, session.id, true).length
-            ? { async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0 } : {}),
+          : { async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0 }),
         skills: c.skills, skill_snapshot: skillSnapshot, connector_context: this.connectorContext.getStore(), mode: c.mode ?? null, created_at: now(),
         ...context, request_local_mentions: this.requests.localMentionBindings(text),
       });
@@ -1057,6 +1056,7 @@ export class Hub extends DeskCore {
     return this.addEvent(q.session_id, q.task_id, 'user', {
       text: q.text, mode: q.mode ?? undefined, skills: q.skills, delivery, queued_at: q.created_at, ...(q.kind === 'handoff' && { handoff: 'request' }),
       ...(q.async_question_id != null && { async_question_id: q.async_question_id }),
+      ...(q.async_question_watermark != null && { async_question_watermark: q.async_question_watermark }),
       ...(q.channel_context && { channel_context: q.channel_context }),
       ...(q.note_context && { note_context: q.note_context }),
       ...(q.request_mentions && { request_mentions: q.request_mentions }),

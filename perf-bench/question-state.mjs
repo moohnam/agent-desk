@@ -27,7 +27,7 @@ try{
  const expected=core.taskView(task);
  store.database.exec('DROP INDEX event_turn_input');
  const previousQueryShapeMs=measure(()=>{core.taskView(task);store.openAsyncQuestions('t','s');});
- store.database.exec("CREATE INDEX event_turn_input ON event(task_id,session_id,id DESC) WHERE kind='user' AND COALESCE(json_extract(payload_json,'$.continues_turn'),0)!=1");
+ store.database.exec("CREATE INDEX event_turn_input ON event(task_id,session_id,id DESC) WHERE kind='user' AND json_valid(payload_json) AND COALESCE(json_extract(payload_json,'$.continues_turn'),0)!=1");
  const currentMs=measure(()=>core.taskView(task));
  assert.deepEqual(core.taskView(task),expected);
  console.log(JSON.stringify({count,runs,previousQueryShapeMs,currentMs,ratio:currentMs/previousQueryShapeMs,pending:expected.pending_asks.length,reserved:expected.queued[0].async_question_ids.length},null,2));

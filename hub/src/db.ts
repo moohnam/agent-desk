@@ -153,7 +153,7 @@ CREATE TABLE IF NOT EXISTS event (
 CREATE INDEX IF NOT EXISTS event_task ON event(task_id, id);
 CREATE INDEX IF NOT EXISTS event_time ON event(ts, id);
 CREATE INDEX IF NOT EXISTS event_turn_input ON event(task_id, session_id, id DESC)
-  WHERE kind='user' AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1;
+  WHERE kind='user' AND json_valid(payload_json) AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1;
 CREATE TABLE IF NOT EXISTS subagent (
   session_id TEXT NOT NULL, id TEXT NOT NULL, task_id TEXT NOT NULL, status TEXT NOT NULL,
   detailed INTEGER NOT NULL, listed INTEGER NOT NULL, info_json TEXT NOT NULL,
@@ -237,6 +237,9 @@ export class Store {
     if (path !== ':memory:') chmodSync(path, 0o600);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     if (path !== ':memory:') for (const sidecar of [`${path}-wal`, `${path}-shm`]) if (existsSync(sidecar)) chmodSync(sidecar, 0o600);
+    // Replace the earlier unguarded partial index once; malformed legacy payloads must not block startup.
+    const turnIndex = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='event_turn_input'").get() as { sql: string } | undefined;
+    if (turnIndex && !turnIndex.sql.includes('json_valid(payload_json)')) this.db.exec('DROP INDEX event_turn_input');
     this.db.exec(SCHEMA);
     const eventCols = this.db.prepare('PRAGMA table_info(event)').all();
     if (!eventCols.some(c => c.name === 'edited_at')) this.db.exec('ALTER TABLE event ADD COLUMN edited_at TEXT');
@@ -761,7 +764,7 @@ export class Store {
   lastTurnInputId(taskId: string, sessionId: string | null): number | null {
     if (!sessionId) return null;
     const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND session_id=? AND kind='user'
-      AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1 ORDER BY id DESC LIMIT 1`)
+      AND json_valid(payload_json) AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1 ORDER BY id DESC LIMIT 1`)
       .get(taskId, sessionId) as {id: number} | undefined;
     return row?.id ?? null;
   }
@@ -774,21 +777,23 @@ export class Store {
     return row?.id ?? null;
   }
 
-  /** Explicit answers settle one question; ordinary user messages retain the legacy settle-all behavior. */
+  /** Explicit answers settle one question; queued ordinary replies settle only their captured range. */
   openAsyncQuestions(taskId: string, sessionId: string | null = this.latestSession(taskId)?.id ?? null, includeReserved = false): { event_id: number; text: string; ts: string }[] {
     if (!sessionId) return [];
     // Materialize each answer set once, rather than scanning the task's history for every question.
     const rows = this.db.prepare(`WITH answers AS MATERIALIZED (
         SELECT id, json_extract(payload_json, '$.async_question_id') AS question_id,
-          json_type(payload_json, '$.async_question_id') AS question_type
-        FROM event WHERE task_id = ? AND kind = 'user'
+          json_type(payload_json, '$.async_question_id') AS question_type,
+          COALESCE(json_extract(payload_json, '$.async_question_watermark'), id) AS watermark
+        FROM event WHERE task_id = ? AND kind = 'user' AND json_valid(payload_json)
+          AND json_type(payload_json, '$.request') IS NULL
       ), waiting AS MATERIALIZED (
         SELECT async_question_id, async_question_watermark FROM queued WHERE task_id = ? AND ? = 0
       )
       SELECT e.id, e.ts, e.payload_json FROM event e
       WHERE e.task_id = ? AND e.session_id = ? AND e.kind = 'assistant'
       AND e.id > MAX(
-        COALESCE((SELECT MAX(id) FROM answers WHERE question_type IS NULL), 0),
+        COALESCE((SELECT MAX(watermark) FROM answers WHERE question_type IS NULL), 0),
         COALESCE((SELECT MAX(async_question_watermark) FROM waiting), 0))
       AND json_array_length(e.payload_json, '$.questions') > 0
       AND e.id NOT IN (SELECT question_id FROM answers WHERE question_id IS NOT NULL AND id > question_id)

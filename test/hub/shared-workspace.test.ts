@@ -44,7 +44,7 @@ test('the settings usage endpoint routes shared readings and keeps the last resu
     assert.equal((await fetch(origin + '/v1/read?path=/runner-usage')).status, 401);
     assert.equal((await fetch(gateway + '/api/workspaces/' + link.id + '/runner-usage?runner=default&engine=codex')).status, 404);
     const remoteId = f.runtime.hub.remotes.list()[0].id;
-    const input = { version: 1 as const,  journalId: f.runtime.journal.id, commandAck: 0,
+    const input = { version: 1 as const, journalId: f.runtime.journal.id, commandAck: 0,
       events: [], more: false, sessions: [], engines: ['codex'], usageReports: [] };
     const url = endpoint + '?' + new URLSearchParams({ runner: 'default', source: link.id, engine: 'codex' });
     assert.equal((await fetch(url, { headers: { origin: 'https://unrelated.example' } })).status, 403);
@@ -718,7 +718,7 @@ test('invalid queued input is rejected without blocking later input; only one ru
   const stream=await fetch(url+'/v1/stream',{headers:{authorization:`Bearer ${credential.token}`,'x-workspace-id':f.runtime.workspace.id}});
   const reader=stream.body!.getReader();await reader.read();f.runtime.workspace.revoke(credential.id);
   assert.equal((await reader.read()).done,true);
- }finally{await links.close();store.database.close();await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
+ }finally{await links.close();store.database.close();await stop(server);f.close();}
 });
 
 test('the shipped shared CLI starts without a model turn and accepts independently granted hub credentials',async()=>{
@@ -887,7 +887,7 @@ test('pending delivery limit counts UTF-8 bytes for Korean input',async()=>{
   const row=store.database.prepare('SELECT count(*) n,sum(length(CAST(payload AS BLOB))) bytes FROM workspace_delivery').get() as {n:number;bytes:number};
   assert.equal(row.n,18);assert.ok(row.bytes<=32*1024*1024);
   assert.ok(row.bytes+Buffer.byteLength(JSON.stringify(rejected))>32*1024*1024);
- }finally{await links.close();store.database.close();await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
+ }finally{await links.close();store.database.close();await stop(server);f.close();}
 });
 
 test('revoking a peer while its request body is arriving prevents the operation',async()=>{
@@ -905,7 +905,7 @@ test('revoking a peer while its request body is arriving prevents the operation'
   await received;f.runtime.workspace.revoke(peer.id);req!.end(payload.slice(20));
   assert.equal((await response).status,401);assert.equal(f.runtime.hub.store.listProjects().length,0);
   assert.equal(f.runtime.hub.store.database.prepare('SELECT count(*) n FROM workspace_receipt').get()!.n,0);
- }finally{await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
+ }finally{await stop(server);f.close();}
 });
 
 test('workspace mismatch preserves queued input until recovery while business conflicts finish',async()=>{
@@ -925,7 +925,7 @@ test('workspace mismatch preserves queued input until recovery while business co
   await links.flush(link.id);assert.equal(links.list()[0].pending,0);
   assert.equal(links.deliveries(link.id).find(d=>d.id===original.id)!.status,409);
   assert.equal(f.runtime.hub.store.listProjects().length,2);
- }finally{await links.close();store.database.close();await stop(server);f.runtime.close();rmSync(f.dir,{recursive:true,force:true});}
+ }finally{await links.close();store.database.close();await stop(server);f.close();}
 });
 
 

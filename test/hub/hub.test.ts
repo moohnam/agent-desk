@@ -1893,17 +1893,17 @@ test('ordinary queued replies reserve preceding async questions by event order a
   const d = ask('D');
   assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [d.id]);
   runner.say({ type: 'busy', sessionId, busy: false });
-  // Actual ordinary user events keep the established settle-all behavior, including later questions.
-  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+  // Sending the queued reply preserves the same question boundary as its reservation.
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [d.id]);
   assert.equal((hub.store.lastEventOf(taskId, 'user')?.payload as { async_question_id?: number }).async_question_id, undefined);
 });
 
 
-test('ordinary queue without async questions retains legacy nullable metadata', (t) => {
+test('ordinary queue without async questions still captures its input boundary', (t) => {
   const { hub, dir, taskId } = started();
   t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
   hub.sendMessage(taskId, 'no question to reserve');
-  assert.equal(hub.store.queued({ taskId })[0].async_question_watermark, null);
+  assert.equal(hub.store.queued({ taskId })[0].async_question_watermark, hub.store.lastEvent(taskId)!.id);
 });
 
 
