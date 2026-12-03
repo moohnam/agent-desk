@@ -7,9 +7,11 @@ import type { Server } from 'node:http';
 import { Store } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
-import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
+import { SharedWorkspace, canonical, digest } from '../../hub/src/shared-workspace.ts';
 import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import { createHttpServer } from '../../hub/src/http.ts';
+import { HttpError } from '../../hub/src/errors.ts';
+import { messageReceipt } from '../../hub/src/message-receipt.ts';
 import { Access } from '../../hub/src/access.ts';
 
 const listen = (server: Server) => new Promise<string>(resolve => server.listen(0, '127.0.0.1', () =>
@@ -69,6 +71,40 @@ for (const mode of ['direct', 'split-local', 'shared'] as const) {
           assert.equal(body.events, undefined);
         }
       });
+      for (const status of [408,425,429]) {
+        const original=hub.sendMessage.bind(hub);let limited=true,calls=0;
+        hub.sendMessage=((...args: Parameters<typeof hub.sendMessage>)=>{calls++;if(limited)throw new HttpError(status,'temporary');return original(...args);});
+        const operation={id:`retry-transient-${status}-0001`,method:'POST' as const,path:`/tasks/${task.id}/messages`,body:{text:'retry '+status}};
+        const execute=()=>mode==='direct'
+          ? messageReceipt(hub,'peer',operation.id,operation.path,operation.body,()=>{hub.sendMessage(task.id,operation.body.text);return {status:202,body:{task_id:task.id}};})
+          : workspace.execute(peer.id,operation);
+        assert.throws(execute,(e:unknown)=>e instanceof HttpError&&e.status===status);
+        assert.equal(store.database.prepare('SELECT 1 FROM workspace_receipt WHERE id=?').get(operation.id),undefined);
+        store.database.prepare('INSERT INTO workspace_receipt VALUES(?,?,?,?,?)').run(operation.id,mode==='direct'?'peer':peer.id,
+          digest(canonical(mode==='direct'?{method:operation.method,path:operation.path,body:operation.body}:operation)),JSON.stringify({status,body:{error:'previous temporary failure'}}),new Date().toISOString());
+        if(mode!=='direct') {
+          const legacy=await fetch(authorityUrl+'/v1/receipts/'+operation.id,{headers:{authorization:'Bearer '+peer.token,'x-workspace-id':workspace.id}});
+          assert.equal(legacy.status,404);assert.equal((await legacy.json() as {code:string}).code,'receipt_not_found');
+        }
+        limited=false;
+        assert.equal(execute().status,202);
+        assert.equal(execute().status,202);
+        assert.equal(calls,2,'temporary failure is retried, confirmed success is replayed');
+        hub.sendMessage=original;
+      }
+      if (mode === 'direct') {
+        const {sendCode}=await import('../../web/src/codeSend.ts');
+        const originalSend=hub.sendMessage.bind(hub),originalFetch=globalThis.fetch;
+        let limited=true;const ids:string[]=[];
+        hub.sendMessage=((...args: Parameters<typeof hub.sendMessage>)=>{if(limited)throw new HttpError(429,'temporary quota');return originalSend(...args);});
+        globalThis.fetch=(input,init)=>{ids.push(new Headers(init?.headers).get('x-desk-operation-id')!);return originalFetch(origin+String(input),init);};
+        try {
+          await assert.rejects(sendCode(task.id,'retry code'),/temporary quota/);
+          limited=false;
+          assert.equal((await sendCode(task.id,'retry code'))?.task_id,task.id);
+          assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
+        } finally {globalThis.fetch=originalFetch;hub.sendMessage=originalSend;}
+      }
       const question = store.addEvent(session.id, task.id, 'assistant', { text: 'question', questions: [{ question: 'question' }] });
       const postAnswer = (event_id: number, text = 'answer') => fetch(origin + prefix + `/tasks/${task.id}/async-answers`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_id, text }),

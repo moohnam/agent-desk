@@ -251,9 +251,11 @@ test('async questions stay independently answerable across live arrivals and que
     await new Promise(resolve=>setTimeout(resolve,300));
     assert.equal(await page.$eval(option(48),el=>el.disabled),false,'지연된 접수 응답이 취소 후 재개된 질문을 잠그지 않음');
     assert.equal(await page.$eval('.thread-content [data-post="48"] .async textarea',el=>el.value),'취소 후 새 초안','지연된 응답이 재개 후 초안을 지우지 않음');
-    task={...task,pending_asks:[],queued:[{id:'general',text:'general reply',created_at:a.ts,async_question_watermark:48}]};emit({type:'task',task});
+    task={...task,pending_asks:[],queued:[{id:'general',text:'general reply',created_at:a.ts,async_question_watermark:48,async_question_ids:[48]}]};emit({type:'task',task});
     await page.waitForFunction(()=>document.querySelector('.thread-content [data-post="48"] .resolution')?.textContent.includes('답글 대기 중'));
     assert.equal(await page.$eval(option(48),el=>el.disabled),true);
+    task={...task,pending_asks:[],queued:[{id:'general',text:'general reply',created_at:a.ts,async_question_watermark:60,async_question_ids:[]}]};emit({type:'task',task});
+    await page.waitForFunction(()=>document.querySelector('.thread-content [data-post="48"] .resolution')?.textContent.includes('지금 답을 기다리는 질문이 아닙니다'));
     task={...task,queued:[]};update([pending(a)]);
     await page.waitForFunction(sel=>!document.querySelector(sel)?.disabled,{},option(48));
     task={...task,pending_asks:undefined,pending_ask:pending(a)};emit({type:'task',task});

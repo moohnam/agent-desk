@@ -90,13 +90,16 @@ test('snapshot input boundary survives reload and reconnect without replaying us
 });
 
 
-test('a newly observed question before a batched immediate input still suppresses completion', () => {
-  const next = tracker();
-  next('running', [a]);
-  const update = next('running', [a, c], false, null, 45);
-  assert.deepEqual(update.asked, [c]);
-  assert.equal(update.snapshot.turnAsks.has(c.event_id), true);
-  assert.equal(next('idle', [a, c], false, null, 45).done, false);
-  next('running', [a], false, null, 50);
-  assert.equal(next('idle', [a], false, null, 50).done, true);
+test('authoritative turn boundary distinguishes immediate inputs from a reconnect gap', () => {
+  const snapshot = (status: TaskView['status'], asks: typeof a[], input: number, turn: number) => ({status,pending_ask:asks.at(-1)??null,pending_asks:asks,last_event:null,last_user_message_id:input,last_turn_input_id:turn});
+  const before = taskNotificationTransition(snapshot('running', [], 5, 5)).snapshot;
+  const immediate = taskNotificationTransition(snapshot('running', [b], 30, 5), before);
+  assert.deepEqual(immediate.asked,[b]);
+  assert.equal(taskNotificationTransition(snapshot('idle',[b],30,5),immediate.snapshot).done,false);
+  const gap = taskNotificationTransition(snapshot('running',[b],30,30),before);
+  assert.equal(taskNotificationTransition(snapshot('idle',[b],30,30),gap.snapshot).done,true);
+  const reloaded = taskNotificationTransition(snapshot('running',[b],30,30));
+  assert.equal(taskNotificationTransition(snapshot('idle',[b],30,30),reloaded.snapshot).done,true);
+  const joinedReload = taskNotificationTransition(snapshot('running',[b],30,5));
+  assert.equal(taskNotificationTransition(snapshot('idle',[b],30,5),joinedReload.snapshot).done,false);
 });

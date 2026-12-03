@@ -694,6 +694,13 @@ export class Store {
     return row?.id ?? null;
   }
 
+  lastTurnInputId(taskId: string, sessionId: string | null): number | null {
+    const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND session_id=? AND kind='user'
+      AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1 ORDER BY id DESC LIMIT 1`)
+      .get(taskId, sessionId) as {id: number} | undefined;
+    return row?.id ?? null;
+  }
+
   /** Latest user-authored prompt, excluding another agent's delivered request. */
   lastUserMessageId(taskId: string): number | null {
     const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND kind='user'

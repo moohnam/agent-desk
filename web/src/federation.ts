@@ -37,9 +37,11 @@ export function mapTask(source: string, index: number, t: TaskView): TaskView {
   return {...t,id:scopeId(source,t.id),project_id:scopeId(source,t.project_id),runner_id:t.runner_id && scopeId(source,t.runner_id),
     last_event:t.last_event && mapEvent(source,index,t.last_event),pending_ask:t.pending_ask && {...t.pending_ask,event_id:eventId(index,t.pending_ask.event_id)},
     last_user_message_id:t.last_user_message_id == null ? t.last_user_message_id : eventId(index,t.last_user_message_id),
+    last_turn_input_id:t.last_turn_input_id == null ? t.last_turn_input_id : eventId(index,t.last_turn_input_id),
     pending_asks:t.pending_asks?.map(q=>({...q,event_id:eventId(index,q.event_id)})),
     queued:t.queued.map(q=>({...q,id:scopeId(source,q.id),
       ...(q.async_question_id != null && {async_question_id:eventId(index,q.async_question_id)}),
+      ...(q.async_question_ids && {async_question_ids:q.async_question_ids.map(id=>eventId(index,id))}),
       ...(q.async_question_watermark != null && {async_question_watermark:eventId(index,q.async_question_watermark)})}))};
 }
 export function mapSubagent<T extends {task_id:string;session_id:string}>(source:string,s:T):T {

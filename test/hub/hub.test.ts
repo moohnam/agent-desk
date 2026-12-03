@@ -1659,3 +1659,32 @@ test('delivered agent requests restore the notification input boundary after rel
   assert.ok(request.id > question.id);
   assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_user_message_id, request.id);
 });
+
+
+test('turn input boundary survives immediate steering and separates the next turn', t => {
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const initial=hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id;
+  assert.ok(initial);
+  hub.sendMessage(taskId,'join #now');
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,initial);
+  assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn?:boolean}).continues_turn,true);
+  runner.say({type:'busy',sessionId,busy:false});
+  hub.sendMessage(taskId,'next #now');
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,hub.store.lastEventOf(taskId,'user')!.id);
+  assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn?:boolean}).continues_turn,false);
+});
+
+test('general queued replies expose only currently unanswered questions in the current session', t => {
+  const {hub,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const ask=(text:string)=>hub.store.addEvent(sessionId,taskId,'assistant',{text,questions:[{question:text}]});
+  const old=ask('answered');
+  hub.store.addEvent(sessionId,taskId,'user',{text:'answer',async_question_id:old.id});
+  const current=ask('open');
+  hub.sendMessage(taskId,'general queued');
+  assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued[0].async_question_ids,[current.id]);
+  hub.store.createSession({...hub.store.getSession(sessionId)!,id:'replacement',created_at:'2099-01-01',status:'running'});
+  assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued[0].async_question_ids,[]);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,null);
+});

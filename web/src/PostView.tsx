@@ -296,7 +296,7 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
   if (pendingState.current.pending !== pending) pendingState.current = { pending, open, generation: pendingState.current.generation + 1 };
   useEffect(() => { setSent(undefined); }, [pending]);
   const waiting = queued?.find(q => q.async_question_id === post.id)
-    ?? queued?.find(q => q.async_question_watermark != null && q.async_question_watermark >= post.id);
+    ?? queued?.find(q => q.async_question_ids?.includes(post.id));
   const locked = answer !== undefined || !!waiting || sent !== undefined || !open;
   const send = async (text: string) => {
     if (locked || sending.current) throw new Error('이미 답했거나 답변을 전송 중입니다.');

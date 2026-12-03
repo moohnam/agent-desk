@@ -1,7 +1,7 @@
 import type { TaskView } from './types.ts';
 
 export type TaskNotificationSnapshot = { status: string; highestAsk: number; latestInput: number; turnAsks: Set<number> };
-type Task = Pick<TaskView, 'status' | 'pending_ask' | 'pending_asks' | 'last_event' | 'last_user_message_id'>;
+type Task = Pick<TaskView, 'status' | 'pending_ask' | 'pending_asks' | 'last_event' | 'last_user_message_id' | 'last_turn_input_id'>;
 const busy = (status: string) => status === 'running' || status === 'waiting';
 
 /** Keep unanswered questions across turns, but only this turn's questions suppress its completion. */
@@ -15,7 +15,11 @@ export function taskNotificationTransition(task: Task, before?: TaskNotification
   const turnAsks = new Set(!before || newInput || (!busy(before.status) && busy(task.status)) ? [] : before.turnAsks);
   // #now can start the next input without an observable idle -> running transition.
   for (const ask of before ? asked : busy(task.status) ? pending : []) {
-    if (before || ask.event_id > latestInput) turnAsks.add(ask.event_id);
+    if (ask.event_id > latestInput) turnAsks.add(ask.event_id);
+  }
+  if (task.last_turn_input_id !== undefined) {
+    turnAsks.clear();
+    for (const ask of pending) if (ask.event_id > (task.last_turn_input_id ?? 0)) turnAsks.add(ask.event_id);
   }
   const event = task.last_event as { kind?: string; payload?: { state?: string } | null } | null;
   const interrupted = event?.kind === 'status' && (event.payload?.state === 'interrupted' || event.payload?.state === 'closed');
