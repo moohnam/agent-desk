@@ -56,6 +56,7 @@ const routes = [
   'GET /models',
   'PUT /settings',
   'POST /projects',
+  'PATCH /projects/:id',
   'POST /tasks',
   'POST /compose',
   'GET /feed',
@@ -144,7 +145,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
   const id = parts[2];
   const route = workspaceRoute(method, url.pathname);
   const required = route === 'POST /compose' || route === 'POST /tasks/:id/messages' || route === 'POST /tasks/:id/scheduled-replies' || route === 'POST /tasks/:id/reset' || route === 'PATCH /tasks/:id/notes/:id' ? ['text']
-    : route === 'POST /projects' ? ['name','root_path'] : route === 'POST /tasks' ? ['project_id','prompt']
+    : route === 'PATCH /projects/:id' ? ['name'] : route === 'POST /projects' ? ['name','root_path'] : route === 'POST /tasks' ? ['project_id','prompt']
     : route === 'POST /questions/:id' ? ['answer'] : [];
   if (required.some(key=>typeof body[key] !== 'string')) throw new HttpError(400,'필수 입력은 문자열이어야 합니다');
   if (body.title !== undefined && typeof body.title !== 'string') throw new HttpError(400,'제목은 문자열이어야 합니다');
@@ -163,6 +164,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           const b = body;
           return reply(201, hub.createProject(b.name, b.root_path));
         }
+        case 'PATCH /projects/:id':
+          return reply(200, hub.renameProject(id, body.name));
         case 'POST /tasks': {
           const b = body;
           return reply(201, hub.createTask(b.project_id, b.title, b.prompt, b.permission_mode));

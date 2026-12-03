@@ -1454,3 +1454,34 @@ for(const engines of [['claude','codex','agy','pi'],['codex']])test(`catalog pol
  await new Promise(r=>setImmediate(r));assert.equal(render().loading,false);assert.equal(reads,2);
  now+=2001;poll();await new Promise(r=>setImmediate(r));assert.equal(reads,2,'complete catalogs retain the normal cache interval');h.unmount();
 });
+
+
+test('project SSE renames update all task labels and survive an in-flight snapshot', async () => {
+  const h = hooks(), streams: any[] = [];
+  const project = { id: 'project', name: 'before', root_path: '/tmp', created_at: '' };
+  const task = { id: 'task', project_id: project.id, project_name: project.name, title: 'title', status: 'running', updated_at: 'same' };
+  let release!: () => void;
+  let block = false;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const module = load('useHub.ts', {
+    react: h.react,
+    './api.ts': { api: { state: async () => { if (block) await gate; return { projects: [project], tasks: [task],
+      approvals: [], questions: [], channels: [], runner: { connected: true } }; }, remember() {} }, FEED_PAGE: 1000 },
+    './federation.ts': { ...federation, discoverSources: async () => {}, getSources: () => [], subscribeSources: () => () => {} },
+    './posts.ts': { mergeEvents: (_a: any, b: any) => b }, './projects.ts': { assignProjectColors() {}, forgetProjectColors() {} }, './feedCache.ts': {},
+  }, { EventSource: class { onmessage: any; constructor() { streams.push(this); } close() {} },
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {} });
+  const render = () => h.render(() => module.useHub());
+  await render().refresh(); block = true;
+  const pending = render().refresh();
+  streams[0].onmessage({ data: JSON.stringify({ type: 'project', project: { ...project, name: 'after' } }) });
+  await new Promise(resolve => setTimeout(resolve, 70));
+  assert.equal(render().projects[0].name, 'after');
+  assert.equal(render().tasks.get(task.id).project_name, 'after');
+  release(); await pending;
+  assert.equal(render().projects[0].name, 'after');
+  assert.equal(render().tasks.get(task.id).project_name, 'after');
+  assert.equal(render().tasks.get(task.id).status, 'running');
+  render().updateProject({ ...project, name: 'stale HTTP response' }, project);
+  assert.equal(render().projects[0].name, 'after', 'late HTTP response must preserve the newer SSE name');
+});

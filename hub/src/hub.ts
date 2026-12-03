@@ -453,6 +453,24 @@ export class Hub extends DeskCore {
     return project;
   }
 
+  renameProject(projectId: string, name: unknown) {
+    return this.atomic(() => {
+      const project = this.store.getProject(projectId);
+      if (!project) throw new HttpError(404, '프로젝트를 찾을 수 없습니다');
+      if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, '프로젝트 이름을 입력하세요');
+      const next = name.trim();
+      if (/[\s:@#\x00-\x1f\x7f]/u.test(next)) throw new HttpError(400, '프로젝트 이름에는 공백, @, #, : 또는 제어 문자를 쓸 수 없습니다');
+      const duplicate = this.store.findProjectByName(next);
+      if (duplicate && duplicate.id !== projectId) throw new HttpError(409, '이미 사용 중인 프로젝트 이름입니다');
+      if (next === project.name) return project;
+      this.store.renameProject(projectId, next);
+      const updated = { ...project, name: next };
+      this.publish({ type: 'project', project: updated });
+      for (const task of this.store.listTasks()) if (task.project_id === projectId) this.publishTask(task.id);
+      return updated;
+    });
+  }
+
   /**
    * Handles the compose box: `@name` continues that project's latest task, `@name#N` its task N,
    * `@name:/path` defines the project and starts a new task there, `#new` starts a new task in the

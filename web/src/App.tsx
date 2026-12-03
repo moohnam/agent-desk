@@ -28,6 +28,7 @@ import { ApprovalQueue, queueItems, type QueueItem } from './ApprovalQueue.tsx';
 import { ColumnFinder } from './ColumnFinder.tsx';
 import { ChannelsDialog } from './Channels.tsx';
 import { ChannelColumn } from './ChannelColumn.tsx';
+import { ProjectRenameDialog } from './ProjectRenameDialog.tsx';
 import { ColumnDialog } from './ColumnDialog.tsx';
 import { ComposeDrawer, DenyDialog, ReplyBox } from './Compose.tsx';
 import { useEditorMode } from './editorMode.ts';
@@ -147,6 +148,7 @@ export function App() {
   const [columnDialog, setColumnDialog] = useState<{ column?: ColumnDef } | null>(null);
   const [menu, setMenu] = useState<{ colId: string; x: number; y: number } | null>(null);
   /** The column whose name is being edited in its header. */
+  const [renamingProject, setRenamingProject] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
   /** `;`: the column finder. */
@@ -1708,6 +1710,7 @@ export function App() {
           sort={editable || !reorderable ? undefined : typeof viewOrder[view] === 'string' ? viewOrder[view] as ViewSort : null}
           autoOrder={!editable && reorderable && AUTO_ORDER[view] ? { label: AUTO_ORDER[view]!, on: viewOrder[view] === undefined } : undefined}
           onSort={(k) => { sortColumns(k); setMenu(null); }}
+          onRenameProject={menu.colId.startsWith('v:p:') ? () => { setRenamingProject(menu.colId.slice(4)); setMenu(null); } : undefined}
           onRename={menuDef >= 0 && editable ? () => { setRenaming(menu.colId); setMenu(null); } : undefined}
           addTo={menu.colId === THREAD && threadTask ? custom.filter((c) => c.filter.taskIds?.length && !c.filter.taskIds.includes(threadTask)) : []}
           onAddTo={(colId) => { if (threadTask) addToColumn(colId, threadTask); setMenu(null); }}
@@ -1723,6 +1726,9 @@ export function App() {
           onDelete={() => { if (menu.colId === THREAD) closeThread(); else deleteColumn(menu.colId); setMenu(null); }}
           remove={removable(menu.colId)} onRemoved={() => setMenu(null)} />
       )}
+      {renamingProject && hub.projects.some(p => p.id === renamingProject) && <ProjectRenameDialog
+        key={renamingProject} project={hub.projects.find(p => p.id === renamingProject)!}
+        onClose={() => setRenamingProject(null)} onRenamed={hub.updateProject} onNotice={setToast} />}
       {denying && <DenyDialog approval={denying} onClose={() => setDenying(null)} onDone={() => setDenying(null)} />}
       {columnDialog && (
         <ColumnDialog column={columnDialog.column} projects={hub.projects} tasks={taskList} channels={[...hub.channels.values()]}

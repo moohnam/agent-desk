@@ -182,6 +182,36 @@ test('an explicit ask task keeps its permission mode when continued without a ta
   assert.equal(runner.last('start')?.permissionMode, 'auto');
 });
 
+test('project renaming preserves task identity and paths, updates mentions, and publishes all task names', () => {
+  const { hub, runner, dir } = setup();
+  const task = hub.compose(`@before:${dir} #codex 시작`);
+  const note = hub.compose('@before #note 기록');
+  const project = hub.store.getProject(task.project_id)!;
+  hub.createProject('taken', dir);
+  const messages: HubMessage[] = [];
+  hub.bus.on('message', message => messages.push(message));
+  for (const name of [undefined, 1, '', '  ', 'a b', '@name', 'a#2', 'a:b', 'a\nb', 'a\x00b']) {
+    assert.throws(() => workspaceApi(hub, 'PATCH', new URL(`/projects/${project.id}`, 'http://workspace'), { name }), { status: 400 });
+  }
+  assert.throws(() => hub.renameProject(project.id, 'TAKEN'), { status: 409 });
+  assert.throws(() => hub.renameProject('missing', 'after'), { status: 404 });
+  assert.equal(messages.length, 0);
+  const result = workspaceApi(hub, 'PATCH', new URL(`/projects/${project.id}`, 'http://workspace'), { name: '  After  ' });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { ...project, name: 'After' });
+  assert.equal(hub.store.findProjectByName('before'), undefined);
+  assert.equal(hub.store.findProjectByName('after')?.id, project.id);
+  assert.deepEqual(messages.filter(m => m.type === 'project'), [{ type: 'project', project: result.body }]);
+  const changedTasks = messages.filter(m => m.type === 'task');
+  assert.deepEqual(new Set(changedTasks.map(m => m.task.id)), new Set([task.id, note.id]));
+  assert.ok(changedTasks.every(m => m.task.project_name === 'After'));
+  assert.equal(hub.store.getTask(task.id)?.seq, task.seq);
+  assert.equal(hub.store.getSession(runner.last('start')!.sessionId)?.cwd, project.root_path);
+  assert.equal(hub.compose(`@after#${task.seq} 계속`).id, task.id);
+  assert.throws(() => hub.compose('@before 계속'), { status: 404 });
+  assert.equal(hub.renameProject(project.id, 'AFTER').name, 'AFTER', 'case-only changes belong to the same project');
+});
+
 test('task title updates trim, publish, reject empty or missing tasks, and keep long explicit titles', () => {
   const { hub, dir } = setup();
   const task = hub.compose(`@title:${dir} #codex 시작`);

@@ -351,6 +351,9 @@ export class Store {
   createProject(p: Project) {
     this.db.prepare('INSERT INTO project VALUES (?, ?, ?, ?)').run(p.id, p.name, p.root_path, p.created_at);
   }
+  renameProject(id: string, name: string) {
+    this.db.prepare('UPDATE project SET name = ? WHERE id = ?').run(name, id);
+  }
   listProjects(): Project[] {
     return this.db.prepare('SELECT * FROM project ORDER BY created_at').all() as unknown as Project[];
   }

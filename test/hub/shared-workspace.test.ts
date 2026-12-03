@@ -421,6 +421,31 @@ for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: two ordinary 
  }finally{streamController?.abort();for(const g of [...gateways])await closeGateway(g);await stop(authority);f.close();}
 });
 
+test('a gateway persists project renames, replays receipts, and returns duplicate name failures', async () => {
+  const f = fixture(), authority = f.runtime.workspace.server(), url = await listen(authority);
+  const store = new Store(join(f.dir, 'rename-gateway.db')), links = new WorkspaceLinks(store);
+  try {
+    const peer = f.runtime.workspace.grant('rename');
+    const link = await links.attach({ name: 'runner', url, token: peer.token });
+    const project = f.runtime.hub.createProject('before', f.project);
+    f.runtime.hub.createProject('taken', f.project);
+    const op = { id: randomUUID(), method: 'PATCH', path: `/projects/${project.id}`, body: { name: 'after' } };
+    links.enqueue(link.id, op); await links.flush(link.id);
+    assert.equal((store.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(op.id) as {status:number}).status, 200);
+    assert.equal(f.runtime.hub.store.getProject(project.id)?.name, 'after');
+    f.runtime.hub.renameProject(project.id, 'newer');
+    assert.equal(f.runtime.workspace.execute(peer.id, op).body.name, 'after');
+    assert.equal(f.runtime.hub.store.getProject(project.id)?.name, 'newer', 'receipt replay cannot apply the older name again');
+    const refused = { ...op, id: randomUUID(), body: { name: 'TAKEN' } };
+    links.enqueue(link.id, refused); await links.flush(link.id);
+    const refusal = links.deliveries(link.id).find(row => row.id === refused.id)!;
+    assert.equal(refusal.status, 409);
+    assert.match(refusal.error, /이미 사용/);
+    const reopened = new Store(join(f.dir, 'runner', 'workspace.db'));
+    try { assert.equal(reopened.getProject(project.id)?.name, 'newer'); } finally { reopened.database.close(); }
+  } finally { await links.close(); store.database.close(); await stop(authority); f.close(); }
+});
+
 test('a workspace gateway delivers note operations without reading connector or skill tags in their contents', async () => {
   const f = fixture(), authority = f.runtime.workspace.server(), url = await listen(authority);
   const store = new Store(join(f.dir, 'notes-gateway.db'));
@@ -515,6 +540,12 @@ test('a rolled-back workspace preserves receipts and rejects only new unsupporte
       { status: number; result: string };
     assert.equal(review.status,409);
     assert.equal(JSON.parse(review.result).feature,'code_review_messages');
+    const renameId = randomUUID();
+    links.enqueue('test', { id: renameId, method: 'PATCH', path: '/projects/project', body: { name: 'after' } });
+    await links.flush('test');
+    const rename = links.deliveries('test').find(row => row.id === renameId)!;
+    assert.equal(rename.status, 409);
+    assert.match(rename.error, /프로젝트 이름 변경.*지원하지 않습니다.*업데이트/);
     assert.equal(requests.filter(path=>path==='/v1/operation').length,1);
   } finally {
     await links.close(); store.database.close();

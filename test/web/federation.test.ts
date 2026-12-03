@@ -355,3 +355,35 @@ test('newest feed publishes partial results and suppresses late progress after c
    assert.deepEqual(complete.events.map(e=>e.id),[1,eventId(10,2)]);
  }finally{release();globalThis.fetch=original;}
 });
+
+test('a project rename scopes the returned ID and refreshes cached names for mention routing while offline', async () => {
+ const original = globalThis.fetch;
+ const source = 'project-rename';
+ let offline = false;
+ const calls: string[] = [];
+ globalThis.fetch = async (input, init) => {
+   const path = new URL(String(input), 'http://desk').pathname; calls.push(path);
+   if (path === '/api/workspaces') return Response.json([{ id: source, name: 'rename', workspace_id: 'rename-workspace', view_index: 91 }]);
+   if (path === '/api/state') return Response.json({ ...state(), projects: [], tasks: [], approvals: [], questions: [] });
+   if (offline) throw Error('offline');
+   if (path.endsWith('/state')) return Response.json(state());
+   if (init?.method === 'PATCH') return Response.json({ ...state().projects[0], name: 'after' });
+   if (path.endsWith('/compose')) return Response.json(state().tasks[0]);
+   return Response.json([]);
+ };
+ try {
+   await discoverSources(true); await api.state();
+   const project = await api.renameProject(scopeId(source, 'project'), 'after');
+   assert.equal(project.id, scopeId(source, 'project'));
+   assert.equal(calls.at(-1), `/api/workspaces/${source}/projects/project`);
+   const mapped = mapMessage(source, 91, { type: 'project', project: { ...project, id: 'project' } })!;
+   assert.equal(mapped.type === 'project' && mapped.project.id, project.id);
+   api.remember(source, mapped);
+   await api.compose('@after hello');
+   assert.equal(calls.at(-1), `/api/workspaces/${source}/compose`);
+   offline = true;
+   const cached = await api.state();
+   assert.equal(cached.projects.find(p => p.id === project.id)?.name, 'after');
+   assert.equal(cached.tasks.find(t => t.project_id === project.id)?.project_name, 'after');
+ } finally { globalThis.fetch = original; }
+});

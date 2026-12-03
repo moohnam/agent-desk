@@ -723,6 +723,14 @@ export class WorkspaceLinks {
             if (state === 'missing') complete(409,{code:'unsupported_feature',feature,error});
             return state !== 'unavailable';
           };
+          if (workspaceRoute(op.method, op.path) === 'PATCH /projects/:id') {
+            const identity = await this.request(this.link(id), '/v1/identity');
+            if (!('status' in identity) || identity.status !== 200) { failure('project_rename_capability_unavailable'); break; }
+            if (identity.body?.capabilities?.project_rename !== 1) {
+              if (!await unsupported('project_rename', '공유 러너가 프로젝트 이름 변경을 지원하지 않습니다. 러너를 업데이트한 뒤 다시 시도해 주세요')) break;
+              continue;
+            }
+          }
           const literalNote = isNoteInput(op.method, op.path, op.body);
           const codeReview = workspaceRoute(op.method, op.path) === 'POST /tasks/:id/messages' && op.body.code_review === true;
           if (literalNote || op.body.note_context !== undefined || codeReview) {

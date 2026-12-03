@@ -123,6 +123,7 @@ export type HubMessage<E = WireEvent, A = Approval> =
   | { type: 'event_updated'; event: E }
   | { type: 'event_removed'; task_id: string; event_id: number }
   | { type: 'task'; task: TaskView<E> }
+  | { type: 'project'; project: Project }
   | { type: 'subagent'; subagent: Subagent }
   | { type: 'subagent_event'; event: SubagentEvent }
   | { type: 'approval'; approval: A }
