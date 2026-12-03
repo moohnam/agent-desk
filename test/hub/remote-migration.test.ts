@@ -112,12 +112,12 @@ test('remote transfer preserves notes and queued note snapshots without changing
   const f = fixture(), target = new Store(join(f.dir, 'target.db'));
   try {
     const ordinary = exportRemoteTransfer(f.source.database, f.runnerId);
-    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json');
+    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json; ALTER TABLE queued DROP COLUMN async_question_id; ALTER TABLE queued DROP COLUMN async_question_watermark');
     const legacy = exportRemoteTransfer(f.source.database, f.runnerId);
     assert.equal(legacy.fingerprint, ordinary.fingerprint);
 
     // Write through the current store after updating the source schema in place.
-    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT');
+    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT; ALTER TABLE queued ADD COLUMN async_question_id INTEGER; ALTER TABLE queued ADD COLUMN async_question_watermark INTEGER');
     const note = f.hub.compose('@remote #note 수집');
     f.hub.sendMessage(note.id, '#slack 원문');
     const context = [{ title: note.title, text: '#slack 원문' }];
@@ -129,6 +129,40 @@ test('remote transfer preserves notes and queued note snapshots without changing
     assert.deepEqual(target.listSessions(note.id), []);
     assert.deepEqual(target.listEvents(note.id)[0].payload, { text: '#slack 원문', revision: 0 });
     assert.deepEqual(target.queued({ taskId: 'task-remote' })[0].note_context, context);
+  } finally {
+    target.database.close(); f.hub.dispose(); f.source.database.close(); f.journal.close(); rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote transfer retains non-null async question ID and reservation boundary', () => {
+  const f = fixture(), target = new Store(join(f.dir, 'target.db'));
+  try {
+    f.source.database.prepare('UPDATE queued SET async_question_id = ?, async_question_watermark = ? WHERE id = ?').run(f.oldEvent.id, f.oldEvent.id, 'queued-remote');
+    const bundle = exportRemoteTransfer(f.source.database, f.runnerId);
+    assert.equal(bundle.rows.queued[0].async_question_id, f.oldEvent.id);
+    assert.equal(bundle.rows.queued[0].async_question_watermark, f.oldEvent.id);
+    importRemoteTransfer(bundle, target, f.journal);
+    verifyRemoteImport(bundle, target.database, f.journal);
+    assert.equal(target.queued({ taskId: 'task-remote' })[0].async_question_id, f.oldEvent.id);
+    assert.equal(target.queued({ taskId: 'task-remote' })[0].async_question_watermark, f.oldEvent.id);
+  } finally {
+    target.database.close(); f.hub.dispose(); f.source.database.close(); f.journal.close(); rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('ordinary remote transfers import into a target without the optional async question column', () => {
+  const f = fixture(), target = new Store(join(f.dir, 'legacy-target.db'));
+  try {
+    f.hub.sendMessage('task-remote', '#later ordinary queued reply');
+    assert.equal(f.source.queued({ taskId: 'task-remote' }).length, 2);
+    assert.ok(f.source.queued({ taskId: 'task-remote' }).every(q => q.async_question_watermark == null));
+    target.database.exec('ALTER TABLE queued DROP COLUMN async_question_id; ALTER TABLE queued DROP COLUMN async_question_watermark');
+    const bundle = exportRemoteTransfer(f.source.database, f.runnerId);
+    assert.equal('async_question_id' in bundle.rows.queued[0], false);
+    assert.equal('async_question_watermark' in bundle.rows.queued[0], false);
+    importRemoteTransfer(bundle, target, f.journal);
+    assert.equal(verifyRemoteImport(bundle, target.database, f.journal).fingerprint, bundle.fingerprint);
+    assert.equal(target.database.prepare('SELECT id FROM queued').get()?.id, 'queued-remote');
   } finally {
     target.database.close(); f.hub.dispose(); f.source.database.close(); f.journal.close(); rmSync(f.dir, { recursive: true, force: true });
   }

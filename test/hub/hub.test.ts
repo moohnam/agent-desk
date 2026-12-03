@@ -1523,3 +1523,53 @@ test('async answers never consume approval questions and reject another task or 
   const oldQuestion = hub.store.addEvent('old-session', taskId, 'assistant', { text: 'old', questions: [{ question: 'old' }] });
   assert.throws(() => hub.answerAsyncQuestion(taskId, oldQuestion.id, 'old answer'), (e: unknown) => e instanceof HttpError && e.status === 404);
 });
+
+test('ordinary queued replies reserve preceding async questions by event order and cancellation restores them', (t) => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const ask = (text: string) => hub.store.addEvent(sessionId, taskId, 'assistant', { text, questions: [{ question: text }] });
+  const a = ask('A'), b = ask('B');
+  hub.sendMessage(taskId, 'ordinary answer');
+  const queued = hub.store.queued({ taskId })[0];
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+  assert.throws(() => hub.answerAsyncQuestion(taskId, a.id, 'duplicate'), (e: unknown) => e instanceof HttpError && e.status === 409);
+  const c = ask('C');
+  // Wall-clock ties and backwards timestamps cannot change which questions preceded the reply.
+  hub.store.database.prepare('UPDATE event SET ts = ? WHERE id = ?').run(a.ts, c.id);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [c.id]);
+  const persisted = join(dir, 'ordinary-queue.sqlite');
+  hub.store.database.prepare('VACUUM INTO ?').run(persisted);
+  const reopened = new Store(persisted);
+  try {
+    assert.deepEqual(reopened.openAsyncQuestions(taskId).map(q => q.event_id), [c.id]);
+    reopened.dequeue(queued.id);
+    assert.deepEqual(reopened.openAsyncQuestions(taskId).map(q => q.event_id), [c.id, b.id, a.id]);
+  } finally { reopened.database.close(); }
+  hub.sendMessage(taskId, 'second ordinary answer');
+  const second = hub.store.queued({ taskId })[1];
+  hub.cancelQueued(taskId, queued.id);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+  hub.cancelQueued(taskId, second.id);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [c.id, b.id, a.id]);
+  // System and legacy unmarked queue entries are not ordinary composer replies.
+  for (const kind of [undefined, 'handoff', 'reset', 'scheduled'] as const) {
+    hub.store.enqueue({ id: `system-${kind}`, task_id: taskId, session_id: sessionId, text: 'system', body: 'system', skills: [], mode: null, created_at: c.ts, kind });
+  }
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [c.id, b.id, a.id]);
+  for (const q of hub.store.queued({ taskId })) hub.store.dequeue(q.id);
+  hub.sendMessage(taskId, 'final ordinary answer');
+  const d = ask('D');
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [d.id]);
+  runner.say({ type: 'busy', sessionId, busy: false });
+  // Actual ordinary user events keep the established settle-all behavior, including later questions.
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+  assert.equal((hub.store.lastEventOf(taskId, 'user')?.payload as { async_question_id?: number }).async_question_id, undefined);
+});
+
+
+test('ordinary queue without async questions retains legacy nullable metadata', (t) => {
+  const { hub, dir, taskId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  hub.sendMessage(taskId, 'no question to reserve');
+  assert.equal(hub.store.queued({ taskId })[0].async_question_watermark, null);
+});

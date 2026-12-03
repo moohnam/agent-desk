@@ -1,3 +1,4 @@
+import { taskNotificationTransition, type TaskNotificationSnapshot } from './notifyTasks.ts';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { legacySourceId, legacyTaskId, scopeId, splitId } from './federation.ts';
 // OS notifications for what needs the user while the desk is not in front: approval requests, agent
@@ -144,13 +145,6 @@ const clip = (text: unknown, max = 180) => {
   const s = (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 };
-const busy = (s: string) => s === 'running' || s === 'waiting';
-/** The task stopped because someone interrupted it or closed its session (maybe on another device): not news. */
-const interrupted = (t: TaskView) => {
-  const e = t.last_event as { kind?: string; payload?: { state?: string } | null } | null;
-  return e?.kind === 'status' && (e.payload?.state === 'interrupted' || e.payload?.state === 'closed');
-};
-
 /**
  * Notifies, while no desk window is in front, of what changes in the hub's state: new approval
  * requests and questions, and tasks that finish or fail. The state loaded at start notifies nothing;
@@ -160,13 +154,16 @@ const interrupted = (t: TaskView) => {
  */
 export function useDeskNotifications(hub: { synced: number; tasks: Map<string, TaskView>; approvals: Map<string, Approval>; questions: Map<string, Question>;
   onEvent: (fn: (e: HubEvent) => void) => () => void; access: AccessView | null; gone: Set<string> }, open: (taskId: string) => void, workspaceRequests: WorkspaceConnectRequest[] = []) {
-  const prev = useRef<{ access: Set<string>; workspace: Set<string>; approvals: Set<string>; questions: Set<string>; tasks: Map<string, { status: string; ask: number | null }> } | null>(null);
+  const prev = useRef<{ access: Set<string>; workspace: Set<string>; approvals: Set<string>; questions: Set<string>; tasks: Map<string, TaskNotificationSnapshot> } | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
   /** Each task's latest agent message seen live; events reach this before the state they come with renders. */
   const said = useRef(new Map<string, string>());
+  const latestInput = useRef(new Map<string, number>());
   useEffect(() => {
-    if (hub.synced) for (const id of said.current.keys()) if (!hub.tasks.has(id)) said.current.delete(id);
+    if (hub.synced) for (const values of [said.current, latestInput.current]) {
+      for (const id of values.keys()) if (!hub.tasks.has(id)) values.delete(id);
+    }
   }, [hub.synced, hub.tasks]);
   useEffect(trackFront, []);
   // The desktop app: a clicked notification opens its task's thread.
@@ -189,19 +186,21 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
   }, [hub.synced, hub.tasks]);
   useEffect(() => hub.onEvent((e) => {
     if (hub.gone.has(e.task_id)) return;
+    if (e.kind === 'user') latestInput.current.set(e.task_id, Math.max(latestInput.current.get(e.task_id) ?? 0, e.id));
     const text = e.kind === 'assistant' || e.kind === 'update' ? clip(e.payload?.text) : '';
     if (text) said.current.set(e.task_id, text);
   }), [hub.onEvent, hub.gone]);
   useEffect(() => {
     if (!hub.synced) return;
+    const before = prev.current;
+    const transitions = new Map([...hub.tasks].map(([id, t]) => [id, taskNotificationTransition(t, before?.tasks.get(id), latestInput.current.get(id))]));
     const now = {
       access: new Set(hub.access?.requests.map((r) => r.id)),
       workspace: new Set(workspaceRequests.map(r=>`${r.linkId}:${r.id}`)),
       approvals: new Set(hub.approvals.keys()),
       questions: new Set(hub.questions.keys()),
-      tasks: new Map([...hub.tasks].map(([id, t]) => [id, { status: t.status, ask: t.pending_ask?.event_id ?? null }])),
+      tasks: new Map([...transitions].map(([id, transition]) => [id, transition.snapshot])),
     };
-    const before = prev.current;
     prev.current = now;
     if (!before) return;
     const notes: (Note & { kind: 'ask' | 'done' | 'error' })[] = [];
@@ -231,10 +230,9 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
     for (const [id, t] of hub.tasks) {
       const was = before.tasks.get(id);
       if (!was) continue;
-      const asked = !!t.pending_ask && t.pending_ask.event_id !== was.ask;
-      if (asked) notes.push({ kind: 'ask', id: `ask:${t.pending_ask!.event_id}`, title: `질문 · ${name(t)}`, body: clip(t.pending_ask!.text) || '에이전트가 답을 기다립니다', taskId: id });
-      // A turn that ended on a question (asked now or earlier in it) is told as the question only.
-      if (!t.pending_ask && busy(was.status) && (t.status === 'idle' || t.status === 'done') && !interrupted(t)) {
+      const transition = transitions.get(id)!;
+      for (const ask of transition.asked) notes.push({ kind: 'ask', id: `ask:${ask.event_id}`, title: `질문 · ${name(t)}`, body: clip(ask.text) || '에이전트가 답을 기다립니다', taskId: id });
+      if (transition.done) {
         notes.push({ kind: 'done', id: `done:${id}:${t.updated_at}`, title: `작업 끝남 · ${name(t)}`, body: latest(id, '답을 마쳤습니다'), taskId: id });
       }
       if (was.status !== 'error' && t.status === 'error') notes.push({ kind: 'error', id: `error:${id}:${t.updated_at}`, title: `오류 · ${name(t)}`, body: '오류로 멈췄습니다', taskId: id });

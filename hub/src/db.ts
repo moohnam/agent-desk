@@ -103,6 +103,8 @@ function feedWhere(f: FeedFilter): { where: string; args: string[] } {
  */
 export interface Queued {
   async_question_id?: number | null;
+  /** Ordinary composer replies reserve questions up to this event ID until sent or cancelled. */
+  async_question_watermark?: number | null;
   id: string; task_id: string; session_id: string; text: string; body: string; skills: string[];
   mode: PermissionMode | null; created_at: string; kind?: QueuedKind | 'scheduled' | null;
   skill_snapshot?: import('../../shared/protocol.ts').SkillSnapshot;
@@ -242,6 +244,7 @@ export class Store {
       this.db.exec('ALTER TABLE queued ADD COLUMN ord INTEGER; UPDATE queued SET ord = rowid;');
     }
     if (!queuedCols.some((c) => c.name === 'async_question_id')) this.db.exec('ALTER TABLE queued ADD COLUMN async_question_id INTEGER');
+    if (!queuedCols.some((c) => c.name === 'async_question_watermark')) this.db.exec('ALTER TABLE queued ADD COLUMN async_question_watermark INTEGER');
     if (!queuedCols.some((c) => c.name === 'kind')) this.db.exec('ALTER TABLE queued ADD COLUMN kind TEXT');
     if (!queuedCols.some((c) => c.name === 'channel_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN channel_context_json TEXT');
     if (!queuedCols.some((c) => c.name === 'connector_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN connector_context_json TEXT');
@@ -687,18 +690,25 @@ export class Store {
   }
 
   /** Explicit answers settle one question; ordinary user messages retain the legacy settle-all behavior. */
-  openAsyncQuestions(taskId: string): { event_id: number; text: string; ts: string }[] {
-    const session = this.latestSession(taskId);
-    if (!session) return [];
-    const rows = this.db.prepare(`SELECT e.id, e.ts, e.payload_json FROM event e
+  openAsyncQuestions(taskId: string, sessionId: string | null = this.latestSession(taskId)?.id ?? null, includeReserved = false): { event_id: number; text: string; ts: string }[] {
+    if (!sessionId) return [];
+    // Materialize each answer set once, rather than scanning the task's history for every question.
+    const rows = this.db.prepare(`WITH answers AS MATERIALIZED (
+        SELECT id, json_extract(payload_json, '$.async_question_id') AS question_id,
+          json_type(payload_json, '$.async_question_id') AS question_type
+        FROM event WHERE task_id = ? AND kind = 'user'
+      ), waiting AS MATERIALIZED (
+        SELECT async_question_id, async_question_watermark FROM queued WHERE task_id = ? AND ? = 0
+      )
+      SELECT e.id, e.ts, e.payload_json FROM event e
       WHERE e.task_id = ? AND e.session_id = ? AND e.kind = 'assistant'
-      AND e.id > COALESCE((SELECT MAX(id) FROM event WHERE task_id = ? AND kind = 'user'
-        AND json_type(payload_json, '$.async_question_id') IS NULL), 0)
+      AND e.id > MAX(
+        COALESCE((SELECT MAX(id) FROM answers WHERE question_type IS NULL), 0),
+        COALESCE((SELECT MAX(async_question_watermark) FROM waiting), 0))
       AND json_array_length(e.payload_json, '$.questions') > 0
-      AND NOT EXISTS (SELECT 1 FROM event a WHERE a.task_id = e.task_id AND a.kind = 'user'
-        AND a.id > e.id AND json_extract(a.payload_json, '$.async_question_id') = e.id)
-      AND NOT EXISTS (SELECT 1 FROM queued q WHERE q.task_id = e.task_id AND q.async_question_id = e.id)
-      ORDER BY e.id DESC`).all(taskId, session.id, taskId) as { id: number; ts: string; payload_json: string }[];
+      AND e.id NOT IN (SELECT question_id FROM answers WHERE question_id IS NOT NULL AND id > question_id)
+      AND e.id NOT IN (SELECT async_question_id FROM waiting WHERE async_question_id IS NOT NULL)
+      ORDER BY e.id DESC`).all(taskId, taskId, Number(includeReserved), taskId, sessionId) as { id: number; ts: string; payload_json: string }[];
     return rows.map(row => ({ event_id: row.id, text: JSON.parse(row.payload_json).text ?? '', ts: row.ts }));
   }
 
@@ -715,9 +725,9 @@ export class Store {
 
   enqueue(q: Queued) {
     this.origins.remember(q.id);
-    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, async_question_id, ord)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
-      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null, q.async_question_id ?? null);
+    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, async_question_id, async_question_watermark, ord)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
+      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null, q.async_question_id ?? null, q.async_question_watermark ?? null);
   }
   /** Hands a session's waiting messages to the session that replaced it. */
   moveQueued(fromSession: string, toSession: string) {

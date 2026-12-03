@@ -719,7 +719,9 @@ export class Hub extends DeskCore {
       const id = randomUUID();
       this.store.enqueue({
         id, task_id: taskId, session_id: session.id, text: text.trim(), body: c.body,
-        ...(asyncQuestionId !== undefined && { async_question_id: asyncQuestionId }),
+        ...(asyncQuestionId !== undefined ? { async_question_id: asyncQuestionId }
+          : this.store.openAsyncQuestions(taskId, session.id, true).length
+            ? { async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0 } : {}),
         skills: c.skills, skill_snapshot: skillSnapshot, connector_context: this.connectorContext.getStore(), mode: c.mode ?? null, created_at: now(),
         ...context,
       });

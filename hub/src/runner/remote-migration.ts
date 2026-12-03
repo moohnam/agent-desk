@@ -118,9 +118,9 @@ function verifySkillBundle(files:SkillFile[],target:SkillStore) {
 const placeholders=(values:unknown[])=>values.map(()=>'?').join(',');
 const select=(db:DatabaseSync,table:Table,where='1',args:(string|number)[]=[]):Row[]=> {
   const rows = db.prepare(`SELECT * FROM ${table} WHERE ${where} ORDER BY rowid`).all(...args) as Row[];
-  // Keep the fingerprint identical for ordinary rows in bundles produced before notes were added.
-  const optional = table === 'task' ? 'kind' : table === 'queued' ? 'note_context_json' : undefined;
-  if (optional) for (const row of rows) if (row[optional] === null) delete row[optional];
+  // Absent nullable additions must not change legacy fingerprints or require newer target columns.
+  const optional = table === 'task' ? ['kind'] : table === 'queued' ? ['note_context_json', 'async_question_id', 'async_question_watermark'] : [];
+  for (const row of rows) for (const column of optional) if (row[column] === null) delete row[column];
   return rows;
 };
 const hasTable=(db:DatabaseSync,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);

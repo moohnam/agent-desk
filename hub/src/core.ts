@@ -76,7 +76,7 @@ export class DeskCore {
 
   taskView(task: Task): TaskView {
     const session = this.store.latestSessionWithRunnerLabel(task.id);
-    const pendingAsks = this.store.openAsyncQuestions(task.id);
+    const pendingAsks = this.store.openAsyncQuestions(task.id, session?.id ?? null);
     return {
       ...task,
       title_revision: (task as Task & { title_revision?: number }).title_revision ?? 0,
