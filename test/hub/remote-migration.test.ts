@@ -586,8 +586,8 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     gatewayServer=createHttpServer(gatewayHub,access,join(f.dir,'uploads'),{workspaces:links,localAuthorityId:'local-authority'});
     await new Promise<void>((resolve,reject)=>gatewayServer!.once('error',reject).listen(0,'127.0.0.1',resolve));
     let gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
-    const api=async(path:string,body:unknown,method='POST')=>{
-      const response=await fetch(gatewayUrl+'/api'+path,{method,headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID()},body:JSON.stringify(body)});
+    const api=async(path:string,body:unknown,method='POST',explicitLocal=false)=>{
+      const response=await fetch(gatewayUrl+'/api'+path,{method,headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID(),...(explicitLocal?{'x-desk-workspace':'local'}:{})},body:JSON.stringify(body)});
       return {status:response.status,body:await response.json() as any};
     };
     const newDir=join(f.dir,'new');mkdirSync(newDir);
@@ -631,6 +631,19 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
     assert.equal((await api('/compose',{text:'@other-hub #note 재연결'})).status,201);
     assert.equal((await api('/compose',{text:'@remote #note 로컬 이름 유지'})).status,201);
+    const localTwin=await api('/projects',{name:'other-hub',root_path:f.dir});
+    assert.equal(localTwin.status,201);
+    const automatic=await api('/compose',{text:'@other-hub #note 자동 중복'});
+    assert.equal(automatic.status,409,'automatic duplicate names need an explicit workspace');
+    const localSelected=await api('/compose',{text:'@other-hub #note 로컬 선택'},'POST',true);
+    assert.equal(localSelected.status,201,JSON.stringify(localSelected.body));
+    assert.ok(authority.hub.store.getTask(localSelected.body.id));
+    assert.equal(remote.hub.store.getTask(localSelected.body.id),undefined);
+    const remoteSelected=await api('/workspaces/'+f.runnerId+'/compose',{text:'@other-hub #note 공유 선택'});
+    assert.equal(remoteSelected.status,201,JSON.stringify(remoteSelected.body));
+    assert.ok(remote.hub.store.getTask(remoteSelected.body.id));
+    assert.equal(authority.hub.store.getTask(remoteSelected.body.id),undefined);
+    assert.equal((await api('/projects/'+localTwin.body.id,{name:'local-twin'},'PATCH')).status,200);
     await new Promise<void>(resolve=>remoteServer!.close(()=>resolve()));remoteServer=undefined;
     const cachedAt=Date.now();
     for(let repeat=0;repeat<5;repeat++)assert.equal(await links.projectOwner('other-hub'),f.runnerId);

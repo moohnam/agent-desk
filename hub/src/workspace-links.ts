@@ -26,7 +26,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { closeRequestBroker } from './request-broker.ts';
 import type { SkillStore } from './skills.ts';
 import { collectSkillBundle, collectSkillVersion, EMPTY_SKILL_BUNDLE, type SkillBundle } from './shared-skill-sync.ts';
-import { parseComposeTarget, RESERVED_TAGS } from '../../shared/compose.ts';
+import { parseComposeTarget, mentionsIn, RESERVED_TAGS } from '../../shared/compose.ts';
 import { hasScheduledReply, scheduledReplyHint, scheduledReplyInstant } from '../../shared/scheduled-reply.ts';
 
 type Link = { id:string; name:string; url:string; workspace_id:string; token:string; publicKey?:string };
@@ -148,6 +148,18 @@ export class WorkspaceLinks {
     this.rememberProjectNames(id, message.type === 'project'
       ? [...projects.filter(p => p.id !== message.project.id), message.project]
       : projects.filter(p => !message.projectIds.includes(p.id)));
+  }
+  private requestMentionBindings(text: string) {
+    const names = new Set(mentionsIn(text).map(m => m.name.toLowerCase()));
+    const candidates = new Map<string, import('../../shared/events.ts').RequestMentionBinding[]>();
+    for (const link of this.rows()) {
+      const held = this.db.prepare('SELECT projects_json FROM workspace_project_names WHERE link_id=?').get(link.id) as {projects_json:string}|undefined;
+      for (const project of held ? JSON.parse(held.projects_json) as {id:string;name:string}[] : []) {
+        const name = project.name.toLowerCase(); if (!names.has(name)) continue;
+        candidates.set(name, [...(candidates.get(name) ?? []), {name,workspace_id:link.workspace_id,project_id:project.id}]);
+      }
+    }
+    return [...candidates.values()].filter(matches => matches.length === 1).flat().slice(0,100);
   }
   private syncProjectNames(id: string): Promise<void> {
     const held = this.projectNameSync.get(id); if (held) return held;
@@ -685,7 +697,7 @@ export class WorkspaceLinks {
   }
   enqueue(id:string,input:unknown) {
     const link = this.link(id);const op=operation(input),hash=digest(canonical(op));const old=this.result(op.id);
-    if('__desk_instructions' in op.body||'__desk_skill_ref' in op.body||'__desk_skill_bundle' in op.body||'__desk_connector_grant' in op.body||'__desk_connector_selection' in op.body||'__desk_connector_identity' in op.body||'__desk_schedule_accepted_at' in op.body)
+    if('__desk_request_mentions' in op.body||'__desk_instructions' in op.body||'__desk_skill_ref' in op.body||'__desk_skill_bundle' in op.body||'__desk_connector_grant' in op.body||'__desk_connector_selection' in op.body||'__desk_connector_identity' in op.body||'__desk_schedule_accepted_at' in op.body)
       throw new HttpError(400,'내부 지침·스킬 필드는 작업공간 연결에서만 설정합니다');
     if(old&&(old.digest!==hash||old.link_id!==id))throw new HttpError(409,'같은 명령 ID의 내용 또는 대상이 바뀌었습니다');
     if(!old){
@@ -714,6 +726,8 @@ export class WorkspaceLinks {
       this.db.exec('SAVEPOINT connector_enqueue');
       try {
       if (!literalNote && connectorUserInput(op.method, op.path)) {
+        const bindings = text ? this.requestMentionBindings(text) : [];
+        if (bindings.length) preparedOp.body.__desk_request_mentions = bindings;
         if(this.connectorAuthority)preparedOp.body.__desk_connector_identity=this.connectorAuthority.identity();
         const scopes=connectorInputScopes(op.method,op.path,op.body);
         if (scopes.length) {

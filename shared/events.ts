@@ -25,7 +25,11 @@ export const ALERT_STATES: readonly StatusState[] = ['warning', 'error', 'interr
 
 export interface StatusPayload { kind: 'status'; state: StatusState; detail?: Record<string, unknown> }
 
+export interface RequestMentionBinding { name: string; workspace_id: string; project_id: string }
+
 export interface UserPayload {
+  /** Stable targets captured by the authenticated gateway when this user input was accepted. */
+  request_mentions?: RequestMentionBinding[];
   author?: {peerId:string;ownerId:string;ownerName:string;fingerprint:string};
   text: string;
   channel_context?: ChannelContext;

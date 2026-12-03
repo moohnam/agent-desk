@@ -387,3 +387,24 @@ test('a project rename scopes the returned ID and refreshes cached names for men
    assert.equal(cached.tasks.find(t => t.project_id === project.id)?.project_name, 'after');
  } finally { globalThis.fetch = original; }
 });
+
+
+test('only an explicit local compose selection sends its workspace choice to the gateway', async () => {
+ const original=globalThis.fetch;
+ const calls:{path:string;headers:Headers}[]=[];
+ globalThis.fetch=async(input,init)=>{
+   const path=String(input);
+   if(path==='/api/workspaces')return Response.json([]);
+   calls.push({path,headers:new Headers(init?.headers)});
+   if(path==='/api/state')return Response.json(state());
+   return Response.json(state().tasks[0]);
+ };
+ try {
+   await discoverSources(true);await api.state();
+   await api.compose('@same hello');
+   assert.equal(calls.at(-1)!.headers.get('x-desk-workspace'),null);
+   await api.compose('@same hello','');
+   assert.equal(calls.at(-1)!.path,'/api/compose');
+   assert.equal(calls.at(-1)!.headers.get('x-desk-workspace'),'local');
+ }finally{globalThis.fetch=original;}
+});

@@ -24,6 +24,7 @@ export interface Delivery {
 }
 
 export interface CrossPeer {
+  workspace_id?: string; project_id?: string;
   requireSignedReply?: boolean;
   task_id: string; session_id: string; project_name: string; seq: number; title: string; cwd: string;
 }
@@ -231,11 +232,14 @@ export class AgentRequests {
     const event = this.core.store.lastEventOf(fromTaskId, 'user');
     if (event && this.resumedAfter(fromTaskId,event.id)) return false;
     if (userEventId !== undefined && event?.id !== userEventId) return false;
-    const p = event?.payload as { text?: string; request?: unknown } | undefined;
+    const p = event?.payload as { text?: string; request?: unknown; request_mentions?: import('../../shared/events.ts').RequestMentionBinding[] } | undefined;
     if (!p?.text || p.request) return false;
+    if (!target.workspace_id || !target.project_id || !p.request_mentions?.some(binding =>
+      binding.name.toLowerCase() === target.project_name.toLowerCase()
+      && binding.workspace_id === target.workspace_id && binding.project_id === target.project_id)) return false;
     const own = this.core.store.getTask(fromTaskId);
     const ownName = own && this.core.store.getProject(own.project_id)?.name;
-    return mentionsIn(p.text).some(m => this.unchangedMention(m.name, event!.id) && m.name.toLowerCase() === target.project_name.toLowerCase()
+    return mentionsIn(p.text).some(m => m.name.toLowerCase() === target.project_name.toLowerCase()
       && (m.no ? m.no === target.seq : ownName?.toLowerCase() !== target.project_name.toLowerCase()));
   }
 

@@ -19,7 +19,7 @@ export const workspaceOperationId = () => Array.from(crypto.getRandomValues(new 
 
 export class CodeSendRejected extends Error {}
 
-async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, target?:string, operationId?: string): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, target?:string, operationId?: string, explicitLocal = false): Promise<T> {
   let source=target??'';
   const url=new URL(path,'http://desk');
   const route=url.pathname;
@@ -51,7 +51,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   const requestId = operationId ?? (source && method !== 'GET' && route !== '/open' ? workspaceOperationId() : undefined);
   const init:RequestInit = {
     method,
-    headers: { ...(input ? { 'content-type': 'application/json' } : {}), ...(requestId ? {'x-desk-operation-id':requestId} : {}) },
+    headers: { ...(input ? { 'content-type': 'application/json' } : {}), ...(requestId ? {'x-desk-operation-id':requestId} : {}), ...(explicitLocal ? {'x-desk-workspace':'local'} : {}) },
     body: input ? JSON.stringify(input) : undefined,
     signal,
   };
@@ -337,7 +337,7 @@ export const api = {
   renameProject: (id: string, name: string) => call<Project>('PATCH', `/projects/${id}`, { name }),
   createProject: (name: string, root_path: string) => call<Project>('POST', '/projects', { name, root_path }),
   compose: (text: string, source?: string, noteContext?: NoteContext, noteOnly?: boolean) =>
-    call<TaskView>('POST', '/compose', { text, note_context: noteContext, note_only: noteOnly }, undefined, composeSource(text, projects, source)),
+    call<TaskView>('POST', '/compose', { text, note_context: noteContext, note_only: noteOnly }, undefined, composeSource(text, projects, source), undefined, source === ''),
   createTask: (project_id: string, title: string, prompt: string) =>
     call<TaskView>('POST', '/tasks', { project_id, title, prompt }),
   /** Returns the task that got the message: a new one for #new or #fork. */

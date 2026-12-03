@@ -34,7 +34,7 @@ import { steeringSkillText } from './runner/skill-input.ts';
 import { collectSkillBundle } from './shared-skill-sync.ts';
 import { ASK_USER, type Answers, type LiveSession, type RunnerToHub, type SkillSnapshot } from '../../shared/protocol.ts';
 
-type MessageContext = Pick<UserPayload, 'channel_context' | 'note_context'>;
+type MessageContext = Pick<UserPayload, 'channel_context' | 'note_context' | 'request_mentions'>;
 type MessageOptions = { noteOnly?: boolean; codeReview?: boolean };
 
 function notePrompt(prompt: string, context?: NoteContext): string {
@@ -849,10 +849,11 @@ export class Hub extends DeskCore {
   }
 
   /** One conversation per channel; source snapshots never go through compose/tag parsing. */
-  sendChannelMessage(channelId: string, input: ChannelMessageInput) {
+  sendChannelMessage(channelId: string, input: ChannelMessageInput, requestMentions?: UserPayload['request_mentions']) {
     if (!input || typeof input.text !== 'string' || !input.text.trim() || Buffer.byteLength(input.text) > 32 * 1024)
       throw new HttpError(400, '질문을 입력해 주세요 (최대 32 KiB)');
     const context = channelContext(this.store, channelId, input.entry_ids);
+    const mentions = requestMentions?.length ? {request_mentions:requestMentions} : {};
     const c = this.parse(input.text);
     if (c.delivery === 'new' || c.delivery === 'fork') throw new HttpError(400, '채널 대화는 하나로 이어집니다. 별도 작업은 일반 작성창에서 시작해 주세요');
     if (!c.body && !c.skills.length) throw new HttpError(400, '자료에 대해 질문할 내용을 입력해 주세요');
@@ -861,12 +862,12 @@ export class Hub extends DeskCore {
     const receipt: MessageReceipt = {};
     if (existing) {
       if (input.project_id && input.project_id !== existing.project_id) throw new HttpError(409, '이 채널의 대화는 이미 다른 프로젝트에 연결되어 있습니다');
-      this.sendMessage(existing.id, input.text, false, receipt, { channel_context: context });
+      this.sendMessage(existing.id, input.text, false, receipt, { channel_context: context, ...mentions });
       return { task: this.taskView(this.store.getTask(existing.id)!), ...receipt };
     }
     if (typeof input.project_id !== 'string' || !input.project_id) throw new HttpError(400, '처음 대화할 프로젝트를 선택해 주세요');
     // Channel snapshots come from external publishers. Automatic approval here is opt-in via #auto.
-    const task = this.createTask(input.project_id, `${channel.name} · 채널 대화`, input.text, 'default', undefined, false, { channel_context: context });
+    const task = this.createTask(input.project_id, `${channel.name} · 채널 대화`, input.text, 'default', undefined, false, { channel_context: context, ...mentions });
     this.store.updateChannel(channelId, { conversation_task_id: task.id, updated_at: now() });
     this.publish({ type: 'channel', channel: this.store.getChannel(channelId)! });
     return { task };
@@ -1010,6 +1011,7 @@ export class Hub extends DeskCore {
       text: q.text, mode: q.mode ?? undefined, skills: q.skills, delivery, queued_at: q.created_at, ...(q.kind === 'handoff' && { handoff: 'request' }),
       ...(q.channel_context && { channel_context: q.channel_context }),
       ...(q.note_context && { note_context: q.note_context }),
+      ...(q.request_mentions && { request_mentions: q.request_mentions }),
     });
   }
 

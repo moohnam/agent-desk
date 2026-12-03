@@ -421,6 +421,20 @@ for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: two ordinary 
  }finally{streamController?.abort();for(const g of [...gateways])await closeGateway(g);await stop(authority);f.close();}
 });
 
+test('gateway input captures unique stable mention identities and rejects client-supplied bindings', async () => {
+  const store=new Store(':memory:'),links=new WorkspaceLinks(store);
+  try {
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('origin','origin','http://localhost/','origin-workspace','hidden');
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('target','target','http://localhost/','target-workspace','hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('target',JSON.stringify([{id:'stable-project',name:'target'}]));
+    const id=randomUUID();
+    links.enqueue('origin',{id,method:'POST',path:'/tasks/asker/messages',body:{text:'@target#1에 물어보세요'}});
+    const payload=JSON.parse((store.database.prepare('SELECT payload FROM workspace_delivery WHERE id=?').get(id) as {payload:string}).payload);
+    assert.deepEqual(payload.body.__desk_request_mentions,[{name:'target',workspace_id:'target-workspace',project_id:'stable-project'}]);
+    assert.throws(()=>links.enqueue('origin',{id:randomUUID(),method:'POST',path:'/compose',body:{text:'@target 물어봐',__desk_request_mentions:payload.body.__desk_request_mentions}}),{status:400});
+  }finally{await links.close();store.database.close();}
+});
+
 test('project owner lookup uses the persisted cache without probing an offline workspace on each mention', async () => {
   const store = new Store(':memory:'), links = new WorkspaceLinks(store);
   let reads = 0;

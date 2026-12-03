@@ -121,6 +121,7 @@ const select=(db:DatabaseSync,table:Table,where='1',args:(string|number)[]=[]):R
   // Keep the fingerprint identical for ordinary rows in bundles produced before notes were added.
   const optional = table === 'task' ? 'kind' : table === 'queued' ? 'note_context_json' : undefined;
   if (optional) for (const row of rows) if (row[optional] === null) delete row[optional];
+  if (table === 'queued') for (const row of rows) if (row.request_mentions_json === null) delete row.request_mentions_json;
   return rows;
 };
 const hasTable=(db:DatabaseSync,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);

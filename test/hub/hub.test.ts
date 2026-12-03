@@ -864,6 +864,18 @@ test('a project request does not silently target an older Codex task when the ne
   assert.equal(hub.store.openRequests().length, 0);
 });
 
+test('queued user input retains its accepted cross-workspace mention identities', () => {
+  const {hub,taskId,sessionId}=started();
+  const bindings=[{name:'target',workspace_id:'remote-workspace',project_id:'original-project'}];
+  const response=workspaceApi(hub,'POST',new URL(`/tasks/${taskId}/messages`,'http://workspace'),{text:'@target#1에게 확인하세요',__desk_request_mentions:bindings});
+  assert.equal(response.status,202);
+  const queued=hub.store.queued({sessionId})[0];
+  assert.deepEqual(queued.request_mentions,bindings);
+  hub.sendQueuedNow(taskId,queued.id);
+  assert.deepEqual((hub.store.lastEventOf(taskId,'user')!.payload as {request_mentions:unknown}).request_mentions,bindings);
+  hub.dispose();
+});
+
 test('renamed and reused project mentions require approval until a new user instruction', () => {
   const { hub, dir } = setup();
   const original = hub.compose(`@target:${dir} #codex 원래 대상`);

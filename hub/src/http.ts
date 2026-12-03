@@ -545,7 +545,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
               const location=remoteLocation(body.root_path);
               if(location)owner=workspaces.remoteOwner(location.address)??owner;
             }
-            if(workspaceUrl.pathname==='/compose'&&typeof body.text==='string'){
+            if(workspaceUrl.pathname==='/compose'&&typeof body.text==='string'&&req.headers['x-desk-workspace']!=='local'){
               const mention=(parseNoteCompose(body.text)??parseCompose(body.text)).mention;
               const path=mention?.path;
               const location=path&&remoteLocation(path);

@@ -107,6 +107,7 @@ export interface Queued {
   skill_snapshot?: import('../../shared/protocol.ts').SkillSnapshot;
   channel_context?: ChannelContext;
   note_context?: NoteContext;
+  request_mentions?: import('../../shared/events.ts').RequestMentionBinding[];
   connector_context?: import('./connector-broker.ts').ConnectorExecutionContext | null;
 }
 export type ScheduledReply = Pick<Queued, 'id' | 'task_id' | 'session_id' | 'text' | 'created_at'> & { scheduled_at: string };
@@ -245,6 +246,7 @@ export class Store {
     if (!queuedCols.some((c) => c.name === 'connector_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN connector_context_json TEXT');
     if (!queuedCols.some((c) => c.name === 'skill_snapshot_json')) this.db.exec('ALTER TABLE queued ADD COLUMN skill_snapshot_json TEXT');
     if (!queuedCols.some((c) => c.name === 'note_context_json')) this.db.exec('ALTER TABLE queued ADD COLUMN note_context_json TEXT');
+    if (!queuedCols.some((c) => c.name === 'request_mentions_json')) this.db.exec('ALTER TABLE queued ADD COLUMN request_mentions_json TEXT');
     const channelCols = this.db.prepare('PRAGMA table_info(channel)').all() as { name: string }[];
     if (!channelCols.some((c) => c.name === 'conversation_task_id')) this.db.exec('ALTER TABLE channel ADD COLUMN conversation_task_id TEXT REFERENCES task(id) ON DELETE SET NULL');
     // After the migrations above, since some index columns they add.
@@ -716,9 +718,9 @@ export class Store {
 
   enqueue(q: Queued) {
     this.origins.remember(q.id);
-    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, ord)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
-      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null);
+    this.db.prepare(`INSERT INTO queued (id, task_id, session_id, text, body, skills_json, mode, created_at, kind, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, request_mentions_json, ord)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(ord), 0) + 1 FROM queued))`)
+      .run(q.id, q.task_id, q.session_id, q.text, q.body, JSON.stringify(q.skills), q.mode, q.created_at, q.kind ?? null, q.channel_context ? JSON.stringify(q.channel_context) : null, q.skill_snapshot ? JSON.stringify(q.skill_snapshot) : null, q.connector_context === undefined ? null : JSON.stringify(q.connector_context), q.note_context ? JSON.stringify(q.note_context) : null, q.request_mentions ? JSON.stringify(q.request_mentions) : null);
   }
   /** Hands a session's waiting messages to the session that replaced it. */
   moveQueued(fromSession: string, toSession: string) {
@@ -728,8 +730,8 @@ export class Store {
   queued(by: { sessionId?: string; taskId?: string } = {}): Queued[] {
     const [where, arg] = by.sessionId ? ['WHERE session_id = ?', by.sessionId] : by.taskId ? ['WHERE task_id = ?', by.taskId] : ['', null];
     const stmt = this.db.prepare(`SELECT * FROM queued ${where} ORDER BY ord, created_at, rowid`);
-    const rows = (arg ? stmt.all(arg) : stmt.all()) as unknown as (Omit<Queued, 'skills' | 'skill_snapshot'> & { skills_json: string; channel_context_json: string | null; skill_snapshot_json: string | null; connector_context_json: string | null; note_context_json: string | null; ord: number })[];
-    return rows.map(({ skills_json, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, ord: _, ...q }) => ({ ...q, ...(connector_context_json !== null ? {connector_context:JSON.parse(connector_context_json)} : {}), skills: JSON.parse(skills_json), ...(channel_context_json ? { channel_context: JSON.parse(channel_context_json) } : {}), ...(skill_snapshot_json ? { skill_snapshot: JSON.parse(skill_snapshot_json) } : {}), ...(note_context_json ? { note_context: JSON.parse(note_context_json) } : {}) }));
+    const rows = (arg ? stmt.all(arg) : stmt.all()) as unknown as (Omit<Queued, 'skills' | 'skill_snapshot'> & { skills_json: string; channel_context_json: string | null; skill_snapshot_json: string | null; connector_context_json: string | null; note_context_json: string | null; request_mentions_json: string | null; ord: number })[];
+    return rows.map(({ skills_json, channel_context_json, skill_snapshot_json, connector_context_json, note_context_json, request_mentions_json, ord: _, ...q }) => ({ ...q, ...(connector_context_json !== null ? {connector_context:JSON.parse(connector_context_json)} : {}), skills: JSON.parse(skills_json), ...(channel_context_json ? { channel_context: JSON.parse(channel_context_json) } : {}), ...(skill_snapshot_json ? { skill_snapshot: JSON.parse(skill_snapshot_json) } : {}), ...(note_context_json ? { note_context: JSON.parse(note_context_json) } : {}), ...(request_mentions_json ? { request_mentions: JSON.parse(request_mentions_json) } : {}) }));
   }
   /** Puts waiting messages in the order of `ids` (all of one task's), reusing their order slots. */
   reorderQueued(ids: string[]) {

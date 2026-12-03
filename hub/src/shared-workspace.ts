@@ -136,7 +136,11 @@ export class SharedWorkspace {
       throw new HttpError(401,'공유 작업공간 연결 권한이 없거나 취소되었습니다');
   }
   execute(peer: string, input: unknown): WorkspaceResult {
-    const op = operation(input), hash = digest(canonical(op));
+    const op = operation(input);
+    // Mention bindings are derived metadata. Replaying the same user operation must retain its
+    // original receipt even when a newer gateway can supply bindings that were absent before.
+    const {__desk_request_mentions: ignoredBindings, ...inputBody} = op.body;
+    const hash = digest(canonical({...op,body:inputBody}));
     if (!this.localAuthority && localAuthorityRoute(op.method,op.path)) throw new HttpError(400,'공유 작업공간에서 지원하지 않는 요청입니다');
     this.assertPeer(peer);
     const prior = this.db.prepare('SELECT digest,result,peer_id FROM workspace_receipt WHERE id=?').get(op.id) as {digest:string;result:string;peer_id:string}|undefined;
