@@ -678,6 +678,19 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.mouse.move(bounds.x+bounds.width/2+100,bounds.y+50,{steps:5});await page.mouse.up();
       assert.ok(await page.$eval(first,e=>e.getBoundingClientRect().width)>keyWidth,'shared column handle supports pointer resizing');
       await handle.click({count:2});await sameWidths();
+      for (const [delta, expected] of [[-1000, 260], [1000, 900]]) {
+        await page.$eval(first,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+        const bounds=await handle.boundingBox();
+        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+        await page.mouse.move(bounds.x+bounds.width/2+delta,bounds.y+50,{steps:5});
+        await page.waitForFunction(({first,expected})=>{
+          const column=document.querySelector(first);
+          return column.querySelector('.wbadge')?.textContent===`${expected}px` && Math.abs(column.getBoundingClientRect().width-expected)<1;
+        },{}, {first,expected});
+        await page.mouse.up();
+        await page.$eval(first,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+        await handle.click({count:2});await sameWidths();
+      }
       await page.setViewport({width:1800,height:1000});await sameWidths();
       await page.setViewport({width:2400,height:1000});await sameWidths();
       events=agents.map((a,i)=>({id:12000+i,task_id:taskId,session_id:a.session_id,subagent_id:a.id,

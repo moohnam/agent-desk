@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { WIDTH_PRESETS } from './columns.ts';
+import { MAX_WIDTH, MIN_WIDTH, WIDTH_PRESETS } from './columns.ts';
 
 /** Pointer completion and unmount share cleanup, including a column disappearing during a drag. */
 function useResizeDrag(onEnd: () => void) {
@@ -67,7 +67,8 @@ export function ResizeHandle({ width, onResize }: { width: number; onResize: (px
           const el = e.currentTarget, startX = e.clientX;
           const at = (ev: PointerEvent) => {
             const raw = Math.round((width + ev.clientX - startX) / 10) * 10;
-            return WIDTH_PRESETS.find((p) => Math.abs(p.px - raw) <= SNAP)?.px ?? raw;
+            const snapped = WIDTH_PRESETS.find((p) => Math.abs(p.px - raw) <= SNAP)?.px ?? raw;
+            return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, snapped));
           };
           const move = (ev: PointerEvent) => { const px = at(ev); setDrag(px); onResize(px); };
           startDrag(el, e.pointerId, move);
