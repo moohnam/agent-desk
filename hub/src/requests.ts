@@ -399,16 +399,35 @@ export class AgentRequests {
       .get(taskId,userEventId);
   }
 
+  localMentionBindings(text: string): import('../../shared/events.ts').LocalRequestMention[] {
+    const projects = this.core.store.listProjects();
+    return [...new Set(mentionsIn(text).map(m => m.name.toLowerCase()))].flatMap(name => {
+      const matches = projects.filter(project => project.name.toLowerCase() === name);
+      return matches.length === 1 ? [{name, project_id: matches[0].id}] : [];
+    });
+  }
+
   private allowedByUser(fromTaskId: string, to: Task): boolean {
     const event = this.core.store.lastEventOf(fromTaskId,'user');
     if (!event || this.resumedAfter(fromTaskId,event.id)) return false;
-    const p = event.payload as { text?: string; request?: unknown } | undefined;
+    const p = event.payload as import('../../shared/events.ts').UserPayload | undefined;
     if (!p?.text || p.request) return false;
+    if (p.request_mentions !== undefined) {
+      const identity = this.core.store.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_identity'").get()
+        ? this.core.store.database.prepare('SELECT id FROM workspace_identity').get() as {id:string}|undefined : undefined;
+      if (!identity || !p.request_mentions.some(binding => binding.workspace_id === identity.id
+        && binding.project_id === to.project_id && binding.name.toLowerCase() === this.core.store.getProject(to.project_id)?.name.toLowerCase())) return false;
+    }
     const own = this.core.store.getTask(fromTaskId)!.project_id;
     return mentionsIn(p.text).some((m) => {
-      if (!this.unchangedMention(m.name, event.id)) return false;
-      const project = this.core.store.findProjectByName(m.name);
-      if (!project || project.id !== to.project_id) return false;
+      // Delayed event IDs say when input was delivered, not when the user chose its target.
+      if (p.queued_at || p.request_local_mentions !== undefined) {
+        if (!p.request_local_mentions?.some(binding => binding.name.toLowerCase() === m.name.toLowerCase()
+          && binding.project_id === to.project_id)) return false;
+      } else if (!this.unchangedMention(m.name, event.id)) return false;
+      const projects = this.core.store.listProjects().filter(project => project.name.toLowerCase() === m.name.toLowerCase());
+      if (projects.length !== 1 || projects[0].id !== to.project_id) return false;
+      const project = projects[0];
       return m.no ? m.no === to.seq : project.id !== own;
     });
   }

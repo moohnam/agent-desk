@@ -134,7 +134,7 @@ function inputContext(body: Record<string, any>) {
   if (bindings !== undefined && (!Array.isArray(bindings) || bindings.length > 100 || bindings.some(b => !b
       || typeof b.name !== 'string' || typeof b.workspace_id !== 'string' || typeof b.project_id !== 'string')))
     throw new HttpError(400, '사용자 멘션의 대상 정보가 잘못되었습니다');
-  return { ...noteContext(body.note_context), ...(bindings?.length ? {request_mentions: bindings} : {}) };
+  return { ...noteContext(body.note_context), ...(bindings !== undefined ? {request_mentions: bindings} : {}) };
 }
 
 /** Existing-session controls must work even if the defaults file or a new runner feature is unavailable. */
@@ -245,7 +245,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           return reply(202, { ok: true, task_id, ...receipt });
         }
         case 'POST /tasks/:id/scheduled-replies':
-          return reply(202, hub.scheduleReply(id, body.text, body.scheduled_at, scheduleAcceptedAt, body.session_id));
+          return reply(202, hub.scheduleReply(id, body.text, body.scheduled_at, scheduleAcceptedAt, body.session_id, inputContext(body).request_mentions));
         case 'PATCH /tasks/:id/notes/:id':
           return reply(200, hub.updateNote(id, noteEventId(parts[4]), body.text));
         case NOTE_CUT_ROUTE:

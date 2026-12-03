@@ -137,7 +137,7 @@ export function useHub() {
             setEvents((prev) => mergeEvents(prev.filter(e => !deleted.current.has(e.task_id)),
               visibleNoteEvents(previews.filter(e => !deleted.current.has(e.task_id))), FEED_CAP));
             const projectMap = new Map(s.projects.map(p => [p.id, p]));
-            for (const [id, project] of projectUpdates) projectMap.set(id, project);
+            for (const [id, project] of projectUpdates) if (targeted(id)) projectMap.set(id, project);
             const nextProjects = [...projectMap.values()].filter(p => !deletedProjects.current.has(p.id));
             for (const [id, task] of nextTasks) {
               const project = projectUpdates.get(task.project_id);
@@ -145,7 +145,9 @@ export function useHub() {
             }
             if (scope === undefined || s.availableSources?.includes(scope)) {
               assignProjectColors(nextProjects);
-              setProjects(prev => scope === undefined ? nextProjects : [...prev.filter(p => !targeted(p.id)), ...nextProjects]);
+              const next = scope === undefined ? nextProjects : [...currentProjects.current.filter(p => !targeted(p.id)), ...nextProjects];
+              currentProjects.current = next;
+              setProjects(next);
             }
             if (available.has('') && channelRefresh.current === channelUpdates) {
               const next = new Map((s.channels ?? []).map((channel) => [channel.id, channel]));

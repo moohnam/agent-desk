@@ -545,9 +545,10 @@ export class WorkspaceLinks {
   }
   async read(id:string,path:string,timeout?:number,signal?:AbortSignal) {
     const usage = /^\/runner-usage(?:\?|$)/.test(path);
+    const version = this.projectNameVersions.get(id);
     const reply=await this.request(this.link(id),`/v1/read?path=${encodeURIComponent(path)}`,{signal},false,timeout,usage);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
-    if (path === '/state' && reply.status === 200) this.rememberProjectNames(id, reply.body?.projects);
+    if (path === '/state' && reply.status === 200 && this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, reply.body?.projects);
     return reply;
   }
   async runnerUsageTargets(id: string, signal?: AbortSignal): Promise<UsageTarget[]> {
@@ -725,9 +726,9 @@ export class WorkspaceLinks {
       }
       this.db.exec('SAVEPOINT connector_enqueue');
       try {
-      if (!literalNote && connectorUserInput(op.method, op.path)) {
+      if (!literalNote && (connectorUserInput(op.method, op.path) || op.method === 'POST' && /^\/tasks\/[^/]+\/scheduled-replies$/.test(path))) {
         const bindings = text ? this.requestMentionBindings(text) : [];
-        if (bindings.length) preparedOp.body.__desk_request_mentions = bindings;
+        preparedOp.body.__desk_request_mentions = bindings;
         if(this.connectorAuthority)preparedOp.body.__desk_connector_identity=this.connectorAuthority.identity();
         const scopes=connectorInputScopes(op.method,op.path,op.body);
         if (scopes.length) {
@@ -766,20 +767,24 @@ export class WorkspaceLinks {
         if(this.stopped)break;
         try {
           const op=JSON.parse(row.payload) as WorkspaceOperation;
-          const complete = (status: number, body: unknown) => {
+          const complete = async (status: number, body: unknown) => {
             this.db.prepare('UPDATE workspace_delivery_attempt SET completed_at=? WHERE id=?').run(new Date().toISOString(),row.id);
             // Drop prompts and secret answers once delivery is confirmed. Keep the receipt and digest.
             this.db.prepare('UPDATE workspace_delivery SET status=?,result=?,payload=?,prepared_payload=NULL WHERE id=?')
               .run(status,JSON.stringify(body),status<400?JSON.stringify({id:op.id,method:op.method,path:op.path}):row.payload,row.id);
-            if (status < 400 && (op.method === 'PATCH' && /^\/projects\/[^/]+$/.test(op.path) || op.method === 'POST' && op.path === '/projects'))
-              this.rememberProjectMessage(id, {type:'project',project:body as import('../../shared/api.ts').Project});
+            if (status < 400 && (op.method === 'PATCH' && /^\/projects\/[^/]+$/.test(op.path) || op.method === 'POST' && op.path === '/projects')) {
+              // A successful receipt may describe a rename older than our cache. Read current metadata.
+              this.projectNameVersions.set(id, (this.projectNameVersions.get(id) ?? 0) + 1);
+              await this.projectNameSync.get(id);
+              await this.syncProjectNames(id);
+            }
             if (op.method === 'DELETE' && removalPath(op.path)) this.invalidateRemovals();
           };
           const receipt = async () => {
             const reply = await this.request(this.link(id), '/v1/receipts/' + encodeURIComponent(op.id));
             if (this.stopped) return 'unavailable';
             if ('status' in reply && reply.status === 200 && Number.isInteger(reply.body?.status) && reply.body.status >= 200 && reply.body.status < 500) {
-              complete(reply.body.status, reply.body.body);
+              await complete(reply.body.status, reply.body.body);
               return 'recorded';
             }
             if ('status' in reply && reply.status === 404 && (!mayHaveSent || reply.body?.code === 'receipt_not_found' || reply.body?.error === '처리 기록이 없습니다')) return 'missing';
@@ -788,7 +793,7 @@ export class WorkspaceLinks {
           };
           const unsupported = async (feature: string, error: string) => {
             const state = await receipt();
-            if (state === 'missing') complete(409,{code:'unsupported_feature',feature,error});
+            if (state === 'missing') await complete(409,{code:'unsupported_feature',feature,error});
             return state !== 'unavailable';
           };
           if (workspaceRoute(op.method, op.path) === 'PATCH /projects/:id') {
@@ -825,7 +830,7 @@ export class WorkspaceLinks {
             if(state==='unavailable')break;
             if(state==='recorded')continue;
             if(connectorInputScopes(op.method,op.path,op.body).length) {
-              complete(409,{error:'업데이트 전 입력의 권한은 자동 승계하지 않습니다. 내용을 확인하고 태그와 함께 다시 보내세요'});
+              await complete(409,{error:'업데이트 전 입력의 권한은 자동 승계하지 않습니다. 내용을 확인하고 태그와 함께 다시 보내세요'});
               continue;
             }
             if(connectorGrant.capability)this.connectorAuthority?.revoke(connectorGrant.capability);
@@ -837,7 +842,7 @@ export class WorkspaceLinks {
             // A lost response must not turn an already committed input into an expiry error.
             const state=await receipt();
             if(state==='unavailable')break;
-            if(state==='missing')complete(409,{error:'대기 중 외부 연결 허가가 만료되었습니다. 현재 연결을 확인하고 입력을 다시 보내주세요'});
+            if(state==='missing')await complete(409,{error:'대기 중 외부 연결 허가가 만료되었습니다. 현재 연결을 확인하고 입력을 다시 보내주세요'});
             continue;
           }
           if (selection || op.body.__desk_connector_grant) {
@@ -904,7 +909,7 @@ export class WorkspaceLinks {
             && (r.body?.code==='connector_permission' || r.body?.error==='사용자 입력과 외부 연결 허가가 일치하지 않거나 만료되었습니다'
               || r.body?.error==='입력 태그와 외부 조회 권한 범위가 일치하지 않습니다');
           if(!('status' in r)||r.status>=500||r.status===401||r.status===403&&!requestDenied||(r.status===409&&r.body?.code==='workspace_mismatch')){failure('status' in r?`http_${r.status}`:'invalid_response');break;}
-          complete(r.status, r.body);
+          await complete(r.status, r.body);
         }catch(error){failure(error instanceof Error ? error.name : 'request_failed');break;}
       }
     })().finally(()=>this.flushing.delete(id));
@@ -949,9 +954,10 @@ export class WorkspaceLinks {
       else {release();res.end();}return;
     }
     if(req.method==='GET'||req.method==='HEAD') {
+      const version = this.projectNameVersions.get(id);
       const r=await this.request(link,`/v1/read?path=${encodeURIComponent(path)}`);
       if('status' in r){
-        if (path === '/state' && r.status === 200) this.rememberProjectNames(id, r.body?.projects);
+        if (path === '/state' && r.status === 200 && this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, r.body?.projects);
         return json(res,r.status,r.body);
       }return;
     }

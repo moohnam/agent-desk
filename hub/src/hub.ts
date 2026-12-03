@@ -437,6 +437,7 @@ export class Hub extends DeskCore {
   /** With `create`, a missing directory is made (with its parents) instead of refused. */
   createProject(name: string, rootPath: string, create = false) {
     if (!name?.trim() || !rootPath?.trim()) throw new HttpError(400, 'name and root_path are required');
+    if (this.store.findProjectByName(name.trim())) throw new HttpError(409, '이미 사용 중인 프로젝트 이름입니다');
     rootPath = this.projectPath(rootPath);
     const remote = this.remotes.forPath(rootPath);
     if (!remote) {
@@ -460,8 +461,8 @@ export class Hub extends DeskCore {
       if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, '프로젝트 이름을 입력하세요');
       const next = name.trim();
       if (/[\s:@#\x00-\x1f\x7f]/u.test(next)) throw new HttpError(400, '프로젝트 이름에는 공백, @, #, : 또는 제어 문자를 쓸 수 없습니다');
-      const duplicate = this.store.findProjectByName(next);
-      if (duplicate && duplicate.id !== projectId) throw new HttpError(409, '이미 사용 중인 프로젝트 이름입니다');
+      const duplicate = this.store.listProjects().some(p => p.id !== projectId && p.name.toLowerCase() === next.toLowerCase());
+      if (duplicate) throw new HttpError(409, '이미 사용 중인 프로젝트 이름입니다');
       if (next === project.name) return project;
       this.requests.projectRenamed(project.name, next);
       this.store.renameProject(projectId, next);
@@ -718,7 +719,7 @@ export class Hub extends DeskCore {
       this.store.enqueue({
         id, task_id: taskId, session_id: session.id, text: text.trim(), body: c.body,
         skills: c.skills, skill_snapshot: skillSnapshot, connector_context: this.connectorContext.getStore(), mode: c.mode ?? null, created_at: now(),
-        ...context,
+        ...context, request_local_mentions: this.requests.localMentionBindings(text),
       });
       if (receipt) receipt.queued_id = id;
       this.publishTask(taskId);
@@ -748,7 +749,7 @@ export class Hub extends DeskCore {
     });
   }
 
-  scheduleReply(taskId: string, text: string, scheduledAt: unknown, acceptedAt = Date.now(), expectedSession?: unknown) {
+  scheduleReply(taskId: string, text: string, scheduledAt: unknown, acceptedAt = Date.now(), expectedSession?: unknown, requestMentions?: UserPayload['request_mentions']) {
     requireAdmission();
     const instant = scheduledReplyInstant(scheduledAt);
     if (!Number.isFinite(instant))
@@ -763,7 +764,7 @@ export class Hub extends DeskCore {
       throw new HttpError(400, scheduledReplyPlainText);
     if (this.remotes.canQueue(session.id) && body.includes(config.uploadsDir + '/'))
       throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에서 읽을 수 있는 경로를 입력하세요');
-    const q: ScheduledReply = { id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString() };
+    const q: ScheduledReply = { id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
     this.store.scheduleReply(q);
     this.publishTask(taskId);
     this.armScheduledReplies();
@@ -853,7 +854,7 @@ export class Hub extends DeskCore {
     if (!input || typeof input.text !== 'string' || !input.text.trim() || Buffer.byteLength(input.text) > 32 * 1024)
       throw new HttpError(400, '질문을 입력해 주세요 (최대 32 KiB)');
     const context = channelContext(this.store, channelId, input.entry_ids);
-    const mentions = requestMentions?.length ? {request_mentions:requestMentions} : {};
+    const mentions = requestMentions !== undefined ? {request_mentions:requestMentions} : {};
     const c = this.parse(input.text);
     if (c.delivery === 'new' || c.delivery === 'fork') throw new HttpError(400, '채널 대화는 하나로 이어집니다. 별도 작업은 일반 작성창에서 시작해 주세요');
     if (!c.body && !c.skills.length) throw new HttpError(400, '자료에 대해 질문할 내용을 입력해 주세요');
@@ -1012,6 +1013,7 @@ export class Hub extends DeskCore {
       ...(q.channel_context && { channel_context: q.channel_context }),
       ...(q.note_context && { note_context: q.note_context }),
       ...(q.request_mentions && { request_mentions: q.request_mentions }),
+      ...(q.request_local_mentions && { request_local_mentions: q.request_local_mentions }),
     });
   }
 

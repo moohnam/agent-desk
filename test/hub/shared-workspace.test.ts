@@ -452,6 +452,69 @@ test('project owner lookup uses the persisted cache without probing an offline w
   } finally { await links.close(); store.database.close(); }
 });
 
+for (const entry of ['read', 'proxy'] as const) {
+  for (const update of ['rename', 'sse'] as const) {
+    test(`a delayed ${entry} state cannot roll back project routing after ${update}`, async () => {
+      const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+      let current = {id:'project', name:'old'};
+      const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const authority = createServer(async (req,res) => {
+        const reply = (body:unknown) => res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(body));
+        if (req.url === '/v1/identity') {reply({version:1,workspace_id:'workspace',projects:[current],capabilities:{project_rename:1}});return;}
+        if (req.url?.startsWith('/v1/read?')) {
+          const snapshot = {...current}; started.resolve(); await release.promise; reply({projects:[snapshot]});return;
+        }
+        if (req.url === '/v1/operation') {
+          current = {...current, name:'new'};reply(current);return;
+        }
+        res.writeHead(404).end();
+      });
+      const url = await listen(authority);
+      let gateway:Server|undefined;
+      try {
+        const link = await links.attach({name:'runner', url, token:'a'.repeat(32)});
+        let pending:Promise<unknown>;
+        if (entry === 'read') pending = links.read(link.id, '/state');
+        else {
+          gateway = createServer((req,res) => {void links.proxy(link.id, '/state', req,res).catch(e => res.destroy(e));});
+          pending = listen(gateway).then(base => fetch(base).then(reply => reply.json()));
+        }
+        await started.promise;
+        if (update === 'rename') {
+          links.enqueue(link.id, {id:randomUUID(), method:'PATCH', path:'/projects/project', body:{name:'new'}});
+          await links.flush(link.id);
+        } else (links as any).rememberProjectMessage(link.id, {type:'project', project:{...current,name:'new'}});
+        assert.equal(await links.projectOwner('new'), link.id);
+        release.resolve();await pending;
+        assert.equal(await links.projectOwner('new'), link.id);
+        assert.equal(await links.projectOwner('old'), undefined);
+      } finally {release.resolve();await links.close();store.database.close();if (gateway) await stop(gateway);await stop(authority);}
+    });
+  }
+}
+
+test('a successful old project receipt refreshes current names instead of replaying stale metadata', async () => {
+  const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let current = {id:'project', name:'before'};
+  const authority = createServer(async (req,res) => {
+    const reply = (body:unknown) => res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));
+    if (req.url === '/v1/identity') {reply({version:1,workspace_id:'workspace',projects:[current],capabilities:{project_rename:1}});return;}
+    if (req.url === '/v1/operation') {started.resolve();await release.promise;reply({...current,name:'old-receipt'});return;}
+    res.writeHead(404).end();
+  });
+  try {
+    const link = await links.attach({name:'runner',url:await listen(authority),token:'a'.repeat(32)});
+    links.enqueue(link.id,{id:randomUUID(),method:'PATCH',path:'/projects/project',body:{name:'old-receipt'}});
+    const pending = links.flush(link.id);await started.promise;
+    current = {...current,name:'latest'};
+    (links as any).rememberProjectMessage(link.id,{type:'project',project:current});
+    release.resolve();await pending;
+    assert.equal(await links.projectOwner('latest'),link.id);
+    assert.equal(await links.projectOwner('old-receipt'),undefined);
+  } finally {release.resolve();await links.close();store.database.close();await stop(authority);}
+});
+
 test('a gateway persists project renames, replays receipts, and returns duplicate name failures', async () => {
   const f = fixture(), authority = f.runtime.workspace.server(), url = await listen(authority);
   const store = new Store(join(f.dir, 'rename-gateway.db')), links = new WorkspaceLinks(store);

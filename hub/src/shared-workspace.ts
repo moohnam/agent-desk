@@ -190,11 +190,13 @@ export class SharedWorkspace {
       const stamped = op.body.__desk_schedule_accepted_at;
       const acceptedAt = op.method === 'POST' && /^\/tasks\/[^/]+\/scheduled-replies$/.test(url.pathname)
         && typeof stamped === 'number' && Number.isSafeInteger(stamped) && stamped >= 0 ? stamped : undefined;
+      // Legacy gateways cannot prove which project a delayed mention originally named.
+      const inputBody = op.body.__desk_request_mentions === undefined ? {...op.body, __desk_request_mentions:[]} : op.body;
       const author=this.author(peer);
       try { result = this.hub.store.origins.with(author,()=>this.hub.atomic(()=>this.hub.withInputPeer(peer, ()=>this.hub.withConnectorIdentity(identity,()=>this.hub.withConnectorContext(connectorContext, ()=>this.hub.withInstructions(literalNote ? undefined : op.body.__desk_instructions, ()=>snapshot
         ? this.hub.withSkillSnapshot(snapshot,
-          () => workspaceApi(this.hub,op.method,url,op.body,acceptedAt))
-        : workspaceApi(this.hub,op.method,url,op.body,acceptedAt))))))); }
+          () => workspaceApi(this.hub,op.method,url,inputBody,acceptedAt))
+        : workspaceApi(this.hub,op.method,url,inputBody,acceptedAt))))))); }
       catch (e) {
         if (!(e instanceof HttpError) || e.status >= 500) throw e;
         result = {status:e.status,body:{error:e.message}};

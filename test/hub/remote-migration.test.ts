@@ -112,19 +112,22 @@ test('remote transfer preserves notes and queued note snapshots without changing
   const f = fixture(), target = new Store(join(f.dir, 'target.db'));
   try {
     const ordinary = exportRemoteTransfer(f.source.database, f.runnerId);
-    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json');
+    f.source.database.exec('ALTER TABLE task DROP COLUMN kind; ALTER TABLE queued DROP COLUMN note_context_json; ALTER TABLE queued DROP COLUMN request_local_mentions_json');
     const legacy = exportRemoteTransfer(f.source.database, f.runnerId);
     assert.equal(legacy.fingerprint, ordinary.fingerprint);
 
     // Write through the current store after updating the source schema in place.
-    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT');
+    f.source.database.exec('ALTER TABLE task ADD COLUMN kind TEXT; ALTER TABLE queued ADD COLUMN note_context_json TEXT; ALTER TABLE queued ADD COLUMN request_local_mentions_json TEXT');
     const note = f.hub.compose('@remote #note 수집');
     f.hub.sendMessage(note.id, '#slack 원문');
     const context = [{ title: note.title, text: '#slack 원문' }];
     f.source.database.prepare('UPDATE queued SET note_context_json = ? WHERE id = ?').run(JSON.stringify(context), 'queued-remote');
+    const mentionBindings = [{name:'local', project_id:'project-local'}];
+    f.source.database.prepare('UPDATE queued SET request_local_mentions_json=? WHERE id=?').run(JSON.stringify(mentionBindings),'queued-remote');
     const bundle = exportRemoteTransfer(f.source.database, f.runnerId);
     importRemoteTransfer(bundle, target, f.journal);
     verifyRemoteImport(bundle, target.database, f.journal);
+    assert.deepEqual(target.queued({taskId:'task-remote'})[0].request_local_mentions,mentionBindings);
     assert.equal(target.getTask(note.id)?.kind, 'note');
     assert.deepEqual(target.listSessions(note.id), []);
     assert.deepEqual(target.listEvents(note.id)[0].payload, { text: '#slack 원문', revision: 0 });
@@ -506,6 +509,12 @@ test('empty legacy project merges into existing shared source without changing i
     collision.fingerprint=createHash('sha256').update(JSON.stringify({runnerId:collision.runner_id,address:collision.address,
       rows:collision.rows,legacy:collision.legacy,skills:collision.skills})).digest('hex');
     assert.throws(()=>importEmptyRemoteProjects(collision,target!.database,oldJournal,sharedJournal!),/충돌/);
+    target.renameProject('existing-project','équipe');
+    collision.rows.project[0].name='ÉQUIPE';
+    collision.fingerprint=createHash('sha256').update(JSON.stringify({runnerId:collision.runner_id,address:collision.address,
+      rows:collision.rows,legacy:collision.legacy,skills:collision.skills})).digest('hex');
+    assert.throws(()=>importEmptyRemoteProjects(collision,target!.database,oldJournal,sharedJournal!),/충돌/);
+    target.renameProject('existing-project','existing');
     importEmptyRemoteProjects(bundle,target.database,oldJournal,sharedJournal);
     importEmptyRemoteProjects(bundle,target.database,oldJournal,sharedJournal);
     const aborted=abortEmptyRemoteMerge(bundle,target.database,oldJournal,sharedJournal);

@@ -12,6 +12,8 @@ import type { RunnerPort } from '../../hub/src/runner/client.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
 import { parseScheduledReply, scheduledReplyDraft } from '../../shared/scheduled-reply.ts';
 import { HttpError } from '../../hub/src/errors.ts';
+import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
+import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
 
 /** A runner that records the hub's commands; the test plays the runner's side with `say`. */
 class FakeRunner implements RunnerPort {
@@ -896,6 +898,124 @@ test('renamed and reused project mentions require approval until a new user inst
   assert.notEqual(fresh.status, 'approval');
   assert.equal(fresh.approval_id, null);
   hub.dispose();
+});
+
+for (const delivery of ['automatic', 'scheduled'] as const) {
+  for (const targetState of ['unchanged', 'reused', 'unbound', 'legacy'] as const) {
+    test(`${delivery} delayed mentions preserve the accepted project identity: ${targetState}`, t => {
+      t.mock.timers.enable({apis:['Date', 'setTimeout'], now:new Date('2026-12-03T07:00:00Z')});
+      const {hub, runner, dir} = setup();
+      t.after(() => {hub.dispose(); hub.store.database.close(); rmSync(dir, {recursive:true});});
+      const original = targetState === 'unbound' ? undefined : hub.compose(`@target:${dir} #codex original`);
+      const asker = hub.compose(`@asker:${dir} #codex start`);
+      const session = hub.store.latestSession(asker.id)!;
+      runner.say({type:'busy', sessionId:session.id, busy:true});
+      const text = '@target#1에 물어보세요';
+      if (delivery === 'scheduled') {
+        hub.scheduleReply(asker.id, text, new Date(Date.now()+1000).toISOString());
+        if (targetState === 'legacy') hub.store.database.exec('UPDATE scheduled_reply SET request_local_mentions_json=NULL');
+        else assert.deepEqual(hub.store.scheduledReplies(asker.id)[0].request_local_mentions,
+          original ? [{name:'target', project_id:original.project_id}] : []);
+      } else {
+        hub.sendMessage(asker.id, text);
+        if (targetState === 'legacy') hub.store.database.exec('UPDATE queued SET request_local_mentions_json=NULL');
+        else assert.deepEqual(hub.store.queued({sessionId:session.id})[0].request_local_mentions,
+          original ? [{name:'target', project_id:original.project_id}] : []);
+      }
+      let target = original;
+      if (targetState === 'reused') hub.renameProject(original!.project_id, 'renamed');
+      if (targetState === 'reused' || targetState === 'unbound') target = hub.compose(`@target:${dir} #codex replacement`);
+      if (delivery === 'scheduled') t.mock.timers.tick(1000);
+      runner.say({type:'busy', sessionId:session.id, busy:false});
+      assert.equal(hub.store.queued({sessionId:session.id}).length, 0);
+      const request = hub.requests.request({to:target!.id, text:'delayed question', fromTaskId:asker.id});
+      if (targetState === 'unchanged') assert.equal(request.approval_id, null);
+      else {
+        assert.equal(request.status, 'approval');
+        assert.ok(request.approval_id);
+        hub.resolveApproval(request.approval_id!, false);
+        hub.sendMessage(asker.id, '@target#1에 새로 물어보세요 #now');
+        const fresh = hub.requests.request({to:target!.id, text:'fresh question', fromTaskId:asker.id});
+        assert.equal(fresh.approval_id, null, 'new user input authorizes the current owner of the name');
+      }
+    });
+  }
+}
+
+for (const delivery of ['automatic', 'scheduled'] as const) {
+  for (const targetState of ['unchanged', 'reused', 'unbound', 'legacy'] as const) {
+    test(`offline gateway ${delivery} input retains same-workspace target identity: ${targetState}`, async t => {
+      t.mock.timers.enable({apis:['Date', 'setTimeout'],now:new Date('2026-12-03T07:00:00Z')});
+      const {hub,runner,dir} = setup();
+      const gateway = new Store(':memory:'), links = new WorkspaceLinks(gateway);
+      const workspace = new SharedWorkspace(hub), peer = workspace.grant('gateway');
+      t.after(async () => {await links.close();gateway.database.close();hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+      const original = targetState === 'unbound' ? undefined : hub.compose(`@target:${dir} #codex original`);
+      const asker = hub.compose(`@asker:${dir} #codex start`), session = hub.store.latestSession(asker.id)!;
+      runner.say({type:'busy',sessionId:session.id,busy:false});
+      (links as any).request = async (_link:unknown,path:string,init?:{body:string}) => {
+        if (path === '/v1/identity') return {status:200,body:{version:1,workspace_id:workspace.id,projects:hub.store.listProjects()}};
+        if (path === '/v1/operation') return workspace.execute(peer.id,JSON.parse(init!.body));
+        throw Error(`unexpected ${path}`);
+      };
+      const link = await links.attach({name:'gateway',url:'http://localhost/',token:peer.token});
+      const operation = {id:'abcdefab-1234-5678-1234-abcdefabcdef',method:'POST',
+        path:`/tasks/${asker.id}/${delivery === 'scheduled' ? 'scheduled-replies' : 'messages'}`,
+        body:{text:'@target#1에 물어보세요',...(delivery === 'scheduled' && {scheduled_at:new Date(Date.now()+1000).toISOString()})}};
+      links.enqueue(link.id,operation);
+      if (targetState === 'legacy') {
+        const row = gateway.database.prepare('SELECT payload FROM workspace_delivery WHERE id=?').get(operation.id) as {payload:string};
+        const payload = JSON.parse(row.payload);delete payload.body.__desk_request_mentions;
+        gateway.database.prepare('UPDATE workspace_delivery SET payload=? WHERE id=?').run(JSON.stringify(payload),operation.id);
+      }
+      let target = original;
+      if (targetState === 'reused') hub.renameProject(original!.project_id,'renamed');
+      if (targetState === 'reused' || targetState === 'unbound') target = hub.compose(`@target:${dir} #codex replacement`);
+      await links.flush(link.id);
+      assert.equal((gateway.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(operation.id) as {status:number}).status,202);
+      if (delivery === 'scheduled') t.mock.timers.tick(1000);
+      const request = hub.requests.request({to:target!.id,text:'delayed gateway question',fromTaskId:asker.id});
+      if (targetState === 'unchanged') assert.equal(request.approval_id,null);
+      else {assert.equal(request.status,'approval');assert.ok(request.approval_id);}
+    });
+  }
+}
+
+test('channel messages retain an empty gateway mention binding through task creation and queueing', () => {
+  const {hub,dir} = setup();
+  try {
+    const target = hub.compose(`@target:${dir} #codex target`), project = hub.createProject('channel',dir);
+    const {channel} = hub.channels.create({name:'mentions',source:'push'});
+    const first = hub.sendChannelMessage(channel.id,{project_id:project.id,text:'#codex @target#1에 물어보세요'},[]);
+    assert.deepEqual((hub.store.lastEventOf(first.task.id,'user')!.payload as any).request_mentions,[]);
+    const request = hub.requests.request({to:target.id,text:'channel question',fromTaskId:first.task.id});
+    assert.equal(request.status,'approval');
+    hub.resolveApproval(request.approval_id!,false);
+    hub.sendChannelMessage(channel.id,{text:'@target#1에 다시 물어보세요'},[]);
+    const queued = hub.store.queued({taskId:first.task.id})[0];
+    assert.deepEqual(queued.request_mentions,[]);
+    hub.sendQueuedNow(first.task.id,queued.id);
+    const next = hub.requests.request({to:target.id,text:'queued channel question',fromTaskId:first.task.id});
+    assert.equal(next.status,'approval');
+  } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});}
+});
+
+test('non-ASCII project names share the UI case rule and existing collisions remain recoverable by ID', () => {
+  const {hub, dir} = setup();
+  try {
+    const original = hub.createProject('équipe', dir), other = hub.createProject('other', dir);
+    assert.equal(hub.store.findProjectByName('ÉQUIPE')?.id, original.id);
+    assert.throws(() => hub.renameProject(other.id, 'ÉQUIPE'), {status:409});
+    assert.throws(() => hub.createProject('ÉQUIPE', dir), {status:409});
+    assert.equal(hub.renameProject(original.id, 'ÉQUIPE').name, 'ÉQUIPE');
+    // Old releases permitted this pair. Opening their DB must preserve both records without guessing.
+    hub.store.createProject({...other, id:'legacy-conflict', name:'équipe'});
+    assert.equal(hub.store.listProjects().length, 3);
+    assert.throws(() => hub.store.findProjectByName('ÉQUIPE'), {status:409});
+    assert.throws(() => hub.compose('@ÉQUIPE hello'), {status:409});
+    assert.equal(hub.renameProject('legacy-conflict', 'recovered').name, 'recovered');
+    assert.equal(hub.store.findProjectByName('équipe')?.id, original.id);
+  } finally {hub.dispose(); hub.store.database.close(); rmSync(dir, {recursive:true});}
 });
 
 test('repeating a request after an inbound agent prompt reuses it; a new user message may ask again', () => {
