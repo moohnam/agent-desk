@@ -65,6 +65,7 @@ const routes = [
   'GET /tasks/:id/subagents/history',
   'GET /tasks/:id/subagents/:id/events',
   'PATCH /tasks/:id',
+  'POST /tasks/:id/move',
   'POST /tasks/:id/messages',
   'POST /tasks/:id/scheduled-replies',
   'PATCH /tasks/:id/notes/:id',
@@ -225,6 +226,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         }
         case 'PATCH /tasks/:id':
           return reply(200, hub.renameTask(id, body.title));
+        case 'POST /tasks/:id/move':
+          return reply(200, hub.moveTask(id, body.project_id));
         case 'POST /tasks/:id/messages': {
           const b = body;
           const receipt: MessageReceipt = {};

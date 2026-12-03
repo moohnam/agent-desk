@@ -77,6 +77,8 @@ export interface ChannelIngestReceipt { created: number; updated: number; unchan
 
 export interface TaskView<E = WireEvent> extends Task {
   project_name: string;
+  /** Actual session working directory, preserved when the task changes projects. */
+  cwd?: string;
   engine: string | null;
   permission_mode: PermissionMode | null;
   /** Model alias (Claude) or family (Codex, agy) and effort; null: the engine's default. */

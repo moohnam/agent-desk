@@ -72,6 +72,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }
   if (data.shared_pending) throw new SharedPending(data.operation_id);
+  if(source && method==='POST' && /^\/tasks\/[^/]+\/move$/.test(route))
+    return mapTask(source,sourceIndex(source),data) as T;
   if(!source)return data as T;
   const index=sourceIndex(source);
   if(route==='/compose'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
@@ -353,6 +355,10 @@ export const api = {
       return true;
     }),
   renameTask: (taskId: string, title: string) => call<TaskView>('PATCH', `/tasks/${taskId}`, { title }),
+  moveTask: (taskId: string, projectId: string) => {
+    if (splitId(taskId)[0] !== splitId(projectId)[0]) throw new Error('같은 작업공간의 프로젝트로만 이동할 수 있습니다');
+    return call<TaskView>('POST', `/tasks/${taskId}/move`, { project_id: projectId });
+  },
   cancelQueued: (taskId: string, queuedId: string) => call('DELETE', `/tasks/${taskId}/queue/${queuedId}`),
   /** Sends a waiting message at once: into the running turn, like #now. */
   sendQueuedNow: (taskId: string, queuedId: string) => call('POST', `/tasks/${taskId}/queue/${queuedId}/send`),

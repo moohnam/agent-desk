@@ -47,6 +47,31 @@ test('renaming a shared task routes to its source and scopes the returned task',
  }finally{globalThis.fetch=original;}
 });
 
+test('task moves stay in their workspace and map the returned task without changing execution context', async () => {
+ const original=globalThis.fetch,source='move-source';
+ const requests:{path:string;body:any;operation:string|null}[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const path=String(input);
+  if(path==='/api/workspaces')return Response.json([{id:source,view_index:32,name:'workspace'}]);
+  requests.push({path,body:JSON.parse(String(init?.body)),operation:new Headers(init?.headers).get('x-desk-operation-id')});
+  return Response.json({...state().tasks[0],project_id:'destination',project_name:'destination',seq:7,cwd:'worker:/original'});
+ };
+ try {
+  await discoverSources(true);
+  const moved=await api.moveTask(scopeId(source,'task'),scopeId(source,'destination'));
+  assert.equal(moved.id,scopeId(source,'task'));
+  assert.equal(moved.project_id,scopeId(source,'destination'));
+  assert.equal(moved.cwd,'worker:/original');
+  assert.equal(moved.queued[0].id,scopeId(source,'queue'));
+  assert.deepEqual(requests.map(r=>[r.path,r.body]),[[`/api/workspaces/${source}/tasks/task/move`,{project_id:'destination'}]]);
+  assert.ok(requests[0].operation);
+  assert.throws(()=>api.moveTask(scopeId(source,'task'),'local-project'),/같은 작업공간/);
+  assert.throws(()=>api.moveTask('local-task',scopeId(source,'destination')),/같은 작업공간/);
+  assert.throws(()=>api.moveTask(scopeId(source,'task'),scopeId('other','destination')),/같은 작업공간/);
+  assert.equal(requests.length,1);
+ }finally{globalThis.fetch=original;}
+});
+
 test('shared note edits preserve the newest snapshot during a stale history read and deletion', async () => {
  const source = 'note-source';
  const index = 31;

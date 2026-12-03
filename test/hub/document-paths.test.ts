@@ -32,7 +32,8 @@ test('metadata resolves the source real path within existing document permission
   await Promise.all([writeFile(source, '# original'), writeFile(external, '<h1>outside</h1>'), mkdir(join(project,'directory.md'))]);
   await symlink(source, join(project, 'alias.md'));
   const hub = {store:{getTask:(id:string)=>id==='idle-task'?{project_id:'project'}:undefined,
-    getProject:()=>({root_path:'user@runner:'+project})},cwdOf:(task:string)=>task === 'remote-task' ? 'user@runner:' + project : undefined} as unknown as Hub;
+    getProject:()=>({root_path:'user@runner:'+project})},cwdOf:(task:string)=>task === 'remote-task' ? 'user@runner:' + project : undefined,
+    taskCwdOf:()=>undefined} as unknown as Hub;
   assert.equal(await workspaceDocumentPath(hub,'remote-task','alias.md:12'), source);
   await assert.rejects(workspaceDocumentPath(hub,'idle-task','alias.md:50'),{status:409});
   assert.equal(await workspaceDocumentPath(hub,'idle-task','alias.md:50',undefined,true),source);

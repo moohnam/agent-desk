@@ -1513,7 +1513,8 @@ export function App() {
       <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className="thread"
         focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && projectColor(threadTaskView.project_id)}
         onMouseDown={() => { press(); setActive(i); setQueueFocus(null); }}>
-        <ThreadHead task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)}
+        <ThreadHead task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
+          onMoved={() => { if (threadTaskView) void hub.refresh(true, splitId(threadTaskView.id)[0]).catch(e => setToast(String(e))); }}
           model={threadTask ? models.get(threadTask) : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
           onClose={closeThread} onPin={() => threadTask && pinTask(threadTask)}
           handoff={handoff ? (handoff.open ? 'open' : 'kept') : null} onHandoff={() => threadTask && toggleHandoff(threadTask)}

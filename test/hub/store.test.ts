@@ -32,6 +32,34 @@ test('existing events keep their original time when a note gets an edit time', (
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('project numbers survive moves, old rows, rollback and database reopen without reusing an old address', () => {
+  const dir=mkdtempSync(join(tmpdir(),'desk-move-number-')),path=join(dir,'desk.db');
+  let s=new Store(path);
+  const task=(id:string,project_id:string)=>({id,project_id,title:id,status:'idle' as const,checkpoint_md:null,
+    created_by:'me',created_at:TS,updated_at:TS});
+  try {
+    s.createProject({id:'source',name:'source',root_path:dir,created_at:TS});
+    s.createProject({id:'target',name:'target',root_path:dir,created_at:TS});
+    // Simulate rows inserted before number reservations existed, including imported records.
+    s.database.prepare('INSERT INTO task(id,project_id,title,status,created_by,created_at,updated_at,seq) VALUES (?,?,?,?,?,?,?,?)')
+      .run('old','source','old','idle','me',TS,TS,9);
+    s.database.prepare('INSERT INTO task(id,project_id,title,status,created_by,created_at,updated_at,seq) VALUES (?,?,?,?,?,?,?,?)')
+      .run('occupied','target','occupied','idle','me',TS,TS,5);
+    s.database.exec('SAVEPOINT move_test');
+    assert.equal(s.moveTask('old','target').seq,6);
+    s.database.exec('ROLLBACK TO move_test; RELEASE move_test');
+    assert.equal(s.getTask('old')?.project_id,'source');
+    assert.equal(s.moveTask('old','target').seq,6);
+    assert.equal(s.taskBySeq('source',9),undefined);
+    s.database.close();s=new Store(path);
+    assert.equal(s.createTask(task('new-source','source')).seq,10);
+    assert.equal(s.createTask(task('new-target','target')).seq,7);
+    assert.equal(s.moveTask('old','source').seq,11);
+    assert.equal(s.taskBySeq('target',6),undefined);
+    assert.equal(s.createTask(task('later-target','target')).seq,8);
+  }finally{s.database.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 test('old task rows gain a persistent title revision with the same column order as fresh stores', () => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-title-migrate-'));
   const path = join(dir, 'desk.db');

@@ -342,6 +342,38 @@ function fixture(){
  return {dir,project,runtime,starts,sends,approved,finish,interrupts:()=>interrupts,close:()=>{runtime.close();rmSync(dir,{recursive:true,force:true});}};
 }
 
+test('shared task moves require authority, replay once and preserve the original runner context', async () => {
+ const f=fixture(),authority=f.runtime.workspace.server(),url=await listen(authority);
+ const peer=f.runtime.workspace.grant('moving-hub'),other=f.runtime.workspace.grant('other-hub');
+ const execute=(method:string,path:string,body:Record<string,unknown>)=>f.runtime.workspace.execute(peer.id,{id:randomUUID(),method,path,body});
+ try {
+  const task=execute('POST','/compose',{text:`@original:shared@worker:${f.project} #claude first`}).body;
+  f.runtime.exchange();
+  execute('POST',`/tasks/${task.id}/messages`,{text:'#later queued'});
+  const destination=execute('POST','/projects',{name:'destination',root_path:`shared@worker:${f.dir}/elsewhere`}).body;
+  const session=f.runtime.hub.store.latestSession(task.id)!,queued=f.runtime.hub.store.queued();
+  const op={id:randomUUID(),method:'POST',path:`/tasks/${task.id}/move`,body:{project_id:destination.id}};
+  const post=(token?:string)=>fetch(url+'/v1/operation',{method:'POST',headers:{'content-type':'application/json',
+   'x-workspace-id':f.runtime.workspace.id,...(token?{authorization:`Bearer ${token}`}:{})},body:JSON.stringify(op)});
+  assert.equal((await post()).status,401);
+  const response=await post(peer.token);
+  assert.equal(response.status,200);
+  const moved=await response.json() as any;
+  assert.equal(moved.project_id,destination.id);
+  assert.equal(moved.cwd,`shared@worker:${f.project}`);
+  assert.deepEqual(await (await post(peer.token)).json(),moved);
+  assert.deepEqual(f.runtime.hub.store.latestSession(task.id),session);
+  assert.deepEqual(f.runtime.hub.store.queued(),queued);
+  assert.equal(f.starts.length,1);
+  assert.throws(()=>f.runtime.workspace.execute(other.id,op),{status:409});
+  f.finish('first done');f.runtime.exchange();
+  assert.deepEqual(f.sends,['queued']);
+  assert.equal(f.starts[0].cwd,f.project);
+  f.runtime.workspace.revoke(peer.id);
+  assert.equal((await post(peer.token)).status,401);
+ }finally{await stop(authority);f.close();}
+});
+
 test('shared runtime waits for its MCP listener before dispatching queued starts',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-runtime-ready-'));
  const starts:StartOptions[]=[];

@@ -239,6 +239,9 @@ export function useHub() {
       }
       // A task's update can come in the same batch as its deletion.
       for (const id of tasks.keys()) if (deleted.current.has(id)) tasks.delete(id);
+      // A move brings its existing history into the new project's feed without creating events.
+      if ([...tasks].some(([id, task]) => currentTasks.current.has(id)
+        && currentTasks.current.get(id)!.project_id !== task.project_id)) setSynced(n => n + 1);
       for (const id of tasks.keys()) knownTasks.current.add(id);
       if (tasks.size || runnerUpdates.size) commitTasks(prev => {
         const next = new Map(prev);
