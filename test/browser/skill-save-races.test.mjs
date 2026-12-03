@@ -102,6 +102,43 @@ function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onC
       await click(a,'같은 내용으로 다시 저장');await a.waitForFunction(()=>document.body.textContent.includes('저장했습니다'));
       assert.equal(state.skills.readFile('example','SKILL.md').content,doc('my pending draft'));
     }));
+    for (const creating of [true, false]) {
+      await t.test(`${creating ? 'creation timeout' : 'ordinary conflict'} recovery inspects, survives reload and rejects a subsequent competing edit`,()=>withCase(async({page,state})=>{
+        const p=await page(),name=creating?'created':'example';
+        const document=text=>doc(text).replace('name: example',`name: ${name}`);
+        const draft=document('my pending edit');
+        if(creating)await click(p,'새 스킬');
+        await edit(p,draft);
+        if(creating){
+          state.hold=true;await click(p,'저장');await expired(p);
+          assert.equal(state.held.shift()().status,201);state.hold=false;
+        }
+        state.skills.writeFile(name,'SKILL.md',document('other editor'));
+        if(!creating){
+          await click(p,'저장');await p.waitForFunction(()=>document.querySelector('.error')?.textContent.includes('다른 작업'));
+          assert.equal(await p.$eval('textarea',e=>e.value),draft);
+          assert.ok(await p.$$eval('button',buttons=>buttons.some(b=>b.textContent.trim()==='저장 결과 확인')),'ordinary conflicts need an inspection action');
+        }
+        const writes=state.requests.length;
+        await click(p,'저장 결과 확인');await p.waitForFunction(()=>document.body.textContent.includes('서버 내용이 초안과 다릅니다'));
+        assert.equal(state.requests.length,writes,'inspection must not write automatically');
+        assert.equal(await p.$eval('details pre',e=>e.textContent),document('other editor'));
+        const inspected=state.skills.readFile(name,'SKILL.md',true).revision;
+        await flush(p);await p.reload();await p.waitForSelector('textarea:not(:disabled)');
+        assert.equal(await p.$eval('textarea',e=>e.value),draft,'recovery must survive reload');
+        state.skills.writeFile(name,'SKILL.md',document('changed again'));
+        await click(p,'같은 내용으로 다시 저장');await p.waitForFunction(()=>!!document.querySelector('.error'));
+        assert.equal(state.requests.at(-1).method,'PUT','confirmed existing files need updates, not repeated creates');
+        assert.equal(state.requests.at(-1).body.expected_revision,inspected);
+        assert.equal(state.skills.readFile(name,'SKILL.md').content,document('changed again'),'a later competing edit must remain intact');
+        await click(p,'저장 결과 확인');await p.waitForFunction(()=>document.querySelector('details pre')?.textContent.includes('changed again'));
+        const latest=state.skills.readFile(name,'SKILL.md',true).revision;
+        await click(p,'같은 내용으로 다시 저장');await p.waitForFunction(()=>document.body.textContent.includes('저장했습니다'));
+        assert.equal(state.requests.at(-1).body.expected_revision,latest);
+        assert.equal(state.skills.readFile(name,'SKILL.md').content,draft);
+        assert.equal(state.requests.filter(r=>r.method==='POST').length,creating?1:0);
+      }));
+    }
     await t.test('retrying an auxiliary file creation after timeout cannot erase later edits',()=>withCase(async({page,state})=>{
       const p=await page();state.hold=true;await p.type('.sk-path','new.txt');await click(p,'추가');await expired(p);
       assert.equal(state.held.shift()().status,200);
