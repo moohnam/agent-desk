@@ -162,7 +162,7 @@ test('ordinary remote transfers import into a target without the optional async 
     assert.equal('async_question_watermark' in bundle.rows.queued[0], false);
     importRemoteTransfer(bundle, target, f.journal);
     assert.equal(verifyRemoteImport(bundle, target.database, f.journal).fingerprint, bundle.fingerprint);
-    assert.equal(target.database.prepare('SELECT id FROM queued').get()?.id, 'queued-remote');
+    assert.equal(target.database.prepare("SELECT id FROM queued WHERE id = 'queued-remote'").get()?.id, 'queued-remote');
   } finally {
     target.database.close(); f.hub.dispose(); f.source.database.close(); f.journal.close(); rmSync(f.dir, { recursive: true, force: true });
   }

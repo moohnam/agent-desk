@@ -1,3 +1,4 @@
+import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
 import assert from 'node:assert/strict';
 import * as federation from '../../web/src/federation.ts';
@@ -400,7 +401,7 @@ test('different workspaces neither claim each other’s questions nor suppress b
   const window: any = { addEventListener() {} };
   const globals = { localStorage, window, document: { hasFocus: () => false }, Date,
     Notification: class { constructor(_title: string, options: { tag: string }) { tags.push(options.tag); } } };
-  const make = (id: string) => load('notify.ts', { react: {}, './workspace.ts': workspace(id), '../../shared/protocol.ts': {} }, globals,
+  const make = (id: string) => load('notify.ts', { react: {}, './notifyTasks.ts': notifyTasks, './workspace.ts': workspace(id), '../../shared/protocol.ts': {} }, globals,
     '\nexport const review = { claim, deskInFront, deliver };').review;
   const local = make(''), shared = make('runner-a'), other = make('runner-b');
   assert.equal(local.claim('ask:42'), true);
