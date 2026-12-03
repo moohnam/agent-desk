@@ -146,9 +146,9 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
   task:TaskView; agents:Subagent[]; reveal?:{key:string;n:number}; reload:number; focused:boolean; width?:number; onResize:(width:number|null)=>void;
   handle:(h:ColumnHandle|null)=>void; onFocus:()=>void; onError:(message:string)=>void;
 }) {
-  const {events,more,loading,error,older,whole}=useSubagentEvents(undefined,reload,{taskId:task.id,members:agents});
+  const {events,more,loading,initialized,error,older,whole}=useSubagentEvents(undefined,reload,{taskId:task.id,members:agents});
   const [extra,setExtra]=useState<{key:string;events:HubEvent[]}>();
-  const complete = !loading && !error && !more || (extra?.events.length === 0 && extra.key);
+  const complete = initialized && !loading && !error && !more || (extra?.events.length === 0 && extra.key);
   const rows=useMemo(()=>subagentHistoryPosts(agents,mergeTaskEvents(events,extra?.events??[]),complete,engineOf(task.engine ?? 'claude')==='codex'),[agents,events,extra,complete,task.engine]);
   const [selected,setSelected]=useState<string|null>(null);
   const [expanded,setExpanded]=useState<ReadonlySet<string>>(()=>new Set());
@@ -171,6 +171,9 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
     if(row)anchor.current={key:row.dataset.historyKey!,offset:row.getBoundingClientRect().top-edge,top:f.scrollTop};
   };
   useLayoutEffect(()=>{
+    // A newly populated history has no completed read range, even if the preceding
+    // empty membership briefly retained loading=false from an earlier render.
+    if(!agents.length||!initialized)fullyRead.current=false;
     const restoreReadRange=fullyRead.current;
     setRetained(prev=>{
       // If the reader had reached the known end, keep newly repaired sources in that read
@@ -179,7 +182,7 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
       const added=(restoreReadRange?rows:rows.slice(0,HISTORY_CARD_BATCH)).filter(row=>!prev.has(row.key));
       return added.length?new Set([...prev,...added.map(row=>row.key)]):prev;
     });
-    if(!loading)fullyRead.current=rows.length>0&&nextHidden<0&&!more;
+    if(initialized&&!loading)fullyRead.current=rows.length>0&&nextHidden<0&&!more;
     const f=feed.current,a=anchor.current;
     if(f&&a){const row=f.querySelector<HTMLElement>(`[data-history-key="${CSS.escape(a.key)}"]`);f.scrollTop=row?f.scrollTop+row.getBoundingClientRect().top-f.getBoundingClientRect().top-a.offset:a.top;}
     const jump=pendingScroll.current;
@@ -188,7 +191,7 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
       if(row){pendingScroll.current=undefined;row.scrollIntoView({block:'nearest'});}
     }
     rememberPosition();
-  },[rows,retained,loading,more]);
+  },[rows,retained,loading,more,initialized]);
   const show=(key:string)=>{
     setRetained(prev=>prev.has(key)?prev:new Set(prev).add(key));
     setSelected(key);pendingScroll.current=key;

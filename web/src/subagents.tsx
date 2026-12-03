@@ -102,7 +102,7 @@ export function useSubagentBodies(visible: readonly Subagent[]) {
  * come cut like a thread's; `whole()` loads the newest page again with them whole.
  */
 export function useSubagentEvents(s: Subagent | undefined, reload = 0, history?: {taskId:string; members:Subagent[]}) {
-  const empty = { events: [] as HubEvent[], more: false, loading: true, error: undefined as string | undefined };
+  const empty = { events: [] as HubEvent[], more: false, loading: true, initialized: false, error: undefined as string | undefined };
   const [state, setState] = useState(empty);
   const control = useRef<{ load: (older?: boolean) => Promise<void> } | undefined>(undefined);
   const saved=useRef<{task:string;oldest?:number;newest?:number;initialized:boolean;members:Set<string>;pending:Subagent[]}|undefined>(undefined);
@@ -143,7 +143,7 @@ export function useSubagentEvents(s: Subagent | undefined, reload = 0, history?:
           const ownsHistory = older || !initialized || newest === undefined || repair && (first === undefined || oldest === undefined || first <= oldest || !page.more);
           if (ownsHistory) oldest = first === undefined ? oldest : oldest === undefined ? first : Math.min(oldest,first);
           if (last != null) receivedNewest = Math.max(receivedNewest ?? last, last);
-          setState(prev => ({ ...prev, events: mergeTaskEvents(prev.events, page.events.filter(accepts)),
+          setState(prev => ({ ...prev, initialized: true, events: mergeTaskEvents(prev.events, page.events.filter(accepts)),
             more: ownsHistory ? page.more : prev.more }));
           initialized = true;
           // Reconnect may span several pages. Fill down to the last server record, not a live SSE ID.

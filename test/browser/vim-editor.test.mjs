@@ -868,6 +868,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
     await t.test('subagent history retains an older page and its scroll anchor when another agent finishes',()=>withPage(async page=>{
       await page.setViewport({width:2400,height:1000});
       let taskId, agents=[], completedB=false;
+      let releaseFirstHistory;
+      const firstHistoryGate=new Promise(resolve=>{releaseFirstHistory=resolve;});
       const historyRequests=[], detailRequests=[];
       const timestamp=id=>new Date(Date.UTC(2026,0,1)+id*1000).toISOString();
       const event=(id,agent='a')=>({id,task_id:taskId,session_id:'retention-session',subagent_id:agent,
@@ -893,7 +895,9 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           if(completedB)all.push(event(5,'b'));
           all.sort((a,b)=>a.id-b.id);
           const eligible=all.filter(e=>before===undefined||e.id<before);
-          return respond(request,{events:eligible.slice(-30),more:eligible.length>30});
+          const body={events:eligible.slice(-30),more:eligible.length>30};
+          if(historyRequests.length===1)return void firstHistoryGate.then(()=>respond(request,body));
+          return respond(request,body);
         }
         const detail=/\/tasks\/([^/]+)\/subagents\/([^/]+)\/events$/.exec(path);
         if(detail){
@@ -912,12 +916,17 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('[data-post]');await page.click('[data-post]');
       await page.waitForSelector('.thread');
       taskId=await page.$eval('.thread',e=>e.dataset.task);
+      // Render the genuinely empty state before the first completed source arrives. Its first
+      // page must never be mistaken for a repair of an already read history window.
+      await page.click('[aria-label="서브 에이전트 창"]');
+      await page.waitForFunction(()=>document.querySelector('[data-column="history"] .empty'));
       const base={task_id:taskId,session_id:'retention-session',type:'local_agent',background:true,detailed:true,
         created_at:timestamp(0),updated_at:timestamp(601)};
       agents=[{...base,id:'a',description:'기존 완료 A',status:'completed'},
         {...base,id:'b',description:'새 완료 B',status:'running'}];
       for(const subagent of agents)await send({type:'subagent',subagent});
-      await page.click('[aria-label="서브 에이전트 창"]');
+      await page.waitForFunction(()=>document.querySelector('[data-column="history"] .sa-note')?.textContent.includes('불러오는 중'));
+      releaseFirstHistory();
       const active='[data-column="retention-session/b"]';
       await page.waitForSelector(active);
       await page.$eval(active,e=>e.scrollIntoView({inline:'start'}));
@@ -939,7 +948,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const oldCard=`${history} [data-history-key="retention-session/a/10"]`;
       await page.waitForSelector(`${history} [data-history-key="retention-session/a/70"]`);
       assert.equal(await page.$(oldCard),null,'initial latest 30 excludes A event 10');
-      assert.ok(await page.$$eval(`${history} [data-history-key]`,rows=>rows.length)<30,'only a viewport and a margin create cards from the received page');
+      const initial=await page.$eval(`${history} .sa-feed`,feed=>({count:feed.querySelectorAll('[data-history-key]').length,height:feed.clientHeight,content:feed.scrollHeight}));
+      assert.ok(initial.count<30,'only a viewport and a margin create cards from the received page: '+JSON.stringify(initial));
       for(let attempt=0;attempt<20&&!await page.$(oldCard);attempt++){
         await page.$eval(`${history} .sa-older`,button=>button.click());
         await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

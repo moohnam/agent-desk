@@ -134,8 +134,11 @@ test('common history retains read pages across membership changes and isolates r
  try{
   await act(()=>root.render(createElement(History,{ids:[]})));
   assert.equal(requests.length,0,'empty membership needs no history request');
+  assert.equal(state.initialized,false,'an empty member list has not read a server history page');
   await act(()=>root.render(createElement(History)));
+  assert.equal(state.initialized,false,'the first member cannot inherit a completed read window from an empty list');
   await deliver([event(600)],true);
+  assert.equal(state.initialized,true,'a successful history page establishes the read window');
   await act(()=>reportSubagent({type:'subagent_event',event:{...event(601),subagent_id:'running'}}));
   assert.deepEqual(state.events.map((e:any)=>e.id),[600]);
   await act(()=>{void state.older();});assert.equal(requests[0].before,600);await deliver([event(10)],true);
@@ -163,5 +166,15 @@ test('common history retains read pages across membership changes and isolates r
   await deliver([{...event(9000,'other'),subagent_id:'b'}]);
   await act(async()=>stale.resolve({events:[event(999)],more:true}));
   assert.deepEqual(state.events.map((e:any)=>e.id),[9000],'parent switches discard old read windows and stale responses');
+  await act(()=>root.render(createElement(History,{task:'other',ids:['b'],reload:1})));
+  const pendingReconnect=requests.shift()!;
+  await act(()=>root.render(createElement(History,{task:'other',ids:[],reload:1})));
+  assert.equal(state.initialized,false,'resuming the last member clears a prior completed read window during reconnect');
+  await act(async()=>pendingReconnect.resolve({events:[{...event(9001,'other'),subagent_id:'b'}],more:false}));
+  assert.equal(state.initialized,false,'a stale reconnect response cannot reinitialize the empty membership');
+  await act(()=>root.render(createElement(History,{task:'other',ids:['c'],reload:1})));
+  assert.equal(state.initialized,false,'a later first member starts a new server read window');
+  await deliver([{...event(9002,'other'),subagent_id:'c'}]);
+  assert.equal(state.initialized,true);
  }finally{await act(()=>root.unmount());api.subagentHistory=original;api.subagentEvents=originalDetail;(globalThis as any).window=prior;}
 });
