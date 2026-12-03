@@ -694,6 +694,12 @@ export class Store {
     return row?.id ?? null;
   }
 
+  /** A runner starting this input as a new turn overrides the hub's provisional steering decision. */
+  markTurnInput(sessionId: string, inputEventId: number) {
+    this.db.prepare("UPDATE event SET payload_json=json_set(payload_json, '$.continues_turn', json('false')) WHERE session_id=? AND id=? AND kind='user'")
+      .run(sessionId, inputEventId);
+  }
+
   lastTurnInputId(taskId: string, sessionId: string | null): number | null {
     const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND session_id=? AND kind='user'
       AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1 ORDER BY id DESC LIMIT 1`)

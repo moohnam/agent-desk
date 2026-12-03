@@ -396,7 +396,7 @@ test('a message sent mid-turn waits (#later) and goes when the turn ends', () =>
   assert.equal(runner.last('send'), undefined);
   assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued.map((q) => q.text), ['그다음 이것도']);
   runner.say({ type: 'busy', sessionId, busy: false });
-  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, text: '그다음 이것도', skills: [], steer: false, skillSnapshot: undefined });
+  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, inputEventId: hub.store.lastEventOf(taskId,'user')!.id, text: '그다음 이것도', skills: [], steer: false, skillSnapshot: undefined });
   assert.equal(hub.taskView(hub.store.getTask(taskId)!).queued.length, 0);
   assert.equal(status(hub, taskId), 'running');
 });
@@ -404,7 +404,7 @@ test('a message sent mid-turn waits (#later) and goes when the turn ends', () =>
 test('#now joins the running turn instead of waiting', () => {
   const { hub, runner, taskId, sessionId } = started();
   hub.sendMessage(taskId, '#now 이것도 같이');
-  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, text: '이것도 같이', skills: [], steer: true, skillSnapshot: undefined });
+  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, inputEventId: hub.store.lastEventOf(taskId,'user')!.id, text: '이것도 같이', skills: [], steer: true, skillSnapshot: undefined });
 });
 
 test('a queue receipt promotes exactly its message once, leaving identical and older messages queued', () => {
@@ -416,7 +416,7 @@ test('a queue receipt promotes exactly its message once, leaving identical and o
   const queued = hub.taskView(hub.store.getTask(taskId)!).queued;
   assert.equal(receipt.queued_id, queued[2].id);
   hub.sendQueuedNow(taskId, receipt.queued_id!);
-  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, text: '같은 내용', skills: [], steer: true, skillSnapshot: undefined });
+  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, inputEventId: hub.store.lastEventOf(taskId,'user')!.id, text: '같은 내용', skills: [], steer: true, skillSnapshot: undefined });
   assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued.map(q => q.id), queued.slice(0, 2).map(q => q.id));
   const count = runner.sent.length;
   assert.throws(() => hub.sendQueuedNow(taskId, receipt.queued_id!), /이미 보냈을 수 있습니다/);
@@ -1687,4 +1687,40 @@ test('general queued replies expose only currently unanswered questions in the c
   hub.store.createSession({...hub.store.getSession(sessionId)!,id:'replacement',created_at:'2099-01-01',status:'running'});
   assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued[0].async_question_ids,[]);
   assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,null);
+});
+
+
+test('runner turn start corrects a stale steering decision before completion, even without an idle transition', async t => {
+  const {taskNotificationTransition} = await import('../../web/src/notifyTasks.ts');
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const question = hub.store.addEvent(sessionId,taskId,'assistant',{text:'old question',questions:[{question:'old question'}]});
+  const answered = hub.store.addEvent(sessionId,taskId,'assistant',{text:'answered question',questions:[{question:'answered question'}]});
+  hub.answerAsyncQuestion(taskId,answered.id,'answer #now');
+  const input = hub.store.lastEventOf(taskId,'user')!;
+  assert.equal(runner.last('send')?.inputEventId,input.id);
+  assert.equal((input.payload as {continues_turn:boolean}).continues_turn,true);
+  runner.say({type:'busy',sessionId,busy:true,inputEventId:input.id});
+  const running=hub.taskView(hub.store.getTask(taskId)!);
+  assert.equal(running.last_turn_input_id,input.id);
+  assert.deepEqual(running.pending_asks!.map(q=>q.event_id),[question.id]);
+  runner.say({type:'busy',sessionId,busy:true,inputEventId:input.id});
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
+  const before=taskNotificationTransition({...running,last_event:null}).snapshot;
+  runner.say({type:'busy',sessionId,busy:false});
+  assert.equal(taskNotificationTransition({...hub.taskView(hub.store.getTask(taskId)!),last_event:null},before).done,true);
+  assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn:boolean}).continues_turn,false);
+});
+
+test('a missing live engine starts a new turn despite stale hub busy state', t => {
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  runner.has=()=>false;
+  hub.sendMessage(taskId,'next #now');
+  assert.equal(runner.last('start')?.sessionId,sessionId);
+  const input=hub.store.lastEventOf(taskId,'user')!;
+  assert.equal((input.payload as {continues_turn:boolean}).continues_turn,false);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
+  hub.store.markTurnInput('another-session',input.id);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
 });

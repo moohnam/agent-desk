@@ -145,7 +145,7 @@ export class DeskCore {
 
   /** Records an event of `kind` with that kind's payload (shared/events.ts) and publishes it. */
   addEvent<K extends EventKind>(sessionId: string, taskId: string, kind: K, payload: EventPayloads[K]): Event {
-    if (kind === 'user' && this.store.getSession(sessionId)) payload = {...payload, continues_turn: this.busy.has(sessionId)
+    if (kind === 'user' && this.store.getSession(sessionId)) payload = {...payload, continues_turn: this.runner.has(sessionId) && this.busy.has(sessionId)
       && (payload as EventPayloads['user']).delivery === 'now'};
     const event = this.store.addEvent(sessionId, taskId, kind, payload, this.eventTime);
     this.store.touchTask(taskId);

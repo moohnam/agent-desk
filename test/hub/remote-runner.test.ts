@@ -720,3 +720,29 @@ test('managed remote resume restores only the same session original subagent too
     assert.equal(t.starts[2].subagentLinks,undefined,'a fork must not adopt the old child ownership');
   }finally{t.cleanup();}
 });
+
+
+test('remote journal replays a corrected input boundary once across a lost exchange reply', () => {
+  const t=setup();
+  try {
+    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex initial`);
+    t.exchange();t.exchange();
+    const session=t.store.latestSession(task.id)!;
+    t.hub.sendMessage(task.id,'next #now');
+    const input=t.store.lastEventOf(task.id,'user')!;
+    const command=t.exchange().commands.find(c=>c.value.type==='send')!.value;
+    assert.equal(command.type,'send');
+    if(command.type!=='send')throw new Error('missing send');
+    assert.equal(command.inputEventId,input.id);
+    assert.equal((input.payload as {continues_turn:boolean}).continues_turn,true);
+    t.starts.at(-1)!.emit({type:'busy',sessionId:session.id,busy:true,inputEventId:input.id});
+    t.finish();
+    const request=t.request();
+    const first=t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,request));
+    assert.equal(t.hub.taskView(t.store.getTask(task.id)!).last_turn_input_id,input.id);
+    const second=t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,request));
+    assert.equal(second.eventAck,first.eventAck);
+    assert.equal(t.hub.taskView(t.store.getTask(task.id)!).last_turn_input_id,input.id);
+    assert.equal((t.store.lastEventOf(task.id,'user')!.payload as {continues_turn:boolean}).continues_turn,false);
+  } finally {t.cleanup();}
+});

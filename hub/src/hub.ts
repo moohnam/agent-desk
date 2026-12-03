@@ -194,7 +194,7 @@ export class Hub extends DeskCore {
     super(store, opts.skills ?? new SkillStore());
     this.pathAddress = opts.pathAddress;
     this.requests = new AgentRequests(this, {
-      dispatch: (sessionId, body, skills, steer) => this.connectorContext.run(null, () => this.dispatch(sessionId, body, skills, steer)),
+      dispatch: (sessionId, body, skills, steer, inputEventId) => this.connectorContext.run(null, () => this.dispatch(sessionId, body, skills, steer, undefined, undefined, inputEventId)),
       drain: (sessionId) => this.drain(sessionId),
       scheduleResume: (sessionId) => this.scheduleResume(sessionId),
       ready: (sessionId) => !this.foreignRun(sessionId) && !this.store.origins.stopping(sessionId) && this.remotes.ready(sessionId) && !this.approvalPending(sessionId) && !this.connectorSwitchBlocked(sessionId,null,false),
@@ -698,7 +698,7 @@ export class Hub extends DeskCore {
     if ((model || effort || setMode)
       && this.connectorSwitchBlocked(session.id,this.connectorContext.getStore(),false))
       throw new HttpError(409, '다른 외부 연결 계정의 작업이 끝난 뒤 실행 설정을 바꿀 수 있습니다');
-    if (!wait) this.addEvent(session.id, taskId, 'user', { text: text.trim(), mode: c.mode, skills: c.skills, delivery: c.delivery, ...(asyncQuestionId !== undefined && { async_question_id: asyncQuestionId }), ...context });
+    const input = !wait ? this.addEvent(session.id, taskId, 'user', { text: text.trim(), mode: c.mode, skills: c.skills, delivery: c.delivery, ...(asyncQuestionId !== undefined && { async_question_id: asyncQuestionId }), ...context }) : undefined;
     if (model || effort) {
       this.store.updateSession(session.id, { ...(model && { model }), ...(effort && { effort }) });
       if (live || this.remotes.canQueue(session.id)) this.remotes.handle({ type: 'set_model', sessionId: session.id, model, effort }, { model: session.model, effort: session.effort });
@@ -733,7 +733,7 @@ export class Hub extends DeskCore {
       this.publishTask(taskId);
       this.drain(session.id);
     } else {
-      this.dispatch(session.id, c.body, c.skills, busy && c.delivery === 'now', skillSnapshot);
+      this.dispatch(session.id, c.body, c.skills, busy && c.delivery === 'now', skillSnapshot, undefined, input?.id);
     }
     return taskId;
   }
@@ -882,7 +882,7 @@ export class Hub extends DeskCore {
   }
 
   /** Hands a message to the session: to the live one, or by resuming the conversation. */
-  private dispatch(sessionId: string, body: string, skills: string[], steer = false, skillSnapshot?: SkillSnapshot, requestInputId?: string) {
+  private dispatch(sessionId: string, body: string, skills: string[], steer = false, skillSnapshot?: SkillSnapshot, requestInputId?: string, inputEventId?: number) {
     requireAdmission();
     if (this.store.origins.stopping(sessionId) || this.foreignRun(sessionId)) throw new HttpError(409, '이전 허브의 실행이 끝날 때까지 기다려 주세요');
     this.store.origins.claim(sessionId);
@@ -916,7 +916,7 @@ export class Hub extends DeskCore {
     if (this.runner.has(sessionId)) {
       unavailable = this.activateConnector(sessionId,context) || unavailable;
       warn();
-      this.runner.handle({ type: 'send', sessionId, ...(requestInputId && {requestInputId}), text: body+(this.connectorBroker?.inputNote(sessionId)??''), skills, steer, skillSnapshot });
+      this.runner.handle({ type: 'send', sessionId, ...(inputEventId !== undefined && {inputEventId}), ...(requestInputId && {requestInputId}), text: body+(this.connectorBroker?.inputNote(sessionId)??''), skills, steer, skillSnapshot });
     } else {
       // A new engine process: whatever ran in the background before went with the old one.
       this.background.delete(sessionId);
@@ -1007,20 +1007,20 @@ export class Hub extends DeskCore {
     this.store.origins.restore(next.id, () => this.connectorContext.run(next.connector_context, () => {
       if (!this.store.dequeue(next.id)) return;
       if (next.kind === 'reset') { this.reset(this.store.getSession(sessionId)!, next.body, next.created_at); return; }
-      this.atTime(undefined, () => { this.sendQueued(next, 'later'); this.dispatch(sessionId, next.body, next.skills, false, next.skill_snapshot); });
+      this.atTime(undefined, () => { const inputEventId = this.sendQueued(next, 'later'); this.dispatch(sessionId, next.body, next.skills, false, next.skill_snapshot, undefined, inputEventId); });
     }));
   }
 
   /** Records a waiting message as sent; one carrying an agent's request starts that request's answer. */
   private sendQueued(q: Queued, delivery: 'now' | 'later') {
     const r = this.store.openRequests().find((x) => x.queued_id === q.id);
-    if (r) { this.requests.startRequest(r, q.session_id, delivery); return; }
-    this.addEvent(q.session_id, q.task_id, 'user', {
+    if (r) return this.requests.startRequest(r, q.session_id, delivery);
+    return this.addEvent(q.session_id, q.task_id, 'user', {
       text: q.text, mode: q.mode ?? undefined, skills: q.skills, delivery, queued_at: q.created_at, ...(q.kind === 'handoff' && { handoff: 'request' }),
       ...(q.async_question_id != null && { async_question_id: q.async_question_id }),
       ...(q.channel_context && { channel_context: q.channel_context }),
       ...(q.note_context && { note_context: q.note_context }),
-    });
+    }).id;
   }
 
   /** Discards a session's waiting messages, saying so in the task with their text. */
@@ -1079,8 +1079,8 @@ export class Hub extends DeskCore {
     const steer = this.runner.has(q.session_id) && this.busy.has(q.session_id);
     if (steer && this.store.origins.run(q.session_id)?.peerId !== this.store.origins.queued(q.id)?.peerId) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     this.store.origins.restore(q.id, () => {
-      this.sendQueued(q, steer ? 'now' : 'later');
-      this.connectorContext.run(q.connector_context, () => this.dispatch(q.session_id, q.body, q.skills, steer, q.skill_snapshot));
+      const inputEventId = this.sendQueued(q, steer ? 'now' : 'later');
+      this.connectorContext.run(q.connector_context, () => this.dispatch(q.session_id, q.body, q.skills, steer, q.skill_snapshot, undefined, inputEventId));
     });
     this.publishTask(taskId);
   }
@@ -1415,9 +1415,10 @@ export class Hub extends DeskCore {
         break;
       case 'busy':
         if (m.busy) {
+          if (m.inputEventId !== undefined) this.store.markTurnInput(session.id, m.inputEventId);
           this.requests.cancelBackgroundFinish(session.id);
           this.busy.add(session.id);
-          this.transition(taskId, session.id, 'turn_started');
+          if (!this.transition(taskId, session.id, 'turn_started') && m.inputEventId !== undefined) this.publishTask(taskId);
           break;
         }
         this.busy.delete(session.id);
