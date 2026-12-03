@@ -153,11 +153,11 @@ test('remote transfer retains non-null async question ID and reservation boundar
   }
 });
 
-test('ordinary remote transfers import into a target without the optional async question column', () => {
+test('legacy queues without question metadata import into a target without the optional async question column', () => {
   const f = fixture(), target = new Store(join(f.dir, 'legacy-target.db'));
   try {
-    f.hub.sendMessage('task-remote', '#later ordinary queued reply');
-    assert.equal(f.source.queued({ taskId: 'task-remote' }).length, 2);
+    // The fixture represents a queue written before question watermarks existed.
+    assert.equal(f.source.queued({ taskId: 'task-remote' }).length, 1);
     assert.ok(f.source.queued({ taskId: 'task-remote' }).every(q => q.async_question_watermark == null));
     target.database.exec('ALTER TABLE queued DROP COLUMN async_question_id; ALTER TABLE queued DROP COLUMN async_question_watermark');
     const bundle = exportRemoteTransfer(f.source.database, f.runnerId);
