@@ -60,6 +60,10 @@ export class WorkspaceLinks {
   private syncing = new Map<string,Promise<void>>();
   private connectorPolling = new Map<string,Promise<void>>();
   private lastSync = new Map<string,number>();
+  private projectNameSync = new Map<string,Promise<void>>();
+  private initialProjectNames = new Map<string,Promise<void>>();
+  private projectNameVersions = new Map<string,number>();
+  private projectNameChecked = new Map<string,number>();
   private sourceCache?:{at:number;versions:Map<string,SkillBundle>};
   private readonly startingEnrollment = new Set<string>();
   private enrollmentPoll?: Promise<void>;
@@ -77,6 +81,7 @@ export class WorkspaceLinks {
     this.skills=skills;
     this.db.exec(`PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS workspace_link(id TEXT PRIMARY KEY,name TEXT NOT NULL,url TEXT NOT NULL,workspace_id TEXT NOT NULL UNIQUE,token TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_project_names(link_id TEXT PRIMARY KEY,projects_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_ssh_outgoing(id TEXT PRIMARY KEY,link_id TEXT NOT NULL,link_binding TEXT NOT NULL,url TEXT NOT NULL,
         workspace_id TEXT NOT NULL,name TEXT NOT NULL,key TEXT NOT NULL,remote_id TEXT NOT NULL,status TEXT NOT NULL,expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_ssh_link(link_id TEXT PRIMARY KEY,public_key TEXT NOT NULL);
@@ -94,6 +99,7 @@ export class WorkspaceLinks {
       this.db.exec('ALTER TABLE workspace_delivery_attempt ADD COLUMN unsent_attempts INTEGER');
     this.timer=setInterval(()=>{for(const link of this.rows()){
       void this.flush(link.id);
+      if (Date.now() - (this.projectNameChecked.get(link.id) ?? 0) > 5000) void this.syncProjectNames(link.id);
       void this.pollConnectors(link.id);
       if(Date.now()-(this.lastSync.get(link.id)??0)>15_000)void this.syncSkills(link.id);
     }
@@ -102,8 +108,9 @@ export class WorkspaceLinks {
         this.enrollmentPoll = this.pollEnrollment().catch(()=>{}).finally(()=>{ this.enrollmentPoll=undefined; });
       }
     },1500);this.timer.unref();
+    for (const link of this.rows()) this.initialProjectNames.set(link.id, this.syncProjectNames(link.id));
   }
-  async close() { this.stopped=true;clearInterval(this.timer);await closeRequestBroker(this);for(const c of this.requests.keys())c.abort();await Promise.all([...this.flushing.values(),...this.syncing.values(),...this.connectorPolling.values()]);await this.enrollmentPoll;await this.files.close(); }
+  async close() { this.stopped=true;clearInterval(this.timer);await closeRequestBroker(this);for(const c of this.requests.keys())c.abort();await Promise.all([...this.flushing.values(),...this.syncing.values(),...this.connectorPolling.values(),...this.projectNameSync.values()]);await this.enrollmentPoll;await this.files.close(); }
   private rows() {return (this.db.prepare('SELECT * FROM workspace_link').all() as Link[]).map(l=>this.withSsh(l));}
   private withSsh(link:Link){const key=this.db.prepare('SELECT public_key FROM workspace_ssh_link WHERE link_id=?').get(link.id) as {public_key:string}|undefined;return {...link,...(key?{publicKey:key.public_key}:{})};}
   private link(id:string) {const link=this.db.prepare('SELECT * FROM workspace_link WHERE id=?').get(id) as Link|undefined;if(!link)throw new HttpError(404,'공유 작업공간 연결이 없습니다');return this.withSsh(link);}
@@ -125,12 +132,51 @@ export class WorkspaceLinks {
     }
     return undefined;
   }
-  projectOwner(name:string):string|undefined {
-    const owners=(this.db.prepare('SELECT link_id,legacy_json FROM remote_legacy').all() as {link_id:string;legacy_json:string}[])
-      .filter(row=>Object.values((JSON.parse(row.legacy_json) as {legacy_project_names?:Record<string,string>}).legacy_project_names??{})
-        .some(value=>value.toLowerCase()===name.toLowerCase())).map(row=>row.link_id);
-    if(owners.length>1)throw new HttpError(409,'같은 이름의 프로젝트가 여러 원격 작업공간에 있습니다');
-    return owners[0];
+  private rememberProjectNames(id: string, projects: unknown) {
+    if (!Array.isArray(projects) || projects.some(p => !p || typeof p.id !== 'string' || typeof p.name !== 'string')) return;
+    this.projectNameChecked.set(id, Date.now());
+    const names = projects.map(({id,name}) => ({id,name})).sort((a,b) => a.id.localeCompare(b.id));
+    const value = JSON.stringify(names);
+    const changed = this.db.prepare('INSERT INTO workspace_project_names VALUES(?,?) ON CONFLICT(link_id) DO UPDATE SET projects_json=excluded.projects_json WHERE projects_json<>excluded.projects_json').run(id,value).changes;
+    if (changed) this.projectNameVersions.set(id, (this.projectNameVersions.get(id) ?? 0) + 1);
+  }
+  private rememberProjectMessage(id: string, message: HubMessage) {
+    if (message.type !== 'project' && message.type !== 'removed') return;
+    const held = this.db.prepare('SELECT projects_json FROM workspace_project_names WHERE link_id=?').get(id) as {projects_json:string}|undefined;
+    if (!held) return;
+    const projects = JSON.parse(held.projects_json) as {id:string;name:string}[];
+    this.rememberProjectNames(id, message.type === 'project'
+      ? [...projects.filter(p => p.id !== message.project.id), message.project]
+      : projects.filter(p => !message.projectIds.includes(p.id)));
+  }
+  private syncProjectNames(id: string): Promise<void> {
+    const held = this.projectNameSync.get(id); if (held) return held;
+    this.projectNameChecked.set(id, Date.now());
+    const link = this.link(id), version = this.projectNameVersions.get(id);
+    const work = (async () => {
+      try {
+        const reply = await this.request(link, '/v1/identity', {}, false, 1500);
+        const current = this.rows().find(row => row.id === id);
+        if (!this.stopped && this.projectNameVersions.get(id) === version && current?.workspace_id === link.workspace_id && 'status' in reply && reply.status === 200 && reply.body?.workspace_id === link.workspace_id)
+          this.rememberProjectNames(id, reply.body.projects);
+      } catch { /* Keep the last authenticated names while this source is offline. */ }
+    })().finally(() => this.projectNameSync.delete(id));
+    this.projectNameSync.set(id, work);
+    return work;
+  }
+  async projectOwner(name:string):Promise<string|undefined> {
+    // Only startup recovery can delay a lookup. Normal lookups use the last authenticated names;
+    // writes, SSE, snapshots and the background metadata check keep that cache current.
+    await Promise.all(this.initialProjectNames.values());
+    const links = this.rows();
+    const owners = links.filter(link => {
+      const held = this.db.prepare('SELECT projects_json FROM workspace_project_names WHERE link_id=?').get(link.id) as {projects_json:string}|undefined;
+      const projects = held ? JSON.parse(held.projects_json) as {name:string}[]
+        : this.legacy(link.id).flatMap(row => Object.values((JSON.parse(row.legacy_json) as {legacy_project_names?:Record<string,string>}).legacy_project_names ?? {}).map(name => ({name})));
+      return projects.some(project => project.name.toLowerCase() === name.toLowerCase());
+    });
+    if (owners.length > 1) throw new HttpError(409,'같은 이름의 프로젝트가 여러 작업공간에 있습니다. 실행할 작업공간을 지정하세요');
+    return owners[0]?.id;
   }
   list():SharedWorkspaceView[] {return this.rows().map(({token,...link})=>({...link,
     route_addresses:this.legacy(link.id).map(row=>row.address),
@@ -294,6 +340,7 @@ export class WorkspaceLinks {
       this.usageCache.delete(link.id);
       for(const [controller,source] of this.requests)if(source===id)controller.abort();
     }
+    this.rememberProjectNames(link.id, reply.body.projects);
     this.sourceCache=undefined;void this.syncSkills(link.id);
     return this.list().find(l=>l.id===link.id)!;
   }
@@ -327,6 +374,7 @@ export class WorkspaceLinks {
       this.db.prepare('INSERT INTO workspace_view_index(link_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM workspace_view_index WHERE link_id=?)').run(link.id,link.id);
       this.db.exec('COMMIT');
     }catch(e){this.db.exec('ROLLBACK');throw e;}
+    this.rememberProjectNames(link.id, reply.body.projects);
     this.sourceCache=undefined;void this.syncSkills(link.id);
     return this.list().find(view=>view.id===runnerId)!;
   }
@@ -352,6 +400,7 @@ export class WorkspaceLinks {
         .run(oldRunnerId,linkId,marker.address,marker.fingerprint,marker.legacy_json);
       this.db.exec('COMMIT');
     }catch(e){this.db.exec('ROLLBACK');throw e;}
+    this.rememberProjectNames(link.id, reply.body.projects);
     return this.list().find(view=>view.id===linkId)!;
   }
   /** The gateway's default source retains its identity while it is temporarily offline. */
@@ -361,6 +410,7 @@ export class WorkspaceLinks {
     if(old){
       if(!/^[A-Za-z0-9_-]{32,256}$/.test(token))throw new HttpError(400,'로컬 작업공간 토큰 형식이 잘못되었습니다');
       this.db.prepare('UPDATE workspace_link SET url=?,token=? WHERE id=?').run(address(url),token,id);
+      this.initialProjectNames.set(id,this.syncProjectNames(id));
       this.sourceCache=undefined;void this.syncSkills(id);
     }else await this.attach({name:'local',url,token},id);
     return id;
@@ -449,6 +499,7 @@ export class WorkspaceLinks {
     if(this.flushing.has(id)||this.list().find(l=>l.id===id)!.pending)throw new HttpError(409,'전달 중이거나 미전달 입력이 있어 연결을 제거할 수 없습니다');
     this.db.prepare('DELETE FROM workspace_delivery WHERE link_id=?').run(id);
     this.db.prepare('DELETE FROM workspace_link WHERE id=?').run(id);
+    this.db.prepare('DELETE FROM workspace_project_names WHERE link_id=?').run(id);
     this.invalidateRemovals();
     this.db.prepare('DELETE FROM workspace_ssh_link WHERE link_id=?').run(id);
     this.sshSessions.delete(id);
@@ -484,6 +535,7 @@ export class WorkspaceLinks {
     const usage = /^\/runner-usage(?:\?|$)/.test(path);
     const reply=await this.request(this.link(id),`/v1/read?path=${encodeURIComponent(path)}`,{signal},false,timeout,usage);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
+    if (path === '/state' && reply.status === 200) this.rememberProjectNames(id, reply.body?.projects);
     return reply;
   }
   async runnerUsageTargets(id: string, signal?: AbortSignal): Promise<UsageTarget[]> {
@@ -705,6 +757,8 @@ export class WorkspaceLinks {
             // Drop prompts and secret answers once delivery is confirmed. Keep the receipt and digest.
             this.db.prepare('UPDATE workspace_delivery SET status=?,result=?,payload=?,prepared_payload=NULL WHERE id=?')
               .run(status,JSON.stringify(body),status<400?JSON.stringify({id:op.id,method:op.method,path:op.path}):row.payload,row.id);
+            if (status < 400 && (op.method === 'PATCH' && /^\/projects\/[^/]+$/.test(op.path) || op.method === 'POST' && op.path === '/projects'))
+              this.rememberProjectMessage(id, {type:'project',project:body as import('../../shared/api.ts').Project});
             if (op.method === 'DELETE' && removalPath(op.path)) this.invalidateRemovals();
           };
           const receipt = async () => {
@@ -854,6 +908,7 @@ export class WorkspaceLinks {
         if(signal.aborted||reply.signal.aborted)return;
         const message=JSON.parse(data) as HubMessage;
         if(!message||typeof message.type!=='string')throw new Error('invalid stream message');
+        this.rememberProjectMessage(id, message);
         receive(message);
       });
     }finally{reply.release();}
@@ -881,7 +936,10 @@ export class WorkspaceLinks {
     }
     if(req.method==='GET'||req.method==='HEAD') {
       const r=await this.request(link,`/v1/read?path=${encodeURIComponent(path)}`);
-      if('status' in r)return json(res,r.status,r.body);return;
+      if('status' in r){
+        if (path === '/state' && r.status === 200) this.rememberProjectNames(id, r.body?.projects);
+        return json(res,r.status,r.body);
+      }return;
     }
     const requestId=req.headers['x-desk-operation-id'];
     const limit = workspaceRoute(req.method!,path) === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined;

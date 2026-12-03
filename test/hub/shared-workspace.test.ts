@@ -421,6 +421,23 @@ for (const engine of ENGINES.filter(e=>e!=='pi')) test(`${engine}: two ordinary 
  }finally{streamController?.abort();for(const g of [...gateways])await closeGateway(g);await stop(authority);f.close();}
 });
 
+test('project owner lookup uses the persisted cache without probing an offline workspace on each mention', async () => {
+  const store = new Store(':memory:'), links = new WorkspaceLinks(store);
+  let reads = 0;
+  try {
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('remote', 'remote', 'http://localhost/', 'workspace', 'hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('remote', JSON.stringify([{id:'project',name:'current'}]));
+    (links as any).request = async () => { reads++; throw Error('offline'); };
+    for (let n=0;n<5;n++) assert.equal(await links.projectOwner('current'),'remote');
+    assert.equal(await links.projectOwner('old-name'),undefined);
+    assert.equal(reads,0);
+    store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('local-authority', 'local', 'http://localhost/', 'local-workspace', 'hidden');
+    store.database.prepare('INSERT INTO workspace_project_names VALUES(?,?)').run('local-authority', JSON.stringify([{id:'local-project',name:'current'}]));
+    await assert.rejects(links.projectOwner('current'), {status:409});
+    assert.equal(reads,0,'ambiguous cached names do not silently select a source');
+  } finally { await links.close(); store.database.close(); }
+});
+
 test('a gateway persists project renames, replays receipts, and returns duplicate name failures', async () => {
   const f = fixture(), authority = f.runtime.workspace.server(), url = await listen(authority);
   const store = new Store(join(f.dir, 'rename-gateway.db')), links = new WorkspaceLinks(store);

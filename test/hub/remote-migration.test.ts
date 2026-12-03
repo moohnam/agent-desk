@@ -585,9 +585,9 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     const access=new Access(join(f.dir,'access-token'),4317,join(f.dir,'devices.json'));
     gatewayServer=createHttpServer(gatewayHub,access,join(f.dir,'uploads'),{workspaces:links,localAuthorityId:'local-authority'});
     await new Promise<void>((resolve,reject)=>gatewayServer!.once('error',reject).listen(0,'127.0.0.1',resolve));
-    const gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
-    const api=async(path:string,body:unknown)=>{
-      const response=await fetch(gatewayUrl+'/api'+path,{method:'POST',headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID()},body:JSON.stringify(body)});
+    let gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
+    const api=async(path:string,body:unknown,method='POST')=>{
+      const response=await fetch(gatewayUrl+'/api'+path,{method,headers:{'content-type':'application/json','x-desk-operation-id':crypto.randomUUID()},body:JSON.stringify(body)});
       return {status:response.status,body:await response.json() as any};
     };
     const newDir=join(f.dir,'new');mkdirSync(newDir);
@@ -602,7 +602,39 @@ test('gateway routes old IDs, new remote addresses and existing project names, i
     assert.equal(oldReply.status,202,JSON.stringify(oldReply.body));
     assert.ok(remote.hub.store.queued({taskId:'task-remote'}).length||remote.hub.store.listEvents('task-remote').length>1);
     assert.equal(gateway.listTasks().length,0);
+    const renamed = await api('/projects/project-remote', {name:'renamed'}, 'PATCH');
+    assert.equal(renamed.status,200,JSON.stringify(renamed.body));
+    assert.equal(await links.projectOwner('remote'),undefined);
+    assert.equal(await links.projectOwner('renamed'),f.runnerId);
+    const reused = await api('/projects',{name:'remote',root_path:f.dir});
+    assert.equal(reused.status,201);
+    const newName = await api('/compose',{text:'@renamed #note 원격 이름'});
+    const oldName = await api('/compose',{text:'@remote #note 재사용한 로컬 이름'});
+    assert.equal(newName.status,201,JSON.stringify(newName.body));
+    assert.equal(oldName.status,201,JSON.stringify(oldName.body));
+    assert.ok(remote.hub.store.getTask(newName.body.id));
+    assert.ok(authority.hub.store.getTask(oldName.body.id));
+    // A different gateway changes the authority directly; its next metadata check refreshes names.
+    remote.hub.renameProject('project-remote','other-hub');
+    const until=Date.now()+9000;
+    while(await links.projectOwner('other-hub')!==f.runnerId){
+      if(Date.now()>until)throw new Error('project names did not refresh');
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal((await api('/compose',{text:'@other-hub #note 다른 허브 변경'})).status,201);
+    // Recover current names after a gateway restart without requiring a browser SSE connection.
+    gatewayServer!.closeAllConnections();
+    await new Promise<void>(resolve=>gatewayServer!.close(()=>resolve()));gatewayServer=undefined;
+    await links.close(); links=new WorkspaceLinks(gateway);
+    gatewayServer=createHttpServer(gatewayHub,access,join(f.dir,'uploads'),{workspaces:links,localAuthorityId:'local-authority'});
+    await new Promise<void>((resolve,reject)=>gatewayServer!.once('error',reject).listen(0,'127.0.0.1',resolve));
+    gatewayUrl=`http://127.0.0.1:${(gatewayServer.address() as {port:number}).port}`;
+    assert.equal((await api('/compose',{text:'@other-hub #note 재연결'})).status,201);
+    assert.equal((await api('/compose',{text:'@remote #note 로컬 이름 유지'})).status,201);
     await new Promise<void>(resolve=>remoteServer!.close(()=>resolve()));remoteServer=undefined;
+    const cachedAt=Date.now();
+    for(let repeat=0;repeat<5;repeat++)assert.equal(await links.projectOwner('other-hub'),f.runnerId);
+    assert.ok(Date.now()-cachedAt<1000,'cached lookups do not wait for an offline workspace');
     const offlineDir=join(f.dir,'offline');mkdirSync(offlineDir);
     const offline=await api('/compose',{text:`@offline:user@worker:${offlineDir} #codex queued`});
     assert.equal(offline.status,202,JSON.stringify(offline.body));

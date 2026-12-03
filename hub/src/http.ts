@@ -550,7 +550,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
               const path=mention?.path;
               const location=path&&remoteLocation(path);
               if(location)owner=workspaces.remoteOwner(location.address)??owner;
-              else if(mention)owner=workspaces.projectOwner(mention.name)??owner;
+              else if(mention)owner=await workspaces.projectOwner(mention.name)??owner;
             }
           }
           return await workspaces.proxy(owner??localAuthorityId,workspaceUrl.pathname+url.search,req,res,undefined,body);

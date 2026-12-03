@@ -41,11 +41,23 @@ export class AgentRequests {
       CREATE TABLE IF NOT EXISTS request_verified(id TEXT PRIMARY KEY REFERENCES request(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS request_identity(session_id TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE,digest TEXT NOT NULL,bound INTEGER NOT NULL DEFAULT 0,stopped_at_input INTEGER);
       CREATE INDEX IF NOT EXISTS request_cross_role ON request_cross(role);
+      CREATE TABLE IF NOT EXISTS request_renamed_mention(name TEXT PRIMARY KEY,through_event INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS request_dedupe (
         from_task_id TEXT NOT NULL, user_event_id INTEGER NOT NULL, to_task_id TEXT NOT NULL,
         text TEXT NOT NULL, request_id TEXT NOT NULL,
         PRIMARY KEY (from_task_id,user_event_id,to_task_id,text),
         FOREIGN KEY (request_id) REFERENCES request(id) ON DELETE CASCADE);`);
+  }
+
+  /** An earlier user mention cannot authorize a different project after a name is reused. */
+  projectRenamed(previous: string, next: string) {
+    const last = this.core.store.database.prepare('SELECT coalesce(max(id),0) AS id FROM event').get() as {id:number};
+    const revoke = this.core.store.database.prepare('INSERT INTO request_renamed_mention VALUES(?,?) ON CONFLICT(name) DO UPDATE SET through_event=max(through_event,excluded.through_event)');
+    for (const name of [previous,next]) revoke.run(name.toLowerCase(),last.id);
+  }
+  private unchangedMention(name: string, eventId: number) {
+    const renamed = this.core.store.database.prepare('SELECT through_event FROM request_renamed_mention WHERE name=?').get(name.toLowerCase()) as {through_event:number}|undefined;
+    return !renamed || eventId > renamed.through_event;
   }
 
   /** A managed engine receives this credential through its private MCP headers. */
@@ -223,7 +235,7 @@ export class AgentRequests {
     if (!p?.text || p.request) return false;
     const own = this.core.store.getTask(fromTaskId);
     const ownName = own && this.core.store.getProject(own.project_id)?.name;
-    return mentionsIn(p.text).some(m => m.name.toLowerCase() === target.project_name.toLowerCase()
+    return mentionsIn(p.text).some(m => this.unchangedMention(m.name, event!.id) && m.name.toLowerCase() === target.project_name.toLowerCase()
       && (m.no ? m.no === target.seq : ownName?.toLowerCase() !== target.project_name.toLowerCase()));
   }
 
@@ -390,6 +402,7 @@ export class AgentRequests {
     if (!p?.text || p.request) return false;
     const own = this.core.store.getTask(fromTaskId)!.project_id;
     return mentionsIn(p.text).some((m) => {
+      if (!this.unchangedMention(m.name, event.id)) return false;
       const project = this.core.store.findProjectByName(m.name);
       if (!project || project.id !== to.project_id) return false;
       return m.no ? m.no === to.seq : project.id !== own;

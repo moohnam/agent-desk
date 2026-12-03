@@ -463,6 +463,7 @@ export class Hub extends DeskCore {
       const duplicate = this.store.findProjectByName(next);
       if (duplicate && duplicate.id !== projectId) throw new HttpError(409, '이미 사용 중인 프로젝트 이름입니다');
       if (next === project.name) return project;
+      this.requests.projectRenamed(project.name, next);
       this.store.renameProject(projectId, next);
       const updated = { ...project, name: next };
       this.publish({ type: 'project', project: updated });

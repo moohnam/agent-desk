@@ -864,6 +864,28 @@ test('a project request does not silently target an older Codex task when the ne
   assert.equal(hub.store.openRequests().length, 0);
 });
 
+test('renamed and reused project mentions require approval until a new user instruction', () => {
+  const { hub, dir } = setup();
+  const original = hub.compose(`@target:${dir} #codex 원래 대상`);
+  const asker = hub.compose(`@asker:${dir} #codex @target#1에 물어보세요`);
+  const projectId = original.project_id;
+  hub.renameProject(projectId, 'renamed');
+  const replacement = hub.compose(`@target:${dir} #codex 새 대상`);
+  const stale = hub.requests.request({ to: replacement.id, text: '예전 지시를 새 대상에 재사용', fromTaskId: asker.id });
+  assert.equal(stale.status, 'approval');
+  assert.ok(stale.approval_id);
+  // A second rename can return the original name; an ABA sequence still revokes earlier mentions.
+  hub.renameProject(replacement.project_id, 'replacement');
+  hub.renameProject(projectId, 'target');
+  const aba = hub.requests.request({ to: original.id, text: '이름이 돌아와도 승인 필요', fromTaskId: asker.id });
+  assert.equal(aba.status, 'approval');
+  hub.addEvent(hub.store.latestSession(asker.id)!.id, asker.id, 'user', { text: '@target#1에 다시 물어보세요' });
+  const fresh = hub.requests.request({ to: original.id, text: '새 지시는 현재 대상을 지정', fromTaskId: asker.id });
+  assert.notEqual(fresh.status, 'approval');
+  assert.equal(fresh.approval_id, null);
+  hub.dispose();
+});
+
 test('repeating a request after an inbound agent prompt reuses it; a new user message may ask again', () => {
   const { hub, taskId: target, dir } = started();
   const asker = hub.external.attachExternal({ title: 'asker', summary: '묻는 쪽', cwd: dir });
