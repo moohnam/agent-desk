@@ -1,3 +1,4 @@
+import { RUNTIME_COMPATIBILITY } from '../../hub/src/runtime-compatibility.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
@@ -92,7 +93,7 @@ test('local and remote HTTP previews require explicit canonical approval and kee
   try {
     const runnerUrl = await listen(runner), url = await listen(gateway);
     const source = await links.attach({name: 'fixture', url: runnerUrl, token: peer.token});
-    const headers = {authorization: `Bearer ${peer.token}`, 'x-workspace-id': authority.id};
+    const headers = {'x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',authorization: `Bearer ${peer.token}`, 'x-workspace-id': authority.id};
     const identity = await fetch(runnerUrl + '/v1/identity', {headers}).then(r => r.json()) as any;
     assert.equal(identity.capabilities.file_permission, 1);
     assert.equal(identity.capabilities.file_path, 1);
@@ -102,7 +103,7 @@ test('local and remote HTTP previews require explicit canonical approval and kee
     const first = join(outside, 'first.html'), second = join(outside, 'second.html'), alias = join(project, 'report.html');
     await Promise.all([writeFile(first, '<h1>first fixture</h1>'), writeFile(second, '<h1>second fixture</h1>'), writeFile(join(outside, 'style.css'), 'h1{}')]);
     const post = async (input: Record<string, unknown>) => {
-      const response = await fetch(url + '/api/preview', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(input)});
+      const response = await fetch(url + '/api/preview', {method: 'POST', headers: {'content-type': 'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown'}, body: JSON.stringify(input)});
       return {status: response.status, body: await response.json() as any};
     };
     for (const [owner, task] of [['', local.task.id], [source.id, remote.task.id]]) {
@@ -117,7 +118,7 @@ test('local and remote HTTP previews require explicit canonical approval and kee
       };
       const reveal = (href: string, previewId?: string, requestHeaders: Record<string, string> = {}) => fetch(
         url + (owner ? `/api/workspaces/${owner}` : '/api') + '/file-reveal',
-        {method: 'POST', headers: {'content-type': 'application/json', ...requestHeaders}, body: JSON.stringify({ task_id: task, href, preview_id: previewId })},
+        {method: 'POST', headers: {'content-type': 'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown', ...requestHeaders}, body: JSON.stringify({ task_id: task, href, preview_id: previewId })},
       );
       const grant = allowed.body.url.split('/')[2];
       assert.equal((await metadata(alias)).status,403,'outside metadata needs the existing document grant');
@@ -142,7 +143,7 @@ test('local and remote HTTP previews require explicit canonical approval and kee
     access.isLocal = () => false;
     access.hostAllowed = () => true;
     const cookie = access.addDevice('phone','test')[0].split(';')[0];
-    const fromPhone = await fetch(url + '/api/file-reveal', {method:'POST',headers:{'content-type':'application/json',cookie},body:JSON.stringify({task_id:local.task.id,href:alias})});
+    const fromPhone = await fetch(url + '/api/file-reveal', {method:'POST',headers:{'content-type':'application/json','x-desk-compatibility':RUNTIME_COMPATIBILITY ?? 'unknown',cookie},body:JSON.stringify({task_id:local.task.id,href:alias})});
     assert.equal(fromPhone.status,403);
     assert.equal(opened.length,process.platform === 'darwin' ? 1 : 0);
     await assert.rejects(links.fetchFile(source.id, remote.task.id, alias), {status: 403});
@@ -160,7 +161,7 @@ test('remote permission responses stay bounded and old runners cannot receive ap
   const store = new Store(':memory:'), links = new WorkspaceLinks(store);
   let capability = false, mode = 'typed', fileCalls = 0;
   const server = createServer((req, res) => {
-    res.setHeader('content-type', 'application/json');
+    res.setHeader('x-desk-compatibility',RUNTIME_COMPATIBILITY ?? 'unknown');res.setHeader('content-type', 'application/json');
     if (req.url === '/v1/identity') return res.end(JSON.stringify({version: 1, workspace_id: 'fixture', capabilities: {file_preview: 1, ...(capability ? {file_permission: 1} : {})}}));
     fileCalls++; res.statusCode = 403;
     res.end(mode === 'oversized' ? JSON.stringify({code: 'document_permission_required', path: '/outside/report.html', padding: 'x'.repeat(20 * 1024)})

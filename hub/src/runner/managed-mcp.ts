@@ -47,10 +47,17 @@ const CONNECTOR_AUTH_ENV = 'AGENT_DESK_CONNECTOR_MCP_AUTH';
 const CONNECTOR_TOOLS = ['desk_connector_list', 'desk_connector_tools', 'desk_connector_read'];
 type ConnectorMcp = {url:string;token:string};
 
+/** Engine shells are not managed Desk runtimes and must not inherit their supervisor identity. */
+export function engineEnvironment(): NodeJS.ProcessEnv {
+  const env = {...process.env};
+  for (const key of Object.keys(env)) if (key.startsWith('AGENT_DESK_UPDATE_') || key==='AGENT_DESK_RELEASE_SHA' || key==='AGENT_DESK_MANAGED_RUNNERS') delete env[key];
+  return env;
+}
+
 /** Config flags contain endpoint and environment variable names, never bearer values. */
 export function codexMcpProcess(mcp?: RunnerMcp, connector?: ConnectorMcp): { args: string[]; env: NodeJS.ProcessEnv } {
   const args = ['app-server'];
-  const env = { ...process.env };
+  const env = engineEnvironment();
   delete env[SESSION_ENV]; delete env[AUTH_ENV]; delete env[CONNECTOR_AUTH_ENV];
   const add = (name:string, url:string, tools:readonly string[], auth?:{name:string;token:string;workspaceId?:string}) => {
     const key = `mcp_servers.${name}`;
@@ -80,7 +87,7 @@ export function codexMcpProcess(mcp?: RunnerMcp, connector?: ConnectorMcp): { ar
 export function claudeMcpOptions(mcp?: RunnerMcp, connector?: ConnectorMcp) {
   if (mcp?.token && !mcp.workspaceId) throw new Error('인증된 엔진 MCP에는 작업공간 ID가 필요합니다');
   const mcpServers:Record<string,{type:'http';url:string;headers?:Record<string,string>}> = {};
-  const env = {...process.env};
+  const env = engineEnvironment();
   delete env[SESSION_ENV]; delete env[AUTH_ENV]; delete env[CONNECTOR_AUTH_ENV];
   if (mcp) {
     mcpServers[SERVER] = {type:'http',url:mcp.url,...(mcp.token ? {headers:{

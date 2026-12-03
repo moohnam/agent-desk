@@ -31,9 +31,10 @@ export function hubBlockers(hub: Hub): string[] {
     || tables.has('connector_call') && tables.has('connector_grant') && !!db.prepare(`SELECT 1 FROM connector_call AS call
       JOIN connector_grant AS grant ON grant.capability_hash=call.capability_hash
       WHERE call.result IS NULL AND call.error IS NULL AND grant.revoked=0 AND grant.expires_at>? LIMIT 1`).get(now);
-  return [hub.busy.size ? '실행 중인 턴' : '', hub.background.size ? '백그라운드 작업' : '',
-    hub.store.pendingApprovals().length ? '승인 대기' : '', hub.store.pendingQuestions().length ? '질문 대기' : '',
-    hub.store.queued({}).length ? '대기 중인 입력' : '', hub.requests.hasContinuation() ? '백그라운드 문의 답변 대기' : '',
+  const needsOwner = (sessionId: string) => !hub.remotes.permitsHubRecovery(sessionId);
+  return [[...hub.busy].some(needsOwner) ? '실행 중인 턴' : '', [...hub.background.keys()].some(needsOwner) ? '백그라운드 작업' : '',
+    hub.store.pendingApprovals().some(a=>needsOwner(a.session_id)) ? '승인 대기' : '', hub.store.pendingQuestions().some(q=>needsOwner(q.session_id)) ? '질문 대기' : '',
+    hub.store.queued({}).some(q=>needsOwner(q.session_id)) ? '대기 중인 입력' : '', hub.requests.hasContinuation(needsOwner) ? '백그라운드 문의 답변 대기' : '',
     connectorPending ? '외부 조회 처리 중' : ''].filter(Boolean);
 }
 

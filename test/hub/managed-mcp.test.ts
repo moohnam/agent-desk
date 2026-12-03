@@ -7,7 +7,7 @@ import { Store } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
 import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
-import { claudeMcpOptions, codexMcpProcess, sharedRunnerMcp } from '../../hub/src/runner/managed-mcp.ts';
+import { engineEnvironment, claudeMcpOptions, codexMcpProcess, sharedRunnerMcp } from '../../hub/src/runner/managed-mcp.ts';
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'desk-managed-mcp-'));
@@ -111,4 +111,13 @@ test('managed credential reaches only its authenticated workspace MCP route', as
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
     hub.dispose(); store.database.close(); rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('engine children never inherit Desk supervisor identity',()=>{
+  const keys=['AGENT_DESK_UPDATE_SOCKET','AGENT_DESK_UPDATE_OWNER','AGENT_DESK_RELEASE_SHA','AGENT_DESK_MANAGED_RUNNERS'];
+  const prior=keys.map(k=>process.env[k]);
+  try{for(const key of keys)process.env[key]='fixture';
+    for(const env of [engineEnvironment(),claudeMcpOptions().env,codexMcpProcess().env]) for(const key of keys) assert.equal(env[key],undefined);
+    for(const key of keys)assert.equal(process.env[key],'fixture');
+  }finally{keys.forEach((key,i)=>{if(prior[i]===undefined)delete process.env[key];else process.env[key]=prior[i];});}
 });

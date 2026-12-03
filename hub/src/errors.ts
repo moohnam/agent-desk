@@ -7,4 +7,4 @@ export class HttpError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
-export const retryableStatus = (status: number) => status >= 500 || [408, 425, 429].includes(status);
+export const retryableStatus = (status: number) => status >= 500 || [408, 425, 426, 429].includes(status);

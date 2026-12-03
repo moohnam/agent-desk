@@ -157,7 +157,7 @@ export class AgentRequests {
   }
 
   awaitsContinuation(sessionId: string) { return this.backgroundFinishing.has(sessionId); }
-  hasContinuation() { return this.backgroundFinishing.size > 0; }
+  hasContinuation(include: (sessionId: string) => boolean = () => true) { return [...this.backgroundFinishing.keys()].some(include); }
 
   backgroundFinished(sessionId: string, pending?: ReadonlySet<string>) {
     if (this.core.busy.has(sessionId) || this.backgroundFinishing.get(sessionId)) return;
