@@ -76,6 +76,16 @@ function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onC
       state.hold=false;await edit(b,doc('successful B'));await click(b,'저장');await b.waitForFunction(()=>document.body.textContent.includes('저장했습니다'));await flush(b);
       await a.reload();await a.waitForSelector('textarea');assert.equal(await a.$eval('textarea',e=>e.value),doc('pending A'),'another window must only clear its own recovery');
     }));
+    await t.test('pending drafts can be recovered from a new tab after both original tabs close',()=>withCase(async({page,state})=>{
+      const a=await page(),b=await page();state.hold=true;
+      await edit(a,doc('closed A'));await click(a,'저장');await expired(a);await flush(a);
+      await edit(b,doc('closed B'));await click(b,'저장');await expired(b);await flush(b);
+      await a.close();await b.close();
+      const resumed=await page();assert.equal(await resumed.$eval('textarea',e=>e.value),doc('closed B'));
+      await click(resumed,'보관한 초안 버리기');await click(resumed,'확인');
+      await resumed.click('[aria-label="스킬"] > header button');await click(resumed,'열기');await resumed.waitForSelector('textarea');
+      assert.equal(await resumed.$eval('textarea',e=>e.value),doc('closed A'),'the other saved draft must remain discoverable');
+    }));
     await t.test('an old delayed write cannot overwrite a newer completed save',()=>withCase(async({page,state})=>{
       const a=await page(),b=await page();state.hold=true;
       await edit(a,doc('old delayed A'));await click(a,'저장');await expired(a);
@@ -83,6 +93,14 @@ function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onC
       const delayed=state.held.shift()();
       assert.equal(state.skills.readFile('example','SKILL.md').content,doc('new B'),'dispatching an older request last must not revert the newer file');
       assert.equal(delayed.status,409);
+    }));
+    await t.test('an explicit resend after checking a conflict uses the version the user just inspected',()=>withCase(async({page,state})=>{
+      const a=await page(),b=await page();state.hold=true;
+      await edit(a,doc('my pending draft'));await click(a,'저장');await expired(a);
+      state.hold=false;await edit(b,doc('other saved draft'));await click(b,'저장');await b.waitForFunction(()=>document.body.textContent.includes('저장했습니다'));
+      state.held.shift()();await click(a,'저장 결과 확인');await a.waitForFunction(()=>document.body.textContent.includes('서버 내용이 초안과 다릅니다'));
+      await click(a,'같은 내용으로 다시 저장');await a.waitForFunction(()=>document.body.textContent.includes('저장했습니다'));
+      assert.equal(state.skills.readFile('example','SKILL.md').content,doc('my pending draft'));
     }));
     await t.test('retrying an auxiliary file creation after timeout cannot erase later edits',()=>withCase(async({page,state})=>{
       const p=await page();state.hold=true;await p.type('.sk-path','new.txt');await click(p,'추가');await expired(p);

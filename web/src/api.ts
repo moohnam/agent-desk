@@ -397,13 +397,13 @@ export const api = {
   /** Only the engines and keys given change; null clears one. */
   saveSettings: (s: { [E in keyof Settings]?: Partial<Settings[E]> }, signal?: AbortSignal) => call<Settings>('PUT', '/settings', s, signal),
   skills: (source='') => call<Skill[]>('GET', '/skills',undefined,undefined,source),
-  createSkillFromContent: (content: string) => call<Skill>('POST', '/skills', { content }),
+  createSkillFromContent: (content: string) => call<Skill & {file_revision?: string}>('POST', '/skills', { content }),
   createSkill: (name: string, description: string) => call<Skill>('POST', '/skills', { name, description }),
   deleteSkill: (name: string) => call('DELETE', `/skills/${name}`),
   readSkillFile: (name: string, path: string) =>
-    call<{ path: string; content: string; executable: boolean }>('GET', `/skills/${name}/file?path=${encodeURIComponent(path)}`),
-  writeSkillFile: (name: string, path: string, content: string) =>
-    call<Skill>('PUT', `/skills/${name}/file?path=${encodeURIComponent(path)}`, { content }),
-  deleteSkillFile: (name: string, path: string) =>
-    call<Skill>('DELETE', `/skills/${name}/file?path=${encodeURIComponent(path)}`),
+    call<{ path: string; content: string; executable: boolean; revision?: string }>('GET', `/skills/${name}/file?path=${encodeURIComponent(path)}`),
+  writeSkillFile: (name: string, path: string, content: string, expected_revision?: string | null) =>
+    call<Skill & {file_revision?: string}>('PUT', `/skills/${name}/file?path=${encodeURIComponent(path)}`, { content, expected_revision }),
+  deleteSkillFile: (name: string, path: string, expected_revision?: string) =>
+    call<Skill>('DELETE', `/skills/${name}/file?path=${encodeURIComponent(path)}`, {expected_revision}),
 };

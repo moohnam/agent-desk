@@ -1,6 +1,6 @@
 import { frontmatter } from '../../shared/skill-markdown.ts';
 import { RequestTimeout } from './requestTimeout.ts';
-import { getDraft, setDraft } from './drafts.ts';
+import { readSkillRecovery, writeSkillRecovery, clearSkillRecovery } from './skillRecovery.ts';
 import { useConfirm } from './useConfirm.tsx';
 import { imeKey } from './keys.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -8,8 +8,7 @@ import { api } from './api.ts';
 import { Modal } from './Modal.tsx';
 import { refreshSkills, useSkills } from './skills.ts';
 
-type Recovery = { creating: boolean; name: string; path: string; content: string; saved: string };
-const RECOVERY_KEY = 'skill-save-recovery';
+type Recovery = { creating: boolean; name: string; path: string; content: string; saved: string; revision?: string };
 
 const SCRIPT_TEMPLATE = '#!/usr/bin/env bash\nset -euo pipefail\n\n';
 
@@ -45,7 +44,10 @@ description: ""
 export function SkillsDialog({ onClose }: { onClose: () => void }) {
   const { confirm, confirmation } = useConfirm();
   const skills = useSkills();
-  const [recovery, setRecovery] = useState<Recovery | undefined>(() => getDraft<Recovery>(RECOVERY_KEY));
+  const [initialRecovery] = useState(() => readSkillRecovery<Recovery>());
+  const recoveryKey = useRef(initialRecovery?.key);
+  const [recovery, setRecovery] = useState(initialRecovery?.value);
+  const [revision, setRevision] = useState<string | undefined>(recovery?.revision);
   const [creating, setCreating] = useState(recovery?.creating ?? false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -56,6 +58,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
   const [saved, setSaved] = useState(recovery?.saved ?? '');
   const [newPath, setNewPath] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [serverContent, setServerContent] = useState<string>();
   const [note, setNote] = useState<string | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const skill = creating ? {name: '새 스킬', files: []} : skills.find((s) => s.name === sel) ?? (recovery ? {name: recovery.name, files: []} : null);
@@ -66,16 +69,16 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!sel || creating || recovery) return;
     let live = true;
-    setLoading(true); setError(null); setNote(null);
+    setLoading(true); setError(null); setServerContent(undefined);
     api.readSkillFile(sel, path)
-      .then((f) => { if (live) { setContent(f.content); setSaved(f.content); } })
+      .then((f) => { if (live) { setContent(f.content); setSaved(f.content); setRevision(f.revision); } })
       .catch((e) => { if (live) { setContent(''); setSaved(''); setError(message(e)); } })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [sel, path, creating, recovery]);
 
   const leave = async () => !recovery && !savingRef.current && (!dirty || await confirm('저장하지 않은 변경이 있습니다. 버릴까요?')) && !savingRef.current;
-  const open = async (name: string, file = 'SKILL.md') => { if (await leave()) { setCreating(false); setSel(name); setPath(file); } };
+  const open = async (name: string, file = 'SKILL.md') => { if (await leave()) { setNote(null); setCreating(false); setSel(name); setPath(file); } };
 
   const newSkill = async () => {
     if (!await leave()) return;
@@ -83,14 +86,18 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
     setContent(NEW_SKILL_TEMPLATE); setSaved(''); setError(null); setNote(null);
     requestAnimationFrame(() => editor.current?.focus());
   };
-  const remember = (value: Recovery | undefined) => { setRecovery(value); setDraft(RECOVERY_KEY, value, {empty: !value}); };
+  const remember = (value: Recovery | undefined) => {
+    if (value) recoveryKey.current = writeSkillRecovery(value, recoveryKey.current);
+    else { clearSkillRecovery(recoveryKey.current); recoveryKey.current = undefined; }
+    setRecovery(value);
+  };
   const checkSaved = async () => {
     if (!recovery || savingRef.current) return;
     savingRef.current = true; setSaving(true); setError(null);
     try {
       const file = await api.readSkillFile(recovery.name, recovery.path);
-      if (file.content !== recovery.content) { setError('서버 내용이 초안과 다릅니다. 초안을 보관했습니다. 내용을 확인한 뒤 같은 내용으로 다시 저장할 수 있습니다.'); return; }
-      setCreating(false); setSel(recovery.name); setSaved(recovery.content); remember(undefined); setNote('서버에 저장된 내용을 확인했습니다.');
+      if (file.content !== recovery.content) { setServerContent(file.content); setRevision(file.revision); remember({...recovery, revision: file.revision}); setError('서버 내용이 초안과 다릅니다. 아래 서버 내용을 확인하세요. 다시 저장하면 보관한 초안으로 덮어씁니다.'); return; }
+      setCreating(false); setSel(recovery.name); setSaved(recovery.content); setRevision(file.revision); remember(undefined); setNote('서버에 저장된 내용을 확인했습니다.');
       void refreshSkills();
     } catch (e) { setError(message(e)); }
     finally { savingRef.current = false; setSaving(false); }
@@ -98,12 +105,12 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
   const save = async () => {
     if ((!sel && !creating) || loading || savingRef.current) return;
     savingRef.current = true; setSaving(true); setError(null);
-    const attempt = {creating, name: creating ? frontmatter(content).name ?? '' : sel!, path, content, saved};
+    const attempt = {creating, name: creating ? frontmatter(content).name ?? '' : sel!, path, content, saved, revision};
     try {
       if (creating) {
         const created = await api.createSkillFromContent(content);
-        setCreating(false); setSel(created.name);
-      } else await api.writeSkillFile(sel!, path, content);
+        setCreating(false); setSel(created.name); setRevision(created.file_revision);
+      } else { const result = await api.writeSkillFile(sel!, path, content, revision); setRevision(result.file_revision); }
       setSaved(content); remember(undefined); setNote('저장했습니다');
       void refreshSkills();
     } catch (e) { if (e instanceof RequestTimeout) remember(attempt); setError(message(e)); }
@@ -115,7 +122,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
     if (!sel || !p || loading || !await leave()) return;
     savingRef.current = true; setSaving(true); setError(null);
     try {
-      await api.writeSkillFile(sel, p, p.startsWith('scripts/') || /\.(sh|bash)$/.test(p) ? SCRIPT_TEMPLATE : '');
+      await api.writeSkillFile(sel, p, p.startsWith('scripts/') || /\.(sh|bash)$/.test(p) ? SCRIPT_TEMPLATE : '', null);
       setNewPath('');
       await refreshSkills();
       setPath(p);
@@ -127,7 +134,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
   const removeFile = async () => {
     if (!sel || loading || savingRef.current) return;
     savingRef.current = true; setSaving(true);
-    try { await api.deleteSkillFile(sel, path); await refreshSkills(); setPath('SKILL.md'); }
+    try { await api.deleteSkillFile(sel, path, revision); await refreshSkills(); setPath('SKILL.md'); }
     catch (e) { setError(message(e)); }
     finally { savingRef.current = false; setSaving(false); }
   };
@@ -174,6 +181,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
                 onKeyDown={(e) => { if (!imeKey(e.nativeEvent) && !e.defaultPrevented && !e.repeat && e.key === 'Enter') void addFile(); }} />
               <button className="btn" disabled={!newPath.trim() || saving || loading || !!recovery} onClick={addFile}>추가</button>
             </div>}
+            {serverContent !== undefined && <details><summary>서버의 현재 내용</summary><pre>{serverContent}</pre></details>}
             <textarea ref={editor} className="input sk-editor" spellCheck={false} readOnly={!!recovery} disabled={saving || loading} aria-label="스킬 본문" value={content}
               onChange={(e) => { setContent(e.target.value); setNote(null); }}
               onKeyDown={(e) => {

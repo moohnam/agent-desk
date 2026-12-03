@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Desk skills: one directory both engines read.
 //
 //   <SKILLS_HOME>/                    a local Claude Code plugin named "desk"
@@ -27,6 +28,19 @@ const MAX_FILES = 200;
 /** Reads `key: value` pairs from a leading `---` block. Values may be quoted; no nesting. */
 import { frontmatter } from '../../shared/skill-markdown.ts';
 export { frontmatter } from '../../shared/skill-markdown.ts';
+
+/** Content and filesystem generation detect edits, replacement and same-content rewrites. */
+function revision(full: string, content = readFileSync(full)): string {
+  const stat = statSync(full, {bigint: true});
+  return createHash('sha256').update(content).update(`${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.mode}`).digest('hex');
+}
+function expectRevision(full: string, expected: unknown): void {
+  if (expected === undefined) return;
+  if (expected !== null && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)))
+    throw new HttpError(400, '파일 버전 값이 잘못되었습니다');
+  const actual = existsSync(full) ? revision(full) : null;
+  if (expected !== actual) throw new HttpError(409, '파일이 다른 작업에서 변경되었습니다. 현재 내용을 확인한 뒤 다시 저장하세요.');
+}
 
 /** True for a regular file that is not a symlink. */
 const plainFile = (p: string) => { try { return lstatSync(p).isFile(); } catch { return false; } };
@@ -147,7 +161,7 @@ export class SkillStore {
   }
 
   /** Validate the whole draft before reserving its name; never publish a placeholder skill. */
-  createFromContent(content: unknown): Skill {
+  createFromContent(content: unknown): Skill & {file_revision: string} {
     if (typeof content !== 'string') throw new HttpError(400, 'content는 문자열이어야 합니다');
     if (Buffer.byteLength(content) > MAX_FILE_BYTES) throw new HttpError(413, '파일은 1MB 이하여야 합니다');
     const fm = frontmatter(content);
@@ -157,7 +171,7 @@ export class SkillStore {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new HttpError(409, `이미 있는 스킬입니다: ${fm.name}`); throw error; }
     try { writeFileSync(join(base, 'SKILL.md'), content, {flag: 'wx'}); }
     catch (error) { rmSync(base, {recursive: true, force: true}); throw error; }
-    return this.get(fm.name);
+    return {...this.get(fm.name), file_revision: revision(join(base, 'SKILL.md'))};
   }
 
   remove(name: string) {
@@ -166,16 +180,18 @@ export class SkillStore {
     rmSync(base, { recursive: true, force: true });
   }
 
-  readFile(name: string, path: string): { path: string; content: string; executable: boolean } {
+  // Editor revisions are local filesystem metadata, never part of portable skill snapshots.
+  readFile(name: string, path: string, withRevision = false): { path: string; content: string; executable: boolean; revision?: string } {
     const { full, rel } = this.filePath(name, path);
     if (!existsSync(full) || !statSync(full).isFile()) throw new HttpError(404, `파일이 없습니다: ${rel}`);
     const st = statSync(full);
     if (st.size > MAX_FILE_BYTES) throw new HttpError(413, `파일이 너무 커서 열 수 없습니다: ${rel}`);
-    return { path: rel, content: readFileSync(full, 'utf8'), executable: (st.mode & 0o111) !== 0 };
+    const content = readFileSync(full);
+    return { path: rel, content: content.toString('utf8'), executable: (st.mode & 0o111) !== 0, ...(withRevision && {revision: revision(full, content)}) };
   }
 
   /** Scripts (under scripts/ or starting with #!) are made executable. */
-  writeFile(name: string, path: string, content: string, executable?: boolean): Skill {
+  writeFile(name: string, path: string, content: string, executable?: boolean, expectedRevision?: unknown): Skill & {file_revision: string} {
     const { base, full, rel } = this.filePath(name, path);
     if (!existsSync(base)) throw new HttpError(404, `스킬이 없습니다: ${name}`);
     if (typeof content !== 'string') throw new HttpError(400, 'content는 문자열이어야 합니다');
@@ -185,16 +201,18 @@ export class SkillStore {
       if (!fm.name || !fm.description) throw new HttpError(400, 'SKILL.md 맨 앞 --- 블록에 name과 description이 있어야 합니다');
       if (fm.name !== name) throw new HttpError(400, `SKILL.md의 name은 디렉터리 이름(${name})과 같아야 합니다`);
     }
+    expectRevision(full, expectedRevision);
     mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, content);
+    writeFileSync(full, content, expectedRevision === null ? {flag: 'wx'} : undefined);
     const exec = executable ?? (rel.startsWith('scripts/') || content.startsWith('#!'));
     chmodSync(full, exec ? 0o755 : 0o644);
-    return this.get(name);
+    return {...this.get(name), file_revision: revision(full)};
   }
 
-  deleteFile(name: string, path: string): Skill {
+  deleteFile(name: string, path: string, expectedRevision?: unknown): Skill {
     const { full, rel } = this.filePath(name, path);
     if (rel === 'SKILL.md') throw new HttpError(400, 'SKILL.md는 지울 수 없습니다. 스킬 전체를 지우세요');
+    expectRevision(full, expectedRevision);
     if (!existsSync(full)) throw new HttpError(404, `파일이 없습니다: ${rel}`);
     rmSync(full);
     return this.get(name);
