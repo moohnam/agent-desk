@@ -45,11 +45,23 @@ test('local authority preserves task, session, queue and runner IDs across resta
     first.workspace.execute(peer.id, {id:randomUUID(),method:'POST',path:`/tasks/${task.id}/messages`,body:{text:'#later keep this input'}});
     const queued = first.hub.store.queued().map(row => row.id);
     assert.equal(queued.length, 1);
+    const destination = first.workspace.execute(peer.id, { id: randomUUID(), method: 'POST', path: '/projects',
+      body: { name: 'moved', root_path: project } }).body;
+    const move = { id: randomUUID(), method: 'POST', path: `/tasks/${task.id}/move`, body: { project_id: destination.id } };
+    const commandCount = commands.length;
+    const moved = JSON.parse(JSON.stringify(first.workspace.execute(peer.id, move)));
+    assert.equal(moved.body.project_id, destination.id);
+    assert.equal(moved.body.cwd, project);
+    assert.deepEqual(first.workspace.execute(peer.id, move), moved);
+    assert.equal(commands.length, commandCount);
+    assert.throws(() => first!.workspace.execute(revoked.id, { ...move, id: randomUUID() }), { status: 401 });
     assert.throws(() => new LocalRuntime(db, {runner,skills:new SkillStore(join(dir,'skills'))}), /이미 실행/);
     first.close();
     second = new LocalRuntime(db, {runner,skills:new SkillStore(join(dir,'skills'))});
     assert.equal(second.workspace.id, first.workspace.id);
     assert.equal(second.hub.store.getTask(task.id)?.id, task.id);
+    assert.equal(second.hub.store.getTask(task.id)?.project_id, destination.id);
+    assert.deepEqual(second.workspace.execute(peer.id, move), moved, 'move receipts persist across authority restart');
     assert.equal(second.hub.store.latestSession(task.id)?.id, session.id);
     assert.equal(second.hub.store.latestSession(task.id)?.runner_id, session.runner_id);
     assert.deepEqual(second.hub.store.queued().map(row => row.id), queued);

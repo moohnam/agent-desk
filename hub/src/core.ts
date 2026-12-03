@@ -80,6 +80,7 @@ export class DeskCore {
       ...task,
       title_revision: (task as Task & { title_revision?: number }).title_revision ?? 0,
       project_name: this.store.getProject(task.project_id)?.name ?? '?',
+      ...(session && { cwd: session.cwd }),
       engine: session?.engine ?? null,
       permission_mode: session?.permission_mode ?? null,
       model: session?.model ?? null,

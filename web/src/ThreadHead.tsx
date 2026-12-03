@@ -1,6 +1,6 @@
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
-import { Bot, Code2, ArrowLeft, Ellipsis, ListRestart, PanelLeft, Pin } from 'lucide-react';
+import { Bot, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, modelMatches, effortNote, engineOf, modelTagsOf } from '../../shared/compose.ts';
 import { modelShort, projectColor } from './projects.ts';
@@ -8,13 +8,15 @@ import type { HubEvent, Project, TaskView } from './types.ts';
 import { DraftBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { api } from './api.ts';
 import { SharedPending } from './workspace.ts';
+import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ task, project, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+export function ThreadHead({ task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
   task: TaskView | undefined; project: Project | undefined; model: string | undefined; events: HubEvent[];
   now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (r: DOMRect) => void;
   onNotice: (message: string) => void; onRenamed: (taskId: string, title: string, revision: number) => void;
+  projects?: Project[]; onMoved?: () => void;
   /** Context reset: its panel is open, or closed with work kept; null: none. */
   handoff: 'open' | 'kept' | null; onHandoff: () => void;
   codeOpen?: boolean; onCode?: () => void;
@@ -23,9 +25,12 @@ export function ThreadHead({ task, project, model, events, now, draft, handoff, 
   subagents?: { open: boolean; running: number }; onSubagents?: () => void;
 }) {
   const isNote = task?.kind === 'note';
-  const workdir = project?.root_path;
+  const workdir = task?.cwd ?? project?.root_path;
   const turns = events.filter((e) => e.kind === 'status' && e.payload.state === 'turn_done').length;
   const [titleEdit, setTitleEdit] = useState<TitleEdit>();
+  const [move, setMove] = useState<{ projectId: string; saving?: boolean; error?: string }>();
+  const moving = useRef(false);
+  const moveAttempt = useRef(0);
   const activeTask = useRef(task?.id);
   const attempt = useRef(0);
   const saving = useRef(false);
@@ -37,6 +42,9 @@ export function ThreadHead({ task, project, model, events, now, draft, handoff, 
     saving.current = false;
     skipBlur.current = false;
     setTitleEdit(undefined);
+    setMove(undefined);
+    moving.current = false;
+    moveAttempt.current++;
     return () => { activeTask.current = undefined; attempt.current++; };
   }, [task?.id]);
   const editing = titleEdit?.taskId === task?.id ? titleEdit : undefined;
@@ -87,8 +95,37 @@ export function ThreadHead({ task, project, model, events, now, draft, handoff, 
       if (attempt.current === token) saving.current = false;
     }
   };
+  const destinations = projects.filter(p => task && p.id !== task.project_id && splitId(p.id)[0] === splitId(task.id)[0]);
+  const saveMove = async () => {
+    if (!task || !move?.projectId || moving.current) return;
+    const taskId = task.id, token = ++moveAttempt.current;
+    moving.current = true;
+    setMove({ ...move, saving: true, error: undefined });
+    try {
+      await api.moveTask(taskId, move.projectId);
+      onMoved?.();
+      if (activeTask.current === taskId && moveAttempt.current === token) setMove(undefined);
+    } catch (error) {
+      if (activeTask.current !== taskId || moveAttempt.current !== token) return;
+      if (error instanceof SharedPending) { setMove(undefined); onNotice(error.message); }
+      else setMove({ ...move, error: error instanceof Error ? error.message : String(error) });
+    } finally { if (moveAttempt.current === token) moving.current = false; }
+  };
   return (
-    <ThreadHeader notice={editing?.error && <p className="thread-title-error" role="alert">{editing.error}</p>}
+    <ThreadHeader notice={<>
+      {editing?.error && <p className="thread-title-error" role="alert">{editing.error}</p>}
+      {move && <form className="thread-move" onSubmit={e => { e.preventDefault(); void saveMove(); }}>
+        <label>이동할 프로젝트 <select aria-label="이동할 프로젝트" value={move.projectId} disabled={move.saving}
+          onChange={e => setMove({ projectId: e.target.value })}>
+          <option value="">프로젝트 선택</option>
+          {destinations.map(p => <option key={p.id} value={p.id}>{p.name} · {p.root_path}</option>)}
+        </select></label>
+        <button type="submit" disabled={!move.projectId || move.saving}>{move.saving ? '이동 중…' : '이동'}</button>
+        <button type="button" disabled={move.saving} onClick={() => setMove(undefined)}>취소</button>
+        <p>같은 작업공간·머신에서 소속만 바꿉니다. 세션·이력·대기 메시지와 원래 실행 경로를 유지하고 새 작업 번호를 받습니다. 다른 머신으로는 세션을 보존해 이동할 수 없습니다.</p>
+        {move.error && <p role="alert">{move.error}</p>}
+      </form>}
+    </>}
       meta={task && (workdir || !isNote) && <>
           {workdir && <span className="workdir"><code dir="ltr">{workdir}</code></span>}
           {!isNote && <>
@@ -125,6 +162,8 @@ export function ThreadHead({ task, project, model, events, now, draft, handoff, 
         {task?.source === 'external' && <TerminalBadge />}
         {task && <StatusBadge task={task} now={now} />}
         {draft && <DraftBadge />}
+        {task && destinations.length > 0 && <button className="icon-btn" aria-label="프로젝트로 이동" title="프로젝트로 이동"
+          aria-expanded={!!move} onClick={() => { if (!moving.current) setMove(move ? undefined : { projectId: '' }); }}><FolderInput /></button>}
         {task && onCode && <button className="icon-btn code-view-toggle" aria-label="코드 변경 보기" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
         {task && subagents && <button className="icon-btn" aria-label="서브 에이전트 창" aria-pressed={subagents.open}
           title={`서브 에이전트·백그라운드 창 열기 / 닫기 (b)${subagents.running ? ` · 실행 중 ${subagents.running}개` : ''}`} onClick={onSubagents}>

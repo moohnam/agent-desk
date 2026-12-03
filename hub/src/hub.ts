@@ -561,6 +561,24 @@ export class Hub extends DeskCore {
       return this.taskView(this.store.getTask(taskId)!);
     });
   }
+  moveTask(taskId: string, projectId: unknown): TaskView {
+    return this.atomic(() => {
+      const task = this.store.getTask(taskId);
+      if (!task) throw new HttpError(404, '작업을 찾을 수 없습니다');
+      if (typeof projectId !== 'string' || !projectId) throw new HttpError(400, '이동할 프로젝트를 선택하세요');
+      const target = this.store.getProject(projectId);
+      if (!target) throw new HttpError(404, '이동할 프로젝트를 찾을 수 없습니다');
+      if (task.project_id === projectId) return this.taskView(task);
+      const targetRunner = this.remotes.forPath(target.root_path)?.id;
+      const source = this.store.getProject(task.project_id)!;
+      if (this.remotes.forPath(source.root_path)?.id !== targetRunner || this.store.listSessions(taskId).some(session =>
+        (this.remotes.owns(session.runner_id) ? session.runner_id : undefined) !== targetRunner))
+        throw new HttpError(409, '다른 머신으로는 세션을 보존해 이동할 수 없습니다. 같은 머신의 프로젝트를 선택하세요');
+      const moved = this.store.moveTask(taskId, projectId);
+      this.publishTask(taskId);
+      return this.taskView(moved);
+    });
+  }
   private createTaskInner(projectId: string, title: string, text: string, mode: PermissionMode, engine0: EngineName | undefined, routed: boolean, context: MessageContext, createDirectory = false) {
     requireAdmission();
     if (hasScheduledReply(routed ? parseComposeTarget(text).text : text)) throw new HttpError(400, scheduledReplyHint);

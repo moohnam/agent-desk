@@ -135,6 +135,8 @@ CREATE TABLE IF NOT EXISTS session (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES task(id), engine TEXT NOT NULL,
   engine_session_id TEXT, cwd TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,
   runner_id TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_number (
+  project_id TEXT PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS request_resume(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,state TEXT NOT NULL,stream TEXT,proof TEXT UNIQUE);
       CREATE INDEX IF NOT EXISTS request_resume_state ON request_resume(session_id,state);
 CREATE TABLE IF NOT EXISTS event (
@@ -360,12 +362,33 @@ export class Store {
 
   /** Inserts the task with the next number of its project and returns it with that number. */
   createTask(t: Omit<Task, 'seq'>): Task {
-    const { seq } = this.db.prepare('SELECT coalesce(max(seq), 0) + 1 AS seq FROM task WHERE project_id = ?')
-      .get(t.project_id) as { seq: number };
+    const seq = this.nextTaskNumber(t.project_id);
     this.db.prepare(`INSERT INTO task (id, project_id, title, status, checkpoint_md, created_by, created_at, updated_at, seq, kind)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(t.id, t.project_id, t.title, t.status, t.checkpoint_md, t.created_by, t.created_at, t.updated_at, seq, t.kind ?? null);
     return { ...t, seq };
+  }
+  /** A moved/deleted number must never send an old @project#seq to a different task. */
+  private nextTaskNumber(projectId: string): number {
+    const row = this.db.prepare(`INSERT INTO task_number(project_id, last_seq)
+      VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM task WHERE project_id = ?))
+      ON CONFLICT(project_id) DO UPDATE SET last_seq = max(last_seq,
+        (SELECT coalesce(max(seq), 0) FROM task WHERE project_id = excluded.project_id)) + 1
+      RETURNING last_seq`).get(projectId, projectId) as { last_seq: number };
+    return row.last_seq;
+  }
+  /** Changes only classification; all session IDs, working directories and related records stay. */
+  moveTask(id: string, projectId: string): Task {
+    const task = this.getTask(id)!;
+    if (task.project_id === projectId) return task;
+    // Seed the source before removing its greatest number, including pre-migration tasks.
+    this.db.prepare(`INSERT INTO task_number VALUES (?, (SELECT coalesce(max(seq), 0) FROM task WHERE project_id = ?))
+      ON CONFLICT(project_id) DO UPDATE SET last_seq = max(last_seq, excluded.last_seq)`)
+      .run(task.project_id, task.project_id);
+    const seq = this.nextTaskNumber(projectId);
+    this.db.prepare('UPDATE task SET project_id = ?, seq = ?, updated_at = ? WHERE id = ?')
+      .run(projectId, seq, now(), id);
+    return this.getTask(id)!;
   }
   taskBySeq(projectId: string, seq: number): Task | undefined {
     return readTask(this.db.prepare('SELECT * FROM task WHERE project_id = ? AND seq = ?').get(projectId, seq));

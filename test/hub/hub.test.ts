@@ -204,6 +204,78 @@ test('task title updates trim, publish, reject empty or missing tasks, and keep 
   assert.equal(hub.renameTask(task.id, long).title, long);
 });
 
+test('moving a busy task preserves its whole execution context and drains the existing queue', t => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const target = hub.createProject('destination', dir);
+  const occupied = hub.createTask(target.id, 'already here', 'other work');
+  runner.say({ type: 'engine_session', sessionId, engineSessionId: 'original-context' });
+  runner.say({ type: 'approval_request', sessionId, approvalId: 'move-approval', toolName: 'Bash', input: { command: 'pwd' } });
+  hub.sendMessage(taskId, '#later queued before move');
+  hub.scheduleReply(taskId, 'scheduled before move', new Date(Date.now() + 60_000).toISOString());
+  hub.store.setCheckpoint(taskId, 'keep checkpoint');
+  const before = hub.store.getTask(taskId)!;
+  const tables = ['session', 'event', 'approval', 'question', 'queued', 'scheduled_reply', 'request', 'subagent', 'subagent_event'];
+  const snapshot = () => tables.map(table => hub.store.database.prepare(`SELECT * FROM ${table}`).all());
+  const retained = snapshot(), commandCount = runner.sent.length;
+  const published: HubMessage[] = [];
+  hub.bus.on('message', message => published.push(message));
+  const result = workspaceApi(hub, 'POST', new URL(`/tasks/${taskId}/move`, 'http://workspace'), { project_id: target.id });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.id, taskId);
+  assert.equal(result.body.project_id, target.id);
+  assert.equal(result.body.seq, occupied.seq + 1);
+  assert.equal(result.body.cwd, dir);
+  assert.equal(result.body.checkpoint_md, 'keep checkpoint');
+  assert.equal(result.body.status, before.status);
+  assert.deepEqual(snapshot(), retained);
+  assert.equal(runner.sent.length, commandCount, 'classification never restarts or interrupts the engine');
+  assert.deepEqual(published.map(m => m.type), ['task']);
+  assert.equal(hub.store.countFeed({ projectIds: [before.project_id] }).posts, 0);
+  assert.ok(hub.store.countFeed({ projectIds: [target.id] }).posts > 0);
+  hub.resolveApproval('move-approval', true);
+  runner.say({ type: 'busy', sessionId, busy: false });
+  assert.equal(runner.last('send')?.text, 'queued before move');
+  assert.throws(() => hub.compose(`@web#${before.seq} obsolete address`), /작업이 없습니다/);
+  assert.equal(hub.createTask(before.project_id, '', 'new source task').seq, before.seq + 1);
+  assert.equal(hub.compose(`@destination#${result.body.seq} #later new address`).id, taskId);
+});
+
+test('moving a closed session resumes its engine ID and original working directory', t => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const destination = join(dir, 'destination'); mkdirSync(destination);
+  const target = hub.createProject('destination', destination);
+  runner.say({ type: 'engine_session', sessionId, engineSessionId: 'retained-engine' });
+  runner.say({ type: 'closed', sessionId });
+  const session = hub.store.latestSession(taskId)!;
+  const moved = hub.moveTask(taskId, target.id);
+  assert.deepEqual(hub.store.latestSession(taskId), session);
+  assert.equal(moved.cwd, dir);
+  hub.sendMessage(taskId, 'resume');
+  const resumed = runner.last('start')!;
+  assert.equal(resumed.sessionId, sessionId);
+  assert.equal(resumed.resume, 'retained-engine');
+  assert.equal(resumed.cwd, dir);
+  assert.equal(resumed.permissionMode, session.permission_mode);
+});
+
+test('move validates targets and machine boundaries without changing the task', t => {
+  const { hub, runner, dir, taskId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  hub.remotes.register('worker');
+  const remote = hub.createProject('remote', 'worker:/work');
+  const original = hub.store.getTask(taskId)!;
+  const commands = runner.sent.length;
+  assert.throws(() => hub.moveTask(taskId, remote.id), { status: 409 });
+  assert.throws(() => hub.moveTask(taskId, null), { status: 400 });
+  assert.throws(() => hub.moveTask(taskId, 'missing'), { status: 404 });
+  assert.throws(() => hub.moveTask('missing', original.project_id), { status: 404 });
+  assert.deepEqual(hub.store.getTask(taskId), original);
+  assert.equal(runner.sent.length, commands);
+  assert.equal(hub.moveTask(taskId, original.project_id).seq, original.seq, 'same-project retry is a no-op');
+});
+
 test('notes use an existing project, accept literal posts without a runner, and publish edits and deletes', t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-01') });
   const { hub, runner, dir } = setup({ connect: false });

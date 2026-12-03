@@ -241,6 +241,7 @@ function threadTitleHarness() {
   const h = hooks();
   const requests: { id: string; title: string; resolve: (task: any) => void; reject: (error: Error) => void }[] = [];
   const renamed: { id: string; title: string; revision: number }[] = [], notices: string[] = [];
+  const moves: { id: string; projectId: string; resolve: (task: any) => void; reject: (error: Error) => void }[] = [];
   class SharedPending extends Error {}
   const jsx = (type: any, props: any) => ({ type, props });
   const runtime = { jsx, jsxs: jsx };
@@ -251,12 +252,15 @@ function threadTitleHarness() {
     '../../shared/compose.ts': compose,
     './projects.ts': { modelShort: (s: string) => s, projectColor: () => '#123456' },
     './badges.tsx': { DraftBadge: 'DraftBadge', StatusBadge: 'StatusBadge', TerminalBadge: 'TerminalBadge' },
-    './api.ts': { api: { renameTask: (id: string, title: string) => new Promise((resolve, reject) => requests.push({ id, title, resolve, reject })) } },
+    './api.ts': { api: {
+      renameTask: (id: string, title: string) => new Promise((resolve, reject) => requests.push({ id, title, resolve, reject })),
+      moveTask: (id: string, projectId: string) => new Promise((resolve, reject) => moves.push({ id, projectId, resolve, reject })),
+    } },
     './workspace.ts': { SharedPending },
   });
   const task = (id: string) => ({ id, title: `기존 ${id}`, project_id: 'project', project_name: 'project', seq: 1,
     status: 'done', engine: 'codex', source: 'app', live: false, runner_connected: true });
-  const render = (current: any) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, model: undefined,
+  const render = (current: any, projects: any[] = []) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, projects, model: undefined,
     events: [], now: 0, draft: false, handoff: null, onClose() {}, onPin() {}, onHandoff() {}, onMenu() {},
     onNotice: (message: string) => notices.push(message), onRenamed: (id: string, title: string, revision: number) => renamed.push({ id, title, revision }) }).props));
   const find = (node: any, match: (node: any) => boolean): any => {
@@ -268,9 +272,39 @@ function threadTitleHarness() {
   const input = (tree: any) => find(tree, node => node.type === 'input' && node.props?.['aria-label'] === '작업 제목');
   const alert = (tree: any) => find(tree, node => node.props?.role === 'alert');
   const key = (name: string, composing = false) => ({ key: name, nativeEvent: { isComposing: composing }, preventDefault() {}, stopPropagation() {} });
-  return { h, requests, renamed, notices, SharedPending, task, render, titleButton, input, alert, key };
+  return { h, requests, moves, renamed, notices, SharedPending, task, render, titleButton, input, alert, key, find };
 }
 const settleTitle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('thread moves list only the current workspace, preserve the displayed cwd and guard duplicate submits', async () => {
+  const x=threadTitleHarness(),task={...x.task('one'),cwd:'/original'};
+  const projects=[{id:'project',name:'current'},{id:'destination',name:'destination',root_path:'/destination'},
+    {id:'w:other:project',name:'other workspace',root_path:'/other'}];
+  const render=()=>x.render(task,projects);
+  const button=x.find(render(),n=>n.props?.['aria-label']==='프로젝트로 이동');
+  button.props.onClick();
+  let tree=render();
+  assert.equal(x.find(tree,n=>n.type==='code')?.props.children,'/original');
+  const select=x.find(tree,n=>n.type==='select');
+  const options=select.props.children.flat(Infinity).filter((n:any)=>n?.type==='option');
+  assert.deepEqual(Array.from(options,(n:any)=>n.props.value),['','destination']);
+  select.props.onChange({target:{value:'destination'}});
+  const form=x.find(render(),n=>n.type==='form');
+  form.props.onSubmit({preventDefault(){}});form.props.onSubmit({preventDefault(){}});
+  assert.equal(x.moves.length,1);
+  assert.equal(x.moves[0].id,'one');assert.equal(x.moves[0].projectId,'destination');
+  assert.equal(x.find(render(),n=>n.type==='select').props.disabled,true);
+  x.moves[0].reject(new Error('다른 머신으로 이동할 수 없습니다'));
+  await settleTitle();
+  assert.ok(x.alert(render()).props.children.endsWith('다른 머신으로 이동할 수 없습니다'));
+  x.find(render(),n=>n.type==='form').props.onSubmit({preventDefault(){}});
+  assert.equal(x.moves.length,2);
+  x.moves[1].reject(new x.SharedPending('접수 대기'));
+  await settleTitle();
+  assert.equal(x.find(render(),n=>n.type==='form'),undefined);
+  assert.deepEqual(x.notices,['접수 대기']);
+  x.h.unmount();
+});
 
 test('thread title Enter and blur save once; Escape, IME Enter and empty input do not save', async () => {
   const x = threadTitleHarness(), task = x.task('one');
@@ -752,6 +786,32 @@ test('a project column receives the first event of a task created in the same SS
     assert.equal(render().columns.feeds.get('project-column').events.length, 0);
 
   } finally { h.unmount(); }
+});
+
+test('a task changing projects reloads project history even without a new event', async () => {
+  const h=hooks(),streams:any[]=[],pages:string[]=[];
+  const task={id:'moved-task',project_id:'source',title:'task',status:'running'};
+  const projects=[{id:'source',name:'source'},{id:'destination',name:'destination'}];
+  const defs=projects.map(p=>({id:p.id,filter:{projectIds:[p.id]}}));
+  const module=load('useHub.ts',{
+    react:h.react,'./api.ts':{api:{state:async()=>({projects,tasks:[task],approvals:[],questions:[],channels:[]}),
+      feed:async()=>[],feedPage:async(_limit:any,_before:any,q:any)=>{pages.push(q.projectIds.join(','));return {events:[],complete:true};},
+      feedCount:async()=>({posts:0,tasks:0}),remember(){}},FEED_PAGE:1000},
+    './federation.ts':{...federation,discoverSources:async()=>{},getSources:()=>[],subscribeSources:()=>()=>{}},
+    './projects.ts':{assignProjectColors(){},forgetProjectColors(){}},'./posts.ts':posts,'./feedCache.ts':feedCache,
+  },{EventSource:class{onmessage:any;constructor(){streams.push(this);}close(){}},AbortController,
+    window:{setTimeout},setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){}});
+  const render=()=>h.render(()=>{const hub=module.useHub();module.useColumnFeeds(defs,()=>defs,hub.tasks,hub.onEvent,hub.synced,hub.gone,hub.onEventBatch);return hub;});
+  try {
+    await render().refresh();render();await settleTitle();render();pages.length=0;
+    const epoch=render().synced;
+    streams[0].onmessage({data:JSON.stringify({type:'task',task:{...task,project_id:'destination'}})});
+    await new Promise(resolve=>setTimeout(resolve,65));
+    assert.equal(render().synced,epoch+1);
+    await settleTitle();
+    assert.deepEqual(pages.sort(),['destination','source']);
+    assert.equal(render().tasks.get(task.id).project_id,'destination');
+  }finally{h.unmount();}
 });
 
 test('an incomplete newest page preserves cached posts and retries until every source responds', async () => {
