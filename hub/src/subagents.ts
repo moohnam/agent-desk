@@ -2,6 +2,7 @@
 // Kept apart from the thread's events (so they never crowd its pages, the feed or its search) but
 // alike: the same event kinds and payloads, cut the same way live, kept until the task is deleted.
 
+import { createHash } from 'node:crypto';
 import type { BackgroundTask, SubagentEvent as RunnerSubagentEvent, SubagentInfo } from '../../shared/protocol.ts';
 import type { HubMessage, Subagent, SubagentEvent } from '../../shared/api.ts';
 import { feedEvent, now, type Session, type Store } from './db.ts';
@@ -14,10 +15,13 @@ interface Row {
 }
 type EventRow = Omit<SubagentEvent, 'payload'> & { payload_json: string };
 
-const readRow = (r: Row): Subagent => ({
-  ...JSON.parse(r.info_json) as SubagentInfo, session_id: r.session_id, task_id: r.task_id,
-  detailed: r.detailed === 1, created_at: r.created_at, updated_at: r.updated_at,
-});
+const readRow = (r: Row): Subagent => {
+  const info = JSON.parse(r.info_json) as SubagentInfo;
+  // The same millisecond can contain different reports. Identify the omitted body itself.
+  const body_hash = createHash('sha256').update(JSON.stringify([info.command, info.output, info.summary])).digest('hex');
+  return {...info, body_hash, session_id: r.session_id, task_id: r.task_id,
+    detailed: r.detailed === 1, created_at: r.created_at, updated_at: r.updated_at};
+};
 const readEvent = ({ payload_json, ...e }: EventRow): SubagentEvent => ({ ...e, payload: JSON.parse(payload_json) });
 
 export class Subagents {

@@ -59,7 +59,7 @@ export function useSubagents(taskId: string | null, reload = 0): Subagent[] {
         const cached = new Map(prev.filter(s => s.task_id === taskId && !s.body_deferred).map(s => [subagentKey(s), s]));
         const snapshot = items.map(s => {
           const full = s.body_deferred && cached.get(subagentKey(s));
-          return full && full.updated_at === s.updated_at
+          return full && s.body_hash && full.body_hash === s.body_hash
             ? {...s, command: full.command, output: full.output, summary: full.summary, body_deferred: undefined} : s;
         });
         return early.reduce(apply, snapshot);
@@ -76,7 +76,7 @@ export function useSubagents(taskId: string | null, reload = 0): Subagent[] {
 /** Hydrate only cards requested by a visible column. Full rows stay with the thread's list. */
 export function useSubagentBodies(visible: readonly Subagent[]) {
   const batch = [...new Map(visible.filter(s => s.body_deferred).map(s => [subagentKey(s), s])).values()].slice(0, 8);
-  const key = JSON.stringify(batch.map(s => [s.task_id, s.session_id, s.id, s.updated_at]));
+  const key = JSON.stringify(batch.map(s => [s.task_id, s.session_id, s.id, s.updated_at, s.body_hash]));
   const [attempt, setAttempt] = useState(0);
   const [failure, setFailure] = useState<{key: string; message: string}>();
   useEffect(() => {

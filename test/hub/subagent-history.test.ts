@@ -99,3 +99,21 @@ test('preview lists keep identities and recent bodies, older bodies are read onl
     assert.throws(()=>get('?bodies=broken'),/목록/);
   } finally { f.store.database.close(); }
 });
+
+
+test('body hashes identify content changes within one millisecond and ignore metadata-only changes',()=>{
+  const f=fixture();
+  try{
+    const session=f.session('s'),at='2026-12-03T00:00:00.000Z';
+    let info={id:'target',type:'shell',status:'running' as const,description:'command',command:'old command',output:'old output',summary:'old summary'};
+    const hash=()=>f.subagents.bodies('task',[['s','target']])[0].body_hash;
+    f.subagents.report(session,info,at);let previous=hash();
+    assert.match(previous!,/^[a-f0-9]{64}$/);
+    for(const field of ['command','output','summary'] as const){
+      info={...info,[field]:'new '+field};f.subagents.report(session,info,at);
+      const changed=hash();assert.notEqual(changed,previous,field+' changes the body hash even with an equal timestamp');previous=changed;
+    }
+    f.subagents.report(session,{...info,description:'renamed command'},'2026-12-03T00:00:01.000Z');
+    assert.equal(hash(),previous,'metadata-only updates keep the same content identity');
+  }finally{f.store.database.close();}
+});

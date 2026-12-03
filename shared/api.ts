@@ -117,6 +117,8 @@ export type RunnerConnectionProblem = 'unreachable' | 'authentication' | 'token'
 export interface Subagent extends SubagentInfo {
   /** Older command output or completion summary can be requested when its card is shown. */
   body_deferred?: true;
+  /** SHA-256 of command/output/summary; unlike updated_at it identifies the body. */
+  body_hash?: string;
   session_id: string; task_id: string; detailed: boolean; created_at: string; updated_at: string;
 }
 /** Send counts, chip labels and state for every row, with inline bodies for recent cards. */

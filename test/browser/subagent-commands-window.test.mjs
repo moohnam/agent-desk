@@ -59,6 +59,8 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     await page.waitForSelector(`${column} [role="alert"]`);failOldBody=false;
     await page.$$eval(`${column} [role="alert"] button`,es=>es.find(e=>e.textContent==='다시 시도').click());
     await page.waitForSelector(`${column} [role="alert"]`,{hidden:true});
+    await page.waitForFunction(({column,output})=>document.querySelector(column+' [data-command="s0/b0"] .post')?.textContent.includes(output),{},
+      {column,output:tall?'측정 출력 줄':'짧은 출력'});
     assert.ok(bodyRequests.every(ids=>ids.length<=8),'body requests remain bounded');
     assert.ok(!bodyRequests.some(ids=>ids.includes('b150')),'distant chip does not hydrate intervening cards');
     assert.ok((await page.$$(cards)).length<20);
