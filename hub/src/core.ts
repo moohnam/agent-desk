@@ -95,7 +95,7 @@ export class DeskCore {
       source: session?.source ?? null,
       last_event: this.store.lastEvent(task.id, task.kind === 'note') ?? null,
       ...this.store.pendingCounts(task.id),
-      last_user_message_id: this.store.lastUserMessageId(task.id),
+      last_user_message_id: this.store.lastInputMessageId(task.id),
       pending_asks: pendingAsks,
       pending_ask: pendingAsks[0] ?? null,
       queued: [...this.store.queued({ taskId: task.id }).map((q) => ({

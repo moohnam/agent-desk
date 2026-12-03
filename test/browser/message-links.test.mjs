@@ -251,6 +251,11 @@ test('async questions stay independently answerable across live arrivals and que
     await new Promise(resolve=>setTimeout(resolve,300));
     assert.equal(await page.$eval(option(48),el=>el.disabled),false,'지연된 접수 응답이 취소 후 재개된 질문을 잠그지 않음');
     assert.equal(await page.$eval('.thread-content [data-post="48"] .async textarea',el=>el.value),'취소 후 새 초안','지연된 응답이 재개 후 초안을 지우지 않음');
+    task={...task,pending_asks:[],queued:[{id:'general',text:'general reply',created_at:a.ts,async_question_watermark:48}]};emit({type:'task',task});
+    await page.waitForFunction(()=>document.querySelector('.thread-content [data-post="48"] .resolution')?.textContent.includes('답글 대기 중'));
+    assert.equal(await page.$eval(option(48),el=>el.disabled),true);
+    task={...task,queued:[]};update([pending(a)]);
+    await page.waitForFunction(sel=>!document.querySelector(sel)?.disabled,{},option(48));
     task={...task,pending_asks:undefined,pending_ask:pending(a)};emit({type:'task',task});
     await page.waitForFunction(()=>document.body.textContent.includes('질문별 미답 상태를 확인하려면 서버를 업데이트'));
     assert.equal(await page.$eval(option(48),el=>el.disabled),true,'구형 서버에서 일반 메시지로 답변하지 않음');

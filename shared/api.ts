@@ -100,7 +100,7 @@ export interface TaskView<E = WireEvent> extends Task {
   pending_asks?: { event_id: number; text: string; ts: string }[];
   pending_ask: { event_id: number; text: string; ts: string } | null;
   /** Messages waiting for the running turn to end (#later), oldest first. */
-  queued: { async_question_id?: number; id: string; text: string; created_at: string; scheduled_at?: string; kind?: QueuedKind; channel_entry_count?: number; note_context_count?: number }[];
+  queued: { async_question_id?: number; async_question_watermark?: number; id: string; text: string; created_at: string; scheduled_at?: string; kind?: QueuedKind; channel_entry_count?: number; note_context_count?: number }[];
   /** What the agent left running between turns (subagents, background commands); the session stays open meanwhile. */
   background: BackgroundTask[];
 }

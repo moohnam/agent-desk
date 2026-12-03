@@ -1649,3 +1649,13 @@ test('ordinary queue without async questions retains legacy nullable metadata', 
   hub.sendMessage(taskId, 'no question to reserve');
   assert.equal(hub.store.queued({ taskId })[0].async_question_watermark, null);
 });
+
+
+test('delivered agent requests restore the notification input boundary after reload', t => {
+  const {hub, dir, taskId, sessionId} = started();
+  t.after(() => {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const question = hub.store.addEvent(sessionId, taskId, 'assistant', {text:'old question', questions:[{question:'old question'}]});
+  const request = hub.store.addEvent(sessionId, taskId, 'user', {text:'agent request', request:{id:'test-request'}});
+  assert.ok(request.id > question.id);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_user_message_id, request.id);
+});

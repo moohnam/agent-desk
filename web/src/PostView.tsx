@@ -295,7 +295,8 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
   const pendingState = useRef({ pending, open, generation: 0 });
   if (pendingState.current.pending !== pending) pendingState.current = { pending, open, generation: pendingState.current.generation + 1 };
   useEffect(() => { setSent(undefined); }, [pending]);
-  const waiting = queued?.find(q => q.async_question_id === post.id);
+  const waiting = queued?.find(q => q.async_question_id === post.id)
+    ?? queued?.find(q => q.async_question_watermark != null && q.async_question_watermark >= post.id);
   const locked = answer !== undefined || !!waiting || sent !== undefined || !open;
   const send = async (text: string) => {
     if (locked || sending.current) throw new Error('이미 답했거나 답변을 전송 중입니다.');
@@ -356,7 +357,7 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
           <button className="yes" disabled={!text} onClick={submit}>답하기</button>
         </div>
       )}
-      {locked && <div className="resolution muted">{answer !== undefined ? '답함' : waiting ? `“${waiting.text}” 답변 대기 중` : sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : pending === undefined ? '질문별 미답 상태를 확인하려면 서버를 업데이트해 주세요' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
+      {locked && <div className="resolution muted">{answer !== undefined ? '답함' : waiting ? (waiting.async_question_id === post.id ? `“${waiting.text}” 답변 대기 중` : '답글 대기 중 · 대기열에서 확인하거나 취소할 수 있습니다') : sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : pending === undefined ? '질문별 미답 상태를 확인하려면 서버를 업데이트해 주세요' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
     </div>
   );
 }

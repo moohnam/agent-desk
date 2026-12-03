@@ -88,3 +88,15 @@ test('snapshot input boundary survives reload and reconnect without replaying us
   assert.deepEqual(coalesced.asked, [newQuestion]);
   assert.equal(coalesced.done, false, 'a newly notified question does not also emit completion');
 });
+
+
+test('a newly observed question before a batched immediate input still suppresses completion', () => {
+  const next = tracker();
+  next('running', [a]);
+  const update = next('running', [a, c], false, null, 45);
+  assert.deepEqual(update.asked, [c]);
+  assert.equal(update.snapshot.turnAsks.has(c.event_id), true);
+  assert.equal(next('idle', [a, c], false, null, 45).done, false);
+  next('running', [a], false, null, 50);
+  assert.equal(next('idle', [a], false, null, 50).done, true);
+});

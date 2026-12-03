@@ -377,8 +377,9 @@ test('async questions and answers scope their identities and route answers to th
 
 test('question reservations and input boundary retain source event identity', () => {
  const input=state();input.tasks[0].last_user_message_id=5;
- input.tasks[0].queued=[{id:'q',text:'reply',created_at:'',async_question_id:2}];
+ input.tasks[0].queued=[{id:'q',text:'reply',created_at:'',async_question_id:2,async_question_watermark:4}];
  const task=mapState('reservation-source',3,input).tasks[0];
  assert.equal(task.last_user_message_id,eventId(3,5));
  assert.equal(task.queued[0].async_question_id,eventId(3,2));
+ assert.equal(task.queued[0].async_question_watermark,eventId(3,4));
 });

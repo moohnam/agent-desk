@@ -23,9 +23,10 @@ for (const mode of ['direct', 'split-local', 'shared'] as const) {
   test(`message link HTTP status and body survive ${mode} routing`, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'desk-message-errors-'));
     const store = new Store(':memory:'), gatewayStore = new Store(':memory:');
+    let live = false;
     const makeHub = (db: Store, name: string) => new Hub(db, {
       skills: new SkillStore(join(dir, name)),
-      runner: () => ({ connected: true, id: name, engines: new Set(['claude']), has: () => false, handle: () => {} }),
+      runner: () => ({ connected: true, id: name, engines: new Set(['claude']), has: () => live, handle: () => {} }),
     });
     const hub = makeHub(store, 'authority'), gateway = makeHub(gatewayStore, 'gateway');
     const workspace = new SharedWorkspace(hub, undefined, { localAuthority: mode === 'split-local' });
@@ -97,6 +98,21 @@ for (const mode of ['direct', 'split-local', 'shared'] as const) {
       const concurrent = store.addEvent(session.id, task.id, 'assistant', { text: 'concurrent', questions: [{ question: 'concurrent' }] });
       const simultaneous = await Promise.all([postAnswer(concurrent.id, 'first'), postAnswer(concurrent.id, 'second')]);
       assert.deepEqual(simultaneous.map(response => response.status).sort(), [202, 409], '두 화면에서 동시에 답해도 한 번만 접수한다');
+      const reserved = store.addEvent(session.id, task.id, 'assistant', {text:'reserved',questions:[{question:'reserved'}]});
+      live = true; hub.busy.add(session.id);
+      hub.sendMessage(task.id, 'general reservation');
+      const queued = store.queued({taskId:task.id}).find(q=>q.text==='general reservation')!;
+      assert.ok(queued);
+      assert.ok(hub.taskView(store.getTask(task.id)!).queued.find(q=>q.id===queued.id)!.async_question_watermark! >= reserved.id);
+      const sendReserved = (operation='async-rejected-retry-0001') => fetch(origin+prefix+`/tasks/${task.id}/async-answers`, {
+        method:'POST', headers:{'Content-Type':'application/json','x-desk-operation-id':operation},
+        body:JSON.stringify({event_id:reserved.id,text:'reserved answer'}),
+      });
+      const rejected=await sendReserved();assert.equal(rejected.status,409);const rejection=await rejected.json();
+      hub.cancelQueued(task.id,queued.id);
+      const repeated=await sendReserved();assert.equal(repeated.status,409);assert.deepEqual(await repeated.json(),rejection);
+      assert.equal((await sendReserved('async-rejected-new-0002')).status,202);
+
     } finally {
       if (server) await stop(server);
       await links.close();

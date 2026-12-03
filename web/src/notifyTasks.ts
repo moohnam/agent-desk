@@ -15,7 +15,7 @@ export function taskNotificationTransition(task: Task, before?: TaskNotification
   const turnAsks = new Set(!before || newInput || (!busy(before.status) && busy(task.status)) ? [] : before.turnAsks);
   // #now can start the next input without an observable idle -> running transition.
   for (const ask of before ? asked : busy(task.status) ? pending : []) {
-    if (ask.event_id > latestInput) turnAsks.add(ask.event_id);
+    if (before || ask.event_id > latestInput) turnAsks.add(ask.event_id);
   }
   const event = task.last_event as { kind?: string; payload?: { state?: string } | null } | null;
   const interrupted = event?.kind === 'status' && (event.payload?.state === 'interrupted' || event.payload?.state === 'closed');

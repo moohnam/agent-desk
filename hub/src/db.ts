@@ -687,6 +687,13 @@ export class Store {
       .get(taskId, kind, afterId) as unknown as EventRow | undefined;
     return row && readEventRow(row);
   }
+  /** Latest input event, including delivered agent requests, for notification boundaries. */
+  lastInputMessageId(taskId: string): number | null {
+    const row = this.db.prepare("SELECT id FROM event WHERE task_id=? AND kind='user' ORDER BY id DESC LIMIT 1")
+      .get(taskId) as { id: number } | undefined;
+    return row?.id ?? null;
+  }
+
   /** Latest user-authored prompt, excluding another agent's delivered request. */
   lastUserMessageId(taskId: string): number | null {
     const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND kind='user'
