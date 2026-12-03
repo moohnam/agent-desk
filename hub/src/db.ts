@@ -199,6 +199,16 @@ CREATE INDEX IF NOT EXISTS channel_entry_page ON channel_entry(channel_id, id);
 
 export const now = () => new Date().toISOString();
 
+/** Imported and legacy rows must retain their maximum even after the last task is deleted. */
+export function seedTaskNumbers(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS task_number (
+      project_id TEXT PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL);
+    INSERT INTO task_number(project_id, last_seq)
+      SELECT t.project_id, max(t.seq) FROM task t JOIN project p ON p.id=t.project_id
+      GROUP BY t.project_id HAVING max(t.seq)>0
+      ON CONFLICT(project_id) DO UPDATE SET last_seq=excluded.last_seq WHERE last_seq<excluded.last_seq;`);
+}
+
 function readTask(row: unknown): Task | undefined {
   if (!row) return undefined;
   const { kind, ...task } = row as Omit<Task, 'kind'> & { kind: Task['kind'] | null };
@@ -262,6 +272,7 @@ export class Store {
       DROP INDEX IF EXISTS queued_task;
       CREATE INDEX IF NOT EXISTS queued_session_ord ON queued(session_id, ord);
       CREATE INDEX IF NOT EXISTS queued_task_ord ON queued(task_id, ord);`);
+    seedTaskNumbers(this.db);
   }
   channelRecord(id: string): ChannelRecord | undefined {
     return this.db.prepare('SELECT * FROM channel WHERE id = ?').get(id) as unknown as ChannelRecord | undefined;

@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { remoteLocation } from '../../../shared/remote.ts';
-import { Store } from '../db.ts';
+import { Store, seedTaskNumbers } from '../db.ts';
 import { RemoteJournal } from './remote-journal.ts';
 import { ensureRemoteTables } from './remote-hub.ts';
 import { WorkspaceLinks } from '../workspace-links.ts';
@@ -129,6 +129,17 @@ const hasTable=(db:DatabaseSync,name:string)=>!!db.prepare("SELECT 1 FROM sqlite
 /** The tables a bundle carries rows of. */
 const tablesOf=(bundle:RemoteTransfer):Table[]=>[...TABLES,...OPTIONAL_TABLES.filter(t=>bundle.rows[t])];
 const inIds=(column:string,values:string[])=>values.length?`${column} IN (${placeholders(values)})`:'0';
+function verifyTaskNumbers(bundle: RemoteTransfer, db: DatabaseSync) {
+  const maxima = new Map<string | number | null, number>();
+  for (const task of bundle.rows.task) maxima.set(task.project_id, Math.max(maxima.get(task.project_id) ?? 0, Number(task.seq)));
+  for (const row of bundle.rows.task_number ?? []) maxima.set(row.project_id, Math.max(maxima.get(row.project_id) ?? 0, Number(row.last_seq)));
+  for (const project of bundle.rows.project) {
+    const expected = maxima.get(project.id) ?? 0;
+    const actual = hasTable(db, 'task_number') ? Number(db.prepare('SELECT last_seq FROM task_number WHERE project_id=?')
+      .get(project.id)?.last_seq ?? 0) : 0;
+    if (actual !== expected) throw new Error('대상 원격 DB의 task_number 예약 번호가 내보낸 원본과 다릅니다');
+  }
+}
 
 function collect(db:DatabaseSync,runnerId:string,skills?:SkillStore):RemoteTransfer {
     const peer=db.prepare('SELECT * FROM remote_runner WHERE id=?').get(runnerId) as Row|undefined;
@@ -250,7 +261,7 @@ export function importRemoteTransfer(bundle:RemoteTransfer,destination:Store,jou
               syncSkillVersion(db,targetSkills,skillPeerId,{version:1,selected:[name],files,hashes:{[name]:digest},digest});
           }
         }
-        db.exec('COMMIT');return;}
+        seedTaskNumbers(db);db.exec('COMMIT');return;}
       if(old.created_skill_files&&targetSkills)
         cleanupCreatedSkillFiles(JSON.parse(old.created_skill_files) as CreatedSkillFiles,targetSkills);
     }
@@ -276,6 +287,7 @@ export function importRemoteTransfer(bundle:RemoteTransfer,destination:Store,jou
       }
     }
     for(const table of tablesOf(bundle))for(const row of bundle.rows[table]!)insert(db,table,row);
+    seedTaskNumbers(db);
     if(old)db.prepare('UPDATE remote_import SET aborted_at=NULL,skill_peer_id=?,created_skill_files=?,skill_metadata_before=? WHERE runner_id=?')
       .run(skillPeerId??null,JSON.stringify(created),JSON.stringify(metadataBefore),bundle.runner_id);
     else db.prepare('INSERT INTO remote_import(runner_id,address,fingerprint,legacy_json,skill_peer_id,created_skill_files,skill_metadata_before) VALUES (?,?,?,?,?,?,?)')
@@ -291,8 +303,9 @@ export function verifyRemoteImport(bundle:RemoteTransfer,destination:DatabaseSyn
   const imported=destination.prepare('SELECT fingerprint,activated_at,aborted_at,skill_peer_id FROM remote_import WHERE runner_id=?').get(bundle.runner_id) as
     {fingerprint:string;activated_at:string|null;aborted_at:string|null;skill_peer_id:string|null}|undefined;
   if(imported?.fingerprint!==bundle.fingerprint||imported.activated_at||imported.aborted_at)throw new Error('대상 원격 DB가 준비 상태가 아닙니다');
-  for(const table of tablesOf(bundle))if(JSON.stringify(select(destination,table))!==JSON.stringify(bundle.rows[table]))
+  for(const table of tablesOf(bundle).filter(table=>table!=='task_number'))if(JSON.stringify(select(destination,table))!==JSON.stringify(bundle.rows[table]))
     throw new Error(`대상 원격 DB의 ${table} 기록이 내보낸 원본과 다릅니다`);
+  verifyTaskNumbers(bundle,destination);
   if(bundle.skills.length&&!skipSkillFiles){
     if(!targetSkills)throw new Error('이관 스킬을 확인할 대상 저장소가 없습니다');
     verifySkillBundle(bundle.skills,targetSkills);
@@ -335,7 +348,7 @@ export function importEmptyRemoteProjects(bundle:RemoteTransfer,target:DatabaseS
     const old=target.prepare('SELECT fingerprint,aborted_at FROM remote_merge WHERE old_runner_id=?').get(bundle.runner_id) as
       {fingerprint:string;aborted_at:string|null}|undefined;
     if(old){if(old.fingerprint!==bundle.fingerprint)throw new Error('다른 기존 원격 원본으로 다시 통합할 수 없습니다');
-      if(!old.aborted_at){target.exec('COMMIT');return;}}
+      if(!old.aborted_at){seedTaskNumbers(target);target.exec('COMMIT');return;}}
     const workspace=target.prepare('SELECT id FROM workspace_identity').all() as {id:string}[];
     const runners=select(target,'remote_runner');
     if(workspace.length!==1||runners.length!==1||runners[0].id===bundle.runner_id||runners[0].address!==bundle.address)
@@ -347,6 +360,7 @@ export function importEmptyRemoteProjects(bundle:RemoteTransfer,target:DatabaseS
         throw new Error(`기존 공유 프로젝트와 이관 프로젝트 ${project.id}가 충돌합니다`);
       insert(target,'project',project);
     }
+    seedTaskNumbers(target);
     for(const row of bundle.rows.task_number??[])insert(target,'task_number',row);
     if(old)target.prepare('UPDATE remote_merge SET aborted_at=NULL WHERE old_runner_id=?').run(bundle.runner_id);
     else target.prepare('INSERT INTO remote_merge(old_runner_id,target_runner_id,workspace_id,fingerprint,legacy_json) VALUES (?,?,?,?,?)')
@@ -367,8 +381,7 @@ export function verifyEmptyRemoteMerge(bundle:RemoteTransfer,target:DatabaseSync
   sharedJournal.assertRunner(marker.target_runner_id);
   for(const project of bundle.rows.project)if(JSON.stringify(target.prepare('SELECT * FROM project WHERE id=?').get(project.id))!==JSON.stringify(project))
     throw new Error('대상 공유 작업공간의 이관 프로젝트가 원본과 다릅니다');
-  for(const row of bundle.rows.task_number??[])if(JSON.stringify(target.prepare('SELECT * FROM task_number WHERE project_id=?').get(row.project_id))!==JSON.stringify(row))
-    throw new Error('대상 공유 작업공간의 예약 번호가 원본과 다릅니다');
+  verifyTaskNumbers(bundle,target);
   return {runner_id:bundle.runner_id,fingerprint:bundle.fingerprint,journal_id:oldJournal.id,verified_at:new Date().toISOString()};
 }
 
@@ -487,6 +500,7 @@ export function rollbackRemoteTransfer(db:DatabaseSync,bundle:RemoteTransfer,com
       throw new Error('원본 DB 이관 기록이 영수증과 다릅니다');
     for(const table of OWNED)for(const row of bundle.rows[table])insert(db,table,row);
     for(const table of ['task_number','task_cwd'] as const)for(const row of bundle.rows[table]??[])insert(db,table,row);
+    seedTaskNumbers(db);
     db.prepare('DELETE FROM remote_migration WHERE runner_id=?').run(bundle.runner_id);
     db.exec('COMMIT');
   }catch(e){db.exec('ROLLBACK');throw e;}

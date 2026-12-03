@@ -172,6 +172,39 @@ test('remote cutover preserves vacant project numbers and the origin of moved no
   }finally{target.database.close();f.hub.dispose();f.source.database.close();f.journal.close();rmSync(f.dir,{recursive:true,force:true});}
 });
 
+for (const format of ['current','legacy']) for (const destination of ['target','rollback'])
+test(`occupied project maxima survive later deletion after ${format} transfer to ${destination}`,()=>{
+  const f=fixture(),target=new Store(join(f.dir,'occupied-target.db'));
+  try {
+    const other=f.hub.createProject('other',`user@worker:${f.dir}/other`);
+    f.hub.moveTask('task-remote',other.id);
+    const covering=f.source.createTask({...f.source.getTask('task-remote')!,id:'covering',project_id:'project-remote',title:'covering'});
+    assert.equal(covering.seq,2);
+    if(format==='legacy')f.source.database.exec('DROP TABLE task_number; DROP TABLE task_cwd');
+    const bundle=exportRemoteTransfer(f.source.database,f.runnerId);
+    assert.equal(bundle.rows.task_number,undefined,'ordinary maxima keep the old transfer format');
+    importRemoteTransfer(bundle,target,f.journal);
+    assert.equal(target.database.prepare('SELECT last_seq FROM task_number WHERE project_id=?').get('project-remote')?.last_seq,2);
+    target.database.prepare('DELETE FROM task_number WHERE project_id=?').run('project-remote');
+    assert.throws(()=>verifyRemoteImport(bundle,target.database,f.journal),/task_number/);
+    importRemoteTransfer(bundle,target,f.journal);
+    const verified=verifyRemoteImport(bundle,target.database,f.journal);
+    const committed=commitRemoteTransfer(f.source.database,bundle,verified);
+    let store=target;
+    if(destination==='rollback'){
+      const aborted=abortRemoteImport(bundle,target.database,f.journal);
+      rollbackRemoteTransfer(f.source.database,bundle,committed,aborted);store=f.source;
+    }else activateRemoteImport(target.database,f.runnerId,committed);
+    store.deleteTasks(['covering']);
+    const created=store.createTask({...covering,id:'unrelated'});
+    assert.equal(created.seq,3);
+    assert.equal(store.taskBySeq('project-remote',1),undefined);
+    assert.equal(store.taskBySeq('project-remote',2),undefined);
+    store.deleteTasks(['task-remote']);
+    assert.equal(store.createTask({...covering,id:'new-other',project_id:other.id}).seq,2);
+  }finally{target.database.close();f.hub.dispose();f.source.database.close();f.journal.close();rmSync(f.dir,{recursive:true,force:true});}
+});
+
 test('transfers from before task number and note origin tables remain compatible',()=>{
   const f=fixture(),target=new Store(join(f.dir,'old-format-target.db'));
   try {
@@ -553,6 +586,7 @@ test('empty legacy project merges into existing shared source without changing i
     const bundle=exportRemoteTransfer(source.database,oldId);
     assert.equal(bundle.rows.task.length,0);
     target=new Store(join(sharedDir,'workspace.db'));
+    target.database.prepare('DELETE FROM task_number WHERE project_id=?').run('existing-project');
     sharedJournal=new RemoteJournal(join(sharedDir,'delivery.db'));
     oldJournal.claim();sharedJournal.claim();
     const nonempty=structuredClone(bundle);
@@ -578,6 +612,10 @@ test('empty legacy project merges into existing shared source without changing i
     const verified=verifyEmptyRemoteMerge(bundle,target.database,oldJournal,sharedJournal);
     assert.equal(target.getProject('existing-project')?.name,'existing');
     assert.equal(target.listTasks().length,2);
+    assert.equal(target.database.prepare('SELECT last_seq FROM task_number WHERE project_id=?').get('existing-project')?.last_seq,2);
+    target.deleteTasks(['old-task-b']);
+    assert.equal(target.createTask({id:'new-existing-task',project_id:'existing-project',title:'after old maximum deletion',status:'done',
+      checkpoint_md:null,created_by:'user',created_at:'2026-12-03',updated_at:'2026-12-03'}).seq,3);
     sharedJournal.close();sharedJournal=undefined;oldJournal.close();
     target.database.close();target=undefined;
     assert.throws(()=>new SharedRuntime(sharedDir,'user@worker',{skills}),/아직 활성화/);
