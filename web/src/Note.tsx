@@ -1,3 +1,4 @@
+import { useConfirm } from './useConfirm.tsx';
 import { imeKey } from './keys.ts';
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { api } from './api.ts';
@@ -77,6 +78,7 @@ export function NoteReply({ task, inputRef, onError, onSend, onEscape, onBeforeR
 }
 
 export function NoteEditor({ post, onClose, onError }: { post: Post; onClose: () => void; onError?: (message: string) => void }) {
+  const { confirm, confirmation } = useConfirm();
   const saved = String(post.event.payload.text ?? '');
   const key = `note-edit:${post.taskId}:${post.id}`;
   const [text, setText] = useState(() => getDraft<string>(key) ?? saved);
@@ -88,9 +90,9 @@ export function NoteEditor({ post, onClose, onError }: { post: Post; onClose: ()
     setDraft(key, value, { taskId: post.taskId, empty: value === saved });
   };
   const discard = () => setDraft(key, null, { empty: true });
-  const cancel = () => {
+  const cancel = async () => {
     if (saving.current) return;
-    if (text !== saved && !window.confirm('저장하지 않은 메모 변경을 버릴까요?')) return;
+    if (text !== saved && !await confirm('저장하지 않은 메모 변경을 버릴까요?')) return;
     discard();
     onClose();
   };
@@ -116,7 +118,7 @@ export function NoteEditor({ post, onClose, onError }: { post: Post; onClose: ()
     }
   };
 
-  return <form onSubmit={(event) => { event.preventDefault(); void submit(); }}
+  return <>{confirmation}<form onSubmit={(event) => { event.preventDefault(); void submit(); }}
     onKeyDown={(event) => closeOnEscape(event, cancel)}>
     <ResizableEditor inputRef={inputRef} rows={4} resizeFrom="bottom">{({ id, rows }) => <div className="cmp-field">
       <EditorInput id={id} rows={rows} inputRef={inputRef} autoFocus value={text} disabled={busy} label="메모 글 수정"
@@ -127,5 +129,5 @@ export function NoteEditor({ post, onClose, onError }: { post: Post; onClose: ()
       <button className="btn" type="button" disabled={busy} onClick={cancel}>취소</button>
       <button className="btn primary" type="submit" disabled={busy || !text.trim()}>저장</button>
     </div>
-  </form>;
+  </form></>;
 }

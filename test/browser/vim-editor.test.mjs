@@ -210,11 +210,65 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         page.setDefaultTimeout(5000);
         await page.evaluateOnNewDocument(({ emulateWebKit, editorMode }) => {
           localStorage.setItem('agent-desk.editor-mode', editorMode);
+          window.confirm = () => { throw new Error('Native confirm must not be used'); };
           if (emulateWebKit) Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15' });
         }, { emulateWebKit, editorMode });
         await callback(page);
       } finally { await context.close(); }
     };
+
+    await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {
+      await page.goto(origin);
+      await page.waitForSelector('button[aria-label="스킬"]');
+      await page.click('button[aria-label="스킬"]');
+      const parent='[role="dialog"][aria-label="스킬"]';
+      const decision='[role="dialog"][aria-label="확인"]';
+      await page.waitForSelector(parent);
+      await page.$eval('.sk-list .btn',button=>button.click());
+      await page.waitForSelector('textarea[aria-label="스킬 본문"]');
+      await page.type('textarea[aria-label="스킬 본문"]','보존할 초안');
+      const draft=await page.$eval('textarea[aria-label="스킬 본문"]',e=>e.value);
+      for(const close of ['escape','button','backdrop']) {
+        if(close==='escape')await page.keyboard.press('Escape');
+        else if(close==='button')await page.click(parent+' button[aria-label="닫기"]');
+        else await page.$eval(parent,e=>e.parentElement.dispatchEvent(new MouseEvent('mousedown',{bubbles:true})));
+        await page.waitForSelector(decision);
+        assert.equal(await page.$eval(parent,e=>e.getAttribute('aria-modal')),'false');
+        await page.keyboard.press('Tab');
+        assert.ok(await page.$eval(decision,e=>e.contains(document.activeElement)));
+        await page.keyboard.press('Escape');
+        await page.waitForSelector(decision,{hidden:true});
+        assert.equal(await page.$eval('textarea[aria-label="스킬 본문"]',e=>e.value),draft);
+      }
+      await page.click(parent+' button[aria-label="닫기"]');
+      await page.waitForSelector(decision);
+      await page.click(decision+' .danger');
+      await page.waitForSelector(parent,{hidden:true});
+      assert.equal(await page.$(decision),null);
+      assert.ok(await page.$eval('button[aria-label="스킬"]',e=>e===document.activeElement));
+    },false,'emacs'));
+
+    await t.test('settings keeps template drafts on cancellation and closes after in-app confirmation', () => withPage(async page => {
+      await page.goto(origin);
+      await page.waitForSelector('.settings-button');
+      await page.click('.settings-button');
+      const clickText=async(selector,text)=>page.$$eval(selector,(nodes,text)=>nodes.find(e=>e.textContent.trim()===text)?.click(),text);
+      await clickText('.settings-nav button','에이전트 실행');
+      await page.$$eval('.settings-row',nodes=>nodes.find(e=>e.textContent.includes('프롬프트 템플릿'))?.click());
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(e=>e.textContent==='템플릿 추가'&&!e.disabled));
+      await clickText('button','템플릿 추가');
+      await page.type('[aria-label="템플릿 내용"]','보존할 템플릿');
+      const parent='[role="dialog"][aria-label="설정"]',decision='[role="dialog"][aria-label="확인"]';
+      await page.click(parent+' button[aria-label="닫기"]');
+      await page.waitForSelector(decision);
+      await page.click(decision+' button[aria-label="닫기"]');
+      await page.waitForSelector(decision,{hidden:true});
+      assert.equal(await page.$eval('[aria-label="템플릿 내용"]',e=>e.value),'보존할 템플릿');
+      await page.click(parent+' button[aria-label="닫기"]');
+      await page.waitForSelector(decision);
+      await page.click(decision+' .danger');
+      await page.waitForSelector(parent,{hidden:true});
+    },false,'emacs'));
 
     for(const source of ['', 'legacy'])await t.test(`legacy settings without Pi preserve compose and draft (source=${source||'local'})`,()=>withPage(async page=>{
       const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -1348,7 +1402,9 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[aria-label="템플릿 내용"]');
       assert.equal(await page.$eval('[aria-label="템플릿 내용"]',node=>node.value),'이 코드의 문제와 수정안을 설명해주세요.');
-      page.once('dialog',dialog=>dialog.accept());await clickText('[role="dialog"] button','템플릿 삭제');
+      await clickText('[role="dialog"] button','템플릿 삭제');
+      await page.waitForSelector('[role="dialog"][aria-label="확인"]');
+      await clickText('[role="dialog"][aria-label="확인"] button','확인');
       await clickText('[role="dialog"] button','템플릿 저장');
       await page.waitForFunction(()=>document.querySelector('[role="dialog"]')?.textContent.includes('템플릿을 저장했습니다.'));
       assert.equal(templates.items.length,0);
@@ -2027,9 +2083,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const item = 'textarea[aria-label="메모 글 수정"]';
       await page.waitForSelector(item);
       await page.keyboard.type(' 수정');
-      const dialogClosed = new Promise(resolve => page.once('dialog', dialog => { void dialog.dismiss().then(resolve); }));
       await page.keyboard.press('Escape');
-      await dialogClosed;
+      await page.waitForSelector('[role="dialog"][aria-label="확인"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[role="dialog"][aria-label="확인"]', { hidden: true });
       assert.match(await page.$eval(item, element => element.value), /수정/);
       await page.click('[aria-label="스레드 닫기"]');
       await page.waitForSelector(textarea, { hidden: true });
@@ -2039,9 +2096,9 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('[data-note-action="edit"]');
       await page.waitForSelector(item);
       assert.match(await page.$eval(item, element => element.value), /수정/);
-      const dialogueAccepted = new Promise(resolve => page.once('dialog', dialog => { void dialog.accept().then(resolve); }));
       await page.keyboard.press('Escape');
-      await dialogueAccepted;
+      await page.waitForSelector('[role="dialog"][aria-label="확인"]');
+      await page.click('[role="dialog"][aria-label="확인"] .danger');
       await page.waitForSelector(item, { hidden: true });
       await page.evaluate(() => { window.backCalls = 0; });
       await page.focus(textarea);

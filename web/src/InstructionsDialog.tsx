@@ -1,3 +1,4 @@
+import { useConfirm } from './useConfirm.tsx';
 import { useEffect, useState } from 'react';
 import { SettingsEditor, useSettingsPanel } from './settingsPanel.tsx';
 
@@ -24,6 +25,7 @@ const errorMessage = (error: unknown) => error instanceof Error && error.name ==
   : error instanceof Error ? error.message : String(error);
 
 export function InstructionsDialog({ onClose }: {onClose: () => void}) {
+  const { confirm, confirmation } = useConfirm();
   const [saved, setSaved] = useState<Instructions>();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -45,9 +47,9 @@ export function InstructionsDialog({ onClose }: {onClose: () => void}) {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [load]);
-  const close = () => {
+  const close = async () => {
     if (busy) return;
-    if (saved && text !== saved.text && !window.confirm('저장하지 않은 기본 지침을 버리고 닫을까요?')) return;
+    if (saved && text !== saved.text && !await confirm('저장하지 않은 기본 지침을 버리고 닫을까요?')) return;
     onClose();
   };
   const save = async (revision = saved?.revision) => {
@@ -62,7 +64,7 @@ export function InstructionsDialog({ onClose }: {onClose: () => void}) {
       setError(errorMessage(error));
     } finally { setBusy(false); }
   };
-  return <SettingsEditor title="기본 지침" wide onClose={close}>
+  return <>{confirmation}<SettingsEditor title="기본 지침" wide onClose={close}>
     <form className="form instructions-form" onSubmit={event => {event.preventDefault(); if (!conflict) void save();}}>
       <p className="muted small">이 허브에서 시작하는 로컬·원격 실행에 전달합니다. 기존 대화는 재접속·문맥 재구성 후에도 시작할 때의 지침을 유지합니다.</p>
       {loading && <p className="muted small" role="status">{load.kind === 'initial' ? '기본 지침을 불러오는 중…' : '서버의 변경 내용을 불러오는 중…'}</p>}
@@ -87,5 +89,5 @@ export function InstructionsDialog({ onClose }: {onClose: () => void}) {
         {!panel.embedded && <button className="btn" type="button" onClick={close} disabled={busy}>닫기</button>}
       </div>
     </form>
-  </SettingsEditor>;
+  </SettingsEditor></>;
 }
