@@ -110,7 +110,7 @@ function samePost(a: Props, b: Props): boolean {
   if (a.task?.kind !== b.task?.kind) return false;
   if (a.speaker?.name !== b.speaker?.name || a.speaker?.avatar !== b.speaker?.avatar || a.speaker?.tag !== b.speaker?.tag) return false;
   if ((a.task?.status === 'running') !== (b.task?.status === 'running')) return false;
-  if (x.event.payload.questions?.length && a.task?.pending_asks !== b.task?.pending_asks) return false;
+  if (x.event.payload.questions?.length && (a.task?.pending_asks !== b.task?.pending_asks || a.task?.queued !== b.task?.queued)) return false;
   for (const k of ['model', 'approval', 'question', 'colId', 'selected', 'expanded', 'working', 'flash', 'inThread', 'unsettled', 'up', 'down', 'draft', 'picked', 'referenced', 'cuttingNote', 'subagents'] as const) {
     if (a[k] !== b[k]) return false;
   }
@@ -229,7 +229,7 @@ function PostViewInner(props: Props) {
         {post.kind === 'user' && (p.note_context as NoteContext | undefined)?.map((note, index) =>
           <NotePreview key={index} note={note} clipped={!!p.clipped} />)}
         {post.kind === 'assistant' && p.questions?.length > 0 && (
-          <AsyncChoices post={post} running={task?.status === 'running'} pending={task?.pending_asks} open={asyncOpen(task, post.id)} onError={props.onError} />
+          <AsyncChoices post={post} running={task?.status === 'running'} pending={task?.pending_asks} queued={task?.queued} open={asyncOpen(task, post.id)} onError={props.onError} />
         )}
 
         <Activity events={post.activity} expanded={expanded} onToggle={props.onToggle} />
@@ -278,7 +278,7 @@ function ApprovalCard({ post, approval, unsettled, expanded, onAllow, onDeny, on
 /**
  * A Codex async question (request_user_input_async): its turn goes on, and answers target its event ID. Collect a batch's answers before sending; a single option still sends at once.
  */
-function AsyncChoices({ post, running, pending, open, onError }: { post: Post; running: boolean; pending: TaskView['pending_asks']; open: boolean; onError?: (msg: string) => void }) {
+function AsyncChoices({ post, running, pending, queued, open, onError }: { post: Post; running: boolean; queued?: TaskView['queued']; pending: TaskView['pending_asks']; open: boolean; onError?: (msg: string) => void }) {
   const questions = post.event.payload.questions as AsyncQuestion[];
   const inReply = usesReplyComposer(questions);
   const draftKey = `async-answer:${post.taskId}:${post.id}`;
@@ -295,7 +295,8 @@ function AsyncChoices({ post, running, pending, open, onError }: { post: Post; r
   const pendingState = useRef({ pending, open, generation: 0 });
   if (pendingState.current.pending !== pending) pendingState.current = { pending, open, generation: pendingState.current.generation + 1 };
   useEffect(() => { setSent(undefined); }, [pending]);
-  const locked = sent !== undefined || !open;
+  const waiting = queued?.find(q => q.async_question_id === post.id);
+  const locked = answer !== undefined || !!waiting || sent !== undefined || !open;
   const send = async (text: string) => {
     if (locked || sending.current) throw new Error('이미 답했거나 답변을 전송 중입니다.');
     sending.current = true;
@@ -355,7 +356,7 @@ function AsyncChoices({ post, running, pending, open, onError }: { post: Post; r
           <button className="yes" disabled={!text} onClick={submit}>답하기</button>
         </div>
       )}
-      {locked && <div className="resolution muted">{sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : answer !== undefined ? '답함' : pending === undefined ? '질문별 미답 상태를 확인하려면 서버를 업데이트해 주세요' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
+      {locked && <div className="resolution muted">{answer !== undefined ? '답함' : waiting ? `“${waiting.text}” 답변 대기 중` : sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : pending === undefined ? '질문별 미답 상태를 확인하려면 서버를 업데이트해 주세요' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
     </div>
   );
 }

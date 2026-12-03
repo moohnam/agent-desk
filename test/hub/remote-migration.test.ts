@@ -168,6 +168,27 @@ test('ordinary remote transfers import into a target without the optional async 
   }
 });
 
+test('upgraded column order preserves queued transfers and an already exported fingerprint at commit', () => {
+  const f = fixture(), target = new Store(join(f.dir, 'ordered-target.db'));
+  try {
+    f.source.database.exec('ALTER TABLE queued DROP COLUMN async_question_id; ALTER TABLE queued DROP COLUMN async_question_watermark; ALTER TABLE queued ADD COLUMN async_question_id INTEGER; ALTER TABLE queued ADD COLUMN async_question_watermark INTEGER');
+    f.source.database.prepare('UPDATE queued SET async_question_id=?, async_question_watermark=?').run(f.oldEvent.id, f.oldEvent.id);
+    const bundle = exportRemoteTransfer(f.source.database, f.runnerId);
+    importRemoteTransfer(bundle, target, f.journal);
+    const verified = verifyRemoteImport(bundle, target.database, f.journal);
+    assert.equal(target.queued()[0].async_question_watermark, f.oldEvent.id);
+    // Reorder a source column after export, without changing any stored values.
+    f.source.database.exec('ALTER TABLE queued DROP COLUMN async_question_id; ALTER TABLE queued ADD COLUMN async_question_id INTEGER');
+    f.source.database.prepare('UPDATE queued SET async_question_id=?').run(f.oldEvent.id);
+    assert.notEqual(exportRemoteTransfer(f.source.database, f.runnerId).fingerprint, bundle.fingerprint, 'v1 wire fingerprint retains its original serialization contract');
+    const receipt = commitRemoteTransfer(f.source.database, bundle, verified);
+    assert.equal(receipt.fingerprint, bundle.fingerprint);
+    assert.equal(f.source.getTask('task-remote'), undefined);
+  } finally {
+    target.database.close(); f.hub.dispose(); f.source.database.close(); f.journal.close(); rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
 test('tampered or changed transfer, wrong journal and live lease refuse import',()=>{
   const f=fixture();const target=new Store(join(f.dir,'target.db'));
   try{

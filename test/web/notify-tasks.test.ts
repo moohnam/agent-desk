@@ -76,3 +76,15 @@ test('a new question after #now still suppresses completion with batched state u
   assert.deepEqual(end.asked, [c]);
   assert.equal(end.done, false);
 });
+
+test('snapshot input boundary survives reload and reconnect without replaying user events', () => {
+  const snapshot = (status: TaskView['status'], pending: typeof a[], input: number) => ({status, pending_asks: pending, pending_ask: pending[0] ?? null, last_event: null, last_user_message_id: input});
+  const reloaded = taskNotificationTransition(snapshot('running', [a], 25));
+  assert.equal(taskNotificationTransition(snapshot('idle', [a], 25), reloaded.snapshot).done, true);
+  const disconnected = taskNotificationTransition(snapshot('running', [a,b], 5));
+  assert.equal(taskNotificationTransition(snapshot('idle', [a], 25), disconnected.snapshot).done, true);
+  const newQuestion = {...a,event_id:40};
+  const coalesced = taskNotificationTransition(snapshot('idle', [a,newQuestion], 50), disconnected.snapshot);
+  assert.deepEqual(coalesced.asked, [newQuestion]);
+  assert.equal(coalesced.done, false, 'a newly notified question does not also emit completion');
+});

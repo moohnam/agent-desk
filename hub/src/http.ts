@@ -583,7 +583,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           }));
         };
         const operationId=req.headers['x-desk-operation-id'];
-        const result=route==='POST /tasks/:id/messages'&&typeof operationId==='string'&&directPeer
+        const result=(route==='POST /tasks/:id/messages'||route==='POST /tasks/:id/async-answers')&&typeof operationId==='string'&&directPeer
           ?messageReceipt(hub,directPeer,operationId,workspaceUrl.pathname,body,perform):perform();
         return send(res, result.status, result.body);
       }

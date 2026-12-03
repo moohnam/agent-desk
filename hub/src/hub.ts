@@ -623,8 +623,11 @@ export class Hub extends DeskCore {
         || !Array.isArray((event.payload as { questions?: unknown }).questions)
         || !(event.payload as { questions: unknown[] }).questions.length)
         throw new HttpError(404, '현재 대화의 질문을 찾을 수 없습니다');
-      if (!this.store.openAsyncQuestions(taskId).some(q => q.event_id === eventId))
+      if (!this.store.openAsyncQuestions(taskId).some(q => q.event_id === eventId)) {
+        if (this.store.openAsyncQuestions(taskId, session.id, true).some(q => q.event_id === eventId))
+          throw new HttpError(409, '이 질문의 답변이 대기 중입니다. 대기열에서 확인하거나 취소해 주세요');
         throw new HttpError(409, '이미 답했거나 답변을 기다리지 않는 질문입니다');
+      }
       const receipt: MessageReceipt = {};
       this.sendMessageInner(taskId, text, false, receipt, {}, { asyncQuestionId: eventId as number,
         asyncQuestionText: JSON.stringify({ text: (event.payload as { text?: string }).text ?? '', questions: (event.payload as { questions: unknown[] }).questions }) });

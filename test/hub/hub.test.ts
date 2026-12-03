@@ -1556,7 +1556,8 @@ test('async answers resolve individual questions, reserve the queue, and reopen 
   assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).pending_asks?.map(q => q.event_id), [b.id, a.id]);
   assert.equal(answer(a.id).status, 202);
   assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [b.id]);
-  assert.throws(() => answer(a.id), (e: unknown) => e instanceof HttpError && e.status === 409);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).queued[0].async_question_id, a.id);
+  assert.throws(() => answer(a.id), (e: unknown) => e instanceof HttpError && e.status === 409 && /대기 중/.test(e.message));
   hub.cancelQueued(taskId, hub.store.queued()[0].id);
   assert.equal(hub.store.openAsyncQuestions(taskId).length, 2);
   assert.equal(answer(a.id).status, 202);
@@ -1565,6 +1566,7 @@ test('async answers resolve individual questions, reserve the queue, and reopen 
   assert.match(runner.last('send')!.text, /"question":"A"/);
   assert.doesNotMatch(runner.last('send')!.text, /"question":"B"/);
   assert.match(runner.last('send')!.text, /사용자 답변[\s\S]*answer/);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_user_message_id, hub.store.lastEventOf(taskId, 'user')!.id);
   assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [b.id]);
   assert.throws(() => answer(a.id), (e: unknown) => e instanceof HttpError && e.status === 409);
   assert.throws(() => answer(b.id, '#new diverted'), (e: unknown) => e instanceof HttpError && e.status === 400);
@@ -1606,7 +1608,7 @@ test('ordinary queued replies reserve preceding async questions by event order a
   hub.sendMessage(taskId, 'ordinary answer');
   const queued = hub.store.queued({ taskId })[0];
   assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
-  assert.throws(() => hub.answerAsyncQuestion(taskId, a.id, 'duplicate'), (e: unknown) => e instanceof HttpError && e.status === 409);
+  assert.throws(() => hub.answerAsyncQuestion(taskId, a.id, 'duplicate'), (e: unknown) => e instanceof HttpError && e.status === 409 && /대기 중/.test(e.message));
   const c = ask('C');
   // Wall-clock ties and backwards timestamps cannot change which questions preceded the reply.
   hub.store.database.prepare('UPDATE event SET ts = ? WHERE id = ?').run(a.ts, c.id);

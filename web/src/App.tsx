@@ -1,5 +1,5 @@
 import { useMessageNavigation } from './useMessageNavigation.ts';
-import { MESSAGE_OPEN, parseMessageLink } from './messageLinks.ts';
+import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
 import { sendCode } from './codeSend.ts';
@@ -1131,7 +1131,10 @@ export function App() {
   const openQueueItem = (item: QueueItem) => {
     // A Codex async question: answered by a reply in its thread.
     if (item.kind === 'workspace') { setQueueFocus(null); setWorkspaceApproval(item.request.linkId); }
-    else if (item.kind === 'ask') { setQueueFocus(null); replyTo(item.task_id); }
+    else if (item.kind === 'ask') {
+      setQueueFocus(null);
+      void messageLink(item.task_id, item.event_id).then(href => messageReceiver.current(href)).catch(fail);
+    }
     else if (item.kind === 'question' || isAsk(item.approval.tool_name)) answerQuestion(item.task_id, item.id);
     else { setQueueFocus(null); openThread(item.task_id); }
   };

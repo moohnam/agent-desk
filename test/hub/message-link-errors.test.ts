@@ -80,6 +80,20 @@ for (const mode of ['direct', 'split-local', 'shared'] as const) {
       const receipt = await accepted.json() as { answered?: boolean; queued_id?: string };
       assert.ok(receipt.answered === true || typeof receipt.queued_id === 'string', '접수 결과는 즉시 답변 또는 전송 대기를 구분한다');
       assert.equal((await postAnswer(question.id)).status, 409);
+      if (mode === 'direct') {
+        const retryQuestion = store.addEvent(session.id, task.id, 'assistant', { text: 'retry question', questions: [{ question: 'retry' }] });
+        const sendRetry = (text = 'reliable answer') => fetch(origin + prefix + `/tasks/${task.id}/async-answers`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-desk-operation-id': 'async-answer-retry-0001' },
+          body: JSON.stringify({event_id: retryQuestion.id, text}),
+        });
+        const first = await sendRetry(); assert.equal(first.status, 202);
+        const firstBody = await first.json(); // Treat this response as lost to the caller.
+        const retry = await sendRetry(); assert.equal(retry.status, 202);
+        assert.deepEqual(await retry.json(), firstBody);
+        assert.equal((await sendRetry('changed answer')).status, 409);
+        assert.equal(store.queued({taskId: task.id}).filter(q => q.async_question_id === retryQuestion.id).length
+          + store.listEvents(task.id).filter(e => e.kind === 'user' && (e.payload as {async_question_id?:number}).async_question_id === retryQuestion.id).length, 1);
+      }
       const concurrent = store.addEvent(session.id, task.id, 'assistant', { text: 'concurrent', questions: [{ question: 'concurrent' }] });
       const simultaneous = await Promise.all([postAnswer(concurrent.id, 'first'), postAnswer(concurrent.id, 'second')]);
       assert.deepEqual(simultaneous.map(response => response.status).sort(), [202, 409], '두 화면에서 동시에 답해도 한 번만 접수한다');

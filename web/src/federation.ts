@@ -36,8 +36,10 @@ export function mapTask(source: string, index: number, t: TaskView): TaskView {
   if (!source) return t;
   return {...t,id:scopeId(source,t.id),project_id:scopeId(source,t.project_id),runner_id:t.runner_id && scopeId(source,t.runner_id),
     last_event:t.last_event && mapEvent(source,index,t.last_event),pending_ask:t.pending_ask && {...t.pending_ask,event_id:eventId(index,t.pending_ask.event_id)},
+    last_user_message_id:t.last_user_message_id == null ? t.last_user_message_id : eventId(index,t.last_user_message_id),
     pending_asks:t.pending_asks?.map(q=>({...q,event_id:eventId(index,q.event_id)})),
-    queued:t.queued.map(q=>({...q,id:scopeId(source,q.id)}))};
+    queued:t.queued.map(q=>({...q,id:scopeId(source,q.id),
+      ...(q.async_question_id != null && {async_question_id:eventId(index,q.async_question_id)})}))};
 }
 export function mapSubagent<T extends {task_id:string;session_id:string}>(source:string,s:T):T {
   return {...s,task_id:scopeId(source,s.task_id),session_id:scopeId(source,s.session_id)};
