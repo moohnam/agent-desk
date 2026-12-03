@@ -689,9 +689,33 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await screenshot('active');
       await send({type:'subagent_event',event:{...events[0],id:13000,task_id:'foreign-parent',payload:{text:'다른 부모의 본문'}}});
       await send({type:'subagent',subagent:{...agents[0],task_id:'foreign-parent',id:'foreign-worker',description:'다른 부모의 작업'}});
+      const beginResize=async selector=>{
+        await page.$eval(selector,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+        const target=await page.$(selector+' .col-resize'),bounds=await target.boundingBox();
+        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+        await page.mouse.move(bounds.x+bounds.width/2+20,bounds.y+50,{steps:2});
+        assert.ok(await page.$eval('body',e=>e.classList.contains('resizing')));
+        return target;
+      };
+      await beginResize(first);
       agents[0]={...agents[0],status:'completed',updated_at:timestamp(3),summary:'첫 작업의 요약 결과'};
       await send({type:'subagent',subagent:agents[0]});
       await page.waitForFunction(()=>document.querySelectorAll('.sa-col').length===3);
+      await page.waitForFunction(()=>!document.body.classList.contains('resizing'));
+      await page.mouse.up();
+      const restored=await page.$eval('body',e=>({cursor:getComputedStyle(e).cursor,selection:getComputedStyle(e).userSelect}));
+      assert.notEqual(restored.cursor,'col-resize','finishing an agent during resize restores the document cursor');
+      assert.notEqual(restored.selection,'none','unmounting the handle restores text selection');
+      const next='[data-column="parallel-session/worker-2"]';
+      for(const reason of ['pointercancel','lostpointercapture']){
+        const target=await beginResize(next);
+        await target.evaluate((e,reason)=>e.dispatchEvent(new PointerEvent(reason,{bubbles:true})),reason);
+        await page.waitForFunction(()=>!document.body.classList.contains('resizing')&&!document.querySelector('.col-resize.dragging'));
+        await page.mouse.up();
+        assert.ok(await page.$eval(next,e=>e.getBoundingClientRect().width)>ordinaryWidth,'another column remains resizable after cancellation');
+        await target.click({count:2});
+        await sameWidths();
+      }
       assert.deepEqual(await activeColumns(),agents.slice(1).map(a=>a.session_id+'/'+a.id));
       const verifyHistory=async()=>{
         await page.waitForFunction(()=>document.querySelector('[data-column="history"]')?.textContent.includes('검증 본문 worker-1')&&document.querySelector('[data-column="history"]')?.textContent.includes('첫 작업의 요약 결과'));
