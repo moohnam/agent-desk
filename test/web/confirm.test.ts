@@ -7,7 +7,7 @@ const source=fs.readFileSync(new URL('../../web/src/useConfirm.tsx', import.meta
 function setup(){
  const slots:any[]=[]; let cursor=0, cleanup:(()=>void)|undefined;
  const react={useState(initial:any){const i=cursor++;if(!(i in slots))slots[i]=initial;return[slots[i],(v:any)=>slots[i]=v]},useRef(initial:any){const i=cursor++;return slots[i]??={current:initial}},useCallback(fn:any){cursor++;return fn},useEffect(fn:()=>()=>void){const i=cursor++;if(!(i in slots)){slots[i]=true;cleanup=fn()}}};
- const jsx=(type:any,props:any)=>({type,props});const imports:Record<string,any>={react,'react/jsx-runtime':{jsx,jsxs:jsx},'react-dom':{createPortal:(node,target)=>({node,target})},'./Modal.tsx':{Modal:'Modal'}};
+ const jsx=(type:any,props:any)=>({type,props});const imports:Record<string,any>={react,'react/jsx-runtime':{jsx,jsxs:jsx},'react-dom':{createPortal:(node:any,target:any)=>({node,target})},'./Modal.tsx':{Modal:'Modal'}};
  const context:{exports:any;document:any;require:(name:string)=>any}={exports:{},document:{body:{}},require:name=>imports[name]};
  vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,context);
  return{render(){cursor=0;return context.exports.useConfirm()},unmount(){cleanup?.()}};
