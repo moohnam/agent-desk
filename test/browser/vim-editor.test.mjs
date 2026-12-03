@@ -217,6 +217,47 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       } finally { await context.close(); }
     };
 
+    await t.test('status chips follow the execution location and reset to all locations', () => withPage(async page => {
+      await page.evaluateOnNewDocument(() => {
+        const drafts = Object.fromEntries(['t0', 't2'].map(taskId =>
+          ['reply:' + taskId, {taskId, at: Date.now(), value: '초안'}]));
+        localStorage.setItem('agent-desk.drafts.v1', JSON.stringify(drafts));
+      });
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const url = new URL(request.url());
+        const respond = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+        if (url.pathname === '/api/runners') return void respond([{id: 'remote-1', address: 'runner-1'}]);
+        if (url.pathname !== '/api/state') return void request.continue();
+        const state = interactionData(24)(url);
+        for (const [i, task] of state.tasks.entries()) {
+          task.source = 'app';
+          if (i >= 2) task.runner_id = 'remote-1';
+          if (i === 0 || i === 2) task.status = 'running';
+          if (i === 1 || i === 3) task.status = 'error';
+          if (i === 4) task.background = [{id: 'child', type: 'agent'}];
+        }
+        state.questions = ['t0', 't2'].map(task_id => ({id: task_id, task_id, status: 'pending', text: '확인', created_at: state.tasks[0].created_at}));
+        void respond(state);
+      });
+      await page.goto(origin);
+      const expectCounts = (wait, run, stall, draft, err) => page.waitForFunction(expected =>
+        ['wait','run','stall','draft','err'].every((key, i) => Number(document.querySelector('.attn .' + key + ' b')?.textContent ?? 0) === expected[i]),
+        {}, [wait, run, stall, draft, err]).catch(async err => {
+          throw new Error('표시된 통계: ' + await page.$$eval('.attn .chip', chips => chips.map(chip => chip.getAttribute('aria-label')).join(', ')), {cause:err});
+        });
+      await expectCounts(2, 3, 2, 2, 2);
+      await page.click('button[aria-label="실행 위치 필터"]');
+      const select = 'select[aria-label="실행 위치 필터"]';
+      await page.select(select, 'local');
+      await expectCounts(1, 1, 1, 1, 1);
+      await page.waitForSelector(select + ' option[value="runner:remote-1"]');
+      await page.select(select, 'runner:remote-1');
+      await expectCounts(1, 2, 1, 1, 1);
+      await page.select(select, '');
+      await expectCounts(2, 3, 2, 2, 2);
+    }));
+
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {
       await page.goto(origin);
       await page.waitForSelector('button[aria-label="스킬"]');

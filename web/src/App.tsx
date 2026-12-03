@@ -194,11 +194,12 @@ export function App() {
     return () => clearInterval(t);
   }, []);
   const drafts = useDraftTasks();
+  const visibleDrafts = useMemo(() => [...drafts].filter(id => visibleTasks.has(id)), [drafts, visibleTasks]);
   // Recomputed on every tick, since a task stalls without any new message.
   const stalled = useMemo(() => {
     const now = Date.now();
-    return new Set([...hub.tasks.values()].filter((t) => stalledMinutes(t, now) != null).map((t) => t.id));
-  }, [hub.tasks, tick]);
+    return new Set([...visibleTasks.values()].filter((t) => stalledMinutes(t, now) != null).map((t) => t.id));
+  }, [visibleTasks, tick]);
   // F1 is the user's columns; F2–F4 are built from the tasks and only change "작업별로 묶어 보기"
   // (and, on F2, the column order; F3 always follows recent activity).
   const editable = view === 'custom';
@@ -535,8 +536,10 @@ export function App() {
   const selectedPost = activeCol?.posts.find((p) => p.id === selection[activeCol.id]);
 
   const workspaceRequests=useWorkspaceRequests(hub.local);
-  const queue = useMemo(() => queueItems(hub.approvals.values(), hub.questions.values(), hub.tasks.values(),workspaceRequests.requests),
-    [hub.approvals, hub.questions, hub.tasks,workspaceRequests.requests]);
+  const queue = useMemo(() => {
+    const items = queueItems(hub.approvals.values(), hub.questions.values(), visibleTasks.values(), workspaceRequests.requests);
+    return locationFilter ? items.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id)) : items;
+  }, [hub.approvals, hub.questions, visibleTasks, workspaceRequests.requests, locationFilter]);
   // Network updates can reorder the queue between focusing a row and pressing a key.
   const queueIndex = queue.findIndex(item=>item.id===queueFocusId);
   const queueFocus = queueIndex < 0 ? null : queueIndex;
@@ -546,9 +549,9 @@ export function App() {
   }, [queueFocusId, queueFocus]);
   const counts = useMemo(() => {
     const c = { running: 0, error: 0 };
-    for (const t of hub.tasks.values()) { if(taskRunning(t))c.running++; if(t.status==='error')c.error++; }
+    for (const t of visibleTasks.values()) { if(taskRunning(t))c.running++; if(t.status==='error')c.error++; }
     return c;
-  }, [hub.tasks]);
+  }, [visibleTasks]);
   // Drafts outlive nothing they belong to: a deleted task, or a question answered elsewhere.
   useEffect(() => {
     if (!hub.synced) return;
@@ -1114,7 +1117,7 @@ export function App() {
   }, [deck, drafts]);
   /** "작성 중": opens the threads holding an unsent reply in turn, with the cursor in the reply box. */
   const jumpDraft = () => {
-    const list = [...drafts].filter((id) => hub.tasks.has(id))
+    const list = [...visibleDrafts]
       .sort((a, b) => hub.tasks.get(b)!.updated_at.localeCompare(hub.tasks.get(a)!.updated_at));
     if (!list.length) return;
     const i = (jumpIndex.current.draft ?? -1) + 1;
@@ -1122,8 +1125,8 @@ export function App() {
     replyTo(list[i % list.length], activeCol?.id);
   };
   const jumpTo = (key: TaskStatus | 'stalled') => {
-    const hit = (t: TaskView) => (key === 'stalled' ? stalled.has(t.id) : t.status === key);
-    const list = [...hub.tasks.values()].filter(hit).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const hit = (t: TaskView) => (key === 'stalled' ? stalled.has(t.id) : key === 'running' ? taskRunning(t) : t.status === key);
+    const list = [...visibleTasks.values()].filter(hit).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     if (!list.length) return;
     const i = (jumpIndex.current[key] ?? -1) + 1;
     jumpIndex.current[key] = i;
@@ -1607,7 +1610,7 @@ export function App() {
             title="응답 대기열로 이동: 승인 요청과 에이전트 질문 (a)" onClick={() => setQueueFocus(0)} />
           <Chip kind="run" n={counts.running} label="실행 중" title="실행 중인 작업을 차례로 보기" onClick={() => jumpTo('running')} />
           <Chip kind="stall" n={stalled.size} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
-          <Chip kind="draft" n={drafts.size} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />
+          <Chip kind="draft" n={visibleDrafts.length} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />
           <Chip kind="err" n={counts.error} label="오류" title="오류 난 작업을 차례로 보기" onClick={() => jumpTo('error')} />
         </nav>
         <div className="top-actions">
