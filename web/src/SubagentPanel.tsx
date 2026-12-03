@@ -422,14 +422,42 @@ function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT
   const initialFill = useRef(true);
   const batch = useRef(4);
   const pendingSelect = useRef<string | null>(null);
-  const anchor = useRef<{key: string; offset: number} | null>(null);
+  const anchor = useRef<{positions: {key: string; offset: number}[]; windowKeys: string[]; scrollTop: number} | null>(null);
   const scrollTop = useRef(0);
   const remember = () => {
     const f = feed.current;
     if (!f) return;
     const top = f.getBoundingClientRect().top;
-    const row = [...f.querySelectorAll<HTMLElement>('[data-command]')].find(e => e.getBoundingClientRect().bottom > top);
-    anchor.current = row ? {key: row.dataset.command!, offset: row.getBoundingClientRect().top - top} : null;
+    const rows = [...f.querySelectorAll<HTMLElement>('[data-command]')];
+    // Find the first visible card without measuring every previously opened card.
+    let low = 0, high = rows.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (rows[mid].getBoundingClientRect().bottom > top) high = mid;
+      else low = mid + 1;
+    }
+    if (low === rows.length) { anchor.current = null; return; }
+    const positions = [low, low + 1, low - 1, low + 2, low - 2].filter(i => i >= 0 && i < rows.length)
+      .map(i => ({key: rows[i].dataset.command!, offset: rows[i].getBoundingClientRect().top - top}));
+    anchor.current = {positions, windowKeys: rows.map(row => row.dataset.command!), scrollTop: f.scrollTop};
+  };
+  const restoreAnchor = () => {
+    const f = feed.current, saved = anchor.current;
+    if (!f || !saved) return false;
+    for (const candidate of saved.positions) {
+      const row = f.querySelector(`[data-command="${CSS.escape(candidate.key)}"]`);
+      if (!row) continue;
+      f.scrollTop += row.getBoundingClientRect().top - f.getBoundingClientRect().top - candidate.offset;
+      return true;
+    }
+    // If a whole screen of neighbours ended, retain the old scroll position
+    // while any previously mounted card survives. Only an exhausted window follows bottom.
+    const remaining = new Set([...f.querySelectorAll<HTMLElement>('[data-command]')].map(row => row.dataset.command!));
+    if (saved.windowKeys.some(key => remaining.has(key))) {
+      f.scrollTop = saved.scrollTop;
+      return true;
+    }
+    return false;
   };
   const fillViewport = useRef<() => void>(() => {});
   fillViewport.current = () => {
@@ -486,16 +514,14 @@ function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT
       setRange({first: keys[first], last: range.last === null ? null : keys[last]});
     previous.current = keys;
     fillViewport.current();
-    if (range.last === null && anchor.current && !visible.some(s => subagentKey(s) === anchor.current!.key))
-      atBottom.current = true;
     if (pendingSelect.current) {
       f.querySelector(`[data-command="${CSS.escape(pendingSelect.current)}"]`)?.scrollIntoView({block: 'nearest'});
       pendingSelect.current = null;
     } else if (atBottom.current && range.last === null) {
       f.scrollTop = f.scrollHeight;
-    } else if (anchor.current) {
-      const row = f.querySelector(`[data-command="${CSS.escape(anchor.current.key)}"]`);
-      if (row) f.scrollTop += row.getBoundingClientRect().top - f.getBoundingClientRect().top - anchor.current.offset;
+    } else if (!restoreAnchor() && anchor.current && range.last === null) {
+      atBottom.current = true;
+      f.scrollTop = f.scrollHeight;
     }
     scrollTop.current = f.scrollTop;
     remember();
@@ -508,10 +534,7 @@ function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT
     const observer = new ResizeObserver(() => {
       fillViewport.current();
       if (atBottom.current && range.last === null) f.scrollTop = f.scrollHeight;
-      else if (anchor.current) {
-        const row = f.querySelector(`[data-command="${CSS.escape(anchor.current.key)}"]`);
-        if (row) f.scrollTop += row.getBoundingClientRect().top - f.getBoundingClientRect().top - anchor.current.offset;
-      }
+      else restoreAnchor();
       scrollTop.current = f.scrollTop;
       remember();
     });

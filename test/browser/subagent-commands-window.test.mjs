@@ -103,5 +103,28 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     await page.setViewport({width:1500,height:1350});
     await page.waitForFunction(filled,{},feed);
     assert.ok((await page.$$(cards)).length>afterEnd&&(await page.$$(cards)).length<20,'viewport growth mounts only the additional screen space');
+    // Read far above the latest screen, then finish exactly the top visible
+    // card. A surviving neighbour must retain its position instead of jumping
+    // thousands of pixels to the newest active command.
+    for(let i=0;i<10;i++){
+      const before=(await page.$$(cards)).length;
+      await page.$$eval(`${column} button`,es=>es.find(e=>e.textContent==='이전 명령 더 보기').click());
+      await page.waitForFunction((selector,n)=>document.querySelectorAll(selector).length>n,{},cards,before);
+    }
+    await page.$eval(feed,e=>{
+      const rows=[...e.querySelectorAll('[data-command]')],row=rows[Math.floor(rows.length/2)];
+      e.scrollTop+=row.getBoundingClientRect().top-e.getBoundingClientRect().top+30;
+    });
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    const removing=await page.$eval(feed,e=>{
+      const top=e.getBoundingClientRect().top,rows=[...e.querySelectorAll('[data-command]')];
+      const at=rows.findIndex(row=>row.getBoundingClientRect().bottom>top),next=rows[at+1];
+      return {key:rows[at].dataset.command,next:next.dataset.command,offset:next.getBoundingClientRect().top-top,scrollTop:e.scrollTop};
+    });
+    const anchorCommand=list.find(s=>`s0/${s.id}`===removing.key);Object.assign(anchorCommand,{status:'completed'});send(anchorCommand);
+    await page.waitForSelector(`${column} [data-command="${removing.key}"]`,{hidden:true});
+    const restored=await page.$eval(feed,(e,key)=>({offset:e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,bottomGap:e.scrollHeight-e.scrollTop-e.clientHeight}),removing.next);
+    assert.ok(Math.abs(restored.offset-removing.offset)<2,`neighbour anchor ${removing.offset} -> ${restored.offset}`);
+    assert.ok(restored.bottomGap>1000,'removing the read card does not jump to the latest screen');
   }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });
