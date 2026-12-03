@@ -519,6 +519,40 @@ export class AgentRequests {
     this.core.wake(r.id);
   }
 
+  /**
+   * A request still waiting on a card that is no longer pending can never be allowed: before cards outlived an
+   * idle asker, closing the session cancelled the card and left its request (and the asker's "waiting on a
+   * reply" status) behind. Settle those as failed without starting the asker again; its thread keeps the result.
+   */
+  settleOrphanedCards() {
+    const store = this.core.store;
+    const orphans = store.openRequests().flatMap(r => {
+      if (r.status !== 'approval') return [];
+      const card = r.approval_id ? store.getApproval(r.approval_id) : undefined;
+      return card?.status === 'pending' ? [] : [{ request: r, card }];
+    });
+    if (!orphans.length) return;
+    const pending = [...store.pendingApprovals(), ...store.pendingQuestions()];
+    const waitingSessions = new Set(pending.map(p => p.session_id));
+    const waitingTasks = new Set(pending.map(p => p.task_id));
+    for (const { request: r, card } of orphans) {
+      this.core.atomic(() => {
+        this.markResume(r.id, 'cancelled', r.from_session_id);
+        const session = store.getSession(r.from_session_id);
+        if (session?.status === 'waiting' && !waitingSessions.has(session.id)) {
+          // Reconcile treats a missing waiting session as a crash. Clear the old session even if a newer one owns the task.
+          store.updateSession(session.id, { status: 'done' });
+          if (store.latestSession(session.task_id)?.id === session.id && store.getTask(session.task_id)?.status === 'waiting'
+            && !waitingTasks.has(session.task_id)) {
+            store.setTaskStatus(session.task_id, 'done');
+          }
+        }
+        const reason = !card ? '승인 카드 기록을 찾을 수 없어' : card.status === 'cancelled' ? '승인 카드가 취소되어' : '승인 대기가 종료되어';
+        this.settleRequest(r, 'failed', `${reason} 이 문의를 전달하지 못했습니다. 필요하면 다시 요청하세요.`);
+      });
+    }
+  }
+
   /** A card left behind once its request ended (target deleted, peer revoked) can no longer be answered. */
   private dropCard(r: AgentRequest) {
     const card = r.approval_id ? this.core.store.getApproval(r.approval_id) : undefined;

@@ -82,7 +82,7 @@ test('a command the turn waits for is recorded only once it moves to the backgro
   assert.ok(last?.type === 'subagent' && last.subagent.id === 'b2' && last.subagent.background === true);
 });
 
-test('a background command is recorded with its command and the end of its output', async () => {
+test('a background command is recorded with its command and the end of its output', async (t) => {
   const out: RunnerToHub[] = [];
   const track = subagentTracker('s', (m) => out.push(m));
   const file = join(mkdtempSync(join(tmpdir(), 'desk-output-')), 'out.txt');
@@ -90,7 +90,7 @@ test('a background command is recorded with its command and the end of its outpu
   track(sdk({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'npm test', run_in_background: true } }] } }));
   track(sdk({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: 'c1', description: '테스트 실행', task_type: 'local_bash', is_backgrounded: true }));
   track(sdk({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'completed', summary: 'completed (exit code 0)', output_file: file }));
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await t.waitFor(() => assert.ok(out.some(m => m.type === 'subagent' && m.subagent.id === 'b1' && m.subagent.output !== undefined)));
   const last = out.filter((m) => m.type === 'subagent').at(-1);
   assert.ok(last?.type === 'subagent');
   assert.equal(last.subagent.command, 'npm test');
@@ -98,7 +98,7 @@ test('a background command is recorded with its command and the end of its outpu
   assert.ok(last.subagent.output?.endsWith('done\n') && last.subagent.output.length <= 4002);
 });
 
-test('a long output is cut at a character, and a handed-back answer is the result', async () => {
+test('a long output is cut at a character, and a handed-back answer is the result', async (t) => {
   const out: RunnerToHub[] = [];
   const track = subagentTracker('s', (m) => out.push(m));
   const file = join(mkdtempSync(join(tmpdir(), 'desk-output-')), 'out.txt');
@@ -109,7 +109,7 @@ test('a long output is cut at a character, and a handed-back answer is the resul
   track(sdk({ type: 'system', subtype: 'task_started', task_id: 'a1', tool_use_id: 'call', description: 'd', task_type: 'local_agent', is_backgrounded: true }));
   track(sdk({ type: 'assistant', parent_tool_use_id: 'call', message: { content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '찾았습니다' } }] } }));
   track(sdk({ type: 'system', subtype: 'task_notification', task_id: 'a1', status: 'completed', summary: "This agent's report was delivered to you as a message", output_file: '' }));
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await t.waitFor(() => assert.ok(out.some(m => m.type === 'subagent' && m.subagent.id === 'b1' && m.subagent.output !== undefined)));
   const reports = out.filter((m) => m.type === 'subagent').map((m) => m.type === 'subagent' ? m.subagent : undefined);
   const command = reports.filter((r) => r?.id === 'b1').at(-1)!;
   assert.ok(command.output?.startsWith('…\n가') && !command.output.includes('\uFFFD'));
