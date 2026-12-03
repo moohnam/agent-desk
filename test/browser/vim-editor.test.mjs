@@ -598,23 +598,42 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.goto(origin,{waitUntil:'networkidle2'});
       const col=await page.waitForSelector('.deck .column');
       const handle=await col.$('.col-resize');
-      const drag=async (delta,expected)=>{
+      const drag=async (delta,min,max=min)=>{
+        await handle.evaluate(e=>e.scrollIntoView({inline:'nearest',block:'nearest',behavior:'instant'}));
         const bounds=await handle.boundingBox();
         await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
         await page.mouse.move(bounds.x+bounds.width/2+delta,bounds.y+50,{steps:8});
-        await page.waitForFunction((col,expected)=>col.querySelector('.wbadge')?.textContent===`${expected}px` && Math.abs(col.getBoundingClientRect().width-expected)<1,{},col,expected);
+        await page.waitForFunction((col,min,max)=>{
+          const width=col.getBoundingClientRect().width;
+          return width>=min && width<=max && col.querySelector('.wbadge')?.textContent===`${width}px`;
+        },{},col,min,max);
+        const actual=await col.evaluate(col=>col.getBoundingClientRect().width);
         await page.mouse.up();
+        return actual;
       };
-      await drag(420,768);
-      await drag(-40,730);
-      await page.setViewport({width:1200,height:900});
-      await drag(500,900);
+      // Cover every remainder against the saved width's 10px rounding and the media boundary.
+      for(const viewport of [...Array.from({length:10},(_,i)=>790+i),800,900,901]){
+        await page.setViewport({width:viewport,height:900});
+        const cap=viewport<=900?viewport-32:900;
+        const actual=await drag(600,cap-10,cap);
+        await drag(-40,actual-45,actual-35);
+        await page.setViewport({width:1200,height:900});
+        await drag(600,900);
+        await page.setViewport({width:viewport,height:900});
+        await page.waitForFunction((col,cap)=>col.getBoundingClientRect().width===cap,{},col,cap);
+        await drag(-40,cap-45,cap-35);
+        await drag(-1000,260);
+        await handle.click({count:2});
+        await page.waitForFunction(col=>col.getBoundingClientRect().width===380,{},col);
+      }
       await page.setViewport({width:800,height:900});
-      await page.waitForFunction(col=>col.getBoundingClientRect().width===768,{},col);
-      await drag(-40,730);
-      await drag(-1000,260);
-      await handle.click({count:2});
-      await page.waitForFunction(col=>col.getBoundingClientRect().width===380,{},col);
+      const bounds=await handle.boundingBox();
+      await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+      await page.mouse.move(bounds.x+bounds.width/2+600,bounds.y+50,{steps:8});
+      await page.waitForFunction(col=>col.querySelector('.wbadge')?.textContent==='768px',{},col);
+      await page.setViewport({width:794,height:900});
+      await page.waitForFunction(col=>col.getBoundingClientRect().width===762 && col.querySelector('.wbadge')?.textContent==='762px',{},col);
+      await page.mouse.up();
     }));
 
     await t.test('subagent columns follow concurrent lifecycles and retain isolated history across reconnect and reload',()=>withPage(async page=>{

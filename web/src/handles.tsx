@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MAX_WIDTH, MIN_WIDTH, WIDTH_PRESETS } from './columns.ts';
 
 /** Pointer completion and unmount share cleanup, including a column disappearing during a drag. */
@@ -55,12 +55,25 @@ export const SNAP = 12;
 
 /** Drag the column's right edge to set a fixed width; double-click restores the default. */
 export function ResizeHandle({ width, onResize }: { width: number; onResize: (px: number | null) => void }) {
-  const [drag, setDrag] = useState<number | null>(null);
-  const startDrag = useResizeDrag(() => setDrag(null));
+  const [dragging, setDragging] = useState(false);
+  const [actualWidth, setActualWidth] = useState(width);
+  const handle = useRef<HTMLDivElement>(null);
+  const startDrag = useResizeDrag(() => setDragging(false));
+  useLayoutEffect(() => {
+    if (!dragging) return;
+    const column = handle.current?.closest('.column');
+    if (!column) return;
+    // Show the result after the parent rounds/saves the width and CSS constrains it.
+    const measure = () => setActualWidth(column.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [dragging, width]);
   return (
     <>
-      {drag != null && <span className="wbadge">{drag}px</span>}
-      <div className={`col-resize${drag != null ? ' dragging' : ''}`} title="끌어서 폭 조절 · 더블클릭은 기본값"
+      {dragging && <span className="wbadge">{actualWidth}px</span>}
+      <div ref={handle} className={`col-resize${dragging ? ' dragging' : ''}`} title="끌어서 폭 조절 · 더블클릭은 기본값"
         onDoubleClick={() => onResize(null)}
         onPointerDown={(e) => {
           e.preventDefault();
@@ -75,7 +88,7 @@ export function ResizeHandle({ width, onResize }: { width: number; onResize: (px
             const max = Number.isFinite(cssMax) ? Math.min(MAX_WIDTH, cssMax) : MAX_WIDTH;
             return Math.max(Math.min(MIN_WIDTH, max), Math.min(max, snapped));
           };
-          const move = (ev: PointerEvent) => { const px = at(ev); setDrag(px); onResize(px); };
+          const move = (ev: PointerEvent) => { setDragging(true); onResize(at(ev)); };
           startDrag(el, e.pointerId, move);
         }} />
     </>
