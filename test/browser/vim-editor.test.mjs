@@ -491,7 +491,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       }, false, 'emacs'));
     }
 
-    for (const scenario of ['live-race', 'upward', 'upward-pending-event', 'failure']) {
+    for (const scenario of ['live-race', 'upward', 'upward-pending-event', 'upward-pending-event-middle', 'failure']) {
       await t.test(`historical task discovery ignores live cards (${scenario})`, () => withPage(async page => {
         await page.setViewport({width:1440,height:180});
         await page.setExtraHTTPHeaders({'x-desk-fixture':'grouped-deep'});
@@ -517,14 +517,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await page.evaluate(()=>fetch('/__fixture/grouped-live?task=t0',{method:'POST'}));
         await page.waitForFunction(()=>document.querySelector('[data-col="grouped"]')?.textContent.includes('재시도 보호 2'));
         if(scenario.startsWith('upward')) {
-          if(scenario==='upward-pending-event')await page.$eval(feed,element=>{
+          if(scenario.startsWith('upward-pending-event'))await page.$eval(feed,element=>{
             // The DOM position can change before React receives the scroll event.
             // Hold delivery until the HTTP response has triggered the next render.
             const hold=event=>event.stopImmediatePropagation();
             element.addEventListener('scroll',hold,true);
             element.releaseScroll=()=>{element.removeEventListener('scroll',hold,true);element.dispatchEvent(new Event('scroll'));};
           });
-          await page.$eval(feed,element=>{element.scrollTop=0;});
+          await page.$eval(feed,(element,top)=>{element.scrollTop=top;},scenario.endsWith('middle')?100:0);
           await new Promise(resolve=>setTimeout(resolve,100));
         }
         if(scenario==='failure') await held.respond({status:500,contentType:'application/json',body:'{}'});
@@ -534,7 +534,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           await new Promise(resolve=>setTimeout(resolve,400));
           assert.equal(older,1,'upward movement or failure stops automatic continuation');
           if(scenario.startsWith('upward')) {
-            if(scenario==='upward-pending-event')await page.$eval(feed,element=>element.releaseScroll());
+            assert.equal(await page.$eval(feed,element=>element.scrollTop),scenario.endsWith('middle')?100:0,'history response must not undo the upward movement');
+            if(scenario.startsWith('upward-pending-event'))await page.$eval(feed,element=>element.releaseScroll());
             await page.click('[data-col="grouped"] .older-posts button');
             await page.waitForFunction(()=>document.querySelector('[data-col="grouped"] .older-posts button')?.disabled===false);
             assert.ok(older>1,'manual history loading remains available after moving upward');

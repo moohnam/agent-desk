@@ -102,6 +102,9 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
   const extend = (feed: HTMLElement, scrollingDown = false) => {
     if (!seen || (byTask && !inView)) return;
     if (feed.scrollHeight - feed.scrollTop - feed.clientHeight >= EXTEND_PX) return;
+    // The DOM position changes before its scroll event is delivered. A response
+    // or resize can render first; do not continue an older downward request then.
+    if (feed.scrollTop < previousTop.current) requestedCards.current = undefined;
     const pending = requestedCards.current;
     if (pending && olderPage !== pending.page && olderPage && placed.some(item => olderPage.has(item.post.taskId) && !pending.known.has(item.post.taskId))) requestedCards.current = undefined;
     if (count < placed.length) {
