@@ -65,10 +65,15 @@ export function ResizeHandle({ width, onResize }: { width: number; onResize: (px
         onPointerDown={(e) => {
           e.preventDefault();
           const el = e.currentTarget, startX = e.clientX;
+          const column = el.closest('.column');
+          // Responsive CSS may cap a saved width; drag from the edge the user sees.
+          const startWidth = column?.getBoundingClientRect().width ?? width;
           const at = (ev: PointerEvent) => {
-            const raw = Math.round((width + ev.clientX - startX) / 10) * 10;
+            const raw = Math.round((startWidth + ev.clientX - startX) / 10) * 10;
             const snapped = WIDTH_PRESETS.find((p) => Math.abs(p.px - raw) <= SNAP)?.px ?? raw;
-            return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, snapped));
+            const cssMax = column ? Number.parseFloat(getComputedStyle(column).maxWidth) : NaN;
+            const max = Number.isFinite(cssMax) ? Math.min(MAX_WIDTH, cssMax) : MAX_WIDTH;
+            return Math.max(Math.min(MIN_WIDTH, max), Math.min(max, snapped));
           };
           const move = (ev: PointerEvent) => { const px = at(ev); setDrag(px); onResize(px); };
           startDrag(el, e.pointerId, move);

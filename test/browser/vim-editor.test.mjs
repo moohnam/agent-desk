@@ -593,6 +593,30 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
     }));
 
 
+    await t.test('column resize badges follow responsive caps and start from the visible edge',()=>withPage(async page=>{
+      await page.setViewport({width:800,height:900});
+      await page.goto(origin,{waitUntil:'networkidle2'});
+      const col=await page.waitForSelector('.deck .column');
+      const handle=await col.$('.col-resize');
+      const drag=async (delta,expected)=>{
+        const bounds=await handle.boundingBox();
+        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+        await page.mouse.move(bounds.x+bounds.width/2+delta,bounds.y+50,{steps:8});
+        await page.waitForFunction((col,expected)=>col.querySelector('.wbadge')?.textContent===`${expected}px` && Math.abs(col.getBoundingClientRect().width-expected)<1,{},col,expected);
+        await page.mouse.up();
+      };
+      await drag(420,768);
+      await drag(-40,730);
+      await page.setViewport({width:1200,height:900});
+      await drag(500,900);
+      await page.setViewport({width:800,height:900});
+      await page.waitForFunction(col=>col.getBoundingClientRect().width===768,{},col);
+      await drag(-40,730);
+      await drag(-1000,260);
+      await handle.click({count:2});
+      await page.waitForFunction(col=>col.getBoundingClientRect().width===380,{},col);
+    }));
+
     await t.test('subagent columns follow concurrent lifecycles and retain isolated history across reconnect and reload',()=>withPage(async page=>{
       await page.setViewport({width:2400,height:1000});
       let taskId, snapshots=0, historyReads=0;
