@@ -543,6 +543,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.querySelectorAll('.thread .sa-chip').length===2);
       assert.equal(await page.$eval('[aria-label="서브 에이전트 창"] span',e=>e.textContent),'1');
       assert.ok(!(await page.$eval('.thread',e=>e.textContent)).includes('명령: 기존 오분류 종료 명령'));
+      // Compact columns can reveal part of the commands at this viewport width.
+      // Clip to one ordinary column so this scenario explicitly tests deferred content.
+      const ordinaryWidth=await page.$eval('.deck .column',e=>e.getBoundingClientRect().width);
+      await page.addStyleTag({content:`.subagent-panel .sa-cols { max-width: ${ordinaryWidth}px; }`});
       await page.click('[aria-label="서브 에이전트 창"]');
       const commands='[data-column="commands"]';
       await page.waitForSelector(commands);
@@ -628,6 +632,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       };
       await page.goto(origin,{waitUntil:'networkidle2'});
       await page.waitForSelector('.column:not(.sa-col) [data-post]');
+      const ordinaryWidth=await page.$eval('.column:not(.thread)',e=>e.getBoundingClientRect().width);
       await screenshot('all');
       await open();
       taskId=await page.$eval('.thread',e=>e.dataset.task);
@@ -652,8 +657,29 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await page.$eval(selector,e=>e.scrollIntoView({inline:'start'}));
         await fetched;
       }
-      await page.waitForFunction(()=>Array.from(document.querySelectorAll('.sa-col')).every(el=>Math.abs(el.getBoundingClientRect().width-document.querySelector('[data-col="thread"]').getBoundingClientRect().width)<1));
-      assert.equal(await page.$$eval('.sa-col.thread-surface > .thread-head',nodes=>nodes.length),3);
+      const sameWidths=()=>page.waitForFunction(width=>Array.from(document.querySelectorAll('.sa-col')).every(el=>Math.abs(el.getBoundingClientRect().width-width)<1),{},ordinaryWidth);
+      await sameWidths();
+      await page.waitForFunction(width=>document.querySelector('[data-col="thread"]').getBoundingClientRect().width>width*2,{},ordinaryWidth);
+      const pinnedWidth=await page.$eval('[data-col="thread"]',e=>e.getBoundingClientRect().width);
+      assert.ok(pinnedWidth>ordinaryWidth*2,'the pinned conversation can be wide without stretching every subagent column');
+      t.diagnostic(`실측 폭: 일반 열 ${ordinaryWidth}px, 고정 대화창 ${pinnedWidth}px, 서브 에이전트 열 ${await page.$eval('.sa-col',e=>e.getBoundingClientRect().width)}px`);
+      assert.equal(await page.$$eval('.sa-col.thread-surface > .thread-head',nodes=>nodes.length),4);
+      assert.equal(await page.$$eval('.sa-col > .thread-feed',nodes=>nodes.length),4);
+      const first='[data-column="parallel-session/worker-1"]';
+      await page.$eval(first,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+      await page.click(first+' .thread-head');
+      await page.keyboard.press('>');
+      await page.waitForFunction(({first,width})=>document.querySelector(first).getBoundingClientRect().width>width,{}, {first,width:ordinaryWidth});
+      const keyWidth=await page.$eval(first,e=>e.getBoundingClientRect().width);
+      await page.keyboard.press('<');await sameWidths();
+      const handle=await page.$(first+' .col-resize');
+      const bounds=await handle.boundingBox();
+      await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+      await page.mouse.move(bounds.x+bounds.width/2+100,bounds.y+50,{steps:5});await page.mouse.up();
+      assert.ok(await page.$eval(first,e=>e.getBoundingClientRect().width)>keyWidth,'shared column handle supports pointer resizing');
+      await handle.click({count:2});await sameWidths();
+      await page.setViewport({width:1800,height:1000});await sameWidths();
+      await page.setViewport({width:2400,height:1000});await sameWidths();
       events=agents.map((a,i)=>({id:12000+i,task_id:taskId,session_id:a.session_id,subagent_id:a.id,
         kind:'assistant',ts:timestamp(2),payload:{text:'검증 본문 '+a.id}}));
       for(const event of events){await send({type:'subagent_event',event});await send({type:'subagent_event',event});}
