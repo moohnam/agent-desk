@@ -1,3 +1,4 @@
+import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
 import { feedParams, type FeedFilter } from '../../shared/api.ts';
 import type { AccessView, ChannelMessageInput, MessageReceipt, NoteContext, Subagent } from '../../shared/api.ts';
 import type { UpdateView } from '../../shared/update.ts';
@@ -55,9 +56,10 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     body: input ? JSON.stringify(input) : undefined,
     signal,
   };
-  const send = async () => {
-    const res = await fetch(`${sourceBase(source)}${path}`, init);
-    const data = await res.json().catch(() => ({}));
+  const bounded = /^\/(?:skills|runners|channels)(?:\/|$)/.test(route) || route === '/settings';
+  const read = async (requestSignal?: AbortSignal) => {
+    const res = await fetch(`${sourceBase(source)}${path}`, {...init, signal: requestSignal});
+    const data = await res.json().catch(error => { if (requestSignal?.aborted) throw requestSignal.reason; return {}; });
     if (scheduling && res.ok && data?.shared_pending !== true &&
         (typeof data?.task_id !== 'string' || typeof data?.queued_id !== 'string'))
       throw new Error('예약 접수 결과를 확인하지 못했습니다. 입력을 그대로 두고 다시 시도해 주세요');
@@ -65,7 +67,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
       throw new Error('코드 전송 결과를 확인하지 못했습니다. 다시 시도해 주세요');
     return { res, data };
   };
-  const { res, data } = await send().catch(e=>{if(requestId&&!signal?.aborted)return send();throw e;});
+  const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
+  const { res, data } = await send().catch(e=>{if(requestId&&!signal?.aborted&&!(e instanceof RequestTimeout))return send();throw e;});
   if (!res.ok) {
     if (codeReview && res.status >= 400 && res.status < 500 && ![408,425,429].includes(res.status) && typeof data.error === 'string')
       throw new CodeSendRejected(data.error);

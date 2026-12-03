@@ -25,16 +25,8 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_FILES = 200;
 
 /** Reads `key: value` pairs from a leading `---` block. Values may be quoted; no nesting. */
-export function frontmatter(md: string): Record<string, string> {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(md);
-  const out: Record<string, string> = {};
-  if (!m) return out;
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
-    if (kv) out[kv[1]] = kv[2].trim().replace(/^(['"])(.*)\1$/, '$2');
-  }
-  return out;
-}
+import { frontmatter } from '../../shared/skill-markdown.ts';
+export { frontmatter } from '../../shared/skill-markdown.ts';
 
 /** True for a regular file that is not a symlink. */
 const plainFile = (p: string) => { try { return lstatSync(p).isFile(); } catch { return false; } };

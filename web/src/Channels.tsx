@@ -1,3 +1,4 @@
+import { requestWithTimeout } from './requestTimeout.ts';
 import { useState, type FormEvent } from 'react';
 import { api } from './api.ts';
 import { SettingsEditor, useSettingsPanel } from './settingsPanel.tsx';
@@ -24,7 +25,7 @@ export function ChannelsDialog({ channels, onClose, onOpen, onChanged }: {
   const perform = async (action: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true); setError('');
-    try { await action(); await onChanged(); }
+    try { await action(); await requestWithTimeout(() => onChanged()); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
@@ -43,6 +44,7 @@ export function ChannelsDialog({ channels, onClose, onOpen, onChanged }: {
   };
   return <SettingsEditor title="읽기 전용 채널" wide onClose={onClose}>
     <div className="channel-manager">
+      <button className="btn" disabled={busy} onClick={()=>void perform(async()=>{})}>목록 다시 확인</button>
       <p className="muted small">봇이 보내는 알림과 RSS·Atom 구독을 F1 컬럼에서 읽습니다. 읽음 위치는 이 허브에 연결된 모든 기기가 공유합니다.</p>
       <details className="channel-guide" open={channels.length === 0}>
         <summary>RSS·봇 채널을 컬럼에 추가하는 방법</summary>

@@ -1,3 +1,4 @@
+import { requestWithTimeout } from './requestTimeout.ts';
 import { useConfirm } from './useConfirm.tsx';
 import { useSettingsPanel } from './settingsPanel.tsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -20,8 +21,10 @@ export function inLocation(task:TaskView,location:string){
 }
 
 export async function workspaceCall<T>(path:string,method='GET',body?:unknown):Promise<T> {
-  const res=await fetch('/api/workspaces'+path,{method,headers:body?{'content-type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});
+  return requestWithTimeout(async signal => {
+  const res=await fetch('/api/workspaces'+path,{method,signal,headers:body?{'content-type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});
   const value=await res.json();if(!res.ok)throw new Error(value.error??`HTTP ${res.status}`);return value;
+  }, undefined, method);
 }
 export function useWorkspaceRequests(active: boolean) {
   const [requests,setRequests]=useState<WorkspaceConnectRequest[]>([]);
@@ -29,9 +32,8 @@ export function useWorkspaceRequests(active: boolean) {
   const refresh=useCallback(async (signal?:AbortSignal)=>{
     const current=++sequence.current;
     try {
-      const response=await fetch('/api/workspaces/ssh-requests',{signal});
-      if (response.ok) {
-        const items=await response.json();
+      const items=await requestWithTimeout(async requestSignal=>{const response=await fetch('/api/workspaces/ssh-requests',{signal:requestSignal});return response.ok?response.json():null;},signal);
+      if (items) {
         if (current===sequence.current && !signal?.aborted && Array.isArray(items)) setRequests(before=>JSON.stringify(before)===JSON.stringify(items)?before:items);
       }
     } catch { /* retry on the next poll */ }
@@ -168,6 +170,7 @@ export function WorkspaceConnections() {
     </form>
     <p className="small muted">기존 원격 러너와 공유 러너는 실행 방식이 다릅니다. 공유 러너를 먼저 설치하고 SSH 터널 또는 HTTPS 연결을 준비하세요. 최초 관리자는 러너 머신에서 등록하며, 이후 허브는 관리자가 승인합니다.</p>
     {manage&&<SshPeers workspaceId={manage} onClose={()=>setManage(undefined)}/>}
+    <button className="btn" disabled={busy} onClick={()=>void refresh().catch(e=>setError(e.message))}>목록 다시 확인</button>
     {error&&<p className="error">{error}</p>}
   </section>;
 }
@@ -187,6 +190,7 @@ export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;
   useEffect(()=>{void refresh().catch(e=>setError(e.message));},[workspaceId]);
   const perform=async(work:()=>Promise<unknown>)=>{if(busy)return;setBusy(true);setError('');try{await work();await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
   return <>{confirmation}<Modal title="공유 러너 허브 승인" onClose={onClose}><div className="form">
+    <button className="btn" disabled={busy} onClick={()=>void perform(refresh)}>상태 다시 확인</button>
     <p className="small">첫 관리자 허브에서만 승인할 수 있습니다. 연결 권한을 취소하면 해당 허브가 요청한 실행을 중단하고 대기 입력을 취소합니다.</p>
     {requests.map(request=><div key={request.id} className="field-group">
       <strong>연결 요청 · {request.name} · {request.ownerName}</strong><p className="small">{request.fingerprint}</p>
