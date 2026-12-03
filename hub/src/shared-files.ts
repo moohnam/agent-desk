@@ -38,11 +38,12 @@ const isPreviewDocument = (path: string) => ['.md', '.markdown', '.html', '.htm'
 /** Task files, temporary artifacts, task-scoped notes, or one explicitly approved document. */
 async function workspaceFileLocation(hub: Hub, taskId: string, href: string, base?: string, approvedPath?: string, sharedRunner = false) {
   let cwd = hub.cwdOf(taskId);
-  const beforeSession = !cwd;
-  if (beforeSession && isPreviewDocument(filePath(base ?? href, '/'))) {
+  const beforeSession = !hub.store.latestSession(taskId);
+  if (beforeSession) {
+    if (!isPreviewDocument(filePath(base ?? href, '/'))) throw new HttpError(404, '파일의 작업을 찾을 수 없습니다');
     // An idle task or a note may not have started an engine. Its registered project still owns the document.
     const task = hub.store.getTask(taskId);
-    if (task) cwd = hub.store.getProject(task.project_id)?.root_path;
+    if (task) cwd ??= hub.store.getProject(task.project_id)?.root_path;
     if (cwd && !sharedRunner && remoteLocation(cwd)) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
   }
   if (!cwd) throw new HttpError(404, '파일의 작업을 찾을 수 없습니다');

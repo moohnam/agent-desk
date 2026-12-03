@@ -137,6 +137,8 @@ CREATE TABLE IF NOT EXISTS session (
   runner_id TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task_number (
   project_id TEXT PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS task_cwd (
+  task_id TEXT PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE, cwd TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS request_resume(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,state TEXT NOT NULL,stream TEXT,proof TEXT UNIQUE);
       CREATE INDEX IF NOT EXISTS request_resume_state ON request_resume(session_id,state);
 CREATE TABLE IF NOT EXISTS event (
@@ -381,6 +383,8 @@ export class Store {
   moveTask(id: string, projectId: string): Task {
     const task = this.getTask(id)!;
     if (task.project_id === projectId) return task;
+    if (!this.latestSession(id)) this.db.prepare(`INSERT OR IGNORE INTO task_cwd(task_id, cwd)
+      SELECT ?, root_path FROM project WHERE id = ?`).run(id, task.project_id);
     // Seed the source before removing its greatest number, including pre-migration tasks.
     this.db.prepare(`INSERT INTO task_number VALUES (?, (SELECT coalesce(max(seq), 0) FROM task WHERE project_id = ?))
       ON CONFLICT(project_id) DO UPDATE SET last_seq = max(last_seq, excluded.last_seq)`)
@@ -389,6 +393,9 @@ export class Store {
     this.db.prepare('UPDATE task SET project_id = ?, seq = ?, updated_at = ? WHERE id = ?')
       .run(projectId, seq, now(), id);
     return this.getTask(id)!;
+  }
+  taskCwd(id: string): string | undefined {
+    return (this.db.prepare('SELECT cwd FROM task_cwd WHERE task_id = ?').get(id) as { cwd: string } | undefined)?.cwd;
   }
   taskBySeq(projectId: string, seq: number): Task | undefined {
     return readTask(this.db.prepare('SELECT * FROM task WHERE project_id = ? AND seq = ?').get(projectId, seq));

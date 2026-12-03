@@ -15,19 +15,21 @@ import { config } from '../config.ts';
 import { ensureSharedSkillTables, peerSkillManifest, skillDigest, syncSkillVersion } from '../shared-skill-sync.ts';
 
 type Row = Record<string, string | number | null>;
-type Table = 'project'|'task'|'session'|'event'|'approval'|'question'|'queued'|'request'|'remote_runner'|'remote_command'|'setting'|SubagentTable;
+type Table = 'project'|'task'|'session'|'event'|'approval'|'question'|'queued'|'request'|'remote_runner'|'remote_command'|'setting'|OptionalTable;
 /** Subagent records (subagents.ts) move with their tasks; absent from bundles that have none, as before they existed. */
 type SubagentTable = 'subagent'|'subagent_event';
 const SUBAGENT_TABLES: SubagentTable[] = ['subagent','subagent_event'];
-const TABLES: Exclude<Table,SubagentTable>[] = ['project','task','session','event','approval','question','queued','request','remote_runner','remote_command','setting'];
-const OWNED: Exclude<Table,SubagentTable>[] = ['project','task','session','event','approval','question','queued','request','remote_runner','remote_command'];
+type OptionalTable = SubagentTable|'task_number'|'task_cwd';
+const OPTIONAL_TABLES: OptionalTable[] = [...SUBAGENT_TABLES,'task_number','task_cwd'];
+const TABLES: Exclude<Table,OptionalTable>[] = ['project','task','session','event','approval','question','queued','request','remote_runner','remote_command','setting'];
+const OWNED: Exclude<Table,OptionalTable>[] = ['project','task','session','event','approval','question','queued','request','remote_runner','remote_command'];
 export type LegacyIds = {legacy_project_ids:string[];legacy_task_ids:string[];legacy_approval_ids:string[];legacy_question_ids:string[];
   legacy_project_names:Record<string,string>;legacy_runner_ids:string[]};
 type SkillFile = {name:string;path:string;content:string;executable:boolean};
 type CreatedSkillFiles = {files:{name:string;path:string;digest:string}[];dirs:string[]};
 type SkillMetadataBefore = {owner:Record<string,{peer_id:string;digest:string}|null>;current:Record<string,string|null>};
 const skillPinOp=(runnerId:string)=>`remote-import:${runnerId}`;
-export type RemoteTransfer = {version:1;runner_id:string;address:string;journal_id:string|null;rows:Record<Exclude<Table,SubagentTable>,Row[]>&Partial<Record<SubagentTable,Row[]>>;
+export type RemoteTransfer = {version:1;runner_id:string;address:string;journal_id:string|null;rows:Record<Exclude<Table,OptionalTable>,Row[]>&Partial<Record<OptionalTable,Row[]>>;
   skills:SkillFile[];legacy:LegacyIds;fingerprint:string};
 export type RemoteCommitReceipt = {runner_id:string;fingerprint:string;committed_at:string};
 export type RemoteImportReceipt = {runner_id:string;fingerprint:string;journal_id:string;verified_at:string};
@@ -125,7 +127,7 @@ const select=(db:DatabaseSync,table:Table,where='1',args:(string|number)[]=[]):R
 };
 const hasTable=(db:DatabaseSync,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 /** The tables a bundle carries rows of. */
-const tablesOf=(bundle:RemoteTransfer):Table[]=>[...TABLES,...SUBAGENT_TABLES.filter(t=>bundle.rows[t])];
+const tablesOf=(bundle:RemoteTransfer):Table[]=>[...TABLES,...OPTIONAL_TABLES.filter(t=>bundle.rows[t])];
 const inIds=(column:string,values:string[])=>values.length?`${column} IN (${placeholders(values)})`:'0';
 
 function collect(db:DatabaseSync,runnerId:string,skills?:SkillStore):RemoteTransfer {
@@ -169,6 +171,17 @@ function collect(db:DatabaseSync,runnerId:string,skills?:SkillStore):RemoteTrans
       const found=hasTable(db,table)?select(db,table,inIds('task_id',taskIds),taskIds):[];
       if(found.length)rows[table]=found;
     }
+    // Current task rows reconstruct ordinary maxima. Carry only reservations that would be lost,
+    // so bundles without moves retain the fingerprints of the previous format.
+    if(hasTable(db,'task_number')) {
+      const reserved=select(db,'task_number',`${inIds('project_id',projectIds)} AND last_seq >
+        (SELECT coalesce(max(seq),0) FROM task WHERE task.project_id=task_number.project_id)`,projectIds);
+      if(reserved.length)rows.task_number=reserved;
+    }
+    if(hasTable(db,'task_cwd')) {
+      const origins=select(db,'task_cwd',inIds('task_id',taskIds),taskIds);
+      if(origins.length)rows.task_cwd=origins;
+    }
     const legacy={legacy_project_ids:projectIds,legacy_task_ids:taskIds,legacy_approval_ids:ids(approvals),legacy_question_ids:ids(questions),
       legacy_project_names:Object.fromEntries(projects.map(p=>[String(p.id),String(p.name)])),legacy_runner_ids:[runnerId]};
     const files=skills?skillFiles(skills):[];
@@ -184,7 +197,7 @@ export function exportRemoteTransfer(db:DatabaseSync,runnerId:string,skills?:Ski
 
 function validTransfer(bundle:RemoteTransfer) {
   if(bundle?.version!==1||!/^remote-[a-zA-Z0-9-]+$/.test(bundle.runner_id)||!bundle.address||!bundle.rows||!Array.isArray(bundle.skills)
-    ||TABLES.some(t=>!Array.isArray(bundle.rows[t]))||SUBAGENT_TABLES.some(t=>bundle.rows[t]!==undefined&&!Array.isArray(bundle.rows[t]))||bundle.rows.remote_runner.length!==1
+    ||TABLES.some(t=>!Array.isArray(bundle.rows[t]))||OPTIONAL_TABLES.some(t=>bundle.rows[t]!==undefined&&!Array.isArray(bundle.rows[t]))||bundle.rows.remote_runner.length!==1
     ||bundle.rows.remote_runner[0].id!==bundle.runner_id
     ||bundle.fingerprint!==hash(JSON.stringify({runnerId:bundle.runner_id,address:bundle.address,rows:bundle.rows,legacy:bundle.legacy,skills:bundle.skills})))
     throw new Error('원격 이관 묶음의 내용 또는 지문이 잘못되었습니다');
@@ -296,7 +309,7 @@ export function verifyRemoteImport(bundle:RemoteTransfer,destination:DatabaseSyn
   return {runner_id:bundle.runner_id,fingerprint:bundle.fingerprint,journal_id:journal.id,verified_at:new Date().toISOString()};
 }
 
-const EMPTY_MERGE_TABLES:Exclude<Table,SubagentTable>[]=['task','session','event','approval','question','queued','request','remote_command'];
+const EMPTY_MERGE_TABLES:Exclude<Table,OptionalTable>[]=['task','session','event','approval','question','queued','request','remote_command'];
 function requireEmptyProjectMerge(bundle:RemoteTransfer,oldJournal:RemoteJournal) {
   validTransfer(bundle);
   if(EMPTY_MERGE_TABLES.some(table=>bundle.rows[table].length))throw new Error('기존 공유 러너에는 작업 없는 프로젝트만 통합할 수 있습니다');
@@ -334,6 +347,7 @@ export function importEmptyRemoteProjects(bundle:RemoteTransfer,target:DatabaseS
         throw new Error(`기존 공유 프로젝트와 이관 프로젝트 ${project.id}가 충돌합니다`);
       insert(target,'project',project);
     }
+    for(const row of bundle.rows.task_number??[])insert(target,'task_number',row);
     if(old)target.prepare('UPDATE remote_merge SET aborted_at=NULL WHERE old_runner_id=?').run(bundle.runner_id);
     else target.prepare('INSERT INTO remote_merge(old_runner_id,target_runner_id,workspace_id,fingerprint,legacy_json) VALUES (?,?,?,?,?)')
       .run(bundle.runner_id,runners[0].id,workspace[0].id,bundle.fingerprint,JSON.stringify(bundle.legacy));
@@ -353,6 +367,8 @@ export function verifyEmptyRemoteMerge(bundle:RemoteTransfer,target:DatabaseSync
   sharedJournal.assertRunner(marker.target_runner_id);
   for(const project of bundle.rows.project)if(JSON.stringify(target.prepare('SELECT * FROM project WHERE id=?').get(project.id))!==JSON.stringify(project))
     throw new Error('대상 공유 작업공간의 이관 프로젝트가 원본과 다릅니다');
+  for(const row of bundle.rows.task_number??[])if(JSON.stringify(target.prepare('SELECT * FROM task_number WHERE project_id=?').get(row.project_id))!==JSON.stringify(row))
+    throw new Error('대상 공유 작업공간의 예약 번호가 원본과 다릅니다');
   return {runner_id:bundle.runner_id,fingerprint:bundle.fingerprint,journal_id:oldJournal.id,verified_at:new Date().toISOString()};
 }
 
@@ -470,6 +486,7 @@ export function rollbackRemoteTransfer(db:DatabaseSync,bundle:RemoteTransfer,com
     if(marker?.fingerprint!==bundle.fingerprint||marker.committed_at!==committed.committed_at)
       throw new Error('원본 DB 이관 기록이 영수증과 다릅니다');
     for(const table of OWNED)for(const row of bundle.rows[table])insert(db,table,row);
+    for(const table of ['task_number','task_cwd'] as const)for(const row of bundle.rows[table]??[])insert(db,table,row);
     db.prepare('DELETE FROM remote_migration WHERE runner_id=?').run(bundle.runner_id);
     db.exec('COMMIT');
   }catch(e){db.exec('ROLLBACK');throw e;}

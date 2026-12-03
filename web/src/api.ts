@@ -72,9 +72,11 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }
   if (data.shared_pending) throw new SharedPending(data.operation_id);
+  if(source && method==='POST' && /^\/tasks\/[^/]+\/move$/.test(route))
+    return mapTask(source,sourceIndex(source),data) as T;
   if(!source)return data as T;
   const index=sourceIndex(source);
-  if(route==='/compose'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route)||method==='POST'&&/^\/tasks\/[^/]+\/move$/.test(route))return mapTask(source,index,data) as T;
+  if(route==='/compose'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
   if(route==='/projects'&&method==='POST')return {...data,id:scopeId(source,data.id)} as T;
   if(method==='PATCH'&&/^\/tasks\/[^/]+\/notes\/\d+$/.test(route))return mapEvent(source,index,data) as T;
   if(route.endsWith('/events') || /^\/tasks\/[^/]+\/subagents\/history$/.test(route)) {

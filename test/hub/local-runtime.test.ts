@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -13,6 +13,8 @@ import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import { importLegacyWorkspaceLinks } from '../../hub/src/runner/local-migration.ts';
 import { localAuthorityActivated, assertLegacyHubAllowed } from '../../hub/src/runner/local-ownership.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
+import { workspaceDocumentPath, workspaceFile } from '../../hub/src/shared-files.ts';
+import { taskCodeRoot } from '../../hub/src/code-context.ts';
 
 test('local authority preserves task, session, queue and runner IDs across restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-local-authority-'));
@@ -66,6 +68,37 @@ test('local authority preserves task, session, queue and runner IDs across resta
     assert.equal(second.hub.store.latestSession(task.id)?.runner_id, session.runner_id);
     assert.deepEqual(second.hub.store.queued().map(row => row.id), queued);
   } finally { second?.close(); first?.close(); rmSync(dir, {recursive:true,force:true}); }
+});
+
+test('a note keeps the original same-named document and code root across moves and restart', async () => {
+  const dir=mkdtempSync(join(tmpdir(),'desk-note-move-')),db=join(dir,'desk.db');
+  const original=join(dir,'original'),destination=join(dir,'destination');mkdirSync(original);mkdirSync(destination);
+  writeFileSync(join(original,'report.md'),'original document');writeFileSync(join(destination,'report.md'),'wrong document');
+  writeFileSync(join(original,'secret.bin'),'not a preview document');
+  const runner:RunnerFactory=()=>({connected:false,id:'local',engines:new Set(),has:()=>false,handle:()=>{throw Error('note must not start a session');}});
+  let runtime:LocalRuntime|undefined;
+  try {
+    runtime=new LocalRuntime(db,{runner,skills:new SkillStore(join(dir,'skills'))});runtime.activate();
+    runtime.hub.createProject('original',original);const target=runtime.hub.createProject('destination',destination);
+    const note=runtime.hub.compose('@original #note report');runtime.hub.sendMessage(note.id,'[report](report.md)');
+    const before=await workspaceDocumentPath(runtime.hub,note.id,'report.md');
+    assert.equal(readFileSync(before,'utf8'),'original document');
+    runtime.hub.moveTask(note.id,target.id);
+    assert.equal(runtime.hub.cwdOf(note.id),original);
+    assert.equal(runtime.hub.taskView(runtime.hub.store.getTask(note.id)!).cwd,original);
+    assert.equal(taskCodeRoot(runtime.hub,note.id),original);
+    const after=await workspaceDocumentPath(runtime.hub,note.id,'report.md');
+    assert.equal(after,realpathSync(join(original,'report.md')));
+    assert.equal(readFileSync(after,'utf8'),'original document');
+    await assert.rejects(workspaceFile(runtime.hub,note.id,'secret.bin'),{status:404});
+    assert.deepEqual(runtime.hub.store.listSessions(note.id),[]);
+    runtime.close();runtime=new LocalRuntime(db,{runner,skills:new SkillStore(join(dir,'skills'))});
+    assert.equal(runtime.hub.cwdOf(note.id),original);
+    assert.equal(readFileSync(await workspaceDocumentPath(runtime.hub,note.id,'report.md'),'utf8'),'original document');
+    const third=runtime.hub.createProject('third',dir);runtime.hub.moveTask(note.id,third.id);
+    assert.equal(taskCodeRoot(runtime.hub,note.id),original);
+    assert.equal(readFileSync(await workspaceDocumentPath(runtime.hub,note.id,'report.md'),'utf8'),'original document');
+  }finally{runtime?.close();rmSync(dir,{recursive:true,force:true});}
 });
 
 test('initial local authority activation rejects an unfinished legacy session', () => {
