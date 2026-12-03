@@ -26,13 +26,15 @@ let lastError = '';
 let retryMs = 1000;
 let stopping = false;
 let exchanging = false;
+let versionMismatch = false;
 process.on('SIGTERM',()=>{stopping=true;});
 process.on('SIGINT',()=>{stopping=true;});
 agent.runner.startModelRefresh();
-agent.pump();
+// Persisted commands must wait for the same-release handshake too.
 await registerRuntimeControl({ role: 'remote', ready: () => !stopping,
   blockers: () => [...sessionBlockers(agent.runner.snapshot()), ...(exchanging ? ['교환 중'] : []),
-    ...(journal.hasUndeliveredCommands ? ['미실행 명령'] : []), ...(journal.lastEvent > journal.eventAck ? ['미확인 이벤트'] : [])],
+    // A version rejection cannot drain the journal. Preserve it across an idle update instead.
+    ...(!versionMismatch && journal.hasUndeliveredCommands ? ['미실행 명령'] : []), ...(!versionMismatch && journal.lastEvent > journal.eventAck ? ['미확인 이벤트'] : [])],
   stop: () => { stopping = true; } });
 while (!stopping) {
   if (maintenanceActive()) { await new Promise(resolve => setTimeout(resolve, 100)); continue; }
@@ -45,19 +47,24 @@ while (!stopping) {
     const events = journal.events();
     if (!events.length && journal.lastEvent > journal.eventAck) throw new Error('첫 미전달 이벤트가 배치 크기 한도를 넘었습니다. 전달 DB 원본을 보존하고 확인해 주세요');
     const usageReports = agent.runner.usageReports();
-    const input: RemoteExchange = {version:1,release:RUNTIME_VERSION,journalId:journal.id,commandAck:journal.commandAck,events,
+    // Keep the hub's pending-start snapshot until restored commands have actually been dispatched.
+    const pending = journal.next();
+    const commandAck = pending ? pending.seq - 1 : journal.commandAck;
+    const input: RemoteExchange = {version:1,release:RUNTIME_VERSION,journalId:journal.id,commandAck,events,
       more:journal.lastEvent > (events.at(-1)?.seq ?? journal.eventAck), sessions:agent.runner.snapshot(),engines:agent.runner.capabilities.engines,
       modelCatalogs:agent.runner.capabilities.modelCatalogs,skillSnapshot:agent.runner.capabilities.skillSnapshot,instructions:true,
       usageReports};
     const res = await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(input),signal:AbortSignal.timeout(10_000)});
     if (!res.ok) {
+      if (res.status === 426) versionMismatch = true;
       await res.body?.cancel();
       const guide = res.status === 426 ? VERSION_GUIDANCE : res.status === 401 || res.status === 403 ? '허브 주소와 러너 연결 토큰을 확인하세요.'
         : res.status === 409 ? '허브 등록과 전달 DB가 기존 설정과 같은지 확인하세요.' : '허브의 연결 상태와 로그를 확인하세요.';
       throw new Error(`허브 교환 실패 (HTTP ${res.status}). ${guide}`);
     }
     const reply = await res.json() as RemoteReply;
-    if (!sameRuntimeVersion(reply.release)) throw new Error(VERSION_GUIDANCE);
+    if (!sameRuntimeVersion(reply.release)) { versionMismatch = true; throw new Error(VERSION_GUIDANCE); }
+    versionMismatch = false;
     if (reply.refreshModels) agent.runner.refreshModels(reply.forceModelRefresh);
     agent.runner.exchangeUsage(usageReports, reply.usageRequests);
     journal.acknowledge(reply.eventAck,events.at(-1)?.seq ?? journal.eventAck);
