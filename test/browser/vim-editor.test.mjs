@@ -543,6 +543,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.querySelectorAll('.thread .sa-chip').length===2);
       assert.equal(await page.$eval('[aria-label="서브 에이전트 창"] span',e=>e.textContent),'1');
       assert.ok(!(await page.$eval('.thread',e=>e.textContent)).includes('명령: 기존 오분류 종료 명령'));
+      // Compact columns can reveal part of the commands at this viewport width.
+      // Clip to one ordinary column so this scenario explicitly tests deferred content.
+      const ordinaryWidth=await page.$eval('.deck .column',e=>e.getBoundingClientRect().width);
+      await page.addStyleTag({content:`.subagent-panel .sa-cols { max-width: ${ordinaryWidth}px; }`});
       await page.click('[aria-label="서브 에이전트 창"]');
       const commands='[data-column="commands"]';
       await page.waitForSelector(commands);
@@ -589,6 +593,49 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
     }));
 
 
+    await t.test('column resize badges follow responsive caps and start from the visible edge',()=>withPage(async page=>{
+      await page.setViewport({width:800,height:900});
+      await page.goto(origin,{waitUntil:'networkidle2'});
+      const col=await page.waitForSelector('.deck .column');
+      const handle=await col.$('.col-resize');
+      const drag=async (delta,min,max=min)=>{
+        await handle.evaluate(e=>e.scrollIntoView({inline:'nearest',block:'nearest',behavior:'instant'}));
+        const bounds=await handle.boundingBox();
+        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+        await page.mouse.move(bounds.x+bounds.width/2+delta,bounds.y+50,{steps:8});
+        await page.waitForFunction((col,min,max)=>{
+          const width=col.getBoundingClientRect().width;
+          return width>=min && width<=max && col.querySelector('.wbadge')?.textContent===`${width}px`;
+        },{},col,min,max);
+        const actual=await col.evaluate(col=>col.getBoundingClientRect().width);
+        await page.mouse.up();
+        return actual;
+      };
+      // Cover every remainder against the saved width's 10px rounding and the media boundary.
+      for(const viewport of [...Array.from({length:10},(_,i)=>790+i),800,900,901]){
+        await page.setViewport({width:viewport,height:900});
+        const cap=viewport<=900?viewport-32:900;
+        const actual=await drag(600,cap-10,cap);
+        await drag(-40,actual-45,actual-35);
+        await page.setViewport({width:1200,height:900});
+        await drag(600,900);
+        await page.setViewport({width:viewport,height:900});
+        await page.waitForFunction((col,cap)=>col.getBoundingClientRect().width===cap,{},col,cap);
+        await drag(-40,cap-45,cap-35);
+        await drag(-1000,260);
+        await handle.click({count:2});
+        await page.waitForFunction(col=>col.getBoundingClientRect().width===380,{},col);
+      }
+      await page.setViewport({width:800,height:900});
+      const bounds=await handle.boundingBox();
+      await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+      await page.mouse.move(bounds.x+bounds.width/2+600,bounds.y+50,{steps:8});
+      await page.waitForFunction(col=>col.querySelector('.wbadge')?.textContent==='768px',{},col);
+      await page.setViewport({width:794,height:900});
+      await page.waitForFunction(col=>col.getBoundingClientRect().width===762 && col.querySelector('.wbadge')?.textContent==='762px',{},col);
+      await page.mouse.up();
+    }));
+
     await t.test('subagent columns follow concurrent lifecycles and retain isolated history across reconnect and reload',()=>withPage(async page=>{
       await page.setViewport({width:2400,height:1000});
       let taskId, snapshots=0, historyReads=0;
@@ -628,6 +675,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       };
       await page.goto(origin,{waitUntil:'networkidle2'});
       await page.waitForSelector('.column:not(.sa-col) [data-post]');
+      const ordinaryWidth=await page.$eval('.column:not(.thread)',e=>e.getBoundingClientRect().width);
       await screenshot('all');
       await open();
       taskId=await page.$eval('.thread',e=>e.dataset.task);
@@ -652,8 +700,42 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await page.$eval(selector,e=>e.scrollIntoView({inline:'start'}));
         await fetched;
       }
-      await page.waitForFunction(()=>Array.from(document.querySelectorAll('.sa-col')).every(el=>Math.abs(el.getBoundingClientRect().width-document.querySelector('[data-col="thread"]').getBoundingClientRect().width)<1));
-      assert.equal(await page.$$eval('.sa-col.thread-surface > .thread-head',nodes=>nodes.length),3);
+      const sameWidths=()=>page.waitForFunction(width=>Array.from(document.querySelectorAll('.sa-col')).every(el=>Math.abs(el.getBoundingClientRect().width-width)<1),{},ordinaryWidth);
+      await sameWidths();
+      await page.waitForFunction(width=>document.querySelector('[data-col="thread"]').getBoundingClientRect().width>width*2,{},ordinaryWidth);
+      const pinnedWidth=await page.$eval('[data-col="thread"]',e=>e.getBoundingClientRect().width);
+      assert.ok(pinnedWidth>ordinaryWidth*2,'the pinned conversation can be wide without stretching every subagent column');
+      t.diagnostic(`실측 폭: 일반 열 ${ordinaryWidth}px, 고정 대화창 ${pinnedWidth}px, 서브 에이전트 열 ${await page.$eval('.sa-col',e=>e.getBoundingClientRect().width)}px`);
+      assert.equal(await page.$$eval('.sa-col.thread-surface > .thread-head',nodes=>nodes.length),4);
+      assert.equal(await page.$$eval('.sa-col > .thread-feed',nodes=>nodes.length),4);
+      const first='[data-column="parallel-session/worker-1"]';
+      await page.$eval(first,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+      await page.click(first+' .thread-head');
+      await page.keyboard.press('>');
+      await page.waitForFunction(({first,width})=>document.querySelector(first).getBoundingClientRect().width>width,{}, {first,width:ordinaryWidth});
+      const keyWidth=await page.$eval(first,e=>e.getBoundingClientRect().width);
+      await page.keyboard.press('<');await sameWidths();
+      const handle=await page.$(first+' .col-resize');
+      const bounds=await handle.boundingBox();
+      await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+      await page.mouse.move(bounds.x+bounds.width/2+100,bounds.y+50,{steps:5});await page.mouse.up();
+      assert.ok(await page.$eval(first,e=>e.getBoundingClientRect().width)>keyWidth,'shared column handle supports pointer resizing');
+      await handle.click({count:2});await sameWidths();
+      for (const [delta, expected] of [[-1000, 260], [1000, 900]]) {
+        await page.$eval(first,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+        const bounds=await handle.boundingBox();
+        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+        await page.mouse.move(bounds.x+bounds.width/2+delta,bounds.y+50,{steps:5});
+        await page.waitForFunction(({first,expected})=>{
+          const column=document.querySelector(first);
+          return column.querySelector('.wbadge')?.textContent===`${expected}px` && Math.abs(column.getBoundingClientRect().width-expected)<1;
+        },{}, {first,expected});
+        await page.mouse.up();
+        await page.$eval(first,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+        await handle.click({count:2});await sameWidths();
+      }
+      await page.setViewport({width:1800,height:1000});await sameWidths();
+      await page.setViewport({width:2400,height:1000});await sameWidths();
       events=agents.map((a,i)=>({id:12000+i,task_id:taskId,session_id:a.session_id,subagent_id:a.id,
         kind:'assistant',ts:timestamp(2),payload:{text:'검증 본문 '+a.id}}));
       for(const event of events){await send({type:'subagent_event',event});await send({type:'subagent_event',event});}
@@ -663,9 +745,33 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await screenshot('active');
       await send({type:'subagent_event',event:{...events[0],id:13000,task_id:'foreign-parent',payload:{text:'다른 부모의 본문'}}});
       await send({type:'subagent',subagent:{...agents[0],task_id:'foreign-parent',id:'foreign-worker',description:'다른 부모의 작업'}});
+      const beginResize=async selector=>{
+        await page.$eval(selector,e=>e.scrollIntoView({inline:'start',block:'nearest',behavior:'instant'}));
+        const target=await page.$(selector+' .col-resize'),bounds=await target.boundingBox();
+        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+        await page.mouse.move(bounds.x+bounds.width/2+20,bounds.y+50,{steps:2});
+        assert.ok(await page.$eval('body',e=>e.classList.contains('resizing')));
+        return target;
+      };
+      await beginResize(first);
       agents[0]={...agents[0],status:'completed',updated_at:timestamp(3),summary:'첫 작업의 요약 결과'};
       await send({type:'subagent',subagent:agents[0]});
       await page.waitForFunction(()=>document.querySelectorAll('.sa-col').length===3);
+      await page.waitForFunction(()=>!document.body.classList.contains('resizing'));
+      await page.mouse.up();
+      const restored=await page.$eval('body',e=>({cursor:getComputedStyle(e).cursor,selection:getComputedStyle(e).userSelect}));
+      assert.notEqual(restored.cursor,'col-resize','finishing an agent during resize restores the document cursor');
+      assert.notEqual(restored.selection,'none','unmounting the handle restores text selection');
+      const next='[data-column="parallel-session/worker-2"]';
+      for(const reason of ['pointercancel','lostpointercapture']){
+        const target=await beginResize(next);
+        await target.evaluate((e,reason)=>e.dispatchEvent(new PointerEvent(reason,{bubbles:true})),reason);
+        await page.waitForFunction(()=>!document.body.classList.contains('resizing')&&!document.querySelector('.col-resize.dragging'));
+        await page.mouse.up();
+        assert.ok(await page.$eval(next,e=>e.getBoundingClientRect().width)>ordinaryWidth,'another column remains resizable after cancellation');
+        await target.click({count:2});
+        await sameWidths();
+      }
       assert.deepEqual(await activeColumns(),agents.slice(1).map(a=>a.session_id+'/'+a.id));
       const verifyHistory=async()=>{
         await page.waitForFunction(()=>document.querySelector('[data-column="history"]')?.textContent.includes('검증 본문 worker-1')&&document.querySelector('[data-column="history"]')?.textContent.includes('첫 작업의 요약 결과'));

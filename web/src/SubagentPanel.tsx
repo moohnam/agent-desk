@@ -1,5 +1,4 @@
 import { ThreadFeed, ThreadFrame, ThreadHeader } from './ThreadLayout.tsx';
-import { ColumnHeader } from './ColumnHeader.tsx';
 // The subagent pane: in the place of the pinned posts and the code view, beside the thread. A column
 // for each of the task's subagents with what it was told, said and did, like a thread, and one column
 // of current background commands. Finished agents share a chronological history column.
@@ -16,7 +15,8 @@ import { Markdown } from './Markdown.tsx';
 import { useNow } from './clock.ts';
 import type { HubEvent, Post, TaskView } from './types.ts';
 
-import { MIN_WIDTH } from './columns.ts';
+import { DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH } from './columns.ts';
+import { ResizeHandle } from './handles.tsx';
 import { WIDTH_STEP } from './deckKeys.ts';
 /** What Codex calls a background command it cannot name. */
 const CODEX_UNNAMED = '백그라운드 명령';
@@ -36,11 +36,11 @@ export interface SubagentPaneKeys { focused(): boolean; enter(): boolean; key(k:
 
 interface ColumnHandle { step(dir: 1 | -1): void; edge(dir: 1 | -1): void; toggle(): void }
 
-export function SubagentPanel({ task, subagents, reload, reveal, keys, threadFeed, projectColor, onClose, onError }: {
+export function SubagentPanel({ task, subagents, reload, reveal, keys, projectColor, onClose, onError }: {
   task: TaskView; subagents: Subagent[]; reload: number;
   /** A subagent to show and focus (a chip was pressed); `n` tells a repeated press apart. */
   reveal?: { key: string; n: number };
-  threadFeed: RefObject<HTMLDivElement | null>; projectColor: string;
+  projectColor: string;
   keys: RefObject<SubagentPaneKeys | null>;
   onClose: () => void; onError: (message: string) => void;
 }) {
@@ -62,16 +62,12 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, threadFee
   const colsRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLElement>(null);
 
-  useLayoutEffect(() => {
-    const thread = threadFeed.current?.closest<HTMLElement>('[data-col="thread"]');
-    const pane = paneRef.current;
-    if (!thread || !pane) return;
-    const sync = () => pane.style.setProperty('--w', `${thread.getBoundingClientRect().width}px`);
-    sync();
-    const observer = new ResizeObserver(sync);
-    observer.observe(thread);
-    return () => observer.disconnect();
-  }, [threadFeed]);
+  const setWidth = (key: string, width: number | null) => setWidths(prev => {
+    const next = { ...prev };
+    if (width == null) delete next[key];
+    else next[key] = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width));
+    return next;
+  });
 
   const scrollTo = (key: string) => requestAnimationFrame(() =>
     colsRef.current?.querySelector(`[data-column="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
@@ -101,7 +97,7 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, threadFee
         case 'o': case ' ': handle?.toggle(); return true;
         case '<': case '>': {
           const width = widths[on[focus]] ?? colsRef.current?.querySelector<HTMLElement>(`[data-column="${CSS.escape(on[focus])}"]`)?.offsetWidth ?? MIN_WIDTH;
-          setWidths({ ...widths, [on[focus]]: Math.max(MIN_WIDTH, width + (k === '>' ? WIDTH_STEP : -WIDTH_STEP)) });
+          setWidth(on[focus], width + (k === '>' ? WIDTH_STEP : -WIDTH_STEP));
           return true;
         }
         default: return false;
@@ -130,13 +126,13 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, threadFee
       </header>
       <div className="sa-cols" ref={colsRef}>
         {on.map((key, i) => key === HISTORY ? (
-          <HistoryColumn key={key} reveal={historyFocus} task={task} agents={history} reload={reload} focused={focus===i} width={widths[key]}
+          <HistoryColumn key={key} reveal={historyFocus} task={task} agents={history} reload={reload} focused={focus===i} width={widths[key]} onResize={width => setWidth(key, width)}
             handle={setHandle(key)} onFocus={()=>setFocusKey(key)} onError={onError} />
         ) : key === COMMANDS ? (
-          <CommandsColumn key={key} task={task} onError={onError} commands={commands} all={subagents} focused={focus === i} width={widths[key]} reveal={commandFocus}
+          <CommandsColumn key={key} task={task} onError={onError} commands={commands} all={subagents} focused={focus === i} width={widths[key]} onResize={width => setWidth(key, width)} reveal={commandFocus}
             handle={setHandle(key)} onFocus={() => setFocusKey(key)} />
         ) : (
-          <SubagentColumn key={key} s={byKey.get(key)!} reload={reload} task={task} engine={engine} focused={focus === i} width={widths[key]}
+          <SubagentColumn key={key} s={byKey.get(key)!} reload={reload} task={task} engine={engine} focused={focus === i} width={widths[key]} onResize={width => setWidth(key, width)}
             handle={setHandle(key)} onFocus={() => setFocusKey(key)} onError={onError} />
         ))}
       </div>
@@ -144,8 +140,8 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, threadFee
   );
 }
 
-function HistoryColumn({task, agents, reveal, reload, focused, width, handle, onFocus, onError}: {
-  task:TaskView; agents:Subagent[]; reveal?:{key:string;n:number}; reload:number; focused:boolean; width?:number;
+function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_WIDTH, onResize, handle, onFocus, onError}: {
+  task:TaskView; agents:Subagent[]; reveal?:{key:string;n:number}; reload:number; focused:boolean; width?:number; onResize:(width:number|null)=>void;
   handle:(h:ColumnHandle|null)=>void; onFocus:()=>void; onError:(message:string)=>void;
 }) {
   const {events,more,loading,error,older,whole}=useSubagentEvents(undefined,reload,{taskId:task.id,members:agents});
@@ -189,10 +185,9 @@ function HistoryColumn({task, agents, reveal, reload, focused, width, handle, on
   const current=rows.findIndex(r=>r.key===selected);
   handle({step:dir=>select(current<0?0:current+dir),edge:dir=>select(dir>0?rows.length-1:0),toggle:()=>{if(selected)toggle(selected);}});
   useEffect(()=>()=>handle(null),[]);
-  return <section className={`column sa-col${focused?' focused':''}`} data-column={HISTORY} aria-label="서브 에이전트 히스토리"
-    style={width?{'--w':`${width}px`} as CSSProperties:undefined} onMouseDown={onFocus}>
-    <ColumnHeader><h2>서브 에이전트 히스토리</h2><span className="count">{agents.length}</span><span className="filter">최근 기록부터</span></ColumnHeader>
-    <div className="feed sa-feed" ref={feed} onScroll={e=>{rememberPosition();const f=e.currentTarget;if(f.scrollHeight-f.scrollTop-f.clientHeight<80)void older();}}>
+  return <ThreadFrame className="sa-col" focused={focused} width={width} data-column={HISTORY} aria-label="서브 에이전트 히스토리" onMouseDown={onFocus}>
+    <ThreadHeader meta={<><span>{agents.length}개</span><span>최근 기록부터</span></>}><h2>서브 에이전트 히스토리</h2></ThreadHeader>
+    <ThreadFeed className="sa-feed" ref={feed} onScroll={e=>{rememberPosition();const f=e.currentTarget;if(f.scrollHeight-f.scrollTop-f.clientHeight<80)void older();}}>
       {!loading && !more && !rows.length && !error && <p className="empty">표시할 서브 에이전트 기록이 없습니다.</p>}
       {rows.map(({key,agent,post,showStatus,compact})=><div key={key} data-history-key={key} data-subagent={subagentKey(agent)}>
         {compact ? <>
@@ -211,8 +206,9 @@ function HistoryColumn({task, agents, reveal, reload, focused, width, handle, on
       {error && <p role="alert" className="sa-note">기록을 불러오지 못했습니다: {error}<button className="link" onClick={()=>void whole()}>다시 시도</button></p>}
       {loading && <p className="sa-note">불러오는 중…</p>}
       {more && <button className="link sa-older" disabled={loading} onClick={()=>void older()}>이전 기록 더 보기</button>}
-    </div>
-  </section>;
+    </ThreadFeed>
+    <ResizeHandle width={width} onResize={onResize} />
+  </ThreadFrame>;
 }
 
 function useVisitedColumn(enabled: boolean) {
@@ -229,8 +225,8 @@ function useVisitedColumn(enabled: boolean) {
   return [column, seen] as const;
 }
 
-function SubagentColumn({ s, reload, task, engine, focused, width, handle, onFocus, onError }: {
-  s: Subagent; reload: number; task: TaskView; engine: string; focused: boolean; width?: number;
+function SubagentColumn({ s, reload, task, engine, focused, width = DEFAULT_WIDTH, onResize, handle, onFocus, onError }: {
+  s: Subagent; reload: number; task: TaskView; engine: string; focused: boolean; width?: number; onResize: (width: number | null) => void;
   handle: (h: ColumnHandle | null) => void; onFocus: () => void; onError: (message: string) => void;
 }) {
   const now = useNow();
@@ -324,13 +320,14 @@ function SubagentColumn({ s, reload, task, engine, focused, width, handle, onFoc
           </div>
         ) : <p className="sa-note">{statusText(s)} · {elapsed(s, now)}</p>}
       </ThreadFeed>
+      <ResizeHandle width={width} onResize={onResize} />
     </ThreadFrame>
   );
 }
 
 /** Every background command, the subagents' too, in the order they started: what it does, the command, how it ended and how long it took; o opens its output. */
-function CommandsColumn({ task, onError, commands, all, focused, width, reveal, handle, onFocus }: {
-  task:TaskView; onError:(message:string)=>void; commands: Subagent[]; all: Subagent[]; focused: boolean; width?: number; reveal?: { key: string; n: number };
+function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT_WIDTH, onResize, reveal, handle, onFocus }: {
+  task:TaskView; onError:(message:string)=>void; commands: Subagent[]; all: Subagent[]; focused: boolean; width?: number; onResize: (width: number | null) => void; reveal?: { key: string; n: number };
   handle: (h: ColumnHandle | null) => void; onFocus: () => void;
 }) {
   const [column, seen] = useVisitedColumn(true);
@@ -362,10 +359,10 @@ function CommandsColumn({ task, onError, commands, all, focused, width, reveal, 
   const running = commands.filter(isActive).length;
 
   return (
-    <section ref={column} className={`column sa-col${running ? ' running' : ' done'}${focused ? ' focused' : ''}`}
-      style={width ? { '--w': `${width}px` } as CSSProperties : undefined} aria-label="백그라운드 작업" data-column={COMMANDS} onMouseDown={onFocus}>
-      <ColumnHeader><h2>백그라운드 작업</h2><span className="count">{commands.length}</span><span className="filter">실행 중 {running}</span></ColumnHeader>
-      <div className="feed sa-feed" ref={feed} onScroll={e => {
+    <ThreadFrame ref={column} className={`sa-col ${running ? 'running' : 'done'}`} focused={focused} width={width}
+      aria-label="백그라운드 작업" data-column={COMMANDS} onMouseDown={onFocus}>
+      <ThreadHeader meta={<><span>{commands.length}개</span><span>실행 중 {running}</span></>}><h2>백그라운드 작업</h2></ThreadHeader>
+      <ThreadFeed className="sa-feed" ref={feed} onScroll={e => {
         const f = e.currentTarget;
         atBottom.current = f.scrollHeight - f.scrollTop - f.clientHeight < 40;
       }}>
@@ -374,8 +371,9 @@ function CommandsColumn({ task, onError, commands, all, focused, width, reveal, 
           return <CommandCard key={key} command={s} task={task} index={i} from={from && subagentTitle(from)}
             selected={sel===key} expanded={open.has(key)} onSelect={()=>setSel(key)} onToggle={()=>toggle(key)} onError={onError}/>;
         })}
-      </div>
-    </section>
+      </ThreadFeed>
+      <ResizeHandle width={width} onResize={onResize} />
+    </ThreadFrame>
   );
 }
 
