@@ -121,12 +121,13 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     const removing=await page.$eval(feed,e=>{
       const top=e.getBoundingClientRect().top,rows=[...e.querySelectorAll('[data-command]')];
       const at=rows.findIndex(row=>row.getBoundingClientRect().bottom>top),next=rows[at+1];
-      return {key:rows[at].dataset.command,next:next.dataset.command,offset:next.getBoundingClientRect().top-top,scrollTop:e.scrollTop};
+      return {key:rows[at].dataset.command,next:next.dataset.command,offset:next.getBoundingClientRect().top-top,latestTop:rows.at(-1).getBoundingClientRect().top,viewportBottom:e.getBoundingClientRect().bottom};
     });
+    assert.ok(removing.latestTop>removing.viewportBottom,'the latest card starts outside the reading viewport');
     const anchorCommand=list.find(s=>`s0/${s.id}`===removing.key);Object.assign(anchorCommand,{status:'completed'});send(anchorCommand);
     await page.waitForSelector(`${column} [data-command="${removing.key}"]`,{hidden:true});
-    const restored=await page.$eval(feed,(e,key)=>({offset:e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,bottomGap:e.scrollHeight-e.scrollTop-e.clientHeight}),removing.next);
+    const restored=await page.$eval(feed,(e,key)=>({offset:e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,latestTop:Array.from(e.querySelectorAll('[data-command]')).at(-1).getBoundingClientRect().top,viewportBottom:e.getBoundingClientRect().bottom}),removing.next);
     assert.ok(Math.abs(restored.offset-removing.offset)<2,`neighbour anchor ${removing.offset} -> ${restored.offset}`);
-    assert.ok(restored.bottomGap>1000,'removing the read card does not jump to the latest screen');
+    assert.ok(restored.latestTop>restored.viewportBottom,'removing the read card does not jump to the latest screen');
   }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });
