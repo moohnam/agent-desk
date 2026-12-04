@@ -42,6 +42,50 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     await page.waitForSelector('[data-post]');await page.click('section[data-col="c0"] [data-post]');
     await page.waitForSelector('.sa-chip');await page.keyboard.press('b');
     const column='[data-column="commands"]', cards=`${column} [data-command]`, feed=`${column} .feed`;
+    // Read after the requested bodies are painted and resize/scroll restoration
+    // has left both the viewport and its cards in the same place across frames.
+    const settleCommands = () => page.evaluate(async selector => {
+      const f = document.querySelector(selector);
+      let previous, stable = 0;
+      const deadline = performance.now() + 6000;
+      while (performance.now() < deadline) {
+        await new Promise(requestAnimationFrame);
+        const rows = [...f.querySelectorAll('[data-command]')];
+        const ready = rows.length && rows.every(row => row.textContent.includes('현재 출력:'));
+        const geometry = JSON.stringify([f.scrollTop, f.scrollHeight, f.clientHeight,
+          ...rows.map(row => [row.dataset.command, row.offsetTop, row.offsetHeight])]);
+        stable = ready && geometry === previous ? stable + 1 : 0;
+        if (stable >= 2) return;
+        previous = geometry;
+      }
+      throw new Error('명령 본문과 스크롤 위치가 안정되지 않았습니다');
+    }, feed);
+    const readMiddle = async () => {
+      await settleCommands();
+      const target = await page.$eval(feed, async f => {
+        const rows = [...f.querySelectorAll('[data-command]')];
+        const row = rows[Math.floor(rows.length / 3)];
+        const delta = row.getBoundingClientRect().top - f.getBoundingClientRect().top + 30;
+        if (Math.abs(delta) > 1) {
+          const scrolled = new Promise(resolve => f.addEventListener('scroll', resolve, {once:true}));
+          f.scrollTop += delta;
+          await scrolled;
+        }
+        return row.dataset.command;
+      });
+      await settleCommands();
+      const reading = await page.$eval(feed, f => {
+        const edge = f.getBoundingClientRect(), rows = [...f.querySelectorAll('[data-command]')];
+        const at = rows.findIndex(row => row.getBoundingClientRect().bottom > edge.top);
+        const row = rows[at], next = rows[at + 1];
+        return {key:row.dataset.command, offset:row.getBoundingClientRect().top-edge.top,
+          next:next.dataset.command, nextOffset:next.getBoundingClientRect().top-edge.top,
+          latestOutside:rows.at(-1).getBoundingClientRect().top > edge.bottom};
+      });
+      assert.equal(reading.key, target, 'the requested card is at the reading edge');
+      assert.ok(reading.latestOutside, 'the latest card starts outside the reading viewport');
+      return reading;
+    };
     await page.waitForSelector(cards);
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     const initial=await page.$$eval(cards,es=>es.map(e=>e.dataset.command));
@@ -79,8 +123,12 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     await page.keyboard.press('k');await page.keyboard.press('o');
     await page.waitForSelector(`${column} [data-command="s0/b298"] .activity.open`);
     // Reading above the bottom stays anchored while a command starts and another one ends.
-    await page.$eval(feed,e=>{e.scrollTop=Math.max(100,(e.scrollHeight-e.clientHeight)/2);});
-    const reading=await page.$eval(feed,e=>{const top=e.getBoundingClientRect().top;const row=[...e.querySelectorAll('[data-command]')].find(row=>row.getBoundingClientRect().bottom>top);return {key:row.dataset.command,offset:row.getBoundingClientRect().top-top};});
+    // Give the viewport enough surrounding cards to read away from either edge.
+    for (let i=0;i<3;i++) {
+      await page.$$eval(`${column} button`,es=>es.find(e=>e.textContent==='이전 명령 더 보기').click());
+      await settleCommands();
+    }
+    const reading=await readMiddle();
     send({...list.find(s=>s.id==='b0'),status:'completed'});
     await page.waitForFunction(selector=>document.querySelector(selector).textContent.includes('299개'),{},`${column} .meta`);
     const newCommand={...list.at(-1),id:'b300',description:'새 명령',created_at:'2026-12-03T00:00:00Z'};send(newCommand);
@@ -88,6 +136,7 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     const ended=list.find(s=>s.id==='b299');send({...ended,status:'completed'});
     await page.waitForSelector(`${column} [data-command="s0/b299"]`,{hidden:true});
     assert.ok(await page.$(`${column} [data-command="s0/b298"] .post.selected .activity.open`),'selection and expanded command survive live changes');
+    await settleCommands();
     const offset=await page.$eval(feed,(e,key)=>e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,reading.key);
     assert.ok(Math.abs(offset-reading.offset)<2,`${reading.offset} -> ${offset}`);
     // If every mounted command finishes, remaining active neighbours fill the
@@ -100,10 +149,13 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
       return rows?.length&&rows[rows.length-1].getBoundingClientRect().bottom-rows[0].getBoundingClientRect().top>=e.clientHeight;
     };
     await page.waitForFunction(filled,{},feed);
+    await settleCommands();
     const afterEnd=(await page.$$(cards)).length;
     assert.ok(afterEnd>1&&afterEnd<20,'finished visible window is replaced by a viewport, not all 290+ commands');
-    await page.setViewport({width:1500,height:1350});
+    const growBy=await page.$eval(feed,f=>f.scrollHeight-f.clientHeight+200);
+    await page.setViewport({width:1500,height:page.viewport().height+growBy});
     await page.waitForFunction(filled,{},feed);
+    await settleCommands();
     assert.ok((await page.$$(cards)).length>afterEnd&&(await page.$$(cards)).length<20,'viewport growth mounts only the additional screen space');
     // Read far above the latest screen, then finish exactly the top visible
     // card. A surviving neighbour must retain its position instead of jumping
@@ -113,21 +165,12 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
       await page.$$eval(`${column} button`,es=>es.find(e=>e.textContent==='이전 명령 더 보기').click());
       await page.waitForFunction((selector,n)=>document.querySelectorAll(selector).length>n,{},cards,before);
     }
-    await page.$eval(feed,e=>{
-      const rows=[...e.querySelectorAll('[data-command]')],row=rows[Math.floor(rows.length/2)];
-      e.scrollTop+=row.getBoundingClientRect().top-e.getBoundingClientRect().top+30;
-    });
-    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-    const removing=await page.$eval(feed,e=>{
-      const top=e.getBoundingClientRect().top,rows=[...e.querySelectorAll('[data-command]')];
-      const at=rows.findIndex(row=>row.getBoundingClientRect().bottom>top),next=rows[at+1];
-      return {key:rows[at].dataset.command,next:next.dataset.command,offset:next.getBoundingClientRect().top-top,latestTop:rows.at(-1).getBoundingClientRect().top,viewportBottom:e.getBoundingClientRect().bottom};
-    });
-    assert.ok(removing.latestTop>removing.viewportBottom,'the latest card starts outside the reading viewport');
+    const removing=await readMiddle();
     const anchorCommand=list.find(s=>`s0/${s.id}`===removing.key);Object.assign(anchorCommand,{status:'completed'});send(anchorCommand);
     await page.waitForSelector(`${column} [data-command="${removing.key}"]`,{hidden:true});
+    await settleCommands();
     const restored=await page.$eval(feed,(e,key)=>({offset:e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,latestTop:Array.from(e.querySelectorAll('[data-command]')).at(-1).getBoundingClientRect().top,viewportBottom:e.getBoundingClientRect().bottom}),removing.next);
-    assert.ok(Math.abs(restored.offset-removing.offset)<2,`neighbour anchor ${removing.offset} -> ${restored.offset}`);
+    assert.ok(Math.abs(restored.offset-removing.nextOffset)<2,`neighbour anchor ${removing.nextOffset} -> ${restored.offset}`);
     assert.ok(restored.latestTop>restored.viewportBottom,'removing the read card does not jump to the latest screen');
   }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });
