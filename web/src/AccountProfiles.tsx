@@ -51,7 +51,7 @@ export function AccountProfiles({runner}:{runner:string}){
 export function TaskAccountProfile({task,onNotice,onSelected}:{task:TaskView;onNotice:(text:string)=>void;onSelected:(id:string|null|undefined)=>void}){
  const [open,setOpen]=useState(false);const [result,setResult]=useState<ProfileReport>();
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const version=useRef(0);const selecting=useRef<number|undefined>(undefined);const refreshPending=useRef(false);
- useEffect(()=>{version.current++;selecting.current=undefined;refreshPending.current=false;setOpen(false);setResult(undefined);setBusy(false);setError('');return()=>{version.current++;};},[task.id,task.reply_session_id,task.runner_id,task.engine]);
+ useEffect(()=>{version.current++;selecting.current=undefined;refreshPending.current=false;setOpen(false);setResult(undefined);setBusy(false);setError('');return()=>{version.current++;selecting.current=undefined;refreshPending.current=false;};},[task.id,task.reply_session_id,task.runner_id,task.engine]);
  const run=async(action:'list'|'select',id?:string)=>{
   let failed=false;const token=++version.current;if(action==='select')selecting.current=token;setBusy(true);setError('');
   try{const next=await api.taskAccountProfiles(task.id,action,id);if(version.current!==token)return;setResult(next);onSelected(next.view?.selectedId??null);if(action==='select')onNotice('계정을 변경했습니다. 다음 메시지부터 같은 대화를 선택한 계정으로 이어갑니다.');}
