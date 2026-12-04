@@ -32,7 +32,7 @@ const listen = async (server: ReturnType<typeof createServer>, port = 0) => {
 const stop = async (server: ReturnType<typeof createServer>) =>
   await new Promise<void>(resolve => server.close(() => resolve()));
 
-test('SIGTERM drains the local runner control socket before closing its database', { timeout: 12_000 }, async () => {
+test('SIGTERM drains the local runner control socket before closing its database', { timeout: 12_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-exit-')), socketPath = join(dir, 'ctl.sock');
   const ports = [createServer(), createServer(), createServer()];
   const [hubPort, workspacePort, daemonPort] = await Promise.all(ports.map(server => listen(server)));
@@ -50,10 +50,13 @@ test('SIGTERM drains the local runner control socket before closing its database
   child.stderr.on('data', chunk => { stderr += chunk.toString(); });
   let held: Socket | undefined, stalled: Socket | undefined;
   let keepSending: ReturnType<typeof setInterval> | undefined;
-  const deadline = Date.now() + 4500;
   const url = `http://127.0.0.1:${workspacePort}/`;
   try {
-    while (!existsSync(socketPath) && child.exitCode === null && Date.now() < deadline) await delay(20);
+    while (!existsSync(socketPath)) {
+      assert.equal(child.exitCode, null, stderr || 'The runner must remain alive until its control socket is ready');
+      assert.equal(child.signalCode, null, stderr || 'The runner must remain alive until its control socket is ready');
+      await delay(20, undefined, {signal: t.signal});
+    }
     assert.equal((await controlRequest(socketPath, { action: 'status' })).status.role, 'local');
     await fetch(url).then(response => response.body?.cancel());
     held = createConnection(socketPath);
@@ -65,6 +68,7 @@ test('SIGTERM drains the local runner control socket before closing its database
     const sendPartial = () => { if (stalled && !stalled.destroyed) stalled.write(' '); };
     sendPartial();
     keepSending = setInterval(sendPartial, 50);
+    const deadline = Date.now() + 4500;
     child.kill('SIGTERM');
     for (;;) {
       try { await fetch(url).then(response => response.body?.cancel()); }
