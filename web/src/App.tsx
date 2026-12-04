@@ -552,9 +552,8 @@ export function App() {
   };
   const setQueueFocus = (index:number|null) => setQueueFocusId(index===null ? null : queue[index]?.id ?? null);
   useEffect(() => {
-    if (queueFocusId === QUEUE_HEADER && visibleQueue.length) setQueueFocusId(visibleQueue[0].id);
-    else if (queueFocusId && queueFocus===null) setQueueFocusId(null);
-  }, [queueFocusId, queueFocus, visibleQueue]);
+    if (queueFocusId && queueFocus===null) setQueueFocusId(null);
+  }, [queueFocusId, queueFocus]);
   const counts = useMemo(() => {
     const c = { running: 0, error: 0, stalled: 0 };
     for (const t of visibleTasks.values()) {
@@ -1658,7 +1657,7 @@ export function App() {
         <div className="runner-warn" role="alert">러너 연결이 끊겼습니다. 실행 중인 세션 상태를 확인할 수 없습니다.</div>
       )}
 
-      <ApprovalQueue onError={setToast} items={queue} localTasks={locationFilter ? visibleTasks : undefined} visibleCount={visibleQueue.length} tasks={hub.tasks} focus={queueFocus}
+      <ApprovalQueue onError={setToast} items={queue} suggestedId={queueFocus === -1 ? visibleQueue[0]?.id : undefined} localTasks={locationFilter ? visibleTasks : undefined} visibleCount={visibleQueue.length} tasks={hub.tasks} focus={queueFocus}
         onAllow={allow} onDeny={setDenying} onOpen={openQueueItem} onFocus={setQueueFocus} />
 
       <div className={`workspace${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>

@@ -206,7 +206,6 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       if (!item && ['j', 'ArrowDown', 'k', 'ArrowUp', 'y', 'n', 'Enter'].includes(key)) {
         e.preventDefault();
         if (key === 'j' || key === 'ArrowDown') c.openResponseQueue();
-        if (['y', 'n', 'Enter'].includes(key)) setToast('다른 위치의 요청은 행을 선택해 확인하세요.');
         return;
       }
       switch (e.key) {

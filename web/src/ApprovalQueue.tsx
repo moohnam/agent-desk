@@ -30,9 +30,9 @@ export function queueItems(approvals: Iterable<Approval>, questions: Iterable<Qu
 }
 
 /** A compact bottom-left launcher opens the pending responses without resizing the deck. */
-export function ApprovalQueue({ items, localTasks, visibleCount, tasks, focus, onAllow, onDeny, onOpen, onFocus, onError }: {
+export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, tasks, focus, onAllow, onDeny, onOpen, onFocus, onError }: {
   onError?: (message: string) => void;
-  items: QueueItem[]; localTasks?: ReadonlyMap<string, TaskView>; visibleCount: number; tasks: Map<string, TaskView>; focus: number | null;
+  items: QueueItem[]; suggestedId?: string; localTasks?: ReadonlyMap<string, TaskView>; visibleCount: number; tasks: Map<string, TaskView>; focus: number | null;
   onAllow: (a: Approval) => void; onDeny: (a: Approval) => void;
   onOpen: (item: QueueItem) => void; onFocus: (i: number | null) => void;
 }) {
@@ -83,7 +83,7 @@ export function ApprovalQueue({ items, localTasks, visibleCount, tasks, focus, o
       <div className="queue-list" ref={list}>
       {items.map((item, i) => {
         if (item.kind === 'workspace') return (
-          <div key={item.id} data-queue-index={i} tabIndex={0} className={`queue-row${focus===i?' selected':''}`}
+          <div key={item.id} data-queue-index={i} data-suggested={item.id === suggestedId || undefined} tabIndex={0} className={`queue-row${focus===i?' selected':''}`}
             onClick={()=>onFocus(i)} onFocus={()=>onFocus(i)} onDoubleClick={()=>onOpen(item)}>
             <span className="av mini"><KeyRound size={13} aria-hidden="true" /></span>
             <span className="where"><b>{item.request.workspaceName}</b></span>
@@ -95,7 +95,7 @@ export function ApprovalQueue({ items, localTasks, visibleCount, tasks, focus, o
         const task = tasks.get(item.task_id);
         const engine = task?.engine ?? 'claude';
         return (
-          <div key={item.id} data-queue-index={i} tabIndex={0}
+          <div key={item.id} data-queue-index={i} data-suggested={item.id === suggestedId || undefined} tabIndex={0}
             className={`queue-row ${item.kind}${focus === i ? ' selected' : ''}`} onClick={() => onFocus(i)} onFocus={() => onFocus(i)}
             onDoubleClick={() => onOpen(item)}>
             <span className={`av mini ${engine}`}>{ENGINE_SHORT[engineOf(engine)]}</span>
@@ -133,7 +133,7 @@ export function ApprovalQueue({ items, localTasks, visibleCount, tasks, focus, o
         );
       })}
       </div>
-      <p className="queue-hint" id={panelId + '-hint'}>{focus === -1 ? '이 위치에 대기 중인 요청이 없습니다. 다른 위치의 요청은 행을 선택해 확인하세요.' : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
+      <p className="queue-hint" aria-live={focus === -1 ? 'polite' : undefined} id={panelId + '-hint'}>{focus === -1 ? (suggestedId ? '이 위치에 요청이 도착했습니다. j 또는 ↓로 표시된 행을 선택하세요.' : '이 위치에 대기 중인 요청이 없습니다. Tab으로 다른 위치의 요청을 선택할 수 있습니다.') : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
         ? 'j/k 이동 · Enter 스레드에서 답하기 · Esc 목록 선택 끝내기'
         : 'j/k 이동 · y 승인 · n 거절 · Enter 스레드 · Esc 목록 선택 끝내기'}</p>
       </section>}

@@ -17,7 +17,7 @@ export function Chip({ kind, n, label, detail, hint, title, onClick, disabled = 
   return (
     <button className={`chip ${kind}${disabled ? ' zero' : ''}`} disabled={disabled} title={`${description} · ${title}`}
       aria-label={description} aria-keyshortcuts={hint} onClick={onClick}>
-      <Icon aria-hidden="true" />{n > 0 && <b aria-hidden="true">{n}</b>}
+      <Icon aria-hidden="true" />{!disabled && <b aria-hidden="true">{n}</b>}
     </button>
   );
 }

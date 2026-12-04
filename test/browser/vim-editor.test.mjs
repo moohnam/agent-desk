@@ -333,7 +333,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         assert.equal(await page.$('.queue-row.selected'), null);
       }
       assert.equal(approvals, 0);
-      await page.click('.queue-row .where');
+      assert.match(await page.$eval('.queue-hint', el=>el.textContent), /Tab/);
+      assert.equal(await page.$eval('.attn .wait b', el=>el.textContent), '0');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
       await page.waitForSelector('.queue.focused .queue-row.selected');
       assert.equal(await page.$$eval('.queue-row', rows => rows.length), 2);
       await page.keyboard.press('Enter');
@@ -359,8 +362,19 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
             status:'pending', input:{command:'local arrival'}, created_at:'2026-01-03T00:00:00Z'}
         })});
       });
+      await page.waitForSelector('.queue-row[data-suggested]');
+      const localDecisions = [];
+      page.on('request', req => {
+        if (req.method() === 'POST' && req.url().endsWith('/api/approvals/ap-local')) localDecisions.push(req.url());
+      });
+      for (const key of ['y', 'n', 'Enter']) await page.keyboard.press(key);
+      assert.ok(await page.$('.queue-head:focus'));
+      assert.equal(await page.$('.queue-row.selected'), null);
+      assert.equal(await page.$('[role="dialog"]'), null);
+      await page.keyboard.press('j');
       await page.waitForFunction(()=>document.activeElement?.closest('.queue-row.selected')?.textContent.includes('local arrival'));
-      assert.ok(!(await page.$eval('.queue-hint', el=>el.textContent)).includes('요청이 없습니다'));
+      await Promise.all([page.waitForRequest(req => req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')), page.keyboard.press('y')]);
+      assert.equal(localDecisions.length, 1);
     }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {
