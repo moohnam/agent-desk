@@ -24,7 +24,7 @@ async function fixture(opts={}){
   const server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('retry: 200\n\ndata: {"source":"","connected":true}\n\n');streams.push(res);req.on('close',()=>streams.splice(streams.indexOf(res),1));return;}
-    if(req.method==='POST'&&/\/tasks\/[^/]+\/messages$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
+    if(req.method==='POST'&&/\/tasks\/[^/]+\/(?:messages|async-answers)$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
       if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
@@ -230,4 +230,21 @@ for(const result of [{queued_id:'queued'}, {answered:true}]) test(`mode retry no
       return text.includes(notice)&&text.includes(expected);
     },{},notice,expected);
   } finally {await f.close();}
+});
+
+
+test('answer-target composer preserves the async answer receipt notice', {timeout:30000},async()=>{
+ const notice='자동 승인 모드 적용을 요청했습니다.';
+ const f=await fixture({receipt:{answered:true,notice}});
+ try {
+  f.special[44]={kind:'assistant',payload:{text:'어떻게 할까요?',questions:[{title:'방향',options:[]}]}};
+  f.taskPatch.t0={pending_asks:[{event_id:44,text:'질문',ts:'2026-11-25T00:00:00Z'}]};
+  await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
+  await f.page.waitForSelector('.thread-content [data-post="44"] .ask-card .link');
+  await f.page.click('.thread-content [data-post="44"] .ask-card .link');
+  await f.page.type('.reply-box textarea','#auto 3번으로');
+  await f.page.click('.reply-box .btn.primary');
+  await f.page.waitForFunction(notice=>[...document.querySelectorAll('.reply-note')].some(e=>e.textContent.includes('답변을 반영했습니다')&&e.textContent.includes(notice)),{},notice);
+  assert.equal(f.sends.length,1);
+ }finally{await f.close();}
 });

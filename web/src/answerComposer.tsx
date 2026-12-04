@@ -1,18 +1,19 @@
+import type { MessageReceipt } from '../../shared/api.ts';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 
 export const ANSWER_COMPOSE = 'desk-answer-compose';
 interface Target { key: string; taskId: string; title: string }
-interface Handler { active: boolean; accept: (text: string) => Promise<void> }
+interface Handler { active: boolean; accept: (text: string) => Promise<MessageReceipt | void> }
 const handlers = new Map<string, Map<symbol, { current: Handler }>>();
 const targets = new Map<string, Target>();
 const listeners = new Set<() => void>();
 const pending = new Set<string>();
 const operations = new Set<string>();
-export async function answerOperation(key: string, action: () => Promise<unknown>) {
+export async function answerOperation<T>(key: string, action: () => Promise<T>) {
   if (operations.has(key)) throw new Error('이 질문의 답변을 전송 중입니다.');
   operations.add(key); emit();
-  try { await action(); } finally { operations.delete(key); emit(); }
+  try { return await action(); } finally { operations.delete(key); emit(); }
 }
 export function useAnswerPending(key: string) {
   return useSyncExternalStore(subscribe, () => operations.has(key), () => false);
@@ -70,9 +71,11 @@ export async function submitAnswer(target: Target, text: string) {
   const handler = [...(handlers.get(target.key)?.values() ?? [])].reverse().find(ref => ref.current.active)?.current;
   if (!handler) throw new Error('이 질문이 종료되었거나 아직 로딩되지 않았습니다. 질문을 확인하고 답변 대상을 다시 선택해 주세요.');
   pending.add(target.taskId);
-  try { await handler.accept(text.trim()); }
+  let receipt: MessageReceipt | void;
+  try { receipt = await handler.accept(text.trim()); }
   catch (error) { pending.delete(target.taskId); throw error; }
   pending.delete(target.taskId); clear(target);
+  return receipt;
 }
 export function AnswerDestination({ taskId }: { taskId: string }) {
   const target = useAnswerTarget(taskId);

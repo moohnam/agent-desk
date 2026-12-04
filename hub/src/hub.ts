@@ -759,7 +759,11 @@ export class Hub extends DeskCore {
     if (receipt && c.mode && !model && !effort) {
       const label = c.mode === 'auto' ? '자동 승인' : '승인 요청';
       receipt.notice = retryBlocked
-        ? '승인·질문 대기 또는 다른 계정의 작업 중이므로 같은 모드 재적용은 생략했습니다.'
+        ? connectorBlocked
+          ? '다른 계정의 작업을 보호하기 위해 모드 재적용을 생략했습니다. 그 작업이 끝난 뒤 같은 모드 태그를 다시 보내 주세요.'
+          : asked
+            ? '질문 답변 처리를 보호하기 위해 모드 재적용을 생략했습니다. 모드를 다시 적용하려면 답변 처리 후 같은 모드 태그를 별도로 보내 주세요.'
+            : '승인·질문 대기 중에는 모드 재적용을 생략합니다. 대기가 끝나면 같은 모드 태그를 다시 보내 주세요.'
         : live || this.remotes.canQueue(session.id)
           ? `${label} 모드 적용을 요청했습니다.`
           : `${label} 모드를 저장했습니다. 다음 실행부터 적용합니다.`;
@@ -785,6 +789,8 @@ export class Hub extends DeskCore {
       this.drain(session.id);
     } else {
       this.dispatch(session.id, c.body, c.skills, busy && engine !== 'agy' && c.delivery === 'now', skillSnapshot, undefined, input?.id);
+      if (receipt && c.mode && !model && !effort && !live && !this.remotes.canQueue(session.id) && !retryBlocked)
+        receipt.notice = `${c.mode === 'auto' ? '자동 승인' : '승인 요청'} 모드로 실행을 요청했습니다.`;
     }
     return taskId;
   }

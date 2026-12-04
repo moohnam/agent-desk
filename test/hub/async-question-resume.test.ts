@@ -140,7 +140,7 @@ for (const engine of ['codex','agy','claude']) for (const question of [false,tru
     const commands=runner.sent.filter(c=>c.type==='set_mode').length;
     hub.sendMessage(task.id,`${tag} 3번으로`,false,receipt);
     assert.equal(runner.sent.filter(c=>c.type==='set_mode').length,commands);
-    assert.match(receipt.notice??'',/재적용은 생략/);
+    assert.match(receipt.notice??'',/재적용을 생략/);
     if(question) {
       assert.equal(receipt.answered,true);
       assert.equal(hub.store.pendingApprovals().length,0);
@@ -157,4 +157,25 @@ for (const engine of ['codex','agy','claude']) for (const question of [false,tru
     assert.equal(hub.store.listEvents(task.id).length,events);
     assert.equal(hub.store.getTask(task.id)!.updated_at,updated);
   } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+
+test('closed session with mode and body starts now while mode-only waits for next start',()=>{
+ let runner!: Runner;
+ const dir=mkdtempSync(join(tmpdir(),'mode-closed-'));
+ const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
+ try {
+  runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex'],close:true},sessions:[]});
+  const task=hub.compose(`@w:${dir} #codex #auto 시작`);
+  const sid=hub.store.latestSession(task.id)!.id;
+  runner.say({type:'busy',sessionId:sid,busy:false});runner.live.delete(sid);
+  const saved:import('../../shared/api.ts').MessageReceipt={};
+  hub.sendMessage(task.id,'#auto',false,saved);
+  assert.match(saved.notice??'',/다음 실행/);
+  const receipt:import('../../shared/api.ts').MessageReceipt={};
+  const before=runner.sent.filter(c=>c.type==='start').length;
+  hub.sendMessage(task.id,'#auto 계속 해줘',false,receipt);
+  assert.equal(runner.sent.filter(c=>c.type==='start').length,before+1);
+  assert.match(receipt.notice??'',/모드로 실행을 요청/);
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });

@@ -631,11 +631,11 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       answerBusy.current = true; setBusy(true); shortcut.current.reset();
       const unchanged = revision.current, submitted = getDraft(draftKey);
       try {
-        await submitAnswer(answerTarget, text);
+        const receipt = await submitAnswer(answerTarget, text);
         if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submitted)) {
           setDraft(draftKey, null, { empty: true }); setText(''); setPick(null);
         }
-        setSent('답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.');
+        setSent(['답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.', receipt?.notice].filter(Boolean).join(' '));
       } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
       finally { answerBusy.current = false; setBusy(false); }
       return;

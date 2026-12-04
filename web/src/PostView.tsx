@@ -302,14 +302,16 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
     if (locked || sending.current) throw new Error('이미 답했거나 답변을 전송 중입니다.');
     sending.current = true;
     const generation = pendingState.current.generation;
-    try { await answerOperation(`${post.taskId}:async:${post.id}`, async () => {
+    try { const receipt = await answerOperation(`${post.taskId}:async:${post.id}`, async () => {
       const receipt = await api.answerAsync(post.taskId, post.id, running ? `${text} #now` : text);
       if (receipt.pending || receipt.approvalId) throw new Error('공유 작업의 전송 승인을 기다립니다. 승인 뒤 질문 상태를 확인해 주세요.');
       if (!receipt.queued_id && !receipt.answered) throw new Error('답변 접수 결과를 확인하지 못했습니다.');
+      return receipt;
     });
       const unchanged = pendingState.current.generation === generation;
       setSent(pendingState.current.open && unchanged ? text : undefined);
       if (unchanged || !pendingState.current.open) setSharedDraft(draftKey, null, { empty: true });
+      return receipt;
     }
     catch (err) { setSent(undefined); throw err; }
     finally { sending.current = false; }
