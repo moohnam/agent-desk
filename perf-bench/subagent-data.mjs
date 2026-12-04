@@ -1,3 +1,4 @@
+import { subagentPreviews } from '../shared/api.ts';
 import { interactionData } from './interaction-data.mjs';
 // 서브 에이전트 창의 고정 데이터. 작업 t0의 스레드에 Agent 호출을 넣고, 허브와 같은 before/more 페이지로 기록을 제공한다.
 // 짝수 번째 서브 에이전트는 실행 중(자기 컬럼), 홀수 번째는 끝나 공통 history에 들어간다. 명령은 실행 중인 백그라운드 명령이다.
@@ -52,7 +53,14 @@ export function subagentData(count, text = 'long', { agents = 8, steps = 80, com
       if (ids) return { events: thread.filter(e => ids.includes(e.id)), more: false };
       return after ? { events: thread.filter(e => e.id > after), more: false, incremental: true } : { events: thread, more: false };
     }
-    if (path === '/api/tasks/t0/subagents') { requests.list++; return list; }
+    if (path === '/api/tasks/t0/subagents') {
+      if (url.searchParams.has('bodies')) {
+        const keys = new Set(JSON.parse(url.searchParams.get('bodies')).map(([session, id]) => session + '/' + id));
+        return list.filter(s => keys.has(s.session_id + '/' + s.id));
+      }
+      requests.list++;
+      return url.searchParams.get('view') === 'preview' ? subagentPreviews(list) : list;
+    }
     if (path === '/api/tasks/t0/subagents/history') {
       requests.history++;
       return paged(servedShared, url);

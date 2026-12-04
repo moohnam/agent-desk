@@ -3,6 +3,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '../web/src/styles.css';
 import { markdownParseCacheStats } from '../web/src/markdownParseCache';
+import { initialCardProblems } from './subagent-render.mts';
 (window as any).cacheStats = markdownParseCacheStats;
 // 격리 측정 페이지의 이전 회차 초안이 다음 표본에 섞이지 않게 초기화한다.
 localStorage.clear();
@@ -104,7 +105,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
   if (!response.ok || !/^\/api\/tasks\/t0\/subagents/.test(url.pathname)) return response;
   const body = await response.clone().json();
-  if (url.pathname.endsWith('/subagents')) served.list = body;
+  if (url.pathname.endsWith('/subagents') && !url.searchParams.has('bodies')) served.list = body;
   const column = columnOfRequest(url);
   if (column) {
     const pages = served.pages.get(column) ?? [];
@@ -140,6 +141,29 @@ const visibleColumns = () => {
   return box ? panelColumns().filter(c => { const r = c.getBoundingClientRect(); return r.right > box.left + 1 && r.left < box.right - 1; }).map(c => c.getAttribute('data-column')!) : [];
 };
 const column = (key: string) => document.querySelector<HTMLElement>(`.subagent-panel [data-column="${CSS.escape(key)}"]`);
+/** 화면 분량만 그리는 구현과 전체를 그리는 구현을 같은 조건으로 검증한다. */
+const initialProblems = (key: string) => {
+  if (key !== 'history' && key !== 'commands') return missing()[key] ?? [];
+  const el = column(key), feed = el?.querySelector<HTMLElement>('.feed');
+  if (!el || !feed) return ['컬럼 없음'];
+  const commands = key === 'commands';
+  const expected = commands ? (served.list ?? []).filter(isCurrentCommand).map((s: any) => `${s.session_id}/${s.id}`)
+    : [...new Set((served.pages.get(key) ?? []).flatMap(p => p.ids))].sort((a, b) => b - a).map(String);
+  const cards = [...el.querySelectorAll<HTMLElement>(commands ? '[data-command]' : '[data-post]')]
+    .filter(e => commands || Number(e.dataset.post) > 0);
+  const shown = cards.map(e => commands ? e.dataset.command! : e.dataset.post!);
+  const edge = commands ? cards.at(-1) : cards[0], box = feed.getBoundingClientRect(), r = edge?.getBoundingClientRect();
+  const newestVisible = !!r && r.bottom > box.top + 1 && r.top < box.bottom - 1
+    && (commands || feed.scrollTop < 3);
+  // 숨긴 카드가 있는데 현재 카드 한 장만 보이고 나머지가 빈 화면인 경우를 잡는다.
+  const rows = [...el.querySelectorAll<HTMLElement>(commands ? '[data-command]' : '[data-history-key]')];
+  const first = rows[0]?.getBoundingClientRect(), last = rows.at(-1)?.getBoundingClientRect();
+  const fillsViewport = !!first && !!last && last.bottom - first.top >= feed.clientHeight - 32;
+  const problems = initialCardProblems(expected, shown, commands ? 'end' : 'start', !expected.length || newestVisible, fillsViewport);
+  if (!commands && !rows.length && served.list?.some(s => !isCommand(s) && !isActive(s))) problems.push('히스토리 카드 없음');
+  if (!commands && Number(feed.dataset.historyUnrendered ?? 0) > 0 && !fillsViewport) problems.push('히스토리 카드가 최초 화면을 채우지 않음');
+  return problems;
+};
 /**
  * 명령 컬럼 안의 줄(data-command)을 기대한 실행 중 명령 키와 대조한 문제 목록. 비었으면 일치.
  * 빠진 키, 예상 밖 키, 같은 키의 중복 줄, 명령 컬럼 밖(다른 컬럼)에 있는 명령 줄을 구분한다.
@@ -160,7 +184,7 @@ const commandProblems = () => {
 (window as any).missingPosts = missing;
 
 let pane: any;
-// b 입력부터 창이 보일 때(feedbackMs)와, 기대 컬럼이 모두 서고 처음 보이는 컬럼마다 첫 페이지 글이, 명령 컬럼이 보이면 명령 줄이 다 그려질 때(openMs, 이중 rAF)까지.
+// b 입력부터 창이 보일 때(feedbackMs)와, 처음 보이는 컬럼의 최신 화면 분량이 그려질 때(openMs, 이중 rAF)까지.
 // 화면 밖 컬럼은 지연 조회일 수 있으므로 열기에서 기다리지 않는다(visitColumns에서 따로 잰다).
 (window as any).armPane = () => {
   pane = { frames: [], done: false };
@@ -178,17 +202,20 @@ let pane: any;
       const commands = served.list?.filter(isCurrentCommand).length ?? 0;
       const visible = visibleColumns();
       const complete = !!panel && !!expected && columns.join() === expected.join() && visible.length > 0
-        && visible.filter(c => c !== 'commands').every(c => served.pages.get(c)?.length) && !Object.keys(missing()).length
-        && (!visible.includes('commands') || !commandProblems().length);
+        && visible.filter(c => c !== 'commands').every(c => served.pages.get(c)?.length)
+        && visible.every(c => !initialProblems(c).length);
       if (complete && pane.openMs == null) requestAnimationFrame(() => requestAnimationFrame(() => { pane.openMs = performance.now() - pane.start; }));
       if (pane.openMs != null && now - pane.start - pane.openMs > 300) {
         pane.maxFrameGapMs = Math.max(...pane.frames);
         pane.framesOver50ms = pane.frames.filter((n: number) => n > 50).length;
         pane.longTaskMs = longTasks.filter(t => t.startTime >= pane.start && t.startTime < now).reduce((a, t) => a + t.duration, 0);
         pane.columns = columns; pane.visible = visibleColumns(); pane.requested = [...served.pages.keys()];
+        pane.commandCards = document.querySelectorAll('.subagent-panel [data-command]').length;
+        pane.historyCards = document.querySelectorAll('.subagent-panel [data-history-key]').length;
+        pane.historyPosts = document.querySelectorAll('.subagent-panel [data-column="history"] [data-post]').length;
         pane.domNodes = document.querySelectorAll('*').length; pane.done = true;
       } else if (now - pane.start > 20000) {
-        pane.error = `창이 다 그려지지 않았습니다: 컬럼 ${columns.join(',')} / 기대 ${expected?.join(',') ?? '목록 없음'}, 보임 ${visibleColumns().join(',')}, 조회 ${[...served.pages.keys()].join(',')}, 누락 ${JSON.stringify(missing())}, 명령 ${commandProblems().join('; ') || `${commands}개 일치`}`;
+        pane.error = `창이 다 그려지지 않았습니다: 컬럼 ${columns.join(',')} / 기대 ${expected?.join(',') ?? '목록 없음'}, 보임 ${visible.join(',')}, 조회 ${[...served.pages.keys()].join(',')}, 최초 ${visible.map(c => `${c}: ${initialProblems(c).join('; ')}`).join(', ')}, 명령 ${commands}개`;
         pane.done = true;
       } else requestAnimationFrame(tick);
     };
@@ -208,19 +235,18 @@ const reveal = async (key: string) => {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 };
 /**
- * 아직 보지 않은 컬럼을 하나씩 가로로 보이게 해, 보인 순간부터 첫 페이지를 받고 그 글이 다 그려질 때까지 잰다.
+ * 아직 보지 않은 컬럼을 가로로 보이게 해, 보인 순간부터 최신 화면 분량이 그려질 때까지 잰다.
  * requestedBefore: 보이기 전에 이미 조회했는지(즉시 조회) 아니면 보여서 조회했는지(지연 조회).
  */
 (window as any).visitColumns = async (keys: string[]) => {
   const out: { column: string; ms: number; requestedBefore: boolean; posts: number }[] = [];
   for (const key of keys) {
-    // 명령 컬럼은 따로 조회하지 않고 목록의 실행 중 명령을 그린다. 기대한 명령 키가 모두 줄로 그려져야 한다.
+    // 명령 컬럼은 따로 조회하지 않고 목록의 최신 실행 중 명령부터 그린다.
     const commands = key === 'commands';
     const requestedBefore = commands || !!served.pages.get(key)?.length, start = performance.now();
     column(key)?.scrollIntoView({ block: 'nearest', inline: 'start' });
-    const ok = await settle(() => visibleColumns().includes(key) && (commands ? !commandProblems().length : !!served.pages.get(key)?.length && !missing()[key]));
-    if (!ok) return { error: commands ? `방문한 명령 컬럼의 줄이 기대와 다릅니다: ${commandProblems().slice(0, 5).join('; ')}`
-      : `방문한 컬럼이 기록을 표시하지 않았습니다: ${key}, 조회 ${served.pages.get(key)?.length ?? 0}회, 누락 ${JSON.stringify(missing()[key] ?? [])}` };
+    const ok = await settle(() => visibleColumns().includes(key) && (commands || !!served.pages.get(key)?.length) && !initialProblems(key).length);
+    if (!ok) return { error: `방문한 컬럼이 최신 화면 분량을 표시하지 않았습니다: ${key}, 조회 ${served.pages.get(key)?.length ?? 0}회, 최초 ${initialProblems(key).slice(0, 5).join('; ')}` };
     out.push({ column: key, ms: performance.now() - start, requestedBefore, posts: commands ? 0 : served.pages.get(key)!.flatMap(p => p.ids).length });
   }
   return { visits: out };
@@ -250,21 +276,27 @@ const reveal = async (key: string) => {
 };
 
 /**
- * 한 컬럼의 이전 페이지를 끝까지 읽는다. 페이지마다 스크롤부터 받은 글이 모두 그려진 rAF까지 잰다.
+ * 한 컬럼을 끝까지 스크롤한다. 받은 글의 지연 렌더를 먼저 소진하고 이전 서버 페이지까지 읽는다.
  * limit: 고정 데이터로 계산한 이전 페이지 수 상한. 넘거나, 새 페이지의 커서가 앞 페이지보다 줄지 않으면 실패한다.
  */
 (window as any).pageBack = async (key: string, toBottom: boolean, limit: number) => {
   await reveal(key);
   const times: number[] = [];
   const older = () => (served.pages.get(key) ?? []).filter(p => p.before != null);
-  while ((served.pages.get(key) ?? []).at(-1)?.more) {
+  const unrendered = () => Number(column(key)?.querySelector<HTMLElement>('.feed')?.dataset.historyUnrendered ?? 0);
+  while ((served.pages.get(key) ?? []).at(-1)?.more || missing()[key]?.length || unrendered()) {
     if (older().length > limit) return { error: `이전 페이지가 상한 ${limit}회를 넘었습니다: ${key}` };
-    const count = served.pages.get(key)!.length, start = performance.now();
+    const count = served.pages.get(key)!.length, selector = key === 'history' ? '[data-history-key]' : '[data-post]';
+    const rendered = column(key)?.querySelectorAll(selector).length ?? 0, start = performance.now();
     const f = column(key)?.querySelector<HTMLElement>('.feed');
     if (!f) return { error: `컬럼이 없습니다: ${key}` };
-    f.scrollTop = toBottom ? f.scrollHeight : 0;
+    // 새 서버 페이지는 이미 유지한 오래된 카드 앞에도 들어온다.
+    // 맨 아래로 바로 가면 중간의 미표시 구간을 지나치므로 첫 구간까지 스크롤한다.
+    const gap = key === 'history' ? f.querySelector<HTMLElement>('[data-history-gap]') : null;
+    if (gap) gap.scrollIntoView({ block: 'end', inline: 'nearest' });
+    else f.scrollTop = toBottom ? f.scrollHeight : 0;
     f.dispatchEvent(new Event('scroll'));
-    const ok = await settle(() => served.pages.get(key)!.length > count && !missing()[key]);
+    const ok = await settle(() => served.pages.get(key)!.length > count || (column(key)?.querySelectorAll(selector).length ?? 0) > rendered);
     if (!ok) return { error: `이전 페이지가 그려지지 않았습니다: ${key}, 누락 ${JSON.stringify(missing()[key] ?? [])}` };
     const cursors = older().map(p => p.before!);
     if (cursors.some((b, i) => i > 0 && b >= cursors[i - 1])) return { error: `이전 페이지 커서가 줄지 않았습니다: ${key} ${cursors.slice(-3).join(',')}` };
@@ -273,6 +305,24 @@ const reveal = async (key: string) => {
   const el = column(key);
   // 제품이 스스로 이어 부른 페이지도 있으므로 받은 이전 페이지 수(served)와 직접 잰 페이지(times)를 따로 돌려준다.
   return { times, served: older().length, more: served.pages.get(key)?.at(-1)?.more, rendered: el ? [...renderedIn(el)] : [] };
+};
+
+/** 명령도 처음에는 최신 화면 분량만 허용하고, 사용자 스크롤로 전체 키를 검증한다. */
+(window as any).readCommands = async () => {
+  if (!served.list?.some(isCurrentCommand)) return { times: [], cards: 0 };
+  await reveal('commands');
+  const expected = served.list.filter(isCurrentCommand).length, times: number[] = [];
+  for (let attempt = 0; attempt <= expected && commandProblems().length; attempt++) {
+    const feed = column('commands')?.querySelector<HTMLElement>('.feed');
+    if (!feed) return { error: '명령 컬럼이 없습니다' };
+    const count = feed.querySelectorAll('[data-command]').length, start = performance.now();
+    feed.scrollTop = 0;
+    feed.dispatchEvent(new Event('scroll'));
+    if (!await settle(() => feed.querySelectorAll('[data-command]').length > count))
+      return { error: `스크롤한 명령 컬럼이 늘지 않았습니다: ${commandProblems().slice(0, 5).join('; ')}` };
+    times.push(performance.now() - start);
+  }
+  return { times, cards: column('commands')?.querySelectorAll('[data-command]').length ?? 0 };
 };
 
 /** 실시간 구간: 프레임과 긴 작업, 그리고 data-post가 처음 나타난 벽시계 시각과 컬럼. */

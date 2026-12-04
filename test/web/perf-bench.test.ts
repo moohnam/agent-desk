@@ -1,8 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { comparePerformance, compareSummaries } from '../../perf-bench/compare.mts';
+import { initialCardProblems } from '../../perf-bench/subagent-render.mts';
 const normal = { p95FeedbackMs: 50, maxFrameGapMs: 17, framesOver50ms: 0, motionMs: 280,
   p95MotionMs: 300, p95FirstMotionMs: 50, p95TailMotionMs: 280 };
+test('initial subagent rendering accepts a viewport of latest cards and the former full rendering', () => {
+  const keys = ['a', 'b', 'c', 'd'];
+  assert.deepEqual(initialCardProblems(keys, ['a', 'b'], 'start', true, true), []);
+  assert.deepEqual(initialCardProblems(keys, ['c', 'd'], 'end', true, true), []);
+  for (const edge of ['start', 'end'] as const)
+    assert.deepEqual(initialCardProblems(keys, keys, edge, true, false), []);
+});
+test('initial subagent rendering rejects old cards, holes, duplicates, a blank viewport and wrong scroll position', () => {
+  const keys = ['a', 'b', 'c', 'd'];
+  for (const shown of [['b', 'c'], ['a', 'c'], ['a', 'a'], []])
+    assert.ok(initialCardProblems(keys, shown, 'start', true, true).length);
+  assert.ok(initialCardProblems(keys, ['a', 'b'], 'end', true, true).length);
+  assert.deepEqual(initialCardProblems(keys, ['a'], 'start', true, false), ['카드가 최초 화면을 채우지 않음']);
+  assert.deepEqual(initialCardProblems(keys, keys, 'start', false, true), ['최신 카드가 최초 화면에 없음']);
+});
 test('a slow tail cannot hide behind an unchanged median', () => {
   assert.equal(comparePerformance('columns', normal, { ...normal, p95MotionMs: 800 }).passed, false);
   assert.equal(comparePerformance('repeat', normal, { ...normal, p95TailMotionMs: 800 }).passed, false);
