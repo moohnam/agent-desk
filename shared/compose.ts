@@ -1,4 +1,4 @@
-import { CONNECTOR_SCOPES, connectorTags, maskCodeBlocks, maskModeTags } from './connector-tags.ts';
+import { CONNECTOR_SCOPES, connectorTags, maskCodeBlocks, maskControlTags } from './connector-tags.ts';
 // Parses the compose box syntax shared by the hub and the web UI (no Node imports here).
 //   @name          continue the latest task of an existing project
 //   @name#N        continue task N of the project (tasks are numbered 1, 2, … per project)
@@ -141,6 +141,7 @@ const EFFORT_HELP: Record<Effort, string> = {
   low: 'effort 낮게', medium: 'effort 보통', high: 'effort 높게', xhigh: 'effort 매우 높게',
   max: 'effort 최대, 지원하지 않는 모델은 high', ultra: 'Codex 전용 effort 최상',
 };
+/** Single-valued controls use the last unquoted tag of each kind. */
 /** Every built-in tag and what it does, in the order the compose box suggests them. */
 export const TAG_HELP: { tag: string; help: string }[] = [
   ...CONNECTOR_SCOPES.map(tag => ({tag, help: `이번 요청에만 ${tag === 'slack' ? 'Slack' : tag === 'jira' ? 'Jira' : 'Confluence'} 읽기·검색 허용`})),
@@ -222,20 +223,16 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
   let delivery: Delivery | undefined;
   const used: string[] = [];
   body = connectorTags(body).body;
-  const literalMask=body.includes('#')?maskCodeBlocks(body):body;
-  const modeMask=maskModeTags(body);
+  const literalMask=maskControlTags(body);
   body = body.replace(TAG, (all, pre: string, tag: string, offset: number) => {
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();
-    if ((ENGINES as string[]).includes(t)) { engine ??= t as EngineName; return pre; }
-    if (MODE_TAGS[t]) {
-      if(modeMask[offset+pre.length]!=='#')return all;
-      mode = MODE_TAGS[t]; return pre;
-    }
-    if ((MODEL_TAGS as string[]).includes(t)) { model ??= t as ModelName; return pre; }
-    if ((EFFORT_TAGS as string[]).includes(t)) { effort ??= t as Effort; return pre; }
-    if ((DELIVERY_TAGS as string[]).includes(t)) { delivery ??= t as Delivery; return pre; }
-    if (!known.has(t) && modelTags[t]) { model ??= modelTags[t]; return pre; }
+    if ((ENGINES as string[]).includes(t)) { engine = t as EngineName; return pre; }
+    if (MODE_TAGS[t]) { mode = MODE_TAGS[t]; return pre; }
+    if ((MODEL_TAGS as string[]).includes(t)) { model = t as ModelName; return pre; }
+    if ((EFFORT_TAGS as string[]).includes(t)) { effort = t as Effort; return pre; }
+    if ((DELIVERY_TAGS as string[]).includes(t)) { delivery = t as Delivery; return pre; }
+    if (!known.has(t) && modelTags[t]) { model = modelTags[t]; return pre; }
     if (known.has(t)) { if (!used.includes(t)) used.push(t); return pre; }
     return all;
   });

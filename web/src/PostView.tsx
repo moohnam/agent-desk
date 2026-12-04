@@ -303,7 +303,7 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
     sending.current = true;
     const generation = pendingState.current.generation;
     try { const receipt = await answerOperation(`${post.taskId}:async:${post.id}`, async () => {
-      const receipt = await api.answerAsync(post.taskId, post.id, running ? `${text} #now` : text);
+      const receipt = await api.answerAsync(post.taskId, post.id, running ? `#now\n\n${text}` : text);
       if (receipt.pending || receipt.approvalId) throw new Error('공유 작업의 전송 승인을 기다립니다. 승인 뒤 질문 상태를 확인해 주세요.');
       if (!receipt.queued_id && !receipt.answered) throw new Error('답변 접수 결과를 확인하지 못했습니다.');
       return receipt;

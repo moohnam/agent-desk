@@ -1577,3 +1577,22 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
     assert.equal(render().projects.find((p:any)=>p.id===local.id).name,'after');
   } finally {release.resolve();h.unmount();}
 });
+
+
+test('compose preview uses the final control tags and leaves quoted controls in the prompt',()=>{
+ const jsx=(type:any,props:any)=>({type,props});
+ const module=load('Compose.tsx',{
+  react:hooks().react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
+  './api.ts':{},'./workspace.ts':{},'./drafts.ts':{},'./files.ts':{},'./projects.ts':{},'./skills.ts':{},'./settings.ts':{},'./Modal.tsx':{},'./queuedShortcut.ts':{},
+ },{},'\nexport {interpretNew};');
+ const input='@demo:/tmp/demo #codex #ask #opus #high #later 설명 #claude #auto #sonnet #low #now\n> #codex #ask #astra #high #later';
+ const settings={claude:{model:null,effort:null},codex:{model:null,effort:null},agy:{model:null,effort:null}};
+ const view=module.interpretNew(input,[],[],[],settings,[]);
+ const row=(label:string)=>view.rows.find((r:any)=>r.label===label)?.value??'';
+ assert.equal(view.ok,true);
+ assert.match(row('엔진'),/Claude/);
+ assert.match(row('모델'),/sonnet/i);assert.match(row('모델'),/low/);
+ assert.equal(row('요청할 승인 모드'),'#auto');
+ assert.match(row('전달'),/#now/);
+ assert.equal(row('할 일'),compose.parseCompose(input).body);
+});

@@ -26,7 +26,7 @@ test('control tags mentioned in question titles cannot change the reply delivery
   const qs = [{ title: '#auto #new #sol 로 바꿀까요?', options: ['아니요'] }, questions[1]];
   const text = asyncAnswerText(qs, ['아니요', '내일']);
   assert.equal(text, '1. 아니요\n\n2. 내일');
-  const reply = parseCompose(`${text} #now`, [], false);
+  const reply = parseCompose(`#now\n\n${text}`, [], false);
   assert.equal(reply.delivery, 'now');
   assert.equal(reply.mode, undefined);
   assert.equal(reply.model, undefined);

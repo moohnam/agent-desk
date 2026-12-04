@@ -94,9 +94,9 @@ function tagRanges(text: string, excludeLists = false) {
   return { spans, ignored: [...merged, ...quotes] };
 }
 
-/** Mode tags inside quoted/document markup are literal, with original offsets preserved. */
-export function maskModeTags(text: string): string {
-  if (!/#(?:auto|ask)\b/i.test(text)) return text;
+/** Control tags inside quoted/document markup are literal, with original offsets preserved. */
+export function maskControlTags(text: string): string {
+  if (!text.includes('#')) return text;
   const { ignored } = tagRanges(text, true);
   const chars = text.split('');
   for (const {start,end} of ignored) chars.fill('\0',start,end);
@@ -107,7 +107,7 @@ export function maskModeTags(text: string): string {
 export function connectorTags(text: string): { scopes: ConnectorScope[]; body: string } {
   if (!/#(?:slack|jira|confluence)\b/i.test(text)) return {scopes:[],body:text};
   const scopes:ConnectorScope[]=[],edits:{start:number;end:number;scope:ConnectorScope}[]=[];
-  const { spans, ignored } = tagRanges(text);
+  const { spans, ignored } = tagRanges(text, true);
   for(const span of spans) {
     for(const match of text.slice(span.start,span.end).matchAll(/(^|\s)#(slack|jira|confluence)(?=\s|$)/gi)) {
       const at=span.start+match.index+match[1].length,scope=match[2].toLowerCase() as ConnectorScope;

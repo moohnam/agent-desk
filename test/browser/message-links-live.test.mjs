@@ -238,13 +238,14 @@ test('answer-target composer preserves the async answer receipt notice', {timeou
  const f=await fixture({receipt:{answered:true,notice}});
  try {
   f.special[44]={kind:'assistant',payload:{text:'어떻게 할까요?',questions:[{title:'방향',options:[]}]}};
-  f.taskPatch.t0={pending_asks:[{event_id:44,text:'질문',ts:'2026-11-25T00:00:00Z'}]};
+  f.taskPatch.t0={status:'running',busy:true,pending_asks:[{event_id:44,text:'질문',ts:'2026-11-25T00:00:00Z'}]};
   await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
   await f.page.waitForSelector('.thread-content [data-post="44"] .ask-card .link');
   await f.page.click('.thread-content [data-post="44"] .ask-card .link');
-  await f.page.type('.reply-box textarea','#auto 3번으로');
+  await f.page.type('.reply-box textarea','- 답변입니다');
   await f.page.click('.reply-box .btn.primary');
   await f.page.waitForFunction(notice=>[...document.querySelectorAll('.reply-note')].some(e=>e.textContent.includes('답변을 반영했습니다')&&e.textContent.includes(notice)),{},notice);
   assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0].text,'#now\n\n- 답변입니다');
  }finally{await f.close();}
 });

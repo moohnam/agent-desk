@@ -200,3 +200,17 @@ test('quoted auto tags never override an explicit ask request sent to the runner
   }
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+
+test('hub starts with the same last control values shown in compose preview',()=>{
+ let runner!: Runner;
+ const dir=mkdtempSync(join(tmpdir(),'last-controls-'));
+ const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
+ try {
+  runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex','claude'],close:true},sessions:[]});
+  hub.compose(`@w:${dir} #codex #ask #opus #high #later 설명 #claude #auto #sonnet #low #now\n> #codex #ask #astra #high #later`);
+  const start=runner.sent.find(c=>c.type==='start');
+  assert.equal(start.engine,'claude');assert.equal(start.permissionMode,'auto');assert.equal(start.model,'sonnet');assert.equal(start.effort,'low');
+  assert.match(start.prompt,/^설명\s+> #codex #ask #astra #high #later$/);
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});
