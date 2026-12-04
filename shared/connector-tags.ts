@@ -47,17 +47,15 @@ export function maskCodeBlocks(text: string): string {
   return result+text.slice(offset);
 }
 
-/** Use the same Markdown grammar as the renderer; only literal body text grants access. */
-export function connectorTags(text: string): { scopes: ConnectorScope[]; body: string } {
-  if (!/#(?:slack|jira|confluence)\b/i.test(text)) return {scopes:[],body:text};
-  const scopes:ConnectorScope[]=[],edits:{start:number;end:number;scope:ConnectorScope}[]=[];
+/** Shared literal ranges for connector grants and approval-mode controls. */
+function tagRanges(text: string, excludeLists = false) {
   type Range={start:number;end:number};
   const spans:Range[]=[],ignored:Range[]=diffQuoteRanges(text),htmlSpans:Range[]=[],html:{tag:string;start:number}[]=[];
   const visit=(node:Node)=>{
     const start=node.position?.start.offset,end=node.position?.end.offset;
     if(start===undefined||end===undefined)return;
     if(node.type==='html')htmlSpans.push({start,end});
-    if(excluded.has(node.type)){ignored.push({start,end});return;}
+    if(excluded.has(node.type)||(excludeLists&&node.type==='list')){ignored.push({start,end});return;}
     if(node.type==='text')spans.push({start,end});
     else for(const child of node.children??[])visit(child);
   };
@@ -93,10 +91,27 @@ export function connectorTags(text: string): { scopes: ConnectorScope[]; body: s
   masked+=text.slice(offset);
   const quotes=[...masked.matchAll(/(?:^|[\s([{])(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\]|'(?=\p{L}))*(?:'|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$))/gu)]
     .map(match=>({start:match.index,end:match.index+match[0].length}));
+  return { spans, ignored: [...merged, ...quotes] };
+}
+
+/** Mode tags inside quoted/document markup are literal, with original offsets preserved. */
+export function maskModeTags(text: string): string {
+  if (!/#(?:auto|ask)\b/i.test(text)) return text;
+  const { ignored } = tagRanges(text, true);
+  const chars = text.split('');
+  for (const {start,end} of ignored) chars.fill('\0',start,end);
+  return chars.join('');
+}
+
+/** Use the same Markdown grammar as the renderer; only literal body text grants access. */
+export function connectorTags(text: string): { scopes: ConnectorScope[]; body: string } {
+  if (!/#(?:slack|jira|confluence)\b/i.test(text)) return {scopes:[],body:text};
+  const scopes:ConnectorScope[]=[],edits:{start:number;end:number;scope:ConnectorScope}[]=[];
+  const { spans, ignored } = tagRanges(text);
   for(const span of spans) {
     for(const match of text.slice(span.start,span.end).matchAll(/(^|\s)#(slack|jira|confluence)(?=\s|$)/gi)) {
       const at=span.start+match.index+match[1].length,scope=match[2].toLowerCase() as ConnectorScope;
-      if(merged.some(range=>at>=range.start&&at<range.end)||quotes.some(range=>at>=range.start&&at<range.end))continue;
+      if(ignored.some(range=>at>=range.start&&at<range.end))continue;
       if(!scopes.includes(scope))scopes.push(scope);
       edits.push({start:at,end:at+match[2].length+1,scope});
     }

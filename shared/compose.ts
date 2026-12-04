@@ -1,4 +1,4 @@
-import { CONNECTOR_SCOPES, connectorTags, maskCodeBlocks } from './connector-tags.ts';
+import { CONNECTOR_SCOPES, connectorTags, maskCodeBlocks, maskModeTags } from './connector-tags.ts';
 // Parses the compose box syntax shared by the hub and the web UI (no Node imports here).
 //   @name          continue the latest task of an existing project
 //   @name#N        continue task N of the project (tasks are numbered 1, 2, … per project)
@@ -223,11 +223,15 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
   const used: string[] = [];
   body = connectorTags(body).body;
   const literalMask=body.includes('#')?maskCodeBlocks(body):body;
+  const modeMask=maskModeTags(body);
   body = body.replace(TAG, (all, pre: string, tag: string, offset: number) => {
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();
     if ((ENGINES as string[]).includes(t)) { engine ??= t as EngineName; return pre; }
-    if (MODE_TAGS[t]) { mode = MODE_TAGS[t]; return pre; }
+    if (MODE_TAGS[t]) {
+      if(modeMask[offset+pre.length]!=='#')return all;
+      mode = MODE_TAGS[t]; return pre;
+    }
     if ((MODEL_TAGS as string[]).includes(t)) { model ??= t as ModelName; return pre; }
     if ((EFFORT_TAGS as string[]).includes(t)) { effort ??= t as Effort; return pre; }
     if ((DELIVERY_TAGS as string[]).includes(t)) { delivery ??= t as Delivery; return pre; }

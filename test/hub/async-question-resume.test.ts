@@ -179,3 +179,24 @@ test('closed session with mode and body starts now while mode-only waits for nex
   assert.match(receipt.notice??'',/모드로 실행을 요청/);
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+
+test('quoted auto tags never override an explicit ask request sent to the runner',()=>{
+ let runner!: Runner;
+ const dir=mkdtempSync(join(tmpdir(),'mode-quote-'));
+ const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
+ try {
+  runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex'],close:true},sessions:[]});
+  const task=hub.compose(`@w:${dir} #codex #ask 시작`);
+  const sid=hub.store.latestSession(task.id)!.id;
+  for(const quoted of ['> 원 요청: #auto 실행','- #auto 설명','<!-- #auto -->']) {
+   runner.say({type:'busy',sessionId:sid,busy:false});
+   const before=runner.sent.length;
+   hub.sendMessage(task.id,`#ask 진행\n${quoted}`);
+   assert.equal(hub.store.getSession(sid)!.permission_mode,'default');
+   const modes=runner.sent.slice(before).filter(c=>c.type==='set_mode');
+   assert.deepEqual(modes.map(c=>c.permissionMode),['default']);
+   assert.ok(runner.sent.slice(before).some(c=>c.type==='send'&&c.text.includes(quoted)));
+  }
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});

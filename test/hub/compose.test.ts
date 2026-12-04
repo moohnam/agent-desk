@@ -75,3 +75,13 @@ test('last approval mode tag wins without reading quoted code as a tag',()=>{
  assert.equal(parse('#auto #ask #auto 진행').mode,'auto');
  assert.equal(parse('#ask\n```\n#auto\n```').mode,'default');
 });
+
+
+for(const quote of ['> 원 요청: #auto 실행','- #auto 모드 설명','1. #auto 모드 설명','<!-- #auto -->','<span>#auto</span>','"예시 #auto"','```\n#auto\n```']) test(`quoted approval mode stays literal: ${quote}`,()=>{
+ const input=`#ask 진행\n${quote}`;
+ const result=parse(input);
+ assert.equal(result.mode,'default');
+ assert.ok(result.body.includes(quote));
+ assert.equal(parse(input+'\n\n#auto').mode,'auto');
+ assert.equal(parse(quote).mode,undefined);
+});
