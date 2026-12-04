@@ -13,6 +13,8 @@ test('thread usage details support mouse, keyboard and touch within the viewport
     if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
+      if(url.pathname.endsWith('/account-profiles'))body={requestId:'profiles-test'};
+      if(url.pathname==='/api/account-profiles/profiles-test')body={requestId:'profiles-test',view:{profiles:[],defaultId:null,selectedId:null}};
       if(url.pathname==='/api/state') body={...body,tasks:body.tasks.map(t=>({...t,runner_id:'test-runner',runner_connected:false,source:'app'}))};
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname))body={events:[{id:999,task_id:url.pathname.split('/')[3],kind:'status',ts:'2026-11-25T00:00:00Z',payload:{state:'started',detail:{model:'claude-sonnet-4-6'}}}],more:false};
       if(url.pathname==='/api/runner-usage')body=url.searchParams.has('engine')?{status:'offline',value:{engine:'claude',plan:null,fetchedAt:'2026-11-25T00:00:00Z',windows:[{label:'5시간',usedPercent:20,resetsAt:'2026-11-25T05:00:00Z',applicability:'all'},{label:'주간',usedPercent:65,resetsAt:null,applicability:'all'},{label:'Opus',usedPercent:99,resetsAt:null,applicability:'opus'},...Array.from({length:20},(_,i)=>({label:`추가 ${i}`,usedPercent:1,resetsAt:null,applicability:'all'}))]}}:[{id:'local',runnerId:'test-runner',label:'test'}];

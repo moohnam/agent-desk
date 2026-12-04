@@ -720,3 +720,24 @@ test('managed remote resume restores only the same session original subagent too
     assert.equal(t.starts[2].subagentLinks,undefined,'a fork must not adopt the old child ownership');
   }finally{t.cleanup();}
 });
+
+test('profile metadata commands reach remote runners without an engine session and cannot cross runners',async()=>{
+ const t=setup();
+ try{
+  const id=t.registered.runner.id;
+  const exchange=()=>{
+   const input={...t.request(),accountProfiles:true as const};
+   const reply=t.hub.atomic(()=>t.hub.remotes.exchange(id,input));
+   t.journal.acknowledge(reply.eventAck,input.events.at(-1)?.seq??t.journal.eventAck);
+   t.journal.receive(reply.commands);t.agent.pump();
+  };
+  assert.throws(()=>t.hub.remotes.profileOperation(id,{action:'list'}));
+  exchange();
+  const {requestId}=t.hub.remotes.profileOperation(id,{action:'list'});
+  t.hub.remotes.acceptProfiles({requestId,error:'wrong runner'},'other');
+  assert.equal('pending' in t.hub.remotes.profileResult(requestId),true);
+  exchange();await new Promise(r=>setTimeout(r,5));exchange();
+  const report=t.hub.remotes.profileResult(requestId);
+  assert('view' in report && Array.isArray(report.view?.profiles));assert.equal(t.starts.length,0);
+ }finally{t.cleanup();}
+});

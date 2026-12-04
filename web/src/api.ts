@@ -256,7 +256,21 @@ async function feedCount(q:FeedQuery,signal?:AbortSignal,scope?:string,details=f
 /** Events per feed page: a full page means older ones may exist. */
 export const FEED_PAGE = 1000;
 
+async function accountRequest(path:string,body:unknown,source='') {
+  const {requestId}=await call<{requestId:string}>('POST',path,body,undefined,source);
+  if(typeof requestId!=='string')throw new Error('계정 기능을 사용하려면 허브와 러너를 업데이트하세요');
+  const until=Date.now()+45000;
+  while(Date.now()<until){
+    const result=await call<import('../../shared/account-profiles.ts').ProfileReport & {pending?:boolean}>('GET',`/account-profiles/${encodeURIComponent(requestId)}`,undefined,undefined,source);
+    if(!result.pending){if(result.error)throw new Error(result.error);if(!result.view)throw new Error('계정 응답을 확인하지 못했습니다');return result;}
+    await new Promise(resolve=>setTimeout(resolve,300));
+  }
+  throw new Error('계정 처리 결과를 아직 확인하지 못했습니다. 다시 조회하세요.');
+}
+
 export const api = {
+  accountProfiles:(runner:string,request:import('../../shared/account-profiles.ts').ProfileAction)=>accountRequest('/account-profiles',{runner,request}),
+  taskAccountProfiles:(task:string,action:'list'|'select',id?:string)=>accountRequest(`/tasks/${encodeURIComponent(task)}/account-profiles`,{action,id},splitId(task)[0]),
   promptTemplates: (source='',input?:import('../../shared/prompt-templates.ts').PromptTemplates,signal?:AbortSignal,operationId?:string)=>call<import('../../shared/prompt-templates.ts').PromptTemplates>(input?'PUT':'GET','/prompt-templates',input,signal,source,operationId),
   codeView: (taskId: string, path?: string, signal?: AbortSignal, kind?: 'tracked' | 'untracked', commit?: string, comparison?: {base?:string;target?:string;worktree?:string|null;refreshMetadata?:boolean;metadataOnly?:boolean;firstPreview?:boolean}) => {
     const [source, task_id] = splitId(taskId);

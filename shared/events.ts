@@ -9,7 +9,7 @@ import type { Answers, AsyncQuestion, RunnerEvent } from './protocol.ts';
 export type EventKind = 'user' | 'assistant' | 'tool' | 'tool_result' | 'approval' | 'status' | 'update' | 'question';
 
 /** Status states an engine reports through the runner (RunnerEvent). */
-export type RunnerStatusState = 'mode' | 'started' | 'model_changed' | 'request_receipt' | 'turn_done' | 'mkdir' | 'warning' | 'error' | 'interrupted';
+export type RunnerStatusState = 'account_changed' | 'mode' | 'started' | 'model_changed' | 'request_receipt' | 'turn_done' | 'mkdir' | 'warning' | 'error' | 'interrupted';
 /**
  * Every status state in the log: the engine's, and the ones the hub records itself (a new project
  * directory, a model or mode switch, dropped queue, fork, context reset, session end or takeover).

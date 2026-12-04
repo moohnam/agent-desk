@@ -1,3 +1,6 @@
+import {homedir} from 'node:os';
+import {AccountProfiles} from './account-profiles.ts';
+import type {ProfileAction} from '../../../shared/account-profiles.ts';
 import { signRequest } from '../request-proof.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
@@ -27,12 +30,14 @@ interface Entry {
   snapshotHomes: Set<string>;
   modelChange?: Promise<void>;
   modelError?: string;
+  profileClosed?:()=>void;
+  engine?:Engine;
   deliveryVersion: number;
   pendingSends: Set<symbol>;
 }
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const effectiveBusy = (e: Entry) => e.live.busy || e.pendingSends.size > 0;
-const idle = (e: Entry) => !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length && !e.live.background?.length;
+const idle = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length && !e.live.background?.length;
 
 /** Runs engine sessions on this machine. Talks to the hub only through protocol messages. */
 export class Runner {
@@ -47,11 +52,18 @@ export class Runner {
   private catalogListener?: () => void;
   private catalogSignature = '';
   private piEnabled:boolean;
+  private profilesEnabled:boolean;
+  private profilesStore?:AccountProfiles;
+  private switchingProfiles=new Set<string>();
+  private profileRequests=new Map<string,Promise<void>>();
+  private get profiles(){return this.profilesStore ??= new AccountProfiles(this.receiptPath+'.profiles',process.env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude'));}
   private usage = new Map<Engine, { requestId: string; report?: UsageReport }>();
 
-  constructor(id: string, emit: (m: RunnerToHub) => void, opts: { idleMs?: number; start?: StartEngine; mcp?: RunnerMcp; receiptPath?: string; pi?:boolean } = {}) {
+  constructor(id: string, emit: (m: RunnerToHub) => void, opts: { idleMs?: number; start?: StartEngine; mcp?: RunnerMcp; receiptPath?: string; pi?:boolean; profiles?:AccountProfiles } = {}) {
     this.id = id;
     this.piEnabled=opts.pi!==false;
+    this.profilesStore=opts.profiles;
+    this.profilesEnabled=!opts.start||!!opts.profiles;
     this.receiptPath = opts.receiptPath ?? join(dirname(config.dbPath),'request-receipts.db');
     this.emit = emit;
     this.idleMs = opts.idleMs ?? config.runner.idleMs;
@@ -59,8 +71,46 @@ export class Runner {
     this.mcp = opts.mcp;
   }
 
+  private async profileCommand(requestId:string,request:ProfileAction){
+    try{
+      let loginCommand:string|undefined;
+      const session='session' in request?request.session:undefined;
+      switch(request.action){
+        case 'create':this.profiles.create(request.name);break;
+        case 'check':await this.profiles.check(request.id);break;
+        case 'login':loginCommand=this.profiles.loginCommand(request.id);break;
+        case 'remove':this.profiles.remove(request.id);break;
+        case 'default':this.profiles.setDefault(request.id||null);break;
+        case 'select':{
+          const id=request.id||null;
+          if(id){await this.profiles.check(id);if(this.profiles.view().profiles.find(p=>p.id===id)?.status!=='ready')throw new Error('이 계정의 Claude 로그인을 먼저 완료하세요');}
+          const entry=this.sessions.get(request.session);
+          if(entry && (entry.engine!=='claude'||!idle(entry)))throw new Error('현재 실행·승인·백그라운드 작업이 끝난 뒤 계정을 변경하세요');
+          if(this.switchingProfiles.has(request.session))throw new Error('이미 계정을 변경하고 있습니다');
+          if(entry){
+            this.switchingProfiles.add(request.session);
+            if(entry.idleTimer)clearTimeout(entry.idleTimer);entry.idleTimer=null;
+            try{await new Promise<void>((resolve,reject)=>{
+              let expired=false;
+              const timer=setTimeout(()=>{expired=true;reject(new Error('세션 종료를 아직 확인하지 못했습니다. 종료 후 다시 선택하세요'));},15000);
+              entry.profileClosed=()=>{
+                clearTimeout(timer);
+                try{if(!expired)this.profiles.bind(request.session,id);this.switchingProfiles.delete(request.session);resolve();}
+                catch(error){reject(error);}
+              };
+              try{entry.adapter?.close();}catch(e){clearTimeout(timer);reject(e);}
+            });}finally{if(!this.sessions.has(request.session))this.switchingProfiles.delete(request.session);}
+          }
+          if(!entry)this.profiles.bind(request.session,id);
+          this.emit({type:'event',sessionId:request.session,event:{kind:'status',state:'account_changed',detail:{message:'사용자가 계정을 변경했습니다',profileId:id,profileName:this.profiles.view().profiles.find(p=>p.id===id)?.name??'기존 CLI 로그인'}}});break;
+        }
+      }
+      this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view:this.profiles.view(session),...(loginCommand&&{loginCommand})}});
+    }catch(error){this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,error:errorText(error)}});}
+  }
+
   /** `close`: understands the close command (older runners ignore it). */
-  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true }; }
+  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, accountProfiles:true }; }
 
   usageReports() {
     return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []);
@@ -166,6 +216,7 @@ export class Runner {
         break;
       case 'closed':
         this.drop(m.sessionId, entry);
+        entry.profileClosed?.();
         // Tell the hub whether the session ended mid-turn.
         m.busy = s.busy;
         break;
@@ -212,15 +263,24 @@ export class Runner {
       if (!inserted.changes) return;
     }
     switch (cmd.type) {
+      case 'account_profiles': {
+        if(cmd.expiresAt!==undefined&&Date.now()>cmd.expiresAt){this.emit({type:'account_profiles',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'계정 요청이 만료되어 적용하지 않았습니다. 다시 시도하세요.'}});break;}
+        if(!this.profileRequests.has(cmd.sessionId)){
+          const work=this.profileCommand(cmd.sessionId,cmd.request);this.profileRequests.set(cmd.sessionId,work);
+          void work.finally(()=>this.profileRequests.delete(cmd.sessionId));
+        }
+        break;
+      }
       case 'refresh_models': this.refreshModels(cmd.force); break;
       case 'refresh_usage': this.refreshUsage(cmd.request, report => this.emit({ type: 'usage', sessionId: cmd.sessionId, report })); break;
       case 'start': {
         if (mcp && cmd.requestCredential) this.emit({type:'event',sessionId:cmd.sessionId,event:{
           kind:'status',state:'request_receipt',detail:{phase:'bound',proof:signRequest(cmd.requestCredential,['bound',cmd.sessionId])},
         }});
+        if(this.switchingProfiles.has(cmd.sessionId)){this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
         const old = this.sessions.get(cmd.sessionId);
         if (old) { this.drop(cmd.sessionId, old); old.adapter?.close(); }
-        const entry: Entry = { adapter: null, live: { sessionId: cmd.sessionId, busy: false, approvals: [] }, idleTimer: null, skillsHome: cmd.skillsHome, snapshotHomes: new Set(), deliveryVersion:0, pendingSends:new Set() };
+        const entry: Entry = { adapter: null, engine:cmd.engine, live: { sessionId: cmd.sessionId, busy: false, approvals: [] }, idleTimer: null, skillsHome: cmd.skillsHome, snapshotHomes: new Set(), deliveryVersion:0, pendingSends:new Set() };
         this.sessions.set(cmd.sessionId, entry);
         // An engine this runner doesn't know (a newer hub talking to an older daemon) must not run as another engine.
         const start = this.start ?? (Object.hasOwn(ENGINES, cmd.engine) ? ENGINES[cmd.engine] : null);
@@ -230,7 +290,11 @@ export class Runner {
           const skillSnapshotHome = cmd.skillSnapshot
             ? materializeSkillSnapshot(cmd.skillsHome ?? config.skillsHome, cmd.skillSnapshot, this.protectedHomes()) : undefined;
           if (skillSnapshotHome) entry.snapshotHomes.add(skillSnapshotHome);
+          const managedProfile=cmd.engine==='claude'&&this.profilesEnabled;
+          const profileId=managedProfile?this.profiles.selected(cmd.sessionId):null;
+          if(managedProfile)this.profiles.bind(cmd.sessionId,profileId);
           entry.adapter = start({
+            ...(profileId && {claudeConfigDir:this.profiles.directory(profileId)}),
             sessionId: cmd.sessionId, cwd: cmd.cwd, prompt: cmd.prompt, requestInputId: cmd.requestInputId,
             onRequestStarted: id => {
               if (this.sessions.get(cmd.sessionId) !== entry) return;
@@ -250,6 +314,7 @@ export class Runner {
         break;
       }
       case 'send': {
+        if(this.switchingProfiles.has(cmd.sessionId)){this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
         const entry = this.sessions.get(cmd.sessionId);
         if (!entry?.adapter) break;
         let skillSnapshotHome: string | undefined;

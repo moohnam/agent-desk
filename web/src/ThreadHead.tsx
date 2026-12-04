@@ -1,3 +1,4 @@
+import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
 import { Bot, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
@@ -24,6 +25,7 @@ export function ThreadHead({ task, project, projects = [], onMoved, model, event
   /** The subagent pane: open, and how many of the task's subagents run now. */
   subagents?: { open: boolean; running: number }; onSubagents?: () => void;
 }) {
+  const [profileSelection,setProfileSelection]=useState<{task:string;id:string|null}>();
   const isNote = task?.kind === 'note';
   const workdir = task?.cwd ?? project?.root_path;
   const turns = events.filter((e) => e.kind === 'status' && e.payload.state === 'turn_done').length;
@@ -134,7 +136,8 @@ export function ThreadHead({ task, project, projects = [], onMoved, model, event
               {/* Switched by a tag, but no turn has run on it yet. */}
               {task.model && !modelMatches(task.model,model) ? ` → ${modelLabel(task.model)} (다음 턴)` : ''}
               {task.effort ? ` · effort ${task.effort}` : ''}</span>
-            <ThreadUsage task={task} model={model} />
+            {(task.engine!=='claude'||task.source==='external'||profileSelection?.task===task.id&&profileSelection.id===null)&&<ThreadUsage task={task} model={model} />}
+            {task.source==='app'&&<TaskAccountProfile task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({task:task.id,id})} />}
             {turns > 0 && <span>턴 {turns}</span>}
             {task.permission_mode && task.source !== 'external' && <span>요청한 승인 모드 {MODE_LABEL[task.permission_mode]}</span>}
             {task.source === 'external' ? <span>외부 세션</span>

@@ -1,3 +1,4 @@
+import {profileEnvironment} from './account-profiles.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
 import { randomUUID } from 'node:crypto';
@@ -266,6 +267,7 @@ export const startClaude: StartEngine = (opts) => {
       ...(opts.subagents && { forwardSubagentText: true }),
       plugins: opts.skillsHome ? [{ type: 'local', path: opts.skillsHome }] : undefined,
       ...claudeMcpOptions(opts.mcp, opts.connectorMcp),
+      ...(opts.claudeConfigDir && {env:profileEnvironment(opts.claudeConfigDir,claudeMcpOptions(opts.mcp, opts.connectorMcp).env)}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: deskInstructions(opts.skillsHome, opts.instructions) },
       canUseTool: (toolName, input, { signal }) => new Promise<PermissionResult>((resolve) => {
         const approvalId = randomUUID();
@@ -328,7 +330,7 @@ export const startClaude: StartEngine = (opts) => {
     } else if (m.type === 'result') {
       // A background task's completion notice yields an empty turn with no model call; it neither
       // says anything nor ends the user's turn.
-      if (m.subtype === 'success' && m.num_turns === 0) {
+      if (m.subtype === 'success' && !m.is_error && m.num_turns === 0) {
         if (backgroundTurn) {
           backgroundTurn = false;
           awaitingBackgroundTurn = true;
@@ -337,7 +339,7 @@ export const startClaude: StartEngine = (opts) => {
         return;
       }
       backgroundTurn = awaitingBackgroundTurn = false;
-      const state = m.subtype === 'success' ? 'turn_done' : interrupting ? 'interrupted' : 'error';
+      const state = m.subtype === 'success' && !m.is_error ? 'turn_done' : interrupting ? 'interrupted' : 'error';
       interrupting = false;
       emit({ type: 'event', sessionId, event: {
         kind: 'status', state,

@@ -1,3 +1,4 @@
+import {validProfileAction,type ProfileAction,type ProfileReport} from '../../../shared/account-profiles.ts';
 import {modelReference, type EngineName} from '../../../shared/compose.ts';
 import {checkModelCatalogs, type ModelCatalogs} from '../../../shared/model-catalog.ts';
 import { DEFAULT_INSTRUCTIONS } from '../instruction-store.ts';
@@ -78,6 +79,34 @@ export class RemoteRunners implements RunnerPort {
   private localUsageSupported = false;
   private remoteUsage = new Map<string, UsageProbe>();
   private usageSupported = new Set<string>();
+
+  private profileSupport=new Set<string>();
+  private profileResults=new Map<string,{runner:string;at:number;report?:ProfileReport}>();
+  profilesHello(id:string,supported:boolean){if(supported)this.profileSupport.add(id);else this.profileSupport.delete(id);}
+  acceptProfiles(report:ProfileReport,runner='local'){
+    const pending=this.profileResults.get(report.requestId);
+    if(pending?.runner===runner)pending.report=report;
+  }
+  profileOperation(runner:string,request:ProfileAction){
+    if(!validProfileAction(request))throw new HttpError(400,'계정 요청 형식이 잘못되었습니다');
+    if(runner===this.local.id)runner='local';
+    const peer=runner==='local'?undefined:this.peer(runner);
+    if(runner!=='local'&&!peer)throw new HttpError(404,'등록되지 않은 러너입니다');
+    if(!(peer?this.online(peer):this.local.connected))throw new HttpError(409,'러너가 연결된 뒤 다시 시도하세요');
+    if(!this.profileSupport.has(runner))throw new HttpError(409,'계정 프로필을 사용하려면 러너를 업데이트하세요');
+    for(const [key,value] of this.profileResults)if(Date.now()-value.at>120000)this.profileResults.delete(key);
+    if(this.profileResults.size>=100)throw new HttpError(429,'계정 요청이 많습니다. 잠시 뒤 다시 시도하세요');
+    const requestId='profiles-'+randomUUID();
+    const cmd:HubToRunner={type:'account_profiles',sessionId:requestId,request,expiresAt:Date.now()+20000};
+    this.profileResults.set(requestId,{runner,at:Date.now()});
+    if(peer)this.db.prepare('INSERT INTO remote_command (runner_id,session_id,kind,payload) VALUES (?,?,?,?)').run(peer.id,requestId,cmd.type,JSON.stringify(cmd));
+    else this.local.handle(cmd);
+    return {requestId};
+  }
+  profileResult(id:string){
+    const value=this.profileResults.get(id);if(!value)throw new HttpError(404,'계정 요청이 만료되었습니다. 다시 조회하세요');
+    return value.report ?? {requestId:id,pending:true};
+  }
 
   localUsageHello(id: string, supported: boolean) {
     if (this.localUsageId !== id) {
@@ -343,7 +372,11 @@ export class RemoteRunners implements RunnerPort {
     this.db.exec('SAVEPOINT remote_exchange');
     try {
       this.db.prepare('DELETE FROM remote_command WHERE runner_id = ? AND seq <= ?').run(id, input.commandAck);
-      for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) this.onMessage(item.value, item.created_at);
+      for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) {
+        if(item.value.type==='account_profiles')this.acceptProfiles(item.value.report,id);
+        else this.onMessage(item.value, item.created_at);
+      }
+      this.profilesHello(id,input.accountProfiles===true);
       this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ? WHERE id = ?')
         .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, id);
       if (!input.more) {
