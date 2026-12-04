@@ -94,6 +94,7 @@ export interface DeckKeyContext {
   queue: QueueItem[];
   /** The focused row of the response queue, when the queue has the keys. */
   queueFocus: number | null;
+  hasQueueSuggestion: boolean;
   activeCol: DeckColumn | undefined;
   activeIdx: number;
   selectedPost: Post | undefined;
@@ -217,7 +218,11 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
           else if (item) setToast('질문은 Enter로 스레드를 열어 답합니다.');
           break;
         case 'Enter': if (item) openQueueItem(item); break;
-        case 'a': if (!item) c.openResponseQueue(); else setQueueFocus(null); break;
+        case 'a':
+          if (ev.repeat) break;
+          if (!item && c.hasQueueSuggestion) c.openResponseQueue();
+          else setQueueFocus(null);
+          break;
         case 'q': setQueueFocus(null); break;
         case '?': setHelp(true); break;
         default: used = false;

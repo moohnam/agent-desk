@@ -387,6 +387,22 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.activeElement?.closest('.queue-row.selected')?.textContent.includes('ap-local'));
       await Promise.all([page.waitForRequest(req => req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')), page.keyboard.press('y')]);
       assert.equal(localDecisions.length, 1);
+      await pushApproval('ap-local','2026-01-03T00:00:00Z','allowed');
+      await page.waitForSelector('.queue-head:focus');
+      await page.keyboard.press('y');
+      assert.equal(approvals, 1, 'removing the selected row must not send y to the underlying thread');
+      await pushApproval('later-local-2','2026-01-04T00:00:00Z','allowed');
+      await page.waitForSelector('.queue-row[data-suggested]', {hidden:true});
+      await page.evaluate(async () => {
+        for (const message of [
+          {type:'approval', approval:{id:'ap2', task_id:'t2', status:'allowed'}},
+          {type:'question', question:{id:'q2', task_id:'t2', status:'answered'}},
+        ]) await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify(message)});
+      });
+      await page.waitForSelector('.queue-row', {hidden:true});
+      assert.ok(await page.$('.queue-head:focus'));
+      await page.keyboard.press('a');
+      await page.waitForSelector('.queue.focused', {hidden:true});
     }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {

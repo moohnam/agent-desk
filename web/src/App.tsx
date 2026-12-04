@@ -544,15 +544,15 @@ export function App() {
     ? queue.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id))
     : queue, [queue, locationFilter, visibleTasks]);
   // Network updates can reorder the queue between focusing a row and pressing a key.
-  const queueIndex = queue.findIndex(item=>item.id===queueFocusId);
-  const queueFocus = queueFocusId === QUEUE_HEADER && queue.length ? -1 : queueIndex < 0 ? null : queueIndex;
+  // A vanished row returns to the header (-1). Only an explicit exit returns keys to the deck.
+  const queueFocus = queueFocusId === null ? null : queue.findIndex(item => item.id === queueFocusId);
   const openResponseQueue = () => {
     if (queue.length) setQueueFocusId(visibleQueue[0]?.id ?? QUEUE_HEADER);
     else setToast('응답 대기가 없습니다.');
   };
-  const setQueueFocus = (index:number|null) => setQueueFocusId(index===null ? null : queue[index]?.id ?? null);
-  useEffect(() => {
-    if (queueFocusId && queueFocus===null) setQueueFocusId(null);
+  const setQueueFocus = (index:number|null) => setQueueFocusId(index===null ? null : queue[index]?.id ?? QUEUE_HEADER);
+  useLayoutEffect(() => {
+    if (typeof queueFocusId === 'string' && queueFocus === -1) setQueueFocusId(QUEUE_HEADER);
   }, [queueFocusId, queueFocus]);
   const counts = useMemo(() => {
     const c = { running: 0, error: 0, stalled: 0 };
@@ -1388,7 +1388,7 @@ export function App() {
   // Install the handler in the same commit as the rows it acts on.
   useLayoutEffect(() => {
     const keys: DeckKeyContext = {
-      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueFocus, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
+      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueFocus, hasQueueSuggestion: visibleQueue.length > 0, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
       noteAction: (postId, action) => {
         const button = threadFeed()?.querySelector<HTMLButtonElement>(`[data-post="${postId}"] button[data-note-action="${action}"]:not(:disabled)`);

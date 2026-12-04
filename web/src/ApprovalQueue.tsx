@@ -39,6 +39,7 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
   const panelId = useId();
   const header = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const manualScroll = useRef(false);
   // The list shows whenever something waits, not only in keyboard mode (`focus`, entered with `a`).
   // Folded away, it opens again when a new item arrives.
   const [folded, setFolded] = useState(false);
@@ -59,9 +60,10 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
     if (focus !== -1) row.scrollIntoView({ block: 'nearest' });
   }, [focus]);
   useLayoutEffect(() => {
-    if (suggestedId) list.current?.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
-  }, [suggestedId]);
-  if (!items.length) return null;
+    if (focus !== -1) manualScroll.current = false;
+    if (suggestedId && !manualScroll.current) list.current?.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
+  }, [suggestedId, focus]);
+  if (!items.length && focus === null) return null;
   const otherCount = items.length - visibleCount;
   const otherLabel = otherCount > 0 && <span className="muted small">다른 위치 {otherCount}개</span>;
   const cur = focus != null ? items[focus] : undefined;
@@ -83,7 +85,7 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
         <span className="spacer" />
         <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(null); }}><ChevronDown /></button>
       </header>
-      <div className="queue-list" ref={list}>
+      <div className="queue-list" ref={list} onWheel={() => { if (focus === -1) manualScroll.current = true; }}>
       {items.map((item, i) => {
         if (item.kind === 'workspace') return (
           <div key={item.id} data-queue-index={i} data-suggested={item.id === suggestedId || undefined} tabIndex={0} className={`queue-row${focus===i?' selected':''}`}
@@ -136,7 +138,7 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
         );
       })}
       </div>
-      <p className="queue-hint" aria-live={focus === -1 ? 'polite' : undefined} id={panelId + '-hint'}>{focus === -1 ? (suggestedId ? '이 위치에 요청이 도착했습니다. j, ↓ 또는 a로 표시된 행을 선택하세요.' : '이 위치에 대기 중인 요청이 없습니다. Tab을 누르면 접기 버튼으로, 한 번 더 누르면 첫 요청으로 이동합니다.') : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
+      <p className="queue-hint" aria-live={focus === -1 ? 'polite' : undefined} id={panelId + '-hint'}>{focus === -1 ? (suggestedId ? '선택할 요청이 있습니다. j, ↓ 또는 a로 표시된 행을 선택하세요.' : !items.length ? '대기 중인 요청이 없습니다. a 또는 Esc로 목록 선택을 끝냅니다.' : '이 위치에 대기 중인 요청이 없습니다. Tab을 누르면 접기 버튼으로, 한 번 더 누르면 첫 요청으로 이동합니다.') : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
         ? 'j/k 이동 · Enter 스레드에서 답하기 · Esc 목록 선택 끝내기'
         : 'j/k 이동 · y 승인 · n 거절 · Enter 스레드 · Esc 목록 선택 끝내기'}</p>
       </section>}
