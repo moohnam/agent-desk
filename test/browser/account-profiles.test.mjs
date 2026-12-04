@@ -8,15 +8,15 @@ import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 test('Claude account selection persists on reload; Codex and Agy only explain future support', {timeout:45000},async()=>{
  const data=interactionData(3,'short'),dist=resolve(import.meta.dirname,'../../web/dist');
- let engine='claude',selectedId=null;const writes=[],reports=new Map();
- const profiles=[{id:'11111111-1111-1111-1111-111111111111',name:'업무 계정',status:'ready'}];
+ let engine='claude',selectedId=null,sessionId='original-session';const writes=[],reports=new Map(),streams=new Set();
+ const profiles=[{id:'11111111-1111-1111-1111-111111111111',name:'업무 계정',status:'ready'},{id:'33333333-3333-3333-3333-333333333333',name:'개인 계정',status:'ready'}];
  const view=()=>({profiles,defaultId:null,selectedId});
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
-  if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
+  if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');streams.add(res);req.on('close',()=>streams.delete(res));return;}
   if(url.pathname.startsWith('/api/')){
    let body=data(url)??[];
-   if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,engine,source:'app',runner_id:'test',runner_connected:true}))};
+   if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,engine,source:'app',runner_id:'test',runner_connected:true,reply_session_id:sessionId}))};
    if(url.pathname==='/api/updates')body={...body,targets:[]};
    if(url.pathname.endsWith('/account-profiles')&&req.method==='POST'){
     let raw='';for await(const c of req)raw+=c;const input=JSON.parse(raw);writes.push(input);
@@ -44,6 +44,13 @@ test('Claude account selection persists on reload; Codex and Agy only explain fu
   await page.waitForFunction(()=>document.body.textContent.includes('계정을 변경했습니다'));
   assert.equal(writes.filter(w=>w.action==='select').length,1);
   await open();await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='계정 · 업무 계정'));
+  const beforeReset=writes.filter(w=>w.action==='list').length;
+  sessionId='reset-session';selectedId='33333333-3333-3333-3333-333333333333';
+  const resetTask={...data(new URL('http://fixture/api/state')).tasks.find(t=>t.id==='t0'),engine,source:'app',runner_id:'test',runner_connected:true,reply_session_id:sessionId};
+  assert.ok(streams.size,'the existing page has an active event stream');
+  for(const stream of streams)stream.write(`data: ${JSON.stringify({source:'',message:{type:'task',task:resetTask}})}\n\n`);
+  await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='계정 · 개인 계정'));
+  assert.equal(writes.filter(w=>w.action==='list').length,beforeReset+1,'the unchanged task reloads its account for the new session');
   for(const next of ['codex','agy']){engine=next;await open();const before=writes.length;await clickAccount();await page.waitForFunction(()=>document.body.textContent.includes('계정 프로필 기능은 추후 지원 예정입니다'));assert.equal(writes.length,before);assert.equal(await page.$('[role="dialog"]'),null);}
   await page.click('.settings-button');
   await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('러너·세션')).click());
@@ -51,6 +58,7 @@ test('Claude account selection persists on reload; Codex and Agy only explain fu
   const area='.settings-content[aria-label="러너·세션"]';
   await page.waitForSelector(area+' input[placeholder="개인 계정 / 업무 계정"]');
   await page.type(area+' input[placeholder="개인 계정 / 업무 계정"]','fixture');
+  await page.waitForFunction(area=>[...document.querySelectorAll(area+' button')].some(b=>b.textContent==='계정 추가'&&!b.disabled),{},area);
   await page.$$eval(area+' button',bs=>bs.find(b=>b.textContent==='계정 추가').click());
   await page.waitForFunction(()=>document.body.textContent.includes('fixture · 확인 필요'));
   await page.$$eval('section.field-group .field-group',rows=>rows.find(r=>r.textContent.includes('fixture')).querySelector('button').click());

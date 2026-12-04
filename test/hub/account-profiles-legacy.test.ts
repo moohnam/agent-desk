@@ -34,11 +34,12 @@ test('resuming an unbound pre-profile conversation preserves its CLI login and p
 
 test('new and forked conversations use the default while bound resumes preserve explicit selection',t=>{
  const f=fixture(t);const other=f.profiles.create('선택한 계정');
- f.profiles.bind('bound',other.id);
+ f.profiles.bind('bound',other.id);f.profiles.bind('explicit-cli',null);
  f.runner.handle({...f.start,sessionId:'bound',resume:'bound-history'});
+ f.runner.handle({...f.start,sessionId:'explicit-cli',resume:'cli-history'});
  f.runner.handle({...f.start,sessionId:'new'});
  f.runner.handle({...f.start,sessionId:'fork',resume:'parent-history',fork:true});
- assert.deepEqual(f.starts.map(o=>o.claudeConfigDir),[f.profiles.directory(other.id),f.profiles.directory(f.profile.id),f.profiles.directory(f.profile.id)]);
+ assert.deepEqual(f.starts.map(o=>o.claudeConfigDir),[f.profiles.directory(other.id),undefined,f.profiles.directory(f.profile.id),f.profiles.directory(f.profile.id)]);
 });
 
 test('task profile lookup displays the legacy CLI account before its first upgraded resume',async t=>{

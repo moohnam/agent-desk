@@ -49,14 +49,14 @@ export function AccountProfiles({runner}:{runner:string}){
 export function TaskAccountProfile({task,onNotice,onSelected}:{task:TaskView;onNotice:(text:string)=>void;onSelected:(id:string|null)=>void}){
  const [open,setOpen]=useState(false);const [result,setResult]=useState<ProfileReport>();
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const version=useRef(0);
- useEffect(()=>{version.current++;setOpen(false);setResult(undefined);setBusy(false);setError('');return()=>{version.current++;};},[task.id]);
+ useEffect(()=>{version.current++;setOpen(false);setResult(undefined);setBusy(false);setError('');return()=>{version.current++;};},[task.id,task.reply_session_id,task.runner_id,task.engine]);
  const run=async(action:'list'|'select',id?:string)=>{
   const token=++version.current;setBusy(true);setError('');
   try{const next=await api.taskAccountProfiles(task.id,action,id);if(version.current!==token)return;setResult(next);onSelected(next.view?.selectedId??null);if(action==='select')onNotice('계정을 변경했습니다. 다음 메시지부터 같은 대화를 선택한 계정으로 이어갑니다.');}
   catch(e){if(version.current===token)setError(e instanceof Error?e.message:String(e));}
   finally{if(version.current===token)setBusy(false);}
  };
- useEffect(()=>{if(task.engine==='claude')void run('list');},[task.id]);
+ useEffect(()=>{if(task.engine==='claude')void run('list');},[task.id,task.reply_session_id,task.runner_id,task.engine]);
  const selected=result?.view?.profiles.find(p=>p.id===result.view?.selectedId)?.name??'기존 CLI 로그인';
  return <>
   <button type="button" className="btn" onClick={()=>{if(task.engine!=='claude'){onNotice(`${ENGINE_LABEL[task.engine as EngineName]??task.engine} 계정 프로필 기능은 추후 지원 예정입니다.`);return;}setOpen(true);void run('list');}}>계정{result?` · ${selected}`:''}</button>

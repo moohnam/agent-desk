@@ -57,7 +57,7 @@ export type HubToRunner =
   /** Changes what is given; takes effect from the next turn. */
   /** Metadata only; sessionId is a control-channel identifier, never an engine session. */
   | { type: 'refresh_models'; sessionId: string; force?: boolean }
-  | { type:'account_profiles'; sessionId:string; request:ProfileAction; expiresAt?:number; retainedSessionIds?:string[] }
+  | { type:'account_profiles'; sessionId:string; request:ProfileAction; expiresAt?:number; retainedSessionIds?:string[]; existingSession?:boolean }
   | { type: 'refresh_usage'; sessionId: string; request: UsageRequest }
   | { type: 'set_model'; sessionId: string; model?: ModelName; effort?: Effort }
   | { type: 'interrupt'; sessionId: string }
@@ -209,7 +209,7 @@ export function checkHubToRunner(m: unknown): HubToRunner | string {
     case 'set_mode': return MODES.includes(m.permissionMode as string) ? m as HubToRunner : 'set_mode: bad mode';
     case 'set_model': return optStr(m.model) && optStr(m.effort) ? m as HubToRunner : 'set_model: bad fields';
     case 'refresh_models': return m.force === undefined || typeof m.force === 'boolean' ? m as HubToRunner : 'refresh_models: bad force';
-    case 'account_profiles': return validProfileAction(m.request) && (m.retainedSessionIds===undefined || Array.isArray(m.retainedSessionIds)&&m.retainedSessionIds.every(id=>typeof id==='string')) && (m.expiresAt===undefined || typeof m.expiresAt==='number'&&Number.isFinite(m.expiresAt)) ? m as HubToRunner : 'bad account profile request';
+    case 'account_profiles': return validProfileAction(m.request) && (m.existingSession===undefined || typeof m.existingSession==='boolean') && (m.retainedSessionIds===undefined || Array.isArray(m.retainedSessionIds)&&m.retainedSessionIds.every(id=>typeof id==='string')) && (m.expiresAt===undefined || typeof m.expiresAt==='number'&&Number.isFinite(m.expiresAt)) ? m as HubToRunner : 'bad account profile request';
     case 'refresh_usage': return checkUsageRequest(m.request) ? m as HubToRunner : 'refresh_usage: bad request';
     case 'interrupt': case 'close': return m as HubToRunner;
     case 'approval_result':

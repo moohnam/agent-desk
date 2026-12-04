@@ -33,8 +33,8 @@ export class AccountProfiles {
  }
  private profile(id:string){const p=this.data.profiles.find(p=>p.id===id);if(!p)throw new Error('등록되지 않은 계정 프로필입니다');return p;}
  directory(id:string){this.profile(id);return join(this.root,id);}
- selected(session:string){return Object.hasOwn(this.data.bindings,session)?this.data.bindings[session]:this.data.defaultId;}
- view(session?:string):AccountProfileView{return {profiles:this.data.profiles.map(p=>({...p})),defaultId:this.data.defaultId,...(session?{selectedId:this.selected(session)}:{})};}
+ selected(session:string,existingSession=false){return Object.hasOwn(this.data.bindings,session)?this.data.bindings[session]:existingSession?null:this.data.defaultId;}
+ view(session?:string,existingSession=false):AccountProfileView{return {profiles:this.data.profiles.map(p=>({...p})),defaultId:this.data.defaultId,...(session?{selectedId:this.selected(session,existingSession)}:{})};}
  create(name:string){
   name=name.trim();if(!name||name.length>60)throw new Error('계정 이름은 1~60자로 입력하세요');
   if(this.data.profiles.length>=20)throw new Error('계정은 러너마다 최대 20개 등록할 수 있습니다');

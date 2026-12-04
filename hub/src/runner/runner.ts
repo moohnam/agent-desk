@@ -71,7 +71,7 @@ export class Runner {
     this.mcp = opts.mcp;
   }
 
-  private async profileCommand(requestId:string,request:ProfileAction,retainedSessionIds?:string[]){
+  private async profileCommand(requestId:string,request:ProfileAction,retainedSessionIds?:string[],existingSession=false){
     try{
       let loginCommand:string|undefined;
       const session='session' in request?request.session:undefined;
@@ -113,7 +113,7 @@ export class Runner {
           break;
         }
       }
-      this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view:this.profiles.view(session),...(loginCommand&&{loginCommand})}});
+      this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view:this.profiles.view(session,existingSession),...(loginCommand&&{loginCommand})}});
     }catch(error){this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,error:errorText(error)}});}
   }
 
@@ -274,7 +274,7 @@ export class Runner {
       case 'account_profiles': {
         if(cmd.expiresAt!==undefined&&Date.now()>cmd.expiresAt){this.emit({type:'account_profiles',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'계정 요청이 만료되어 적용하지 않았습니다. 다시 시도하세요.'}});break;}
         if(!this.profileRequests.has(cmd.sessionId)){
-          const work=this.profileCommand(cmd.sessionId,cmd.request,cmd.retainedSessionIds);this.profileRequests.set(cmd.sessionId,work);
+          const work=this.profileCommand(cmd.sessionId,cmd.request,cmd.retainedSessionIds,cmd.existingSession);this.profileRequests.set(cmd.sessionId,work);
           void work.finally(()=>this.profileRequests.delete(cmd.sessionId));
         }
         break;
@@ -299,7 +299,7 @@ export class Runner {
             ? materializeSkillSnapshot(cmd.skillsHome ?? config.skillsHome, cmd.skillSnapshot, this.protectedHomes()) : undefined;
           if (skillSnapshotHome) entry.snapshotHomes.add(skillSnapshotHome);
           const managedProfile=cmd.engine==='claude'&&this.profilesEnabled;
-          const profileId=managedProfile?this.profiles.selected(cmd.sessionId):null;
+          const profileId=managedProfile?this.profiles.selected(cmd.sessionId,!!cmd.resume&&!cmd.fork):null;
           if(managedProfile)this.profiles.bind(cmd.sessionId,profileId);
           entry.adapter = start({
             ...(profileId && {claudeConfigDir:this.profiles.directory(profileId)}),
