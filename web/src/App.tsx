@@ -69,6 +69,7 @@ const SEARCH_DEBOUNCE_MS = 250;
 const VIEW_ICON = { custom: Columns3, project: Folder, task: ListTodo, status: LayoutDashboard };
 /** "작업별 컬럼으로 나누기" makes at most this many columns at once. */
 const SPLIT_MAX = 6;
+const QUEUE_HEADER = Symbol('queue header');
 /** On a phone there are no columns: one feed of everything, with the thread laid over it. */
 const PHONE_FEED: ColumnDef = { id: 'phone', title: '전체', filter: {} };
 const THREAD_WIDTH = 460;
@@ -111,13 +112,13 @@ export function App() {
   const updateVersion = updates.view?.latest ?? updates.view?.available;
   const newVersion = !!updates.view?.current && !!updateVersion && updateVersion !== updates.view.current;
   const [locationFilter,setLocationFilter]=useState(initialLocation);
-  const changeLocation=(value:string)=>{setLocationFilter(value);try{localStorage.setItem('agent-desk.location',value);}catch{/* optional preference */}};
+  const changeLocation=(value:string)=>{jumpIndex.current={};setQueueFocusId(null);setLocationFilter(value);try{localStorage.setItem('agent-desk.location',value);}catch{/* optional preference */}};
   const visibleTasks=useMemo(()=>new Map([...hub.tasks].filter(([,t])=>inLocation(t,locationFilter))),[hub.tasks,locationFilter]);
   const visibleProjects=useMemo(()=>{if(!locationFilter)return hub.projects;const ids=new Set([...visibleTasks.values()].map(t=>t.project_id));return hub.projects.filter(p=>ids.has(p.id));},[hub.projects,visibleTasks,locationFilter]);
   const [custom, setCustom] = useColumns();
   const { view, setView, byTask: viewByTask, setByTask: setViewByTask, order: viewOrder, setOrder: setViewOrder } = useView();
   const [widths, setWidth] = useColumnWidths();
-  const [queueFocusId, setQueueFocusId] = useState<string | null>(null);
+  const [queueFocusId, setQueueFocusId] = useState<string | typeof QUEUE_HEADER | null>(null);
   const [threadTask, setThreadTask] = useState<string | null>(null);
   const references = useThreadReferences(threadTask, hub.gone);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
@@ -194,6 +195,7 @@ export function App() {
     return () => clearInterval(t);
   }, []);
   const drafts = useDraftTasks();
+  const visibleDrafts = useMemo(() => [...drafts].filter(id => visibleTasks.has(id)), [drafts, visibleTasks]);
   // Recomputed on every tick, since a task stalls without any new message.
   const stalled = useMemo(() => {
     const now = Date.now();
@@ -535,20 +537,32 @@ export function App() {
   const selectedPost = activeCol?.posts.find((p) => p.id === selection[activeCol.id]);
 
   const workspaceRequests=useWorkspaceRequests(hub.local);
-  const queue = useMemo(() => queueItems(hub.approvals.values(), hub.questions.values(), hub.tasks.values(),workspaceRequests.requests),
-    [hub.approvals, hub.questions, hub.tasks,workspaceRequests.requests]);
+  // The dock and thread shortcuts must still reach pending requests at other locations.
+  const queue = useMemo(() => queueItems(hub.approvals.values(), hub.questions.values(), hub.tasks.values(), workspaceRequests.requests),
+    [hub.approvals, hub.questions, hub.tasks, workspaceRequests.requests]);
+  const visibleQueue = useMemo(() => locationFilter
+    ? queue.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id))
+    : queue, [queue, locationFilter, visibleTasks]);
   // Network updates can reorder the queue between focusing a row and pressing a key.
-  const queueIndex = queue.findIndex(item=>item.id===queueFocusId);
-  const queueFocus = queueIndex < 0 ? null : queueIndex;
-  const setQueueFocus = (index:number|null) => setQueueFocusId(index===null ? null : queue[index]?.id ?? null);
-  useEffect(() => {
-    if (queueFocusId && queueFocus===null) setQueueFocusId(null);
+  // A vanished row returns to the header (-1). Only an explicit exit returns keys to the deck.
+  const queueFocus = queueFocusId === null ? null : queue.findIndex(item => item.id === queueFocusId);
+  const openResponseQueue = () => {
+    if (queue.length) setQueueFocusId(visibleQueue[0]?.id ?? QUEUE_HEADER);
+    else setToast('응답 대기가 없습니다.');
+  };
+  const setQueueFocus = (index:number|null) => setQueueFocusId(index===null ? null : queue[index]?.id ?? QUEUE_HEADER);
+  useLayoutEffect(() => {
+    if (typeof queueFocusId === 'string' && queueFocus === -1) setQueueFocusId(QUEUE_HEADER);
   }, [queueFocusId, queueFocus]);
   const counts = useMemo(() => {
-    const c = { running: 0, error: 0 };
-    for (const t of hub.tasks.values()) { if(taskRunning(t))c.running++; if(t.status==='error')c.error++; }
+    const c = { running: 0, error: 0, stalled: 0 };
+    for (const t of visibleTasks.values()) {
+      if (taskRunning(t)) c.running++;
+      if (t.status === 'error') c.error++;
+      if (stalled.has(t.id)) c.stalled++;
+    }
     return c;
-  }, [hub.tasks]);
+  }, [visibleTasks, stalled]);
   // Drafts outlive nothing they belong to: a deleted task, or a question answered elsewhere.
   useEffect(() => {
     if (!hub.synced) return;
@@ -1114,7 +1128,7 @@ export function App() {
   }, [deck, drafts]);
   /** "작성 중": opens the threads holding an unsent reply in turn, with the cursor in the reply box. */
   const jumpDraft = () => {
-    const list = [...drafts].filter((id) => hub.tasks.has(id))
+    const list = [...visibleDrafts]
       .sort((a, b) => hub.tasks.get(b)!.updated_at.localeCompare(hub.tasks.get(a)!.updated_at));
     if (!list.length) return;
     const i = (jumpIndex.current.draft ?? -1) + 1;
@@ -1122,8 +1136,8 @@ export function App() {
     replyTo(list[i % list.length], activeCol?.id);
   };
   const jumpTo = (key: TaskStatus | 'stalled') => {
-    const hit = (t: TaskView) => (key === 'stalled' ? stalled.has(t.id) : t.status === key);
-    const list = [...hub.tasks.values()].filter(hit).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const hit = (t: TaskView) => (key === 'stalled' ? stalled.has(t.id) : key === 'running' ? taskRunning(t) : t.status === key);
+    const list = [...visibleTasks.values()].filter(hit).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     if (!list.length) return;
     const i = (jumpIndex.current[key] ?? -1) + 1;
     jumpIndex.current[key] = i;
@@ -1371,9 +1385,10 @@ export function App() {
     window.addEventListener('focusin', clear);
     return () => { window.removeEventListener('pointerdown', clear); window.removeEventListener('focusin', clear); };
   }, [activeCol?.id, selectedPost?.id, threadTask]);
-  useEffect(() => {
+  // Install the handler in the same commit as the rows it acts on.
+  useLayoutEffect(() => {
     const keys: DeckKeyContext = {
-      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueFocus, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
+      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueFocus, hasQueueSuggestion: visibleQueue.length > 0, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
       noteAction: (postId, action) => {
         const button = threadFeed()?.querySelector<HTMLButtonElement>(`[data-post="${postId}"] button[data-note-action="${action}"]:not(:disabled)`);
@@ -1385,7 +1400,7 @@ export function App() {
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
         button.click();
       },
-      switchView, setHelp, setQueueFocus, allow, setDenying, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
+      switchView, setHelp, setQueueFocus, openResponseQueue, allow, setDenying, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
       closeCode: codeVisible ? closeCode : subagentsVisible ? closeSubagents : undefined,
@@ -1603,11 +1618,12 @@ export function App() {
           </nav>
         )}
         <nav className="attn" aria-label="주의가 필요한 작업">
-          <Chip kind="wait" n={queue.length} label="응답 대기" hint="a"
-            title="응답 대기열로 이동: 승인 요청과 에이전트 질문 (a)" onClick={() => setQueueFocus(0)} />
+          <Chip kind="wait" n={visibleQueue.length} disabled={!queue.length}
+            detail={queue.length > visibleQueue.length ? `다른 위치 ${queue.length - visibleQueue.length}개` : undefined} label="응답 대기" hint="a"
+            title="응답 대기열로 이동: 승인 요청과 에이전트 질문 (a)" onClick={openResponseQueue} />
           <Chip kind="run" n={counts.running} label="실행 중" title="실행 중인 작업을 차례로 보기" onClick={() => jumpTo('running')} />
-          <Chip kind="stall" n={stalled.size} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
-          <Chip kind="draft" n={drafts.size} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />
+          <Chip kind="stall" n={counts.stalled} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
+          <Chip kind="draft" n={visibleDrafts.length} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />
           <Chip kind="err" n={counts.error} label="오류" title="오류 난 작업을 차례로 보기" onClick={() => jumpTo('error')} />
         </nav>
         <div className="top-actions">
@@ -1642,7 +1658,7 @@ export function App() {
         <div className="runner-warn" role="alert">러너 연결이 끊겼습니다. 실행 중인 세션 상태를 확인할 수 없습니다.</div>
       )}
 
-      <ApprovalQueue onError={setToast} items={queue} tasks={hub.tasks} focus={queueFocus}
+      <ApprovalQueue onError={setToast} items={queue} suggestedId={queueFocus === -1 ? visibleQueue[0]?.id : undefined} localTasks={locationFilter ? visibleTasks : undefined} visibleCount={visibleQueue.length} tasks={hub.tasks} focus={queueFocus}
         onAllow={allow} onDeny={setDenying} onOpen={openQueueItem} onFocus={setQueueFocus} />
 
       <div className={`workspace${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>

@@ -1,6 +1,6 @@
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { ArrowUpRight, ChevronDown, KeyRound, MessageCircleQuestion } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ENGINE_SHORT, REQUEST_TOOL, engineOf } from '../../shared/compose.ts';
 import { askSummary, isAsk } from './AskCard.tsx';
 import { relTime, toolSummary } from './format.ts';
@@ -30,14 +30,17 @@ export function queueItems(approvals: Iterable<Approval>, questions: Iterable<Qu
 }
 
 /** A compact bottom-left launcher opens the pending responses without resizing the deck. */
-export function ApprovalQueue({ items, tasks, focus, onAllow, onDeny, onOpen, onFocus, onError }: {
+export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, tasks, focus, onAllow, onDeny, onOpen, onFocus, onError }: {
   onError?: (message: string) => void;
-  items: QueueItem[]; tasks: Map<string, TaskView>; focus: number | null;
+  items: QueueItem[]; suggestedId?: string; localTasks?: ReadonlyMap<string, TaskView>; visibleCount: number; tasks: Map<string, TaskView>; focus: number | null;
   onAllow: (a: Approval) => void; onDeny: (a: Approval) => void;
   onOpen: (item: QueueItem) => void; onFocus: (i: number | null) => void;
 }) {
   const panelId = useId();
+  const header = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const manualScroll = useRef(false);
+  const autoScrollTop = useRef<number | null>(null);
   // The list shows whenever something waits, not only in keyboard mode (`focus`, entered with `a`).
   // Folded away, it opens again when a new item arrives.
   const [folded, setFolded] = useState(false);
@@ -51,13 +54,27 @@ export function ApprovalQueue({ items, tasks, focus, onAllow, onDeny, onOpen, on
   // a field being typed in or a dialog: a row taking the focus there would turn the next `y` typed
   // into an approval.
   useEffect(() => {
-    const row = focus != null ? list.current?.querySelector<HTMLElement>(`[data-queue-index="${focus}"]`) : null;
+    const row = focus === -1 ? header.current : focus != null ? list.current?.querySelector<HTMLElement>(`[data-queue-index="${focus}"]`) : null;
     const active = document.activeElement as HTMLElement | null;
     if (!row || active?.closest('[role="dialog"], input, textarea, select, [contenteditable="true"]')) return;
     if (!row.contains(active)) row.focus({ preventScroll: true });
-    row.scrollIntoView({ block: 'nearest' });
+    if (focus !== -1) row.scrollIntoView({ block: 'nearest' });
   }, [focus]);
-  if (!items.length) return null;
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (focus !== -1 || !el) {
+      manualScroll.current = false;
+      autoScrollTop.current = null;
+      return;
+    }
+    // A scroll event can arrive after a newer suggestion has already committed.
+    if (autoScrollTop.current !== null && el.scrollTop !== autoScrollTop.current) manualScroll.current = true;
+    if (suggestedId && !manualScroll.current) el.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
+    autoScrollTop.current = el.scrollTop;
+  }, [suggestedId, focus]);
+  if (!items.length && focus === null) return null;
+  const otherCount = items.length - visibleCount;
+  const otherLabel = otherCount > 0 && <span className="muted small">다른 위치 {otherCount}개</span>;
   const cur = focus != null ? items[focus] : undefined;
   return (
     <aside className="queue-dock" aria-label="응답 대기"
@@ -72,16 +89,18 @@ export function ApprovalQueue({ items, tasks, focus, onAllow, onDeny, onOpen, on
         if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest('button')) e.stopPropagation();
       }}>
       {open && <section id={panelId} className={`queue${focus != null ? ' focused' : ''}`} aria-label="승인·질문 목록">
-      <header className="queue-head">
-        <MessageCircleQuestion aria-hidden="true" /><b>응답 대기</b><span className="count">{items.length}</span>
+      <header className="queue-head" ref={header} tabIndex={-1} role="group" aria-label="응답 대기 목록 제목" aria-describedby={focus === -1 ? panelId + '-hint' : undefined}>
+        <MessageCircleQuestion aria-hidden="true" /><b>응답 대기</b><span className="count">{visibleCount}</span>{otherLabel}
         <span className="spacer" />
         <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(null); }}><ChevronDown /></button>
       </header>
-      <div className="queue-list" ref={list}>
+      <div className="queue-list" ref={list} onScroll={e => {
+        if (focus === -1 && e.currentTarget.scrollTop !== autoScrollTop.current) manualScroll.current = true;
+      }}>
       {items.map((item, i) => {
         if (item.kind === 'workspace') return (
-          <div key={item.id} data-queue-index={i} tabIndex={0} className={`queue-row${focus===i?' selected':''}`}
-            onClick={()=>onFocus(i)} onFocus={()=>onFocus(i)} onDoubleClick={()=>onOpen(item)}>
+          <div key={item.id} data-queue-index={i} data-suggested={item.id === suggestedId || undefined} tabIndex={0} className={`queue-row${focus===i?' selected':''}`}
+            onClick={()=>onFocus(i)} onFocus={e => { if (e.target === e.currentTarget || focus != null) onFocus(i); }} onDoubleClick={()=>onOpen(item)}>
             <span className="av mini"><KeyRound size={13} aria-hidden="true" /></span>
             <span className="where"><b>{item.request.workspaceName}</b></span>
             <span className="tool"><span className="qtag">허브 연결</span> {item.request.name} · {item.request.ownerName}</span>
@@ -92,11 +111,12 @@ export function ApprovalQueue({ items, tasks, focus, onAllow, onDeny, onOpen, on
         const task = tasks.get(item.task_id);
         const engine = task?.engine ?? 'claude';
         return (
-          <div key={item.id} data-queue-index={i} tabIndex={0}
-            className={`queue-row ${item.kind}${focus === i ? ' selected' : ''}`} onClick={() => onFocus(i)} onFocus={() => onFocus(i)}
+          <div key={item.id} data-queue-index={i} data-suggested={item.id === suggestedId || undefined} tabIndex={0}
+            className={`queue-row ${item.kind}${focus === i ? ' selected' : ''}`} onClick={() => onFocus(i)} onFocus={e => { if (e.target === e.currentTarget || focus != null) onFocus(i); }}
             onDoubleClick={() => onOpen(item)}>
             <span className={`av mini ${engine}`}>{ENGINE_SHORT[engineOf(engine)]}</span>
             <span className="where" title={task?.title}>
+              {localTasks && !localTasks.has(item.task_id) && <small>다른 위치</small>}
               <span className="pdot" style={{ background: projectColor(task?.project_id ?? '') }} />
               <b>{task?.project_name ?? '?'}</b><span className="ttl">› {task?.title ?? ''}</span>
             </span>
@@ -129,13 +149,13 @@ export function ApprovalQueue({ items, tasks, focus, onAllow, onDeny, onOpen, on
         );
       })}
       </div>
-      <p className="queue-hint">{focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
+      <p className="queue-hint" aria-live={focus === -1 ? 'polite' : undefined} id={panelId + '-hint'}>{focus === -1 ? (suggestedId ? '선택할 요청이 있습니다. j, ↓ 또는 a로 표시된 행을 선택하세요.' : !items.length ? '대기 중인 요청이 없습니다. a 또는 Esc로 목록 선택을 끝냅니다.' : '이 위치에 대기 중인 요청이 없습니다. Tab을 누르면 접기 버튼으로, 한 번 더 누르면 첫 요청으로 이동합니다.') : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
         ? 'j/k 이동 · Enter 스레드에서 답하기 · Esc 목록 선택 끝내기'
         : 'j/k 이동 · y 승인 · n 거절 · Enter 스레드 · Esc 목록 선택 끝내기'}</p>
       </section>}
       {!open && <button className="queue-launcher" aria-expanded={false} aria-controls={panelId}
         title="승인·질문 목록 펼치기 (a: 목록 선택)" onClick={() => setFolded(false)}>
-        <MessageCircleQuestion aria-hidden="true" /><span>응답 대기</span><b>{items.length}</b>
+        <MessageCircleQuestion aria-hidden="true" /><span>응답 대기</span><b>{visibleCount}</b>{otherLabel}
       </button>}
     </aside>
   );

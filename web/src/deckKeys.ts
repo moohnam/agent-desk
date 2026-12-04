@@ -94,6 +94,7 @@ export interface DeckKeyContext {
   queue: QueueItem[];
   /** The focused row of the response queue, when the queue has the keys. */
   queueFocus: number | null;
+  hasQueueSuggestion: boolean;
   activeCol: DeckColumn | undefined;
   activeIdx: number;
   selectedPost: Post | undefined;
@@ -108,6 +109,7 @@ export interface DeckKeyContext {
   // What the keys do
   switchView: (v: View) => void;
   setHelp: (open: boolean) => void;
+  openResponseQueue: () => void;
   setQueueFocus: (row: number | null) => void;
   allow: (a: Approval) => void;
   setDenying: (a: Approval) => void;
@@ -202,6 +204,11 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       const item = queue[queueFocus];
       const a = item?.kind === 'approval' ? item.approval : undefined;
       let used = true;
+      if (!item && ['j', 'ArrowDown', 'k', 'ArrowUp', 'y', 'n', 'Enter'].includes(key)) {
+        e.preventDefault();
+        if (key === 'j' || key === 'ArrowDown') c.openResponseQueue();
+        return;
+      }
       switch (e.key) {
         case 'j': case 'ArrowDown': setQueueFocus(Math.min(queueFocus + 1, queue.length - 1)); break;
         case 'k': case 'ArrowUp': setQueueFocus(Math.max(queueFocus - 1, 0)); break;
@@ -211,7 +218,12 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
           else if (item) setToast('질문은 Enter로 스레드를 열어 답합니다.');
           break;
         case 'Enter': if (item) openQueueItem(item); break;
-        case 'q': case 'a': setQueueFocus(null); break;
+        case 'a':
+          if (ev.repeat) break;
+          if (!item && c.hasQueueSuggestion) c.openResponseQueue();
+          else setQueueFocus(null);
+          break;
+        case 'q': setQueueFocus(null); break;
         case '?': setHelp(true); break;
         default: used = false;
       }
@@ -363,7 +375,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         if (now - pendingDelete.current < 1500) { deleteColumn(activeCol.def.id); pendingDelete.current = 0; }
         else { pendingDelete.current = now; setToast(`D를 한 번 더 누르면 “${activeCol.def.title}” 컬럼을 삭제합니다.`); }
         break;
-      case 'a': if (queue.length) setQueueFocus(0); else setToast('응답 대기가 없습니다.'); break;
+      case 'a': c.openResponseQueue(); break;
       case '<': case '>':
         if (activeCol) setWidth(activeCol.id, widthOf(activeCol.id) + (e.key === '>' ? WIDTH_STEP : -WIDTH_STEP));
         break;
