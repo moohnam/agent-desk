@@ -129,7 +129,11 @@ test('repeating an AGY permission tag sends the command again without claiming n
     assert.deepEqual(f.sent.filter(m=>m.type==='set_mode').map(m=>m.permissionMode),['auto','auto']);
     const phases=f.store.eventsAfter(task.id,0,100).filter(e=>e.kind==='status' && (e.payload as any).state==='mode')
       .map(e=>(e.payload as any).detail.phase);
-    assert.deepEqual(phases,['requested','requested']);
+    assert.deepEqual(phases,[],'a retry must not add status records or claim application');
+    f.hub.sendMessage(task.id,'#ask');
+    const changed=f.store.eventsAfter(task.id,0,100).filter(e=>e.kind==='status' && (e.payload as any).state==='mode');
+    assert.equal(changed.length,1);
+    assert.equal((changed[0].payload as any).detail.phase,'requested');
   } finally {f.close();}
 });
 

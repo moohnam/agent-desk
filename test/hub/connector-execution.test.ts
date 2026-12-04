@@ -476,6 +476,9 @@ test('cross-account mode and model tags cannot change a running grant before que
     }
     f.hub.withConnectorContext(f.context('B'),()=>f.hub.sendMessage(f.task.id,'설정을 바꾸지 않는 대기 입력'));
     assert.equal(f.store.queued().length,1);
+    f.hub.withConnectorContext(f.context('B'),()=>f.hub.sendMessage(f.task.id,`${MODE_LABEL[original.permission_mode]} 같은 모드 대기 입력`));
+    assert.equal(f.store.queued().length,2);
+    assert.equal(f.store.getSession(f.start.sessionId)?.permission_mode,original.permission_mode);
     f.hub.withConnectorContext(f.context('A'),()=>f.hub.sendMessage(f.task.id,tag));
     assert.equal(f.store.getSession(f.start.sessionId)?.permission_mode,mode);
   } finally {f.close();}

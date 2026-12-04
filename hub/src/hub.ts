@@ -731,10 +731,10 @@ export class Hub extends DeskCore {
     const effort = c.effort;
     if (model || effort) this.checkCatalog(engine,model ?? session.model,effort ?? session.effort,undefined,session.runner_id);
     // Persisted mode is the requested setting, not an acknowledgement from the engine.
-    const setMode = c.mode;
-    if ((model || effort || setMode) && this.approvalPending(session.id))
+    const changeMode = c.mode && c.mode !== session.permission_mode;
+    if ((model || effort || changeMode) && this.approvalPending(session.id))
       throw new HttpError(409,'먼저 대기 중인 승인·질문에 답한 뒤 실행 설정을 바꿔 주세요');
-    if ((model || effort || setMode)
+    if ((model || effort || changeMode)
       && this.connectorSwitchBlocked(session.id,this.connectorContext.getStore(),false))
       throw new HttpError(409, '다른 외부 연결 계정의 작업이 끝난 뒤 실행 설정을 바꿀 수 있습니다');
     const input = !wait && content ? this.addEvent(session.id, taskId, 'user', { text: text.trim(), mode: c.mode, skills: c.skills, delivery: c.delivery, ...(asyncQuestionId !== undefined && { async_question_id: asyncQuestionId }), ...context }) : undefined;
@@ -746,11 +746,12 @@ export class Hub extends DeskCore {
       } });
     }
 
-    if (c.mode && setMode) {
-      this.store.updateSession(session.id, { permission_mode: c.mode });
+    if (changeMode) {
+      this.store.updateSession(session.id, { permission_mode: c.mode! });
       this.addEvent(session.id, taskId, 'status', { kind: 'status', state: 'mode', detail: { mode: c.mode, ...(engine === 'agy' && {phase:'requested'}) } });
-      if (live || this.remotes.canQueue(session.id)) this.runner.handle({ type: 'set_mode', sessionId: session.id, permissionMode: c.mode });
     }
+    if (c.mode && (live || this.remotes.canQueue(session.id)))
+      this.runner.handle({ type: 'set_mode', sessionId: session.id, permissionMode: c.mode });
     if (!content) {
       if (receipt && c.mode && !model && !effort) {
         const label = c.mode === 'auto' ? '자동 승인' : '승인 요청';

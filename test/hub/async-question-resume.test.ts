@@ -123,3 +123,34 @@ for (const tag of ['#ask', '#auto']) test(`a mode-only message (${tag}) must not
     assert.deepEqual(hub.store.openAsyncQuestions(a.id),[],'mode plus text remains a real answer');
   } finally { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+
+for (const question of [false,true]) test(`same-mode tagged ${question?'answer':'queued message'} remains accepted during approval`,()=>{
+  let runner!: Runner;
+  const dir=mkdtempSync(join(tmpdir(),'mode-pending-'));
+  const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
+  try {
+    runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex'],close:true},sessions:[]});
+    const task=hub.compose(`@w:${dir} #codex #auto 시작`);
+    const sid=hub.store.latestSession(task.id)!.id;
+    runner.say({type:'approval_request',sessionId:sid,approvalId:'pending',toolName:question?'AskUserQuestion':'Bash',input:question?{questions:[{question:'어떻게?'}]}:{command:'true'}});
+    assert.throws(()=>hub.sendMessage(task.id,'#ask 변경'),/먼저 대기/);
+    const receipt:import('../../shared/api.ts').MessageReceipt={};
+    hub.sendMessage(task.id,'#auto 3번으로',false,receipt);
+    if(question) {
+      assert.equal(receipt.answered,true);
+      assert.equal(hub.store.pendingApprovals().length,0);
+    } else {
+      assert.ok(receipt.queued_id);
+      assert.equal(hub.compose('@w #auto 린트 오류를 모두 고쳐줘').id,task.id);
+      assert.equal(hub.store.queued({sessionId:sid}).length,2);
+    }
+    const events=hub.store.listEvents(task.id).length;
+    const updated=hub.store.getTask(task.id)!.updated_at;
+    const count=runner.sent.filter(c=>c.type==='set_mode').length;
+    hub.sendMessage(task.id,'#auto');
+    assert.equal(runner.sent.filter(c=>c.type==='set_mode').length,count+1);
+    assert.equal(hub.store.listEvents(task.id).length,events);
+    assert.equal(hub.store.getTask(task.id)!.updated_at,updated);
+  } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});
