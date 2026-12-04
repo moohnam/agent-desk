@@ -9,13 +9,14 @@ export function DraftBadge() {
 
 const STATUS_ICON = { wait: MessageCircleQuestion, run: LoaderCircle, stall: Pause, draft: PenLine, err: CircleAlert };
 
-export function Chip({ kind, n, label, hint, title, onClick, disabled = !n }: {
-  kind: keyof typeof STATUS_ICON; n: number; disabled?: boolean; label: string; hint?: string; title: string; onClick: () => void;
+export function Chip({ kind, n, label, detail, hint, title, onClick, disabled = !n }: {
+  kind: keyof typeof STATUS_ICON; n: number; disabled?: boolean; detail?: string; label: string; hint?: string; title: string; onClick: () => void;
 }) {
   const Icon = STATUS_ICON[kind];
+  const description = [`${label} ${n}개`, detail].filter(Boolean).join(' · ');
   return (
-    <button className={`chip ${kind}${n ? '' : ' zero'}`} disabled={disabled} title={`${label} ${n}개 · ${title}`}
-      aria-label={`${label} ${n}개`} aria-keyshortcuts={hint} onClick={onClick}>
+    <button className={`chip ${kind}${disabled ? ' zero' : ''}`} disabled={disabled} title={`${description} · ${title}`}
+      aria-label={description} aria-keyshortcuts={hint} onClick={onClick}>
       <Icon aria-hidden="true" />{n > 0 && <b aria-hidden="true">{n}</b>}
     </button>
   );

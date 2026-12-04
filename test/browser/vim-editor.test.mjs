@@ -320,7 +320,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         void request.continue();
       });
       await page.goto(origin);
-      await page.waitForSelector('.attn .wait[aria-label="응답 대기 0개"]');
+      await page.waitForSelector('.attn .wait:not(.zero):enabled[aria-label="응답 대기 0개 · 다른 위치 2개"]');
       await page.waitForSelector('.queue-dock');
       await page.keyboard.press('a');
       await page.waitForFunction(()=>document.activeElement?.classList.contains('queue-head'));
@@ -328,7 +328,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$('.queue-row.selected'),null);
       assert.equal(await page.$$eval('.queue-row .where small', labels => labels.filter(el=>el.textContent==='다른 위치').length),2);
       assert.equal(await page.$eval('.queue-head .count',el=>el.textContent),'0');
-      await page.keyboard.press('j');
+      for (const key of ['j','k','ArrowDown','ArrowUp','y','n','Enter']) {
+        await page.keyboard.press(key);
+        assert.equal(await page.$('.queue-row.selected'), null);
+      }
+      assert.equal(approvals, 0);
+      await page.click('.queue-row .where');
       await page.waitForSelector('.queue.focused .queue-row.selected');
       assert.equal(await page.$$eval('.queue-row', rows => rows.length), 2);
       await page.keyboard.press('Enter');
@@ -346,6 +351,16 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.keyboard.press('y');
       await approval;
       assert.equal(approvals,1);
+      await page.keyboard.press('a');
+      await page.waitForFunction(()=>document.activeElement?.classList.contains('queue-head'));
+      await page.evaluate(async () => {
+        await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify({
+          type:'approval', approval:{id:'ap-local', task_id:'t0', session_id:'s0', tool_name:'Bash',
+            status:'pending', input:{command:'local arrival'}, created_at:'2026-01-03T00:00:00Z'}
+        })});
+      });
+      await page.waitForFunction(()=>document.activeElement?.closest('.queue-row.selected')?.textContent.includes('local arrival'));
+      assert.ok(!(await page.$eval('.queue-hint', el=>el.textContent)).includes('요청이 없습니다'));
     }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {

@@ -199,8 +199,8 @@ export function App() {
   // Recomputed on every tick, since a task stalls without any new message.
   const stalled = useMemo(() => {
     const now = Date.now();
-    return new Set([...visibleTasks.values()].filter((t) => stalledMinutes(t, now) != null).map((t) => t.id));
-  }, [visibleTasks, tick]);
+    return new Set([...hub.tasks.values()].filter((t) => stalledMinutes(t, now) != null).map((t) => t.id));
+  }, [hub.tasks, tick]);
   // F1 is the user's columns; F2–F4 are built from the tasks and only change "작업별로 묶어 보기"
   // (and, on F2, the column order; F3 always follows recent activity).
   const editable = view === 'custom';
@@ -552,13 +552,18 @@ export function App() {
   };
   const setQueueFocus = (index:number|null) => setQueueFocusId(index===null ? null : queue[index]?.id ?? null);
   useEffect(() => {
-    if (queueFocusId && queueFocus===null) setQueueFocusId(null);
-  }, [queueFocusId, queueFocus]);
+    if (queueFocusId === QUEUE_HEADER && visibleQueue.length) setQueueFocusId(visibleQueue[0].id);
+    else if (queueFocusId && queueFocus===null) setQueueFocusId(null);
+  }, [queueFocusId, queueFocus, visibleQueue]);
   const counts = useMemo(() => {
-    const c = { running: 0, error: 0 };
-    for (const t of visibleTasks.values()) { if(taskRunning(t))c.running++; if(t.status==='error')c.error++; }
+    const c = { running: 0, error: 0, stalled: 0 };
+    for (const t of visibleTasks.values()) {
+      if (taskRunning(t)) c.running++;
+      if (t.status === 'error') c.error++;
+      if (stalled.has(t.id)) c.stalled++;
+    }
     return c;
-  }, [visibleTasks]);
+  }, [visibleTasks, stalled]);
   // Drafts outlive nothing they belong to: a deleted task, or a question answered elsewhere.
   useEffect(() => {
     if (!hub.synced) return;
@@ -1613,10 +1618,11 @@ export function App() {
           </nav>
         )}
         <nav className="attn" aria-label="주의가 필요한 작업">
-          <Chip kind="wait" n={visibleQueue.length} disabled={!queue.length} label="응답 대기" hint="a"
+          <Chip kind="wait" n={visibleQueue.length} disabled={!queue.length}
+            detail={queue.length > visibleQueue.length ? `다른 위치 ${queue.length - visibleQueue.length}개` : undefined} label="응답 대기" hint="a"
             title="응답 대기열로 이동: 승인 요청과 에이전트 질문 (a)" onClick={openResponseQueue} />
           <Chip kind="run" n={counts.running} label="실행 중" title="실행 중인 작업을 차례로 보기" onClick={() => jumpTo('running')} />
-          <Chip kind="stall" n={stalled.size} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
+          <Chip kind="stall" n={counts.stalled} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
           <Chip kind="draft" n={visibleDrafts.length} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />
           <Chip kind="err" n={counts.error} label="오류" title="오류 난 작업을 차례로 보기" onClick={() => jumpTo('error')} />
         </nav>

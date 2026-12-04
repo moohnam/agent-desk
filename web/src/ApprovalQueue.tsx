@@ -75,7 +75,7 @@ export function ApprovalQueue({ items, localTasks, visibleCount, tasks, focus, o
         if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest('button')) e.stopPropagation();
       }}>
       {open && <section id={panelId} className={`queue${focus != null ? ' focused' : ''}`} aria-label="승인·질문 목록">
-      <header className="queue-head" ref={header} tabIndex={-1}>
+      <header className="queue-head" ref={header} tabIndex={-1} role="group" aria-label="응답 대기 목록 제목" aria-describedby={focus === -1 ? panelId + '-hint' : undefined}>
         <MessageCircleQuestion aria-hidden="true" /><b>응답 대기</b><span className="count">{visibleCount}</span>{otherLabel}
         <span className="spacer" />
         <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(null); }}><ChevronDown /></button>
@@ -133,7 +133,7 @@ export function ApprovalQueue({ items, localTasks, visibleCount, tasks, focus, o
         );
       })}
       </div>
-      <p className="queue-hint">{focus === -1 ? '이 위치에 대기 중인 요청이 없습니다. 다른 위치의 요청은 행을 선택해 확인하세요.' : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
+      <p className="queue-hint" id={panelId + '-hint'}>{focus === -1 ? '이 위치에 대기 중인 요청이 없습니다. 다른 위치의 요청은 행을 선택해 확인하세요.' : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
         ? 'j/k 이동 · Enter 스레드에서 답하기 · Esc 목록 선택 끝내기'
         : 'j/k 이동 · y 승인 · n 거절 · Enter 스레드 · Esc 목록 선택 끝내기'}</p>
       </section>}

@@ -203,6 +203,12 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       const item = queue[queueFocus];
       const a = item?.kind === 'approval' ? item.approval : undefined;
       let used = true;
+      if (!item && ['j', 'ArrowDown', 'k', 'ArrowUp', 'y', 'n', 'Enter'].includes(key)) {
+        e.preventDefault();
+        if (key === 'j' || key === 'ArrowDown') c.openResponseQueue();
+        if (['y', 'n', 'Enter'].includes(key)) setToast('다른 위치의 요청은 행을 선택해 확인하세요.');
+        return;
+      }
       switch (e.key) {
         case 'j': case 'ArrowDown': setQueueFocus(Math.min(queueFocus + 1, queue.length - 1)); break;
         case 'k': case 'ArrowUp': setQueueFocus(Math.max(queueFocus - 1, 0)); break;
