@@ -809,7 +809,7 @@ export class Hub extends DeskCore {
       throw new HttpError(400, scheduledReplyPlainText);
     if (this.remotes.canQueue(session.id) && body.includes(config.uploadsDir + '/'))
       throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에서 읽을 수 있는 경로를 입력하세요');
-    const q: ScheduledReply = { id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
+    const q: ScheduledReply = { async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
     this.store.scheduleReply(q);
     this.publishTask(taskId);
     this.armScheduledReplies();
@@ -863,7 +863,7 @@ export class Hub extends DeskCore {
   }
 
   private queuedScheduledReply({ scheduled_at: _, ...q }: ScheduledReply): Queued {
-    return { ...q, kind: 'scheduled', body: q.text, skills: [], mode: null, connector_context: null };
+    return { ...q, async_question_watermark: q.async_question_watermark ?? 0, kind: 'scheduled', body: q.text, skills: [], mode: null, connector_context: null };
   }
 
   private cancelScheduledReplies(session: Session, why: string) {
@@ -1001,8 +1001,9 @@ export class Hub extends DeskCore {
     const timer = setImmediate(() => {
       this.resumeTimers.delete(sessionId);
       const r = this.requests.nextResume(sessionId);
+      const turnInput = r ? this.store.lastTurnInputId(r.from_task_id, sessionId) ?? 0 : 0;
       if (!r || maintenanceActive() || !this.remotes.ready(sessionId) || this.connectorPending(sessionId)
-        || this.requests.awaitsContinuation(sessionId) || this.store.openAsyncQuestion(r.from_task_id)
+        || this.requests.awaitsContinuation(sessionId) || this.store.openAsyncQuestions(r.from_task_id, sessionId).some(q => q.event_id > turnInput)
         || this.store.pendingQuestions().some(q => q.session_id === sessionId) || this.store.queued({sessionId}).length) return;
       const session = this.store.latestSession(r.from_task_id);
       const author = this.store.origins.queued('resume:'+r.id);
@@ -1044,7 +1045,7 @@ export class Hub extends DeskCore {
     if (!next || this.store.origins.stopping(sessionId) || this.foreignRun(sessionId,this.store.origins.queued(next.id)) || this.connectorSwitchBlocked(sessionId,next.connector_context,next.kind !== 'reset')) return;
     this.store.origins.restore(next.id, () => this.connectorContext.run(next.connector_context, () => {
       if (!this.store.dequeue(next.id)) return;
-      if (next.kind === 'reset') { this.reset(this.store.getSession(sessionId)!, next.body, next.created_at); return; }
+      if (next.kind === 'reset') { this.reset(this.store.getSession(sessionId)!, next.body, next.created_at, next.async_question_watermark); return; }
       this.atTime(undefined, () => { const inputEventId = this.sendQueued(next, 'later'); this.dispatch(sessionId, next.body, next.skills, false, next.skill_snapshot, undefined, inputEventId); });
     }));
   }
@@ -1120,7 +1121,7 @@ export class Hub extends DeskCore {
     const steer = this.store.getSession(q.session_id)?.engine !== 'agy' && this.busy.has(q.session_id) && this.runner.has(q.session_id);
     if (steer && this.store.origins.run(q.session_id)?.peerId !== this.store.origins.queued(q.id)?.peerId) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     this.store.origins.restore(q.id, () => {
-      const inputEventId = this.sendQueued(q, steer ? 'now' : 'later');
+      const inputEventId = this.sendQueued(q.async_question_id == null ? { ...q, async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0 } : q, steer ? 'now' : 'later');
       this.connectorContext.run(q.connector_context, () => this.dispatch(q.session_id, q.body, q.skills, steer, q.skill_snapshot, undefined, inputEventId));
     });
     this.publishTask(taskId);
@@ -1204,7 +1205,7 @@ export class Hub extends DeskCore {
     }
     if (!this.remotes.ready(session.id) || this.connectorPending(session.id) || this.store.queued({ sessionId: session.id }).length) {
       this.store.enqueue({
-        id: randomUUID(), task_id: taskId, session_id: session.id, text, body: text, skills: [], mode: null, created_at: now(), kind: 'handoff', connector_context: this.connectorContext.getStore(),
+        id: randomUUID(), task_id: taskId, session_id: session.id, text, body: text, skills: [], mode: null, created_at: now(), kind: 'handoff', async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, connector_context: this.connectorContext.getStore(),
       });
       this.publishTask(taskId);
       this.drain(session.id);
@@ -1227,7 +1228,7 @@ export class Hub extends DeskCore {
     const session = this.appSession(taskId);
     if (!this.remotes.ready(session.id) || this.connectorPending(session.id) || this.store.queued({ sessionId: session.id }).length) {
       this.store.enqueue({
-        id: randomUUID(), task_id: taskId, session_id: session.id, text: body, body, skills: [], mode: null, created_at: now(), kind: 'reset', connector_context: this.connectorContext.getStore(),
+        id: randomUUID(), task_id: taskId, session_id: session.id, text: body, body, skills: [], mode: null, created_at: now(), kind: 'reset', async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, connector_context: this.connectorContext.getStore(),
       });
       this.publishTask(taskId);
       this.drain(session.id);
@@ -1237,7 +1238,7 @@ export class Hub extends DeskCore {
     return { queued: false };
   }
 
-  private reset(old: Session, text: string, queuedAt?: string) {
+  private reset(old: Session, text: string, queuedAt?: string, watermark?: number | null) {
     const engine = engineOf(old.engine);
     const { model, effort } = engine === 'pi' ? this.settings().pi : old;
     if (engine === 'pi') {
@@ -1264,7 +1265,7 @@ export class Hub extends DeskCore {
       else this.store.updateRequest(r.id, { to_session_id: sessionId });
     }
     this.addEvent(old.id, taskId, 'status', { kind: 'status', state: 'context_reset', detail: { session_id: sessionId } });
-    this.addEvent(sessionId, taskId, 'user', { text, skills: [], handoff: 'reset', ...(queuedAt && { queued_at: queuedAt }) });
+    this.addEvent(sessionId, taskId, 'user', { text, skills: [], handoff: 'reset', ...(watermark != null && { async_question_watermark: watermark }), ...(queuedAt && { queued_at: queuedAt }) });
     this.store.origins.claim(sessionId);
     this.runner.handle({
       type: 'start', sessionId, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId, old.id), engine, cwd: old.cwd ?? '', prompt: text+(this.connectorBroker?.inputNote(sessionId)??''), permissionMode: old.permission_mode,

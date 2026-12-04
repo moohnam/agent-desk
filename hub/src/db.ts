@@ -11,7 +11,8 @@ import { ALERT_STATES, type EventKind } from '../../shared/events.ts';
 export type Event = WireEvent;
 type EventRow = Omit<Event, 'payload' | 'edited_at'> & { payload_json: string; edited_at?: string | null };
 function readEventRow({ payload_json, edited_at, ...event }: EventRow): Event {
-  return { ...event, ...(edited_at && { edited_at }), payload: JSON.parse(payload_json) };
+  try { return { ...event, ...(edited_at && { edited_at }), payload: JSON.parse(payload_json) }; }
+  catch { return { ...event, kind: 'status', payload: { kind: 'status', state: 'warning', detail: { message: '손상된 기록을 표시할 수 없습니다.', original_kind: event.kind } } }; }
 }
 
 export interface Session {
@@ -66,12 +67,12 @@ export function feedEvent(e: Event): Event {
 const IMPORTED = '{"imported":true';
 const TEXT_KINDS = ['user', 'assistant', 'update', 'question', 'approval', 'status'];
 /** The text a post shows (web postText), so a search does not match JSON keys or other fields. */
-const POST_TEXT = "coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '')";
+const POST_TEXT = "CASE WHEN json_valid(e.payload_json) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END";
 
 /** Whether an event starts a post (web postKind): the rest attaches to the post before it. */
-const IS_POST = `(e.kind IN ('user', 'assistant', 'update')
+const IS_POST = `CASE WHEN NOT json_valid(e.payload_json) THEN 1 ELSE (e.kind IN ('user', 'assistant', 'update')
   OR (e.kind IN ('approval', 'question') AND json_extract(e.payload_json, '$.decision') = 'pending')
-  OR (e.kind = 'status' AND json_extract(e.payload_json, '$.state') IN (${ALERT_STATES.map((s) => `'${s}'`).join(', ')})))`;
+  OR (e.kind = 'status' AND json_extract(e.payload_json, '$.state') IN (${ALERT_STATES.map((s) => `'${s}'`).join(', ')}))) END`;
 
 /** The SQL condition (on `event e JOIN task t`) for a feed column's events, and its arguments. */
 function feedWhere(f: FeedFilter): { where: string; args: string[] } {
@@ -115,7 +116,7 @@ export interface Queued {
   request_local_mentions?: import('../../shared/events.ts').LocalRequestMention[];
   connector_context?: import('./connector-broker.ts').ConnectorExecutionContext | null;
 }
-export type ScheduledReply = Pick<Queued, 'id' | 'task_id' | 'session_id' | 'text' | 'created_at' | 'request_local_mentions' | 'request_mentions'> & { scheduled_at: string };
+export type ScheduledReply = Pick<Queued, 'id' | 'task_id' | 'session_id' | 'text' | 'created_at' | 'request_local_mentions' | 'request_mentions' | 'async_question_watermark'> & { scheduled_at: string };
 /**
  * A question one agent asks another task's agent through the desk. `approval_id`: the card the user
  * allows it with (none when the user named the target with @); `queued_id`: the waiting message it
@@ -278,6 +279,7 @@ export class Store {
       if (!columns.some(c => c.name === 'request_local_mentions_json')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN request_local_mentions_json TEXT`);
     }
     const scheduledColumns = this.db.prepare('PRAGMA table_info(scheduled_reply)').all() as {name:string}[];
+    if (!scheduledColumns.some(c => c.name === 'async_question_watermark')) this.db.exec('ALTER TABLE scheduled_reply ADD COLUMN async_question_watermark INTEGER');
     if (!scheduledColumns.some(c => c.name === 'request_mentions_json')) this.db.exec('ALTER TABLE scheduled_reply ADD COLUMN request_mentions_json TEXT');
     const channelCols = this.db.prepare('PRAGMA table_info(channel)').all() as { name: string }[];
     if (!channelCols.some((c) => c.name === 'conversation_task_id')) this.db.exec('ALTER TABLE channel ADD COLUMN conversation_task_id TEXT REFERENCES task(id) ON DELETE SET NULL');
@@ -656,7 +658,7 @@ export class Store {
    */
   lastEvent(taskId: string, note = false): Event | undefined {
     const row = this.db.prepare(
-      `SELECT id, session_id, task_id, ts, kind, edited_at, CASE WHEN kind = 'status' THEN json_extract(payload_json, '$.state') END AS state
+      `SELECT id, session_id, task_id, ts, kind, edited_at, CASE WHEN kind = 'status' THEN CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.state') ELSE 'warning' END END AS state
          FROM event WHERE task_id = ? ORDER BY ${note ? 'COALESCE(edited_at, ts) DESC, ' : ''}id DESC LIMIT 1`,
     ).get(taskId) as unknown as (Omit<Event, 'payload' | 'edited_at'> & { state: string | null; edited_at: string | null }) | undefined;
     if (!row) return undefined;
@@ -682,7 +684,7 @@ export class Store {
     for(const row of rows)if(!live.has(row.approval_id))this.clearApprovalDelivery(row.approval_id,sessionId);
   }
   hasApprovalDecision(id:string,sessionId:string) {
-    return !!this.db.prepare("SELECT 1 FROM event WHERE session_id=? AND kind='approval' AND json_extract(payload_json,'$.approvalId')=? AND json_extract(payload_json,'$.decision') IN ('allowed','denied') LIMIT 1").get(sessionId,id);
+    return !!this.db.prepare("SELECT 1 FROM event WHERE session_id=? AND kind='approval' AND json_valid(payload_json) AND json_extract(payload_json,'$.approvalId')=? AND json_extract(payload_json,'$.decision') IN ('allowed','denied') LIMIT 1").get(sessionId,id);
   }
   createApproval(a: Approval) {
     this.db.prepare('INSERT INTO approval VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -772,7 +774,7 @@ export class Store {
   /** Latest user-authored prompt, excluding another agent's delivered request. */
   lastUserMessageId(taskId: string): number | null {
     const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND kind='user'
-      AND json_type(payload_json, '$.request') IS NULL ORDER BY id DESC LIMIT 1`)
+      AND json_valid(payload_json) AND json_type(payload_json, '$.request') IS NULL ORDER BY id DESC LIMIT 1`)
       .get(taskId) as { id: number } | undefined;
     return row?.id ?? null;
   }
@@ -795,7 +797,7 @@ export class Store {
       AND e.id > MAX(
         COALESCE((SELECT MAX(watermark) FROM answers WHERE question_type IS NULL), 0),
         COALESCE((SELECT MAX(async_question_watermark) FROM waiting), 0))
-      AND json_array_length(e.payload_json, '$.questions') > 0
+      AND json_valid(e.payload_json) AND json_array_length(e.payload_json, '$.questions') > 0
       AND e.id NOT IN (SELECT question_id FROM answers WHERE question_id IS NOT NULL AND id > question_id)
       AND e.id NOT IN (SELECT async_question_id FROM waiting WHERE async_question_id IS NOT NULL)
       ORDER BY e.id DESC`).all(taskId, taskId, Number(includeReserved), taskId, sessionId) as { id: number; ts: string; payload_json: string }[];
@@ -846,8 +848,8 @@ export class Store {
 
   scheduleReply(q: ScheduledReply) {
     this.origins.remember(q.id);
-    this.db.prepare('INSERT INTO scheduled_reply (id, task_id, session_id, text, created_at, scheduled_at, request_local_mentions_json, request_mentions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(q.id, q.task_id, q.session_id, q.text, q.created_at, q.scheduled_at, q.request_local_mentions ? JSON.stringify(q.request_local_mentions) : null, q.request_mentions ? JSON.stringify(q.request_mentions) : null);
+    this.db.prepare('INSERT INTO scheduled_reply (id, task_id, session_id, text, created_at, scheduled_at, request_local_mentions_json, request_mentions_json, async_question_watermark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(q.id, q.task_id, q.session_id, q.text, q.created_at, q.scheduled_at, q.request_local_mentions ? JSON.stringify(q.request_local_mentions) : null, q.request_mentions ? JSON.stringify(q.request_mentions) : null, q.async_question_watermark ?? null);
   }
   private readScheduledReply(row: unknown): ScheduledReply | undefined {
     if (!row) return undefined;

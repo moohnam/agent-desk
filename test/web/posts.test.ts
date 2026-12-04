@@ -106,3 +106,13 @@ test('an explicit async reply resolves only its question while ordinary messages
   const missing = buildPosts([a, b, { ...explicit, payload: { ...explicit.payload, async_question_id: 999999 } }]);
   assert.ok(missing.slice(0, 2).every(post => !post.resolution));
 });
+
+
+test('explicit question answers override a watermark without closing other questions', () => {
+  const a=ev('assistant',{text:'A',questions:[{title:'A'}]});
+  const b=ev('assistant',{text:'B',questions:[{title:'B'}]});
+  const answer=ev('user',{text:'B 답',async_question_id:b.id,async_question_watermark:a.id});
+  const posts=buildPosts([a,b,answer]);
+  assert.equal(posts.find(p=>p.id===a.id)!.resolution,undefined);
+  assert.equal(posts.find(p=>p.id===b.id)!.resolution?.id,answer.id);
+});

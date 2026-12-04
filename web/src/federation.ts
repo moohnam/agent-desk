@@ -17,6 +17,7 @@ export function eventId(index: number, id: number) {
   if (!Number.isSafeInteger(result) || index < 0 || id < 1 || id >= EVENT_BLOCK) throw new Error('글 식별자 범위를 초과했습니다');
   return result;
 }
+const mapQuestionBoundary = (index: number, id: number) => id === 0 ? eventId(index,1) - 1 : eventId(index,id);
 export const nativeEventId = (id: number) => id % EVENT_BLOCK;
 export const eventSourceIndex = (id: number) => Math.floor(id / EVENT_BLOCK);
 export function compareEvents(a: Pick<HubEvent,'ts'|'id'|'edited_at'>, b: Pick<HubEvent,'ts'|'id'|'edited_at'>) {
@@ -28,6 +29,7 @@ export function mapEvent(source: string, index: number, e: HubEvent): HubEvent {
   if (payload) {
     for (const k of ['approvalId','questionId','requestId']) if (typeof payload[k] === 'string') payload[k] = scopeId(source,payload[k]);
     if (typeof payload.async_question_id === 'number') payload.async_question_id = eventId(index,payload.async_question_id);
+    if (typeof payload.async_question_watermark === 'number') payload.async_question_watermark = mapQuestionBoundary(index,payload.async_question_watermark);
     if (typeof payload.answers === 'string') payload.answers = scopeId(source,payload.answers);
   }
   return {...e,id:eventId(index,e.id),task_id:scopeId(source,e.task_id),session_id:scopeId(source,e.session_id),payload};
@@ -42,7 +44,7 @@ export function mapTask(source: string, index: number, t: TaskView): TaskView {
     queued:t.queued.map(q=>({...q,id:scopeId(source,q.id),
       ...(q.async_question_id != null && {async_question_id:eventId(index,q.async_question_id)}),
       ...(q.async_question_ids && {async_question_ids:q.async_question_ids.map(id=>eventId(index,id))}),
-      ...(q.async_question_watermark != null && {async_question_watermark:eventId(index,q.async_question_watermark)})}))};
+      ...(q.async_question_watermark != null && {async_question_watermark:mapQuestionBoundary(index,q.async_question_watermark)})}))};
 }
 export function mapSubagent<T extends {task_id:string;session_id:string}>(source:string,s:T):T {
   return {...s,task_id:scopeId(source,s.task_id),session_id:scopeId(source,s.session_id)};

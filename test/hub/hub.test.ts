@@ -1996,3 +1996,23 @@ test('AGY immediate inputs are new turns and task views share one question scan'
  hub.taskView(hub.store.getTask(taskId)!);assert.equal(scans,1);
  assert.equal(hub.store.lastTurnInputId(taskId,null),null);
 });
+
+for (const oldQuestion of [true, false]) test(`agent result resume ${oldQuestion ? 'ignores previous-turn' : 'waits for current-turn'} unanswered questions`, async t => {
+  const {hub,runner,sessionId,taskId,dir}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});});
+  hub.store.updateSession(sessionId,{engine_session_id:'question-resume-engine'});
+  const peer=hub.createTask(hub.store.getTask(taskId)!.project_id,'peer','work','default','claude');
+  const ask=()=>hub.addEvent(sessionId,taskId,'assistant',{text:'미답 질문',questions:[{title:'질문',options:[]}]});
+  const old=oldQuestion ? ask() : undefined;
+  hub.addEvent(sessionId,taskId,'user',{text:'다음 입력',async_question_watermark:0});
+  const question=old ?? ask();
+  const {signRequest,toolFields}=await import('../../hub/src/request-proof.ts');
+  const input={session_id:'question-resume-engine',to:peer.id,question:'확인'};
+  const token=(runner.sent.find(c=>c.type==='start'&&c.sessionId===sessionId) as Extract<HubToRunner,{type:'start'}>).requestCredential;
+  const request=hub.requests.request({sessionId:input.session_id,to:peer.id,text:input.question,resumeProof:signRequest(token,toolFields('desk_request',input))});
+  hub.resolveApproval(request.approval_id!,false);
+  runner.say({type:'busy',sessionId,busy:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(runner.sent.filter(c=>c.type==='send'&&c.requestInputId===request.id).length,oldQuestion ? 1 : 0);
+  assert.ok(hub.store.openAsyncQuestions(taskId).some(q=>q.event_id===question.id),'unanswered history is not silently discarded');
+});

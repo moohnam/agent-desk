@@ -258,6 +258,12 @@ test('async questions stay independently answerable across live arrivals and que
     await page.waitForFunction(()=>document.querySelector('.thread-content [data-post="48"] .resolution')?.textContent.includes('지금 답을 기다리는 질문이 아닙니다'));
     task={...task,queued:[]};update([pending(a)]);
     await page.waitForFunction(sel=>!document.querySelector(sel)?.disabled,{},option(48));
+    for(const payload of [{text:'earlier queued reply',async_question_watermark:47},{text:'agent request',request:{id:'request-1'}}]) {
+      resolvedAnswer={id:60,task_id:'t0',session_id:'s0',kind:'user',ts:a.ts,payload};
+      await page.goto(`http://127.0.0.1:${server.address().port}/?message=1&source=local-workspace&task=t0&event=48`);
+      await page.waitForSelector(option(48));
+      assert.equal(await page.$eval(option(48),el=>el.disabled),false,'범위 밖 답장과 에이전트 문의는 미답 카드를 잠그지 않음');
+    }
     task={...task,pending_asks:undefined,pending_ask:pending(a)};emit({type:'task',task});
     await page.waitForFunction(()=>document.body.textContent.includes('질문별 미답 상태를 확인하려면 서버를 업데이트'));
     assert.equal(await page.$eval(option(48),el=>el.disabled),true,'구형 서버에서 일반 메시지로 답변하지 않음');

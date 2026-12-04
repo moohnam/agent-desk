@@ -78,12 +78,13 @@ export function buildPosts(events: HubEvent[]): Post[] {
   const lastByTask = new Map<string, Post>();
   const requests = new Map<string, Post>();
   const questions = new Map<string, Post>();
-  /** Explicit answers resolve one question; ordinary user messages close all earlier questions in their task. */
+  /** Explicit answers resolve one question; queued replies resolve only their captured range. */
   const asyncAsks = new Map<number, Post>();
   for (const e of events) {
-    if (e.kind === 'user') {
+    if (e.kind === 'user' && !Object.hasOwn(e.payload, 'request')) {
       for (const [id, q] of asyncAsks) {
         if (q.taskId !== e.task_id || (e.payload.async_question_id !== undefined && e.payload.async_question_id !== id)) continue;
+        if (e.payload.async_question_id === undefined && e.payload.async_question_watermark != null && id > e.payload.async_question_watermark) continue;
         q.resolution ??= e; asyncAsks.delete(id);
       }
     }

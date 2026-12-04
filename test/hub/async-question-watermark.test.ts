@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { HubToRunner, RunnerToHub } from '../../shared/protocol.ts';
 import { Store, now } from '../../hub/src/db.ts';
+import { buildPosts } from '../../web/src/posts.ts';
+import { mapEvent, eventId } from '../../web/src/federation.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
 import type { RunnerPort } from '../../hub/src/runner/client.ts';
@@ -48,6 +50,12 @@ test('queued ordinary reply (watermark before Q2) preserves later Q2 when it is 
     const after = f.view();
     const sent = f.hub.store.lastEventOf(f.taskId, 'user')!;
     assert.deepEqual(after.pending_asks!.map(a => a.event_id), [q2], 'Q2 was asked after the reply was written and was never reserved; it must stay open');
+    for (const source of ['', 'shared']) {
+      const events = f.hub.store.listEvents(f.taskId).map(e => mapEvent(source, 1, e as any));
+      const post = buildPosts(events).find(p => p.id === (source ? eventId(1, q2) : q2))!;
+      assert.equal(post.resolution, undefined);
+      assert.ok(buildPosts(events).find(p => p.id === (source ? eventId(1, q1) : q1))!.resolution);
+    }
     assert.equal((sent.payload as any).async_question_watermark, queued.async_question_watermark);
     const saved = join(f.dir, 'settled.db');
     f.hub.store.database.prepare('VACUUM INTO ?').run(saved);
@@ -72,6 +80,7 @@ test('another agent request delivered to the task preserves the user\'s open que
     f.hub.requests.deliverRequest(r);
     const ev = f.hub.store.lastEventOf(f.taskId, 'user')!;
     const after = f.view();
+    assert.equal(buildPosts(f.hub.store.listEvents(f.taskId) as any).find(p => p.id === q1)!.resolution, undefined);
     assert.deepEqual(after.pending_asks!.map(a => a.event_id), [q1], 'an agent request is not the user\'s answer; Q1 must stay open');
   } finally { f.close(); }
 });
@@ -85,7 +94,10 @@ test('legacy malformed user payload does not prevent Store startup or turn looku
     store.database.prepare("INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES('s','t','now','user',?)").run('not json');
     store.database.close();
     store = new Store(path);
+    store.database.prepare("INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES('s','t','now','assistant','broken')").run();
     assert.equal(store.lastTurnInputId('t', 's'), null);
+    assert.equal(store.lastUserMessageId('t'), null);
+    assert.deepEqual(store.listEvents('t').map(e => e.kind), ['status', 'status']);
     assert.deepEqual(store.openAsyncQuestions('t', 's'), []);
     const valid = store.database.prepare("INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES('s','t','now','user','{}')").run();
     assert.equal(store.lastTurnInputId('t', 's'), Number(valid.lastInsertRowid));
@@ -115,4 +127,94 @@ test('a reply queued before any question cannot settle a later question', () => 
     f.runner.say({ type: 'busy', sessionId: f.sessionId, busy: false });
     assert.deepEqual(f.view().pending_asks!.map(a => a.event_id), [id]);
   } finally { f.close(); }
+});
+
+for (const immediate of [false, true]) test(`scheduled reply uses ${immediate ? 'explicit send' : 'creation'} question boundary`, () => {
+  const f = fixture();
+  try {
+    f.runner.say({ type: 'busy', sessionId: f.sessionId, busy: false });
+    const {queued_id} = f.hub.scheduleReply(f.taskId, '예약 지시', new Date(Date.now() + 60_000).toISOString());
+    f.ask('예약 이후 질문');
+    const q = f.view().pending_asks![0].event_id;
+    if (immediate) f.hub.sendQueuedNow(f.taskId, queued_id);
+    else {
+      f.hub.store.database.prepare('UPDATE scheduled_reply SET scheduled_at=? WHERE id=?').run(new Date(0).toISOString(), queued_id);
+      (f.hub as any).releaseScheduledReplies();
+    }
+    assert.deepEqual(f.view().pending_asks!.map(a => a.event_id), immediate ? [] : [q]);
+    assert.equal(!!buildPosts(f.hub.store.listEvents(f.taskId) as any).find(p => p.id === q)!.resolution, immediate);
+  } finally { f.close(); }
+});
+
+test('explicit send now refreshes an ordinary queue boundary', () => {
+  const f = fixture();
+  try {
+    f.hub.sendMessage(f.taskId, '추가 지시');
+    const queued = f.view().queued![0];
+    f.ask('새 질문');
+    f.hub.sendQueuedNow(f.taskId, queued.id);
+    assert.deepEqual(f.view().pending_asks, []);
+  } finally { f.close(); }
+});
+
+for (const kind of ['handoff', 'reset'] as const) test(`${kind} queued input preserves its captured boundary`, () => {
+  const f = fixture();
+  try {
+    f.hub.sendMessage(f.taskId, '먼저 대기');
+    if (kind === 'handoff') f.hub.requestHandoff(f.taskId, {});
+    else f.hub.resetContext(f.taskId, '새 문맥');
+    const queued = f.hub.store.queued({taskId:f.taskId});
+    const pending = queued.find(q=>q.kind===kind)!;
+    assert.ok(pending);
+    f.ask('대기 이후 질문');
+    const question = f.view().pending_asks![0].event_id;
+    f.hub.cancelQueued(f.taskId, queued[0].id);
+    f.runner.say({type:'busy',sessionId:f.sessionId,busy:false});
+    const sent=f.hub.store.lastEventOf(f.taskId,'user')!;
+    assert.equal((sent.payload as any).async_question_watermark,pending.async_question_watermark);
+    assert.equal(buildPosts(f.hub.store.listEvents(f.taskId) as any).find(p=>p.id===question)!.resolution,undefined);
+  } finally { f.close(); }
+});
+
+test('scheduled question boundary persists across database reopen', () => {
+  const f=fixture();
+  try {
+    const scheduled=f.hub.scheduleReply(f.taskId,'예약',new Date(Date.now()+60_000).toISOString());
+    const original=f.hub.store.scheduledReplies(f.taskId)[0];
+    f.ask('예약 뒤 질문');
+    const path=join(f.dir,'scheduled.db');
+    f.hub.store.database.prepare('VACUUM INTO ?').run(path);
+    const reopened=new Store(path);
+    try { assert.equal(reopened.scheduledReplies(f.taskId).find(q=>q.id===scheduled.queued_id)!.async_question_watermark,original.async_question_watermark); }
+    finally { reopened.database.close(); }
+  } finally {f.close();}
+});
+
+
+test('damaged event payloads remain readable in task state, feed and search', () => {
+ const f=fixture();
+ try {
+  for(const kind of ['user','assistant','status','approval','question']) {
+   f.hub.store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES(?,?,?,?,?)').run(f.sessionId,f.taskId,now(),kind,'broken');
+  }
+  assert.doesNotThrow(()=>f.view());
+  assert.doesNotThrow(()=>f.hub.store.lastEvent(f.taskId));
+  assert.doesNotThrow(()=>f.hub.store.countFeed());
+  assert.doesNotThrow(()=>f.hub.store.listFeed(100,Number.MAX_SAFE_INTEGER,{q:'unmatched'}));
+  assert.ok(f.hub.store.listFeed(100,Number.MAX_SAFE_INTEGER,{q:'손상된 기록'}).length>=5);
+  assert.equal(f.hub.store.listEvents(f.taskId).filter(e=>(e.payload as any).detail?.original_kind).length,5);
+ } finally {f.close();}
+});
+
+
+test('legacy scheduled messages without a boundary never claim an unanswered question', () => {
+ const f=fixture();
+ try {
+  f.runner.say({type:'busy',sessionId:f.sessionId,busy:false});
+  f.hub.store.scheduleReply({id:'legacy',task_id:f.taskId,session_id:f.sessionId,text:'오래된 예약',created_at:now(),scheduled_at:new Date(0).toISOString()});
+  f.ask('미답 질문');
+  const question=f.view().pending_asks![0].event_id;
+  (f.hub as any).releaseScheduledReplies();
+  assert.deepEqual(f.view().pending_asks!.map(q=>q.event_id),[question]);
+ } finally {f.close();}
 });

@@ -463,3 +463,11 @@ test('only an explicit local compose selection sends its workspace choice to the
    assert.equal(calls.at(-1)!.headers.get('x-desk-workspace'),'local');
  }finally{globalThis.fetch=original;}
 });
+
+
+test('shared question watermarks preserve the zero boundary and source identity',()=>{
+ for(const watermark of [0,1,100]) {
+  const e=mapEvent('remote',2,{...event(200),kind:'user',payload:{text:'reply',async_question_watermark:watermark}});
+  assert.equal(e.payload.async_question_watermark,eventId(2,1)+watermark-1);
+ }
+});
