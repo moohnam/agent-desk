@@ -67,3 +67,11 @@ test('diff quotes stay literal after a delivery tag or unfinished draft markup',
     assert.deepEqual(mentionsIn(text),[]);
   }
 });
+
+
+test('last approval mode tag wins without reading quoted code as a tag',()=>{
+ assert.equal(parse('#auto #ask').mode,'default');
+ assert.equal(parse('#ask #auto').mode,'auto');
+ assert.equal(parse('#auto #ask #auto 진행').mode,'auto');
+ assert.equal(parse('#ask\n```\n#auto\n```').mode,'default');
+});

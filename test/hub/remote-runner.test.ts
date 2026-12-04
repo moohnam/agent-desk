@@ -763,3 +763,52 @@ test('invalid optional turn IDs cannot block valid remote state or later output'
   assert.equal(t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,input)).eventAck,reply.eventAck);
  }finally{t.cleanup();}
 });
+
+
+test('unsent mode commands coalesce per session while offered retries remain immutable',()=>{
+ const t=setup();
+ try {
+  const a=t.hub.compose(`@a:moohnam@ws20:${t.dir}/a #codex 시작`);
+  const b=t.hub.compose(`@b:moohnam@ws20:${t.dir}/b #codex 시작`);
+  const sid=t.store.latestSession(a.id)!.id;
+  const bid=t.store.latestSession(b.id)!.id;
+  const modes=(id:string)=>t.store.database.prepare("SELECT seq,payload FROM remote_command WHERE session_id=? AND kind='set_mode' ORDER BY seq").all(id) as {seq:number,payload:string}[];
+  for(let i=0;i<10;i++)t.hub.sendMessage(a.id,'#auto');
+  assert.equal(modes(sid).length,1);
+  t.hub.sendMessage(b.id,'#ask');
+  t.hub.sendMessage(a.id,'#auto #ask');
+  assert.equal(modes(sid).length,1);
+  assert.equal(JSON.parse(modes(sid)[0].payload).permissionMode,'default');
+  assert.equal(modes(bid).length,1);
+  // Offer a batch but drop the response/ACK. Its old payload must remain byte-for-byte replayable.
+  const reply=t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,t.request()));
+  const offered=modes(sid)[0];
+  assert.ok(reply.commands.some(c=>c.seq===offered.seq));
+  t.hub.sendMessage(a.id,'#auto');t.hub.sendMessage(a.id,'#ask');t.hub.sendMessage(a.id,'#auto');
+  assert.equal(modes(sid).length,2);
+  assert.deepEqual(modes(sid)[0],offered);
+  assert.equal(JSON.parse(modes(sid)[1].payload).permissionMode,'auto');
+  // Acknowledging delivery allows a later explicit retry to remain a new command.
+  const ack=reply.commands.at(-1)!.seq;
+  t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,{...t.request(),commandAck:ack}));
+  const retry=modes(sid)[0];
+  t.hub.sendMessage(a.id,'#auto');
+  assert.equal(modes(sid).length,2);
+  assert.deepEqual(modes(sid)[0],retry);
+ }finally{t.cleanup();}
+});
+
+
+test('mode coalescing preserves a mode needed by an intervening execution command',()=>{
+ const t=setup();
+ try {
+  const task=t.hub.compose(`@ordered:moohnam@ws20:${t.dir}/ordered #codex 시작`);
+  const sid=t.store.latestSession(task.id)!.id;
+  const mode=(permissionMode:'auto'|'default')=>t.hub.atomic(()=>t.hub.remotes.handle({type:'set_mode',sessionId:sid,permissionMode}));
+  mode('auto');
+  t.hub.atomic(()=>t.hub.remotes.handle({type:'send',sessionId:sid,text:'A',steer:false}));
+  mode('auto');mode('default');
+  const commands=t.store.database.prepare('SELECT payload FROM remote_command WHERE session_id=? ORDER BY seq').all(sid).map(r=>JSON.parse(r.payload as string));
+  assert.deepEqual(commands.slice(1).map(c=>c.type==='set_mode'?c.permissionMode:c.type),['auto','send','default']);
+ }finally{t.cleanup();}
+});

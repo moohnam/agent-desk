@@ -227,7 +227,7 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();
     if ((ENGINES as string[]).includes(t)) { engine ??= t as EngineName; return pre; }
-    if (MODE_TAGS[t]) { mode ??= MODE_TAGS[t]; return pre; }
+    if (MODE_TAGS[t]) { mode = MODE_TAGS[t]; return pre; }
     if ((MODEL_TAGS as string[]).includes(t)) { model ??= t as ModelName; return pre; }
     if ((EFFORT_TAGS as string[]).includes(t)) { effort ??= t as Effort; return pre; }
     if ((DELIVERY_TAGS as string[]).includes(t)) { delivery ??= t as Delivery; return pre; }

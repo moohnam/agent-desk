@@ -256,8 +256,15 @@ export class RemoteRunners implements RunnerPort {
       if (Buffer.byteLength(JSON.stringify(files)) > 4 * 1024 * 1024) throw new HttpError(413, '원격 전송할 데스크 스킬은 합계 4 MiB 이하여야 합니다');
       cmd = { ...cmd, skillFiles: files };
     }
-    this.db.prepare('INSERT INTO remote_command (runner_id, session_id, kind, payload) VALUES (?, ?, ?, ?)')
+    const inserted = this.db.prepare('INSERT INTO remote_command (runner_id, session_id, kind, payload) VALUES (?, ?, ?, ?)')
       .run(peer.id, cmd.sessionId, cmd.type, JSON.stringify(previousModel ? { ...cmd, previousModel } : cmd));
+    // Only coalesce commands never offered in an exchange. Unacknowledged deliveries must replay unchanged.
+    if (cmd.type === 'set_mode') this.db.prepare(`DELETE FROM remote_command
+      WHERE runner_id = ? AND session_id = ? AND kind = 'set_mode'
+        AND seq > (SELECT sent_through FROM remote_runner WHERE id = ?) AND seq < ?
+        AND seq > COALESCE((SELECT max(seq) FROM remote_command WHERE runner_id = ?
+          AND session_id = ? AND (kind IS NULL OR kind != 'set_mode') AND seq < ?), 0)`)
+      .run(peer.id, cmd.sessionId, peer.id, inserted.lastInsertRowid, peer.id, cmd.sessionId, inserted.lastInsertRowid);
     // A start already queued but not reported by the runner must not look like a lost session.
     this.notify();
   }
