@@ -111,7 +111,7 @@ export function App() {
   const updateVersion = updates.view?.latest ?? updates.view?.available;
   const newVersion = !!updates.view?.current && !!updateVersion && updateVersion !== updates.view.current;
   const [locationFilter,setLocationFilter]=useState(initialLocation);
-  const changeLocation=(value:string)=>{setLocationFilter(value);try{localStorage.setItem('agent-desk.location',value);}catch{/* optional preference */}};
+  const changeLocation=(value:string)=>{jumpIndex.current={};setLocationFilter(value);try{localStorage.setItem('agent-desk.location',value);}catch{/* optional preference */}};
   const visibleTasks=useMemo(()=>new Map([...hub.tasks].filter(([,t])=>inLocation(t,locationFilter))),[hub.tasks,locationFilter]);
   const visibleProjects=useMemo(()=>{if(!locationFilter)return hub.projects;const ids=new Set([...visibleTasks.values()].map(t=>t.project_id));return hub.projects.filter(p=>ids.has(p.id));},[hub.projects,visibleTasks,locationFilter]);
   const [custom, setCustom] = useColumns();
@@ -536,10 +536,12 @@ export function App() {
   const selectedPost = activeCol?.posts.find((p) => p.id === selection[activeCol.id]);
 
   const workspaceRequests=useWorkspaceRequests(hub.local);
-  const queue = useMemo(() => {
-    const items = queueItems(hub.approvals.values(), hub.questions.values(), visibleTasks.values(), workspaceRequests.requests);
-    return locationFilter ? items.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id)) : items;
-  }, [hub.approvals, hub.questions, visibleTasks, workspaceRequests.requests, locationFilter]);
+  // The dock and thread shortcuts must still reach pending requests at other locations.
+  const queue = useMemo(() => queueItems(hub.approvals.values(), hub.questions.values(), hub.tasks.values(), workspaceRequests.requests),
+    [hub.approvals, hub.questions, hub.tasks, workspaceRequests.requests]);
+  const visibleQueue = useMemo(() => locationFilter
+    ? queue.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id))
+    : queue, [queue, locationFilter, visibleTasks]);
   // Network updates can reorder the queue between focusing a row and pressing a key.
   const queueIndex = queue.findIndex(item=>item.id===queueFocusId);
   const queueFocus = queueIndex < 0 ? null : queueIndex;
@@ -1606,8 +1608,8 @@ export function App() {
           </nav>
         )}
         <nav className="attn" aria-label="주의가 필요한 작업">
-          <Chip kind="wait" n={queue.length} label="응답 대기" hint="a"
-            title="응답 대기열로 이동: 승인 요청과 에이전트 질문 (a)" onClick={() => setQueueFocus(0)} />
+          <Chip kind="wait" n={visibleQueue.length} label="응답 대기" hint="a"
+            title="응답 대기열로 이동: 승인 요청과 에이전트 질문 (a)" onClick={() => setQueueFocusId(visibleQueue[0]?.id ?? null)} />
           <Chip kind="run" n={counts.running} label="실행 중" title="실행 중인 작업을 차례로 보기" onClick={() => jumpTo('running')} />
           <Chip kind="stall" n={stalled.size} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
           <Chip kind="draft" n={visibleDrafts.length} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />

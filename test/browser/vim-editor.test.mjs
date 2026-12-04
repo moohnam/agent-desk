@@ -256,6 +256,69 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await expectCounts(1, 2, 1, 1, 1);
       await page.select(select, '');
       await expectCounts(2, 3, 2, 2, 2);
+      await page.select(select, 'runner:remote-1');
+      await page.keyboard.press('Escape');
+      // Only t2 and the background-only t4 are running here.
+      for (const id of ['t2', 't4']) {
+        await page.click('.attn .run');
+        const task = await page.evaluate(() => ({
+          open: document.querySelector('.thread')?.dataset.task,
+          selected: document.querySelector('.post.flash')?.dataset.post,
+        }));
+        if (task.open) {
+          assert.equal(task.open,id);
+          await page.keyboard.press('Escape');
+          await page.waitForSelector('.thread', {hidden:true});
+        } else {
+          assert.equal(Math.floor((Number(task.selected)-1)/24),Number(id.slice(1)),JSON.stringify(task));
+        }
+      }
+    }));
+
+    await t.test('off-location pending requests stay actionable from the queue and their thread', () => withPage(async page => {
+      await page.evaluateOnNewDocument(() => localStorage.setItem('agent-desk.location', 'local'));
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const url = new URL(request.url());
+        const respond = body => request.respond({status:200, contentType:'application/json', body:JSON.stringify(body)});
+        if (url.pathname === '/api/state') {
+          const state = interactionData(24)(url);
+          Object.assign(state.tasks[2], {source:'external', runner_id:'remote-1'});
+          const common = {task_id:'t2', session_id:'s2', status:'pending', created_at:state.tasks[2].created_at};
+          state.approvals = [{...common, id:'ap2', tool_name:'Bash', input:{command:'echo test'}}];
+          state.questions = [{...common, id:'q2', text:'확인할까요?'}];
+          return void respond(state);
+        }
+        if (url.pathname === '/api/tasks/t2/events') {
+          const event = {task_id:'t2', session_id:'s2', ts:'2026-01-01T00:00:00Z'};
+          return void respond({events:[
+            {...event,id:501,kind:'user',payload:{text:'기존 대화'}},
+            {...event,id:502,kind:'question',payload:{questionId:'q2',decision:'pending',text:'확인할까요?'}},
+          ],more:false});
+        }
+        if (url.pathname === '/api/approvals/ap2') return void respond({ok:true});
+        void request.continue();
+      });
+      await page.goto(origin);
+      await page.waitForSelector('.attn .wait[aria-label="응답 대기 0개"]');
+      await page.waitForSelector('.queue-dock');
+      await page.keyboard.press('a');
+      await page.waitForSelector('.queue.focused .queue-row.selected');
+      assert.equal(await page.$$eval('.queue-row', rows => rows.length), 2);
+      await page.keyboard.press('Enter');
+      const post = '.thread[data-task="t2"] [data-post="501"]';
+      await page.waitForSelector(post);
+      await page.click(post);
+      await page.keyboard.press('r');
+      await page.waitForFunction(() => document.activeElement?.dataset.question === 'q2');
+      await page.click(post);
+      await page.keyboard.press('n');
+      await page.waitForSelector('[role="dialog"][aria-label="거절 사유"]');
+      await page.keyboard.press('Escape');
+      await page.click(post);
+      const approval = page.waitForRequest(req => req.url().endsWith('/api/approvals/ap2') && req.method() === 'POST');
+      await page.keyboard.press('y');
+      await approval;
     }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {
