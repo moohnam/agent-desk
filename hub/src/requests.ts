@@ -395,7 +395,7 @@ export class AgentRequests {
    * message went, not a target.
    */
   private resumedAfter(taskId:string,userEventId:number) {
-    return !!this.core.store.database.prepare("SELECT 1 FROM event WHERE task_id=? AND id>? AND kind='status' AND json_extract(payload_json,'$.state')='request_continuation' LIMIT 1")
+    return !!this.core.store.database.prepare("SELECT 1 FROM event WHERE task_id=? AND id>? AND kind='status' AND json_valid(payload_json) AND json_extract(payload_json,'$.state')='request_continuation' LIMIT 1")
       .get(taskId,userEventId);
   }
 

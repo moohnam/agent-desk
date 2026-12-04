@@ -11,7 +11,11 @@ import { ALERT_STATES, type EventKind } from '../../shared/events.ts';
 export type Event = WireEvent;
 type EventRow = Omit<Event, 'payload' | 'edited_at'> & { payload_json: string; edited_at?: string | null };
 function readEventRow({ payload_json, edited_at, ...event }: EventRow): Event {
-  try { return { ...event, ...(edited_at && { edited_at }), payload: JSON.parse(payload_json) }; }
+  try {
+    const payload = JSON.parse(payload_json);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid payload');
+    return { ...event, ...(edited_at && { edited_at }), payload };
+  }
   catch { return { ...event, kind: 'status', payload: { kind: 'status', state: 'warning', detail: { message: '손상된 기록을 표시할 수 없습니다.', original_kind: event.kind } } }; }
 }
 
@@ -67,10 +71,12 @@ export function feedEvent(e: Event): Event {
 const IMPORTED = '{"imported":true';
 const TEXT_KINDS = ['user', 'assistant', 'update', 'question', 'approval', 'status'];
 /** The text a post shows (web postText), so a search does not match JSON keys or other fields. */
-const POST_TEXT = "CASE WHEN json_valid(e.payload_json) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END";
+const VALID_PAYLOAD = `CASE WHEN json_valid(e.payload_json) THEN json_type(e.payload_json)='object' ELSE 0 END`;
+const FEED_KIND = `CASE WHEN (${VALID_PAYLOAD}) THEN e.kind ELSE 'status' END`;
+const POST_TEXT = `CASE WHEN (${VALID_PAYLOAD}) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END`;
 
 /** Whether an event starts a post (web postKind): the rest attaches to the post before it. */
-const IS_POST = `CASE WHEN NOT json_valid(e.payload_json) THEN 1 ELSE (e.kind IN ('user', 'assistant', 'update')
+const IS_POST = `CASE WHEN NOT (${VALID_PAYLOAD}) THEN 1 ELSE (e.kind IN ('user', 'assistant', 'update')
   OR (e.kind IN ('approval', 'question') AND json_extract(e.payload_json, '$.decision') = 'pending')
   OR (e.kind = 'status' AND json_extract(e.payload_json, '$.state') IN (${ALERT_STATES.map((s) => `'${s}'`).join(', ')}))) END`;
 
@@ -88,11 +94,11 @@ function feedWhere(f: FeedFilter): { where: string; args: string[] } {
   within('e.task_id', f.taskIds);
   within('t.project_id', f.projectIds);
   within('t.status', f.statuses);
-  within('e.kind', f.kinds);
+  within(FEED_KIND, f.kinds);
   if (f.q) {
     // A task whose title matches brings all its events; otherwise the events whose text does.
     const like = `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    where.push(`(t.title LIKE ? ESCAPE '\\' OR (e.kind IN (${TEXT_KINDS.map(() => '?').join(',')}) AND ${POST_TEXT} LIKE ? ESCAPE '\\'))`);
+    where.push(`(t.title LIKE ? ESCAPE '\\' OR (${FEED_KIND} IN (${TEXT_KINDS.map(() => '?').join(',')}) AND ${POST_TEXT} LIKE ? ESCAPE '\\'))`);
     args.push(like, ...TEXT_KINDS, like);
   }
   return { where: where.join(' AND '), args };
@@ -771,10 +777,18 @@ export class Store {
     return row?.id ?? null;
   }
 
+  /** Resume admission follows human turn inputs; incoming agent requests cannot supersede a question. */
+  lastUserTurnInputId(taskId: string, sessionId: string): number | null {
+    const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND session_id=? AND kind='user'
+      AND json_valid(payload_json) AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1
+      AND json_type(payload_json)='object' AND json_type(payload_json, '$.request') IS NULL ORDER BY id DESC LIMIT 1`).get(taskId, sessionId) as {id:number} | undefined;
+    return row?.id ?? null;
+  }
+
   /** Latest user-authored prompt, excluding another agent's delivered request. */
   lastUserMessageId(taskId: string): number | null {
     const row = this.db.prepare(`SELECT id FROM event WHERE task_id=? AND kind='user'
-      AND json_valid(payload_json) AND json_type(payload_json, '$.request') IS NULL ORDER BY id DESC LIMIT 1`)
+      AND json_valid(payload_json) AND json_type(payload_json)='object' AND json_type(payload_json, '$.request') IS NULL ORDER BY id DESC LIMIT 1`)
       .get(taskId) as { id: number } | undefined;
     return row?.id ?? null;
   }
@@ -787,7 +801,7 @@ export class Store {
         SELECT id, json_extract(payload_json, '$.async_question_id') AS question_id,
           json_type(payload_json, '$.async_question_id') AS question_type,
           COALESCE(json_extract(payload_json, '$.async_question_watermark'), id) AS watermark
-        FROM event WHERE task_id = ? AND kind = 'user' AND json_valid(payload_json)
+        FROM event WHERE task_id = ? AND kind = 'user' AND json_valid(payload_json) AND json_type(payload_json)='object'
           AND json_type(payload_json, '$.request') IS NULL
       ), waiting AS MATERIALIZED (
         SELECT async_question_id, async_question_watermark FROM queued WHERE task_id = ? AND ? = 0

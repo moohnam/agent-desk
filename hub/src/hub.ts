@@ -1001,7 +1001,7 @@ export class Hub extends DeskCore {
     const timer = setImmediate(() => {
       this.resumeTimers.delete(sessionId);
       const r = this.requests.nextResume(sessionId);
-      const turnInput = r ? this.store.lastTurnInputId(r.from_task_id, sessionId) ?? 0 : 0;
+      const turnInput = r ? this.store.lastUserTurnInputId(r.from_task_id, sessionId) ?? 0 : 0;
       if (!r || maintenanceActive() || !this.remotes.ready(sessionId) || this.connectorPending(sessionId)
         || this.requests.awaitsContinuation(sessionId) || this.store.openAsyncQuestions(r.from_task_id, sessionId).some(q => q.event_id > turnInput)
         || this.store.pendingQuestions().some(q => q.session_id === sessionId) || this.store.queued({sessionId}).length) return;

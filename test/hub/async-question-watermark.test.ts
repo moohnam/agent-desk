@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { HubToRunner, RunnerToHub } from '../../shared/protocol.ts';
 import { Store, now } from '../../hub/src/db.ts';
-import { buildPosts } from '../../web/src/posts.ts';
+import { buildPosts, matches, mergeEvents, mergeTaskEvents } from '../../web/src/posts.ts';
 import { mapEvent, eventId } from '../../web/src/federation.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
@@ -216,5 +216,46 @@ test('legacy scheduled messages without a boundary never claim an unanswered que
   const question=f.view().pending_asks![0].event_id;
   (f.hub as any).releaseScheduledReplies();
   assert.deepEqual(f.view().pending_asks!.map(q=>q.event_id),[question]);
+ } finally {f.close();}
+});
+
+
+test('a corrupt status cannot break an authorized agent request', () => {
+ const f=fixture();
+ try {
+  const target=f.hub.compose(`@w:${f.dir} #codex 대상`);
+  f.hub.store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES(?,?,?,?,?)').run(f.sessionId,f.taskId,now(),'status','broken');
+  assert.ok(f.hub.requests.request({to:target.id,text:'확인',fromTaskId:f.taskId}).id);
+ } finally {f.close();}
+});
+
+test('feed and thread questions agree despite a delayed runner timestamp', () => {
+ const f=fixture();
+ try {
+  const input=f.hub.store.lastEventOf(f.taskId,'user')!;
+  f.hub.atTime(new Date(Date.parse(input.ts)-3000).toISOString(),()=>f.ask('시계가 늦은 질문'));
+  const question=f.view().pending_asks![0].event_id;
+  const events=f.hub.store.listEvents(f.taskId) as any;
+  for(const ordered of [mergeEvents([],events.slice().sort((a:any,b:any)=>a.ts.localeCompare(b.ts))),mergeTaskEvents([],events)])
+   assert.equal(buildPosts(ordered).find(p=>p.id===question)!.resolution,undefined);
+ } finally {f.close();}
+});
+
+test('corrupt and nonobject payload counts match filtered posts and warning searches', () => {
+ const f=fixture();
+ try {
+  f.ask('열린 질문');
+  const question=f.view().pending_asks![0].event_id;
+  for(const payload of ['broken','null','false','123','"text"','[]']) for(const kind of ['user','tool','status'])
+   f.hub.store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES(?,?,?,?,?)').run(f.sessionId,f.taskId,now(),kind,payload);
+  for(const [kind,postKind] of [['user','user'],['status','alert']] as const) {
+   const filter={kinds:[kind],taskIds:[f.taskId]};
+   const events=f.hub.store.listFeed(1000,Number.MAX_SAFE_INTEGER,filter);
+   const posts=buildPosts(events as any).filter(p=>matches({kinds:[postKind]},p,undefined));
+   assert.equal(f.hub.store.countFeed(filter).posts,posts.length);
+  }
+  assert.equal(f.hub.store.listFeed(1000,Number.MAX_SAFE_INTEGER,{q:'손상된 기록'}).length,18);
+  assert.deepEqual(f.view().pending_asks!.map(q=>q.event_id),[question]);
+  assert.equal(buildPosts(f.hub.store.listEvents(f.taskId) as any).find(p=>p.id===question)!.resolution,undefined);
  } finally {f.close();}
 });

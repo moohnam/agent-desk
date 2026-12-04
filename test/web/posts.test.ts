@@ -116,3 +116,24 @@ test('explicit question answers override a watermark without closing other quest
   assert.equal(posts.find(p=>p.id===a.id)!.resolution,undefined);
   assert.equal(posts.find(p=>p.id===b.id)!.resolution?.id,answer.id);
 });
+
+
+test('question resolution uses IDs without changing timestamp display order',()=>{
+ const a=ev('assistant',{text:'A',questions:[{title:'A'}]});
+ const reply=ev('user',{text:'답'});
+ const future=ev('assistant',{text:'B',questions:[{title:'B'}]});
+ const ordered=[future,reply,a];
+ const posts=buildPosts(ordered);
+ assert.deepEqual(posts.map(p=>p.id),ordered.map(e=>e.id));
+ assert.equal(posts.find(p=>p.id===a.id)!.resolution?.id,reply.id);
+ assert.equal(posts.find(p=>p.id===future.id)!.resolution,undefined);
+});
+
+test('nonobject payloads are warnings and cannot resolve questions',()=>{
+ const ask=ev('assistant',{text:'A',questions:[{title:'A'}]});
+ for(const payload of [null,false,0,'text',[]]) {
+  const posts=buildPosts([ask,ev('user',payload as any)]);
+  assert.equal(posts[0].resolution,undefined);
+  assert.equal(posts[1].kind,'alert');
+ }
+});
