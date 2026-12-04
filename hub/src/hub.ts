@@ -732,10 +732,12 @@ export class Hub extends DeskCore {
     if (model || effort) this.checkCatalog(engine,model ?? session.model,effort ?? session.effort,undefined,session.runner_id);
     // Persisted mode is the requested setting, not an acknowledgement from the engine.
     const changeMode = c.mode && c.mode !== session.permission_mode;
-    if ((model || effort || changeMode) && this.approvalPending(session.id))
+    const approvalBlocked = this.approvalPending(session.id);
+    const connectorBlocked = this.connectorSwitchBlocked(session.id,this.connectorContext.getStore(),false);
+    if ((model || effort || changeMode) && approvalBlocked)
       throw new HttpError(409,'먼저 대기 중인 승인·질문에 답한 뒤 실행 설정을 바꿔 주세요');
     if ((model || effort || changeMode)
-      && this.connectorSwitchBlocked(session.id,this.connectorContext.getStore(),false))
+      && connectorBlocked)
       throw new HttpError(409, '다른 외부 연결 계정의 작업이 끝난 뒤 실행 설정을 바꿀 수 있습니다');
     const input = !wait && content ? this.addEvent(session.id, taskId, 'user', { text: text.trim(), mode: c.mode, skills: c.skills, delivery: c.delivery, ...(asyncQuestionId !== undefined && { async_question_id: asyncQuestionId }), ...context }) : undefined;
     if (model || effort) {
@@ -750,17 +752,19 @@ export class Hub extends DeskCore {
       this.store.updateSession(session.id, { permission_mode: c.mode! });
       this.addEvent(session.id, taskId, 'status', { kind: 'status', state: 'mode', detail: { mode: c.mode, ...(engine === 'agy' && {phase:'requested'}) } });
     }
-    if (c.mode && (live || this.remotes.canQueue(session.id)))
+    // A retry is also a runner mutation: never send it while another approval/account owns the turn.
+    const retryBlocked = approvalBlocked || connectorBlocked;
+    if (c.mode && !retryBlocked && (live || this.remotes.canQueue(session.id)))
       this.runner.handle({ type: 'set_mode', sessionId: session.id, permissionMode: c.mode });
-    if (!content) {
-      if (receipt && c.mode && !model && !effort) {
-        const label = c.mode === 'auto' ? '자동 승인' : '승인 요청';
-        receipt.notice = live || this.remotes.canQueue(session.id)
+    if (receipt && c.mode && !model && !effort) {
+      const label = c.mode === 'auto' ? '자동 승인' : '승인 요청';
+      receipt.notice = retryBlocked
+        ? '승인·질문 대기 또는 다른 계정의 작업 중이므로 같은 모드 재적용은 생략했습니다.'
+        : live || this.remotes.canQueue(session.id)
           ? `${label} 모드 적용을 요청했습니다.`
           : `${label} 모드를 저장했습니다. 다음 실행부터 적용합니다.`;
-      }
-      return taskId;
     }
+    if (!content) return taskId;
     if (asked) {
       this.askedReply(asked, engine, c.body);
       if (receipt) receipt.answered = true;

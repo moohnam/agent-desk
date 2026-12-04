@@ -214,3 +214,20 @@ test('mode request receipt is shown and cleared when the toggle is used', {timeo
     await f.page.waitForFunction(text=>document.querySelector('.reply-note')?.textContent!==text,{},notice);
   }finally{await f.close();}
 });
+
+
+for(const result of [{queued_id:'queued'}, {answered:true}]) test(`mode retry notice preserves ${result.answered?'answer':'queue'} acknowledgement`,{timeout:30000},async()=>{
+  const notice='승인·질문 대기 또는 다른 계정의 작업 중이므로 같은 모드 재적용은 생략했습니다.';
+  const f=await fixture({receipt:{notice,...result}});
+  try {
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.reply-box textarea');
+    await f.page.type('.reply-box textarea','#auto 3번으로');
+    await f.page.click('.reply-box .btn.primary');
+    const expected=result.answered?'이 답글로 답했습니다':'대기열에 넣었습니다';
+    await f.page.waitForFunction((notice,expected)=>{
+      const text=document.querySelector('.reply-note')?.textContent??'';
+      return text.includes(notice)&&text.includes(expected);
+    },{},notice,expected);
+  } finally {await f.close();}
+});

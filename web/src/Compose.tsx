@@ -659,13 +659,12 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       scheduledAttempt.current = undefined;
       setText(''); setPick(null);
     }
-    setSent(r.shared_pending ? (reservation ? '허브에 예약 요청을 보관했습니다. 공유 러너가 받으면 예약이 확정됩니다.' : new SharedPending().message) : r.task_id !== task.id ? `${delivery === 'fork' ? '포크한 ' : ''}새 작업을 시작했습니다. 피드에서 이어 볼 수 있습니다.`
+    setSent([r.shared_pending ? (reservation ? '허브에 예약 요청을 보관했습니다. 공유 러너가 받으면 예약이 확정됩니다.' : new SharedPending().message) : r.task_id !== task.id ? `${delivery === 'fork' ? '포크한 ' : ''}새 작업을 시작했습니다. 피드에서 이어 볼 수 있습니다.`
       : attempt ? `${scheduledTime.format(new Date(attempt.at))}에 전송을 예약했습니다.`
-      : r.notice ? r.notice
       : r.answered ? '에이전트의 질문에 이 답글로 답했습니다.'
       : r.queued_id && task.runner_id?.startsWith('remote-') && task.runner_connected === false ? '메시지를 보관했습니다. 러너 재연결 후 순서대로 전달합니다.'
       : r.queued_id ? `대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.${fromShortcut ? ' 입력을 바꾸지 않고 ⌘Enter를 한 번 더 누르면 지금 보냅니다.' : ''}`
-      : running && delivery !== 'now' && content ? '대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.' : null);
+      : running && delivery !== 'now' && content ? '대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.' : null, r.notice].filter(Boolean).join(' ') || null);
     if (request !== null) await promote(shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined));
   };
 

@@ -11,7 +11,7 @@ import { buildPosts } from '../../web/src/posts.ts';
 import { statusLabel } from '../../web/src/format.ts';
 import { signRequest, toolFields } from '../../hub/src/request-proof.ts';
 
-class Runner { connected = true; id = 'fake'; engines = new Set(['codex']); sent: any[] = []; live = new Set<string>(); on: any;
+class Runner { connected = true; id = 'fake'; engines = new Set(['codex','claude','agy']); sent: any[] = []; live = new Set<string>(); on: any;
   constructor(on: any) { this.on = on; } has(id: string) { return this.live.has(id); }
   handle(cmd: any) { if (cmd.type === 'start') this.live.add(cmd.sessionId); this.sent.push(cmd); } say(m: any) { this.on(m); } }
 
@@ -125,31 +125,35 @@ for (const tag of ['#ask', '#auto']) test(`a mode-only message (${tag}) must not
 });
 
 
-for (const question of [false,true]) test(`same-mode tagged ${question?'answer':'queued message'} remains accepted during approval`,()=>{
+for (const engine of ['codex','agy','claude']) for (const question of [false,true]) test(`${engine} same-mode tagged ${question?'answer':'queued message'} remains accepted during approval`,()=>{
   let runner!: Runner;
   const dir=mkdtempSync(join(tmpdir(),'mode-pending-'));
   const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
   try {
-    runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex'],close:true},sessions:[]});
-    const task=hub.compose(`@w:${dir} #codex #auto 시작`);
+    runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:[engine],close:true},sessions:[]});
+    const tag=engine==='codex'?'#auto':'#ask';
+    const task=hub.compose(`@w:${dir} #${engine} ${tag} 시작`);
     const sid=hub.store.latestSession(task.id)!.id;
     runner.say({type:'approval_request',sessionId:sid,approvalId:'pending',toolName:question?'AskUserQuestion':'Bash',input:question?{questions:[{question:'어떻게?'}]}:{command:'true'}});
-    assert.throws(()=>hub.sendMessage(task.id,'#ask 변경'),/먼저 대기/);
+    assert.throws(()=>hub.sendMessage(task.id,`${tag==='#ask'?'#auto':'#ask'} 변경`),/먼저 대기/);
     const receipt:import('../../shared/api.ts').MessageReceipt={};
-    hub.sendMessage(task.id,'#auto 3번으로',false,receipt);
+    const commands=runner.sent.filter(c=>c.type==='set_mode').length;
+    hub.sendMessage(task.id,`${tag} 3번으로`,false,receipt);
+    assert.equal(runner.sent.filter(c=>c.type==='set_mode').length,commands);
+    assert.match(receipt.notice??'',/재적용은 생략/);
     if(question) {
       assert.equal(receipt.answered,true);
       assert.equal(hub.store.pendingApprovals().length,0);
     } else {
       assert.ok(receipt.queued_id);
-      assert.equal(hub.compose('@w #auto 린트 오류를 모두 고쳐줘').id,task.id);
+      assert.equal(hub.compose(`@w ${tag} 린트 오류를 모두 고쳐줘`).id,task.id);
       assert.equal(hub.store.queued({sessionId:sid}).length,2);
     }
     const events=hub.store.listEvents(task.id).length;
     const updated=hub.store.getTask(task.id)!.updated_at;
     const count=runner.sent.filter(c=>c.type==='set_mode').length;
-    hub.sendMessage(task.id,'#auto');
-    assert.equal(runner.sent.filter(c=>c.type==='set_mode').length,count+1);
+    hub.sendMessage(task.id,tag);
+    assert.equal(runner.sent.filter(c=>c.type==='set_mode').length,count+(question?1:0));
     assert.equal(hub.store.listEvents(task.id).length,events);
     assert.equal(hub.store.getTask(task.id)!.updated_at,updated);
   } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
