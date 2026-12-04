@@ -1580,17 +1580,18 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
 
 
 function taskProfileHarness() {
-  const h=hooks(),requests:{resolve:(value:any)=>void}[]=[],selected:(string|null)[]=[];
+  const h=hooks(),requests:{resolve:(value:any)=>void}[]=[],selected:(string|null|undefined)[]=[],streams:any[]=[];
   const jsx=(type:any,props:any)=>({type,props});
   const {TaskAccountProfile}=load('AccountProfiles.tsx',{
     react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'../../shared/compose.ts':compose,
     './Modal.tsx':{Modal:'Modal'},'./settingsPanel.tsx':{useSettingsPanel:()=>({active:true})},
     './api.ts':{api:{taskAccountProfiles:()=>new Promise(resolve=>requests.push({resolve}))}},
+    './sourceStream.ts':{openSourceStream:()=>{const stream={onopen:null,onerror:null,onmessage:null,close(){}};streams.push(stream);return stream;}},
   });
-  const render=(session:string)=>h.render(()=>TaskAccountProfile({task:{id:'same-task',engine:'claude',reply_session_id:session},onNotice(){},onSelected:(id:string|null)=>selected.push(id)}));
+  const render=(session:string)=>h.render(()=>TaskAccountProfile({task:{id:'same-task',engine:'claude',reply_session_id:session},onNotice(){},onSelected:(id:string|null|undefined)=>selected.push(id)}));
   const reply=(index:number,id:string|null)=>requests[index].resolve({view:{selectedId:id,defaultId:id,profiles:[{id:'work',name:'업무',status:'ready'},{id:'personal',name:'개인',status:'ready'}]}});
   const label=(tree:any)=>tree.props.children[0].props.children.join('');
-  return {h,requests,selected,render,reply,label};
+  return {h,requests,selected,streams,render,reply,label};
 }
 
 test('account label refreshes when context reset replaces the session of the same task',async()=>{
@@ -1623,4 +1624,23 @@ test('CLI usage stays hidden after context reset until the new session account i
   assert.equal(usage(x.render(next)),undefined);
   account(x.render(next)).props.onSelected(null);
   assert.ok(usage(x.render(next)));x.h.unmount();
+});
+
+
+test('another window account change refreshes the same session and invalidates its old usage',async()=>{
+ const x=taskProfileHarness();x.render('same-session');x.reply(0,null);await settleTitle();
+ assert.equal(x.label(x.render('same-session')),'계정 · 기존 CLI 로그인');
+ assert.equal(x.streams.length,1,'account changes subscribe to the shared source stream');
+ x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'same-session',kind:'status',payload:{state:'account_changed'}}})});
+ assert.equal(x.selected.at(-1),undefined,'the previous CLI usage is no longer authoritative');
+ assert.equal(x.requests.length,2);x.reply(1,'personal');await settleTitle();
+ assert.equal(x.label(x.render('same-session')),'계정 · 개인');x.h.unmount();
+});
+
+test('reconnecting revalidates an account change missed while disconnected',async()=>{
+ const x=taskProfileHarness();x.render('same-session');x.reply(0,'work');await settleTitle();
+ assert.equal(x.streams.length,1);x.streams[0].onerror();
+ assert.equal(x.selected.at(-1),undefined);x.streams[0].onopen();
+ assert.equal(x.requests.length,2);x.reply(1,'personal');await settleTitle();
+ assert.equal(x.label(x.render('same-session')),'계정 · 개인');x.h.unmount();
 });
