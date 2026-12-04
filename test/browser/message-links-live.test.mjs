@@ -198,8 +198,8 @@ test('a follow-up waiting for an unanswered question shows its reason', {timeout
 });
 
 
-test('same-mode receipt is shown beside the reply after clearing mode-only input', {timeout:30000}, async()=>{
-  const notice='이미 자동 승인 모드입니다. 변경할 내용이 없습니다.';
+test('mode request receipt is shown and cleared when the toggle is used', {timeout:30000}, async()=>{
+  const notice='자동 승인 모드 적용을 요청했습니다.';
   const f=await fixture({receipt:{notice}});
   try{
     await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
@@ -210,5 +210,7 @@ test('same-mode receipt is shown beside the reply after clearing mode-only input
     assert.equal(await f.page.$eval('.reply-box textarea',e=>e.value),'');
     assert.equal(f.sends.length,1);
     assert.equal(f.sends[0].text,'#auto');
+    await f.page.click('.reply-tools button.toggle');
+    await f.page.waitForFunction(text=>document.querySelector('.reply-note')?.textContent!==text,{},notice);
   }finally{await f.close();}
 });

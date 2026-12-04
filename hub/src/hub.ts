@@ -730,7 +730,8 @@ export class Hub extends DeskCore {
     const model = c.model; // An explicit repeat also retries a runner-side model-change failure.
     const effort = c.effort;
     if (model || effort) this.checkCatalog(engine,model ?? session.model,effort ?? session.effort,undefined,session.runner_id);
-    const setMode = c.mode && (engine === 'agy' || c.mode !== session.permission_mode);
+    // Persisted mode is the requested setting, not an acknowledgement from the engine.
+    const setMode = c.mode;
     if ((model || effort || setMode) && this.approvalPending(session.id))
       throw new HttpError(409,'먼저 대기 중인 승인·질문에 답한 뒤 실행 설정을 바꿔 주세요');
     if ((model || effort || setMode)
@@ -751,8 +752,12 @@ export class Hub extends DeskCore {
       if (live || this.remotes.canQueue(session.id)) this.runner.handle({ type: 'set_mode', sessionId: session.id, permissionMode: c.mode });
     }
     if (!content) {
-      if (receipt && c.mode && !setMode && !model && !effort)
-        receipt.notice = c.mode === 'auto' ? '이미 자동 승인 모드입니다. 변경할 내용이 없습니다.' : '이미 승인 요청 모드입니다. 변경할 내용이 없습니다.';
+      if (receipt && c.mode && !model && !effort) {
+        const label = c.mode === 'auto' ? '자동 승인' : '승인 요청';
+        receipt.notice = live || this.remotes.canQueue(session.id)
+          ? `${label} 모드 적용을 요청했습니다.`
+          : `${label} 모드를 저장했습니다. 다음 실행부터 적용합니다.`;
+      }
       return taskId;
     }
     if (asked) {

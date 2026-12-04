@@ -92,9 +92,13 @@ for (const tag of ['#ask', '#auto']) test(`a mode-only message (${tag}) must not
     const userCount=hub.store.listEvents(a.id).filter(e=>e.kind==='user').length;
     hub.sendMessage(a.id, tag);
     await tick();
+    runner.say({type:'event',sessionId:sid,event:{kind:'status',state:'warning',detail:{message:'모드 변경 실패: test'}}});
+    const modeCount = runner.sent.filter(x=>x.type==='set_mode').length;
     const receipt: import('../../shared/api.ts').MessageReceipt = {};
     hub.sendMessage(a.id, tag, false, receipt);
-    assert.match(receipt.notice ?? '', /이미 .* 모드입니다/);
+    assert.equal(runner.sent.filter(x=>x.type==='set_mode').length,modeCount+1);
+    assert.equal(runner.sent.filter(x=>x.type==='set_mode').at(-1).permissionMode,tag==='#auto'?'auto':'default');
+    assert.match(receipt.notice ?? '', /모드 적용을 요청했습니다/);
     v = hub.taskView(hub.store.getTask(a.id)!);
 
     assert.equal(hub.store.lastUserTurnInputId(a.id,sid),boundary);

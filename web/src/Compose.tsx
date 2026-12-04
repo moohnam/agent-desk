@@ -748,7 +748,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         <button className="toggle" aria-pressed={auto} disabled={busy}
           title={auto ? (task.engine === 'agy' ? '#ask 요청 · agy 설정에 따라 확인' : '#ask 요청 · 매번 확인')
             : (task.engine === 'agy' ? '#auto 요청 · 안전한 작업은 자동 허용하고 필요할 때 확인' : '#auto 요청 · 자동 승인')}
-          onClick={() => { shortcut.current.reset(); void send(auto ? '#ask' : '#auto'); }}>#auto</button>
+          onClick={() => { shortcut.current.reset(); setSent(null); void send(auto ? '#ask' : '#auto'); }}>#auto</button>
         {choices.map((d) => (
           <button key={d} className="toggle" aria-pressed={delivery === d} disabled={!!c.delivery || !!schedule}
             title={c.delivery ? '본문의 태그를 따릅니다' : `이 답글을 #${d}: ${DELIVERY_LABEL[d]}`}
