@@ -168,7 +168,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         case 'GET /account-profiles/:id':return reply(200,hub.remotes.profileResult(id));
         case 'POST /account-profiles':{
           if(typeof body.runner!=='string'||body.request?.action==='select'||body.request?.session!==undefined)throw new HttpError(400,'러너 계정 관리 요청이 잘못되었습니다');
-          return reply(202,hub.remotes.profileOperation(body.runner,body.request));
+          const runner=body.runner==='local'?(hub.connectorRuntimeId??'local'):body.runner;
+          return reply(202,hub.remotes.profileOperation(runner,body.request));
         }
         case 'POST /tasks/:id/account-profiles':{
           const session=hub.store.latestSession(id);

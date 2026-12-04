@@ -45,7 +45,8 @@ export class AccountProfiles {
  }
  bind(session:string,id:string|null){if(id)this.profile(id);this.data.bindings[session]=id;this.save();}
  setDefault(id:string|null){if(id)this.profile(id);this.data.defaultId=id;this.save();}
- remove(id:string){this.profile(id);if(this.data.defaultId===id||Object.values(this.data.bindings).includes(id))throw new Error('기본 계정 또는 세션에서 사용 중인 프로필입니다. 먼저 선택을 변경하세요');
+ remove(id:string,retainedSessions?:ReadonlySet<string>){this.profile(id);if(this.data.defaultId===id||Object.entries(this.data.bindings).some(([session,profile])=>profile===id&&(!retainedSessions||retainedSessions.has(session))))throw new Error('기본 계정 또는 세션에서 사용 중인 프로필입니다. 먼저 선택을 변경하세요');
+  for(const [session,profile] of Object.entries(this.data.bindings))if(profile===id)delete this.data.bindings[session];
   this.data.profiles=this.data.profiles.filter(p=>p.id!==id);this.save(); // Keep official CLI data; never silently log out or erase history.
  }
  async check(id:string){const p=this.profile(id);try{const value=await this.probe(profileEnvironment(this.directory(id))) as {loggedIn:boolean;authMethod?:string};p.status=value.loggedIn&&value.authMethod==='claude.ai'?'ready':value.loggedIn?'unknown':'login_required';p.checkedAt=new Date().toISOString();this.save();}catch(e){p.status='unknown';this.save();throw e;}}

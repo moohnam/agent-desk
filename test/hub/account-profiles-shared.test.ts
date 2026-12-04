@@ -72,3 +72,34 @@ test('ordinary hub keeps local profile management on the local runner',t=>{
  hub.remotes.acceptProfiles({requestId:result.body.requestId,view:{profiles:[],defaultId:null}});
  assert.deepEqual(workspaceApi(hub,'GET',new URL(`http://fixture/account-profiles/${result.body.requestId}`)).body.view,{profiles:[],defaultId:null});
 });
+
+import {Access} from '../../hub/src/access.ts';
+import {createHttpServer} from '../../hub/src/http.ts';
+import {WorkspaceLinks} from '../../hub/src/workspace-links.ts';
+import type {Server} from 'node:http';
+import {randomUUID} from 'node:crypto';
+const listen=(server:Server)=>new Promise<string>(resolve=>server.listen(0,'127.0.0.1',()=>resolve(`http://127.0.0.1:${(server.address() as {port:number}).port}`)));
+const stop=(server:Server)=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());});
+for(const primary of [true,false])test(`profile API crosses the HTTP gateway to ${primary?'primary':'linked'} workspace`,async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-profile-http-'));
+ const runtime=new SharedRuntime(join(root,'runtime'),'profile@worker',{autoStart:false});runtime.exchange();
+ const timer=setInterval(()=>runtime.exchange(),20);
+ const authority=runtime.workspace.server();
+ const store=new Store(':memory:');
+ const hub=new Hub(store,{skills:new SkillStore(join(root,'skills')),runner:()=>({connected:false,id:null,engines:new Set(),has:()=>false,handle(){throw Error('unexpected gateway runner command');}})});
+ const links=new WorkspaceLinks(store);let gateway:Server|undefined;
+ t.after(async()=>{clearInterval(timer);if(gateway)await stop(gateway);await stop(authority);links.close();hub.dispose();store.database.close();runtime.close();rmSync(root,{recursive:true,force:true});});
+ const origin=await listen(authority),peer=runtime.workspace.grant('profile-api-test');
+ const link=await links.attach({name:'runner',url:origin,token:peer.token});
+ gateway=createHttpServer(hub,new Access(join(root,'access'),4317),join(root,'uploads'),{workspaces:links,...(primary&&{localAuthorityId:link.id})});
+ const base=await listen(gateway),path=primary?'/api/account-profiles':`/api/workspaces/${link.id}/account-profiles`;
+ const response=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json','x-desk-operation-id':randomUUID()},body:JSON.stringify({runner:'local',request:{action:'list'}})});
+ assert.equal(response.status,202);const accepted=await response.json() as {requestId:string};assert.equal(typeof accepted.requestId,'string');
+ for(let n=0;n<100;n++){
+  const result=await fetch(`${base}${path}/${accepted.requestId}`);assert.equal(result.status,200);
+  const report=await result.json() as ProfileReport & {pending?:boolean};
+  if(!report.pending){assert.equal(report.error,undefined);assert.deepEqual(report.view,{profiles:[],defaultId:null});return;}
+  await delay(20);
+ }
+ assert.fail('계정 조회가 HTTP 게이트웨이를 통과하지 못했습니다');
+});

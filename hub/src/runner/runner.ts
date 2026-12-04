@@ -71,7 +71,7 @@ export class Runner {
     this.mcp = opts.mcp;
   }
 
-  private async profileCommand(requestId:string,request:ProfileAction){
+  private async profileCommand(requestId:string,request:ProfileAction,retainedSessionIds?:string[]){
     try{
       let loginCommand:string|undefined;
       const session='session' in request?request.session:undefined;
@@ -79,30 +79,38 @@ export class Runner {
         case 'create':this.profiles.create(request.name);break;
         case 'check':await this.profiles.check(request.id);break;
         case 'login':loginCommand=this.profiles.loginCommand(request.id);break;
-        case 'remove':this.profiles.remove(request.id);break;
+        case 'remove':
+          if(this.switchingProfiles.size)throw new Error('계정 변경 중입니다. 완료 후 다시 제거하세요');
+          this.profiles.remove(request.id,retainedSessionIds===undefined?undefined:new Set([...retainedSessionIds,...this.sessions.keys()]));break;
         case 'default':this.profiles.setDefault(request.id||null);break;
         case 'select':{
-          const id=request.id||null;
-          if(id){await this.profiles.check(id);if(this.profiles.view().profiles.find(p=>p.id===id)?.status!=='ready')throw new Error('이 계정의 Claude 로그인을 먼저 완료하세요');}
-          const entry=this.sessions.get(request.session);
-          if(entry && (entry.engine!=='claude'||!idle(entry)))throw new Error('현재 실행·승인·백그라운드 작업이 끝난 뒤 계정을 변경하세요');
           if(this.switchingProfiles.has(request.session))throw new Error('이미 계정을 변경하고 있습니다');
-          if(entry){
-            this.switchingProfiles.add(request.session);
-            if(entry.idleTimer)clearTimeout(entry.idleTimer);entry.idleTimer=null;
-            try{await new Promise<void>((resolve,reject)=>{
-              let expired=false;
-              const timer=setTimeout(()=>{expired=true;reject(new Error('세션 종료를 아직 확인하지 못했습니다. 종료 후 다시 선택하세요'));},15000);
-              entry.profileClosed=()=>{
-                clearTimeout(timer);
-                try{if(!expired)this.profiles.bind(request.session,id);this.switchingProfiles.delete(request.session);resolve();}
-                catch(error){reject(error);}
-              };
-              try{entry.adapter?.close();}catch(e){clearTimeout(timer);reject(e);}
-            });}finally{if(!this.sessions.has(request.session))this.switchingProfiles.delete(request.session);}
-          }
-          if(!entry)this.profiles.bind(request.session,id);
-          this.emit({type:'event',sessionId:request.session,event:{kind:'status',state:'account_changed',detail:{message:'사용자가 계정을 변경했습니다',profileId:id,profileName:this.profiles.view().profiles.find(p=>p.id===id)?.name??'기존 CLI 로그인'}}});break;
+          this.switchingProfiles.add(request.session);
+          let awaitingClose=false;
+          try{
+            const id=request.id||null;
+            if(id){await this.profiles.check(id);if(this.profiles.view().profiles.find(p=>p.id===id)?.status!=='ready')throw new Error('이 계정의 Claude 로그인을 먼저 완료하세요');}
+            const entry=this.sessions.get(request.session);
+            if(entry && (entry.engine!=='claude'||!idle(entry)))throw new Error('현재 실행·승인·백그라운드 작업이 끝난 뒤 계정을 변경하세요');
+            if(entry){
+              awaitingClose=true;
+              if(entry.idleTimer)clearTimeout(entry.idleTimer);entry.idleTimer=null;
+              try{await new Promise<void>((resolve,reject)=>{
+                let expired=false;
+                const timer=setTimeout(()=>{expired=true;reject(new Error('세션 종료를 아직 확인하지 못했습니다. 종료 후 다시 선택하세요'));},15000);
+                entry.profileClosed=()=>{
+                  clearTimeout(timer);
+                  try{if(!expired)this.profiles.bind(request.session,id);this.switchingProfiles.delete(request.session);resolve();}
+                  catch(error){reject(error);}
+                };
+                try{entry.adapter?.close();}catch(e){awaitingClose=false;entry.profileClosed=undefined;clearTimeout(timer);reject(e);}
+              });}finally{if(!this.sessions.has(request.session))this.switchingProfiles.delete(request.session);}
+            }
+            awaitingClose=false;
+            if(!entry)this.profiles.bind(request.session,id);
+            this.emit({type:'event',sessionId:request.session,event:{kind:'status',state:'account_changed',detail:{message:'사용자가 계정을 변경했습니다',profileId:id,profileName:this.profiles.view().profiles.find(p=>p.id===id)?.name??'기존 CLI 로그인'}}});
+          }finally{if(!awaitingClose)this.switchingProfiles.delete(request.session);}
+          break;
         }
       }
       this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view:this.profiles.view(session),...(loginCommand&&{loginCommand})}});
@@ -266,7 +274,7 @@ export class Runner {
       case 'account_profiles': {
         if(cmd.expiresAt!==undefined&&Date.now()>cmd.expiresAt){this.emit({type:'account_profiles',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'계정 요청이 만료되어 적용하지 않았습니다. 다시 시도하세요.'}});break;}
         if(!this.profileRequests.has(cmd.sessionId)){
-          const work=this.profileCommand(cmd.sessionId,cmd.request);this.profileRequests.set(cmd.sessionId,work);
+          const work=this.profileCommand(cmd.sessionId,cmd.request,cmd.retainedSessionIds);this.profileRequests.set(cmd.sessionId,work);
           void work.finally(()=>this.profileRequests.delete(cmd.sessionId));
         }
         break;

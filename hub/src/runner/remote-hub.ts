@@ -98,6 +98,12 @@ export class RemoteRunners implements RunnerPort {
     if(this.profileResults.size>=100)throw new HttpError(429,'계정 요청이 많습니다. 잠시 뒤 다시 시도하세요');
     const requestId='profiles-'+randomUUID();
     const cmd:HubToRunner={type:'account_profiles',sessionId:requestId,request,expiresAt:Date.now()+20000};
+    if(request.action==='remove'){
+      const retained=peer
+        ?this.db.prepare("SELECT id FROM session WHERE source='app' AND runner_id=?").all(peer.id)
+        :this.db.prepare("SELECT s.id FROM session s WHERE s.source='app' AND NOT EXISTS (SELECT 1 FROM remote_runner r WHERE r.id=s.runner_id)").all();
+      cmd.retainedSessionIds=(retained as {id:string}[]).map(session=>session.id);
+    }
     this.profileResults.set(requestId,{runner,at:Date.now()});
     if(peer)this.db.prepare('INSERT INTO remote_command (runner_id,session_id,kind,payload) VALUES (?,?,?,?)').run(peer.id,requestId,cmd.type,JSON.stringify(cmd));
     else this.local.handle(cmd);
