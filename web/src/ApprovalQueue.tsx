@@ -40,6 +40,7 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
   const header = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const manualScroll = useRef(false);
+  const autoScrollTop = useRef<number | null>(null);
   // The list shows whenever something waits, not only in keyboard mode (`focus`, entered with `a`).
   // Folded away, it opens again when a new item arrives.
   const [folded, setFolded] = useState(false);
@@ -60,8 +61,16 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
     if (focus !== -1) row.scrollIntoView({ block: 'nearest' });
   }, [focus]);
   useLayoutEffect(() => {
-    if (focus !== -1) manualScroll.current = false;
-    if (suggestedId && !manualScroll.current) list.current?.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
+    const el = list.current;
+    if (focus !== -1 || !el) {
+      manualScroll.current = false;
+      autoScrollTop.current = null;
+      return;
+    }
+    // A scroll event can arrive after a newer suggestion has already committed.
+    if (autoScrollTop.current !== null && el.scrollTop !== autoScrollTop.current) manualScroll.current = true;
+    if (suggestedId && !manualScroll.current) el.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
+    autoScrollTop.current = el.scrollTop;
   }, [suggestedId, focus]);
   if (!items.length && focus === null) return null;
   const otherCount = items.length - visibleCount;
@@ -85,11 +94,13 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
         <span className="spacer" />
         <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(null); }}><ChevronDown /></button>
       </header>
-      <div className="queue-list" ref={list} onWheel={() => { if (focus === -1) manualScroll.current = true; }}>
+      <div className="queue-list" ref={list} onScroll={e => {
+        if (focus === -1 && e.currentTarget.scrollTop !== autoScrollTop.current) manualScroll.current = true;
+      }}>
       {items.map((item, i) => {
         if (item.kind === 'workspace') return (
           <div key={item.id} data-queue-index={i} data-suggested={item.id === suggestedId || undefined} tabIndex={0} className={`queue-row${focus===i?' selected':''}`}
-            onClick={()=>onFocus(i)} onFocus={()=>onFocus(i)} onDoubleClick={()=>onOpen(item)}>
+            onClick={()=>onFocus(i)} onFocus={e => { if (e.target === e.currentTarget || focus != null) onFocus(i); }} onDoubleClick={()=>onOpen(item)}>
             <span className="av mini"><KeyRound size={13} aria-hidden="true" /></span>
             <span className="where"><b>{item.request.workspaceName}</b></span>
             <span className="tool"><span className="qtag">허브 연결</span> {item.request.name} · {item.request.ownerName}</span>
@@ -101,7 +112,7 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
         const engine = task?.engine ?? 'claude';
         return (
           <div key={item.id} data-queue-index={i} data-suggested={item.id === suggestedId || undefined} tabIndex={0}
-            className={`queue-row ${item.kind}${focus === i ? ' selected' : ''}`} onClick={() => onFocus(i)} onFocus={() => onFocus(i)}
+            className={`queue-row ${item.kind}${focus === i ? ' selected' : ''}`} onClick={() => onFocus(i)} onFocus={e => { if (e.target === e.currentTarget || focus != null) onFocus(i); }}
             onDoubleClick={() => onOpen(item)}>
             <span className={`av mini ${engine}`}>{ENGINE_SHORT[engineOf(engine)]}</span>
             <span className="where" title={task?.title}>

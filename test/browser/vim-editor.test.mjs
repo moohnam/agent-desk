@@ -359,8 +359,15 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const pushApproval = (id, created_at, status = 'pending') => page.evaluate(async approval => {
         await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify({type:'approval', approval})});
       }, {id, task_id:'t0', session_id:'s0', tool_name:'Bash', status, input:{command:id}, created_at});
+      const scrollTop = await page.$eval('.queue-list', list => {
+        list.style.maxHeight = '32px';
+        list.scrollTop = 12;
+        return list.scrollTop;
+      });
+      assert.ok(scrollTop > 0);
       await pushApproval('later-local','2026-01-04T00:00:00Z');
       await page.waitForSelector('.queue-row[data-suggested]');
+      assert.equal(await page.$eval('.queue-list', list => list.scrollTop), scrollTop);
       await pushApproval('later-local','2026-01-04T00:00:00Z','allowed');
       await page.waitForSelector('.queue-row[data-suggested]', {hidden:true});
       assert.ok(await page.$('.queue-head:focus'));
@@ -2315,6 +2322,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('.queue-row[data-queue-index="3"] .yes');
       await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===5);
       assert.deepEqual(await labels(),['cmd0','cmd1','cmd2','cmd4','cmd5']);
+      assert.equal(await page.$('.queue.focused'), null, 'clicking the approval button must leave keyboard navigation on the deck');
     }));
 
     await t.test('an older connection request cannot redirect keyboard approval to another item', () => withPage(async page => {
