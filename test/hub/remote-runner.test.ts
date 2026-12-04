@@ -741,3 +741,26 @@ test('profile metadata commands reach remote runners without an engine session a
   assert('view' in report && Array.isArray(report.view?.profiles));assert.equal(t.starts.length,0);
  }finally{t.cleanup();}
 });
+
+for(const offered of [false,true])test(`losing profile support rejects ${offered?'offered':'unoffered'} metadata without blocking ordinary work`,()=>{
+ const t=setup();try{
+  const id=t.registered.runner.id;
+  const exchange=(accountProfiles?:boolean)=>t.hub.atomic(()=>t.hub.remotes.exchange(id,{...t.request(),modelCatalogs:{},connectorMcp:true,instructions:true,accountProfiles}));
+  exchange(true);
+  const {requestId}=t.hub.remotes.profileOperation(id,{action:'list'});
+  const previous=offered?exchange(true).commands[0]:undefined;
+  const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex unaffected`);
+  const reply=exchange();
+  assert.equal(reply.commands.some(c=>c.value.type==='account_profiles'),false,'an old runner must never receive the unknown command');
+  const report=t.hub.remotes.profileResult(requestId);
+  assert('error' in report);assert.match(report.error??'',/지원하지/);
+  if(offered){
+   assert.match(report.error??'',/실행 여부/);
+   assert.ok(reply.commands.some(c=>c.value.type==='close'&&c.seq>previous!.seq));
+  }else assert.doesNotMatch(report.error??'',/실행 여부/);
+  t.journal.receive(reply.commands);t.agent.pump();
+  assert.equal(t.starts.length,1);assert.equal(t.starts[0].sessionId,t.store.latestSession(task.id)!.id);
+  assert.equal(t.journal.commandAck,reply.commands.at(-1)!.seq);
+  assert.deepEqual(exchange(true).commands,[],'an upgrade cannot replay the discarded account operation');
+ }finally{t.cleanup();}
+});
