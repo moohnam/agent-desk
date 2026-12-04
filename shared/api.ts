@@ -41,7 +41,7 @@ export type QueuedKind = 'handoff' | 'reset';
 
 /** Optional queue receipt for the message just sent, absent when it was delivered directly. */
 /** `answered`: the message went to the agent as the answer to its waiting question. */
-export interface MessageReceipt { queued_id?: string; answered?: boolean }
+export interface MessageReceipt { queued_id?: string; answered?: boolean; notice?: string }
 
 /** Immutable text selected from a note and attached to an agent message. */
 export type NoteContext = { title: string; text: string }[];

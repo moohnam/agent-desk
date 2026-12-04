@@ -92,6 +92,9 @@ for (const tag of ['#ask', '#auto']) test(`a mode-only message (${tag}) must not
     const userCount=hub.store.listEvents(a.id).filter(e=>e.kind==='user').length;
     hub.sendMessage(a.id, tag);
     await tick();
+    const receipt: import('../../shared/api.ts').MessageReceipt = {};
+    hub.sendMessage(a.id, tag, false, receipt);
+    assert.match(receipt.notice ?? '', /이미 .* 모드입니다/);
     v = hub.taskView(hub.store.getTask(a.id)!);
 
     assert.equal(hub.store.lastUserTurnInputId(a.id,sid),boundary);

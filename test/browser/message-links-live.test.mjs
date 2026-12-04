@@ -24,7 +24,7 @@ async function fixture(opts={}){
   const server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('retry: 200\n\ndata: {"source":"","connected":true}\n\n');streams.push(res);req.on('close',()=>streams.splice(streams.indexOf(res),1));return;}
-    if(req.method==='POST'&&/\/tasks\/[^/]+\/messages$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'}).end('{"task_id":"t0"}');return;}
+    if(req.method==='POST'&&/\/tasks\/[^/]+\/messages$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
       if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
@@ -195,4 +195,20 @@ test('a follow-up waiting for an unanswered question shows its reason', {timeout
   await f.page.waitForFunction(()=>document.body.textContent.includes('문의 후속 작업 대기'));
   assert.equal(await f.page.evaluate(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기')),false);
  } finally {await f.close();}
+});
+
+
+test('same-mode receipt is shown beside the reply after clearing mode-only input', {timeout:30000}, async()=>{
+  const notice='이미 자동 승인 모드입니다. 변경할 내용이 없습니다.';
+  const f=await fixture({receipt:{notice}});
+  try{
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.reply-box textarea');
+    await f.page.type('.reply-box textarea','#auto');
+    await f.page.click('.reply-box .btn.primary');
+    await f.page.waitForFunction(text=>document.querySelector('.reply-note')?.textContent===text,{},notice);
+    assert.equal(await f.page.$eval('.reply-box textarea',e=>e.value),'');
+    assert.equal(f.sends.length,1);
+    assert.equal(f.sends[0].text,'#auto');
+  }finally{await f.close();}
 });

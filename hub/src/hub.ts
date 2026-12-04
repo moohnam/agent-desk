@@ -750,7 +750,11 @@ export class Hub extends DeskCore {
       this.addEvent(session.id, taskId, 'status', { kind: 'status', state: 'mode', detail: { mode: c.mode, ...(engine === 'agy' && {phase:'requested'}) } });
       if (live || this.remotes.canQueue(session.id)) this.runner.handle({ type: 'set_mode', sessionId: session.id, permissionMode: c.mode });
     }
-    if (!content) return taskId;
+    if (!content) {
+      if (receipt && c.mode && !setMode && !model && !effort)
+        receipt.notice = c.mode === 'auto' ? '이미 자동 승인 모드입니다. 변경할 내용이 없습니다.' : '이미 승인 요청 모드입니다. 변경할 내용이 없습니다.';
+      return taskId;
+    }
     if (asked) {
       this.askedReply(asked, engine, c.body);
       if (receipt) receipt.answered = true;
