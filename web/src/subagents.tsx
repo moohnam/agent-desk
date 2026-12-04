@@ -13,10 +13,11 @@ import './subagent-panel.css';
 
 export type { Subagent };
 type SubagentMessage = Extract<HubMessage, { type: 'subagent' | 'subagent_event' }>;
-const listeners = new Set<(m: SubagentMessage) => void>();
+type PanelUpdate = SubagentMessage | {type: 'bodies'; items: Subagent[]};
+const listeners = new Set<(m: PanelUpdate) => void>();
 /** useHub hands the stream's subagent messages here. */
 export function reportSubagent(m: SubagentMessage) { listeners.forEach(fn => fn(m)); }
-function onSubagent(fn: (m: SubagentMessage) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
+function onSubagent(fn: (m: PanelUpdate) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 
 /** A subagent's key within a task: engines number them per session. */
 export const subagentKey = (s: Pick<Subagent, 'session_id' | 'id'>) => `${s.session_id}/${s.id}`;
@@ -40,13 +41,29 @@ export function useSubagents(taskId: string | null, reload = 0): Subagent[] {
       return next;
     };
     const off = onSubagent(m => {
+      if (m.type === 'bodies') {
+        const bodies = new Map(m.items.filter(s => s.task_id === taskId).map(s => [subagentKey(s), s]));
+        if (bodies.size) setList(prev => prev.map(s => {
+          const full = s.body_deferred && bodies.get(subagentKey(s));
+          return full && full.updated_at >= s.updated_at ? full : s;
+        }));
+        return;
+      }
       if (m.type !== 'subagent' || m.subagent.task_id !== taskId) return;
       if (loaded) setList(prev => apply(prev, m.subagent));
       else early.push(m.subagent);
     });
     api.subagents(taskId).then(items => {
       loaded = true;
-      if (live) setList(early.reduce(apply, items));
+      if (live) setList(prev => {
+        const cached = new Map(prev.filter(s => s.task_id === taskId && !s.body_deferred).map(s => [subagentKey(s), s]));
+        const snapshot = items.map(s => {
+          const full = s.body_deferred && cached.get(subagentKey(s));
+          return full && s.body_hash && full.body_hash === s.body_hash
+            ? {...s, command: full.command, output: full.output, summary: full.summary, body_deferred: undefined} : s;
+        });
+        return early.reduce(apply, snapshot);
+      });
     }, () => {
       loaded = true;
       if (live) setList(prev => early.reduce(apply, prev));
@@ -56,12 +73,36 @@ export function useSubagents(taskId: string | null, reload = 0): Subagent[] {
   return list;
 }
 
+/** Hydrate only cards requested by a visible column. Full rows stay with the thread's list. */
+export function useSubagentBodies(visible: readonly Subagent[]) {
+  const batch = [...new Map(visible.filter(s => s.body_deferred).map(s => [subagentKey(s), s])).values()].slice(0, 8);
+  const key = JSON.stringify(batch.map(s => [s.task_id, s.session_id, s.id, s.updated_at, s.body_hash]));
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<{key: string; message: string}>();
+  useEffect(() => {
+    if (!batch.length) return;
+    const controller = new AbortController();
+    api.subagents(batch[0].task_id, batch, controller.signal).then(items => {
+      if (controller.signal.aborted) return;
+      const byKey = new Map(items.map(s => [subagentKey(s), s]));
+      if (batch.some(s => {
+        const full = byKey.get(subagentKey(s));
+        return !full || full.body_deferred || full.updated_at < s.updated_at;
+      })) throw new Error('최신 기록을 가져오지 못했습니다');
+      listeners.forEach(fn => fn({type: 'bodies', items}));
+      setFailure(undefined);
+    }).catch(e => { if (!controller.signal.aborted) setFailure({key, message: String(e)}); });
+    return () => controller.abort();
+  }, [key, attempt]);
+  return {error: failure?.key === key ? failure.message : undefined, retry: () => setAttempt(n => n + 1)};
+}
+
 /**
  * A subagent's conversation as thread events, oldest first; `more`: older steps exist. Live steps
  * come cut like a thread's; `whole()` loads the newest page again with them whole.
  */
 export function useSubagentEvents(s: Subagent | undefined, reload = 0, history?: {taskId:string; members:Subagent[]}) {
-  const empty = { events: [] as HubEvent[], more: false, loading: true, error: undefined as string | undefined };
+  const empty = { events: [] as HubEvent[], more: false, loading: true, initialized: false, error: undefined as string | undefined };
   const [state, setState] = useState(empty);
   const control = useRef<{ load: (older?: boolean) => Promise<void> } | undefined>(undefined);
   const saved=useRef<{task:string;oldest?:number;newest?:number;initialized:boolean;members:Set<string>;pending:Subagent[]}|undefined>(undefined);
@@ -102,7 +143,7 @@ export function useSubagentEvents(s: Subagent | undefined, reload = 0, history?:
           const ownsHistory = older || !initialized || newest === undefined || repair && (first === undefined || oldest === undefined || first <= oldest || !page.more);
           if (ownsHistory) oldest = first === undefined ? oldest : oldest === undefined ? first : Math.min(oldest,first);
           if (last != null) receivedNewest = Math.max(receivedNewest ?? last, last);
-          setState(prev => ({ ...prev, events: mergeTaskEvents(prev.events, page.events.filter(accepts)),
+          setState(prev => ({ ...prev, initialized: true, events: mergeTaskEvents(prev.events, page.events.filter(accepts)),
             more: ownsHistory ? page.more : prev.more }));
           initialized = true;
           // Reconnect may span several pages. Fill down to the last server record, not a live SSE ID.

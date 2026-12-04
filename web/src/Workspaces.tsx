@@ -1,3 +1,5 @@
+import { requestWithTimeout } from './requestTimeout.ts';
+import { useConfirm } from './useConfirm.tsx';
 import { useSettingsPanel } from './settingsPanel.tsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { SharedWorkspaceView, WorkspaceDelivery, SshPeerView, OutgoingConnectRequest, WorkspaceConnectRequest } from '../../shared/workspace.ts';
@@ -19,8 +21,10 @@ export function inLocation(task:TaskView,location:string){
 }
 
 export async function workspaceCall<T>(path:string,method='GET',body?:unknown):Promise<T> {
-  const res=await fetch('/api/workspaces'+path,{method,headers:body?{'content-type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});
+  return requestWithTimeout(async signal => {
+  const res=await fetch('/api/workspaces'+path,{method,signal,headers:body?{'content-type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});
   const value=await res.json();if(!res.ok)throw new Error(value.error??`HTTP ${res.status}`);return value;
+  }, undefined, method);
 }
 export function useWorkspaceRequests(active: boolean) {
   const [requests,setRequests]=useState<WorkspaceConnectRequest[]>([]);
@@ -28,9 +32,8 @@ export function useWorkspaceRequests(active: boolean) {
   const refresh=useCallback(async (signal?:AbortSignal)=>{
     const current=++sequence.current;
     try {
-      const response=await fetch('/api/workspaces/ssh-requests',{signal});
-      if (response.ok) {
-        const items=await response.json();
+      const items=await requestWithTimeout(async requestSignal=>{const response=await fetch('/api/workspaces/ssh-requests',{signal:requestSignal});return response.ok?response.json():null;},signal);
+      if (items) {
         if (current===sequence.current && !signal?.aborted && Array.isArray(items)) setRequests(before=>JSON.stringify(before)===JSON.stringify(items)?before:items);
       }
     } catch { /* retry on the next poll */ }
@@ -167,12 +170,14 @@ export function WorkspaceConnections() {
     </form>
     <p className="small muted">기존 원격 러너와 공유 러너는 실행 방식이 다릅니다. 공유 러너를 먼저 설치하고 SSH 터널 또는 HTTPS 연결을 준비하세요. 최초 관리자는 러너 머신에서 등록하며, 이후 허브는 관리자가 승인합니다.</p>
     {manage&&<SshPeers workspaceId={manage} onClose={()=>setManage(undefined)}/>}
+    <button className="btn" disabled={busy} onClick={()=>void refresh().catch(e=>setError(e.message))}>목록 다시 확인</button>
     {error&&<p className="error">{error}</p>}
   </section>;
 }
 
 export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;onClose:()=>void;
   requestsView?:ReturnType<typeof useWorkspaceRequests>}) {
+  const { confirm, confirmation } = useConfirm();
   const [peers,setPeers]=useState<SshPeerView[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [name,setName]=useState(''),[ownerName,setOwnerName]=useState(''),[publicKey,setPublicKey]=useState('');
   const base=`/${workspaceId}/ssh-peers`;
@@ -184,7 +189,8 @@ export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;
   const refresh=()=>workspaceCall<SshPeerView[]>(base).then(setPeers);
   useEffect(()=>{void refresh().catch(e=>setError(e.message));},[workspaceId]);
   const perform=async(work:()=>Promise<unknown>)=>{if(busy)return;setBusy(true);setError('');try{await work();await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
-  return <Modal title="공유 러너 허브 승인" onClose={onClose}><div className="form">
+  return <>{confirmation}<Modal title="공유 러너 허브 승인" onClose={onClose}><div className="form">
+    <button className="btn" disabled={busy} onClick={()=>void perform(refresh)}>상태 다시 확인</button>
     <p className="small">첫 관리자 허브에서만 승인할 수 있습니다. 연결 권한을 취소하면 해당 허브가 요청한 실행을 중단하고 대기 입력을 취소합니다.</p>
     {requests.map(request=><div key={request.id} className="field-group">
       <strong>연결 요청 · {request.name} · {request.ownerName}</strong><p className="small">{request.fingerprint}</p>
@@ -194,7 +200,7 @@ export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;
       </div>
     </div>)}
     {peers.map(p=><div className="field-group" key={p.peerId}><strong>{p.name} · {p.ownerName}</strong><p className="small">{p.admin?'관리자':p.revoked?'연결 취소됨':'승인됨'} · {p.fingerprint}</p>
-      {!p.admin&&!p.revoked&&<button className="btn" disabled={busy} onClick={()=>{if(window.confirm(`${p.name}의 실행과 대기 입력을 중단하고 연결 권한을 취소할까요?`))void perform(()=>workspaceCall(`${base}/${p.peerId}`,'DELETE'));}}>연결 권한 취소</button>}
+      {!p.admin&&!p.revoked&&<button className="btn" disabled={busy} onClick={async()=>{if(await confirm(`${p.name}의 실행과 대기 입력을 중단하고 연결 권한을 취소할까요?`))void perform(()=>workspaceCall(`${base}/${p.peerId}`,'DELETE'));}}>연결 권한 취소</button>}
     </div>)}
     <form className="form" onSubmit={e=>{e.preventDefault();void perform(async()=>{await workspaceCall(base,'POST',{name,ownerName,publicKey});setName('');setOwnerName('');setPublicKey('');});}}>
       <label>허브 이름<input className="input" required value={name} onChange={e=>setName(e.target.value)}/></label>
@@ -203,5 +209,5 @@ export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;
       <button className="btn" disabled={busy}>허브 연결 승인</button>
     </form>
     {error&&<p className="error">{error}</p>}
-  </div></Modal>;
+  </div></Modal></>;
 }

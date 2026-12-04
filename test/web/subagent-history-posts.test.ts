@@ -67,3 +67,26 @@ test('missing Codex instruction appears once only after all history is known',()
  assert.equal(notices([event('assistant',2)],true,false).length,0);
  assert.equal(notices([event('user',1),event('assistant',2)],true).length,0);
 });
+
+
+test('large status snapshots defer summary Post creation until a visible row is requested',()=>{
+ let bodyBuilds=0;
+ const agents=Array.from({length:2000},(_,index)=>({
+  id:String(index),session_id:'s',get task_id(){bodyBuilds++;return 't';},
+  type:'agent',status:'completed',description:String(index),detailed:true,
+  summary:'완료한 조사 결과 '.repeat(1000),created_at:'2026-01-01T00:00:00Z',
+  updated_at:new Date(Date.UTC(2026,0,1)+index*1000).toISOString(),
+ })) as Subagent[];
+ const rows=subagentHistoryPosts(agents,[]);
+ assert.equal(rows.length,2000);
+ assert.equal(bodyBuilds,0,'sorting the full status index does not construct any summary Post');
+ assert.equal(rows[0].agent.id,'1999');
+ const latest=rows[0].post;
+ assert.equal(bodyBuilds,1,'only a requested summary constructs its Post');
+ assert.equal(rows[0].post,latest,'repeated access reuses the constructed Post');
+ assert.equal(bodyBuilds,1);
+ const deferred=subagentHistoryPosts([{...agents[0],summary:undefined,body_deferred:true}],[]);
+ assert.equal(deferred.length,1,'a deferred summary remains reachable in the lightweight index');
+ assert.equal(deferred[0].compact,false);
+ assert.match(deferred[0].post.event.payload.text,/종료 요약을 불러오는 중/);
+});

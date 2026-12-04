@@ -89,6 +89,13 @@ export function getDraft<T>(key: string): T | undefined {
   return drafts.get(key)?.value as T | undefined;
 }
 
+/** Pending recoveries remain discoverable after their original tab has closed. */
+export function draftsWithPrefix<T>(prefix: string): {key: string; value: T; at: number}[] {
+  return [...drafts].filter(([key]) => key.startsWith(prefix))
+    .map(([key, draft]) => ({key, value: draft.value as T, at: draft.at}))
+    .sort((a, b) => b.at - a.at);
+}
+
 /** Stores the box's value, or drops the draft when `empty` (nothing worth keeping). */
 export function setDraft<T>(key: string, value: T, opts: { taskId?: string; empty: boolean }) {
   if (opts.empty) {

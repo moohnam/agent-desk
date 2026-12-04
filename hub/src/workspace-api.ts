@@ -1,4 +1,5 @@
 import { isMessageEvent } from '../../shared/message-links.ts';
+import { subagentPreviews } from '../../shared/api.ts';
 import { SUBAGENT_PAGE_SIZE } from './subagents.ts';
 import { readPromptTemplates, savePromptTemplates } from './prompt-templates.ts';
 // Shared by the local HTTP API and the runner-owned workspace. Synchronous so the
@@ -238,8 +239,18 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
             : [];
           return reply(200, { events, more, ...(moved.length ? { moved } : {}) });
         }
-        case 'GET /tasks/:id/subagents':
-          return reply(200, hub.subagents.list(id));
+        case 'GET /tasks/:id/subagents': {
+          if (url.searchParams.has('bodies')) {
+            let keys: unknown;
+            try { keys = JSON.parse(url.searchParams.get('bodies')!); } catch { /* invalid below */ }
+            if (!Array.isArray(keys) || keys.length > 16 || !keys.every(k => Array.isArray(k) && k.length === 2
+              && k.every(v => typeof v === 'string' && v.length > 0)))
+              throw new HttpError(400, '요청할 서브 에이전트 목록이 잘못되었습니다');
+            return reply(200, hub.subagents.bodies(id, keys as [string, string][]));
+          }
+          const rows = hub.subagents.list(id);
+          return reply(200, url.searchParams.get('view') === 'preview' ? subagentPreviews(rows) : rows);
+        }
         case 'GET /tasks/:id/subagents/history':
           return reply(200, hub.subagents.history(id, SUBAGENT_PAGE_SIZE, intParam(url, 'before', undefined)));
         case 'GET /tasks/:id/subagents/:id/events': {
@@ -337,9 +348,9 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         case 'POST /skills': return reply(201, body.content !== undefined ? hub.skills.createFromContent(body.content) : hub.skills.create(String(body.name ?? ''),body.description ?? ''));
         case 'GET /skills/:id': return reply(200, hub.skills.get(id));
         case 'DELETE /skills/:id': hub.skills.remove(id); return reply(200, {ok:true});
-        case 'GET /skills/:id/file': return reply(200, hub.skills.readFile(id,url.searchParams.get('path') ?? ''));
-        case 'PUT /skills/:id/file': return reply(200, hub.skills.writeFile(id,url.searchParams.get('path') ?? '',body.content,body.executable));
-        case 'DELETE /skills/:id/file': return reply(200, hub.skills.deleteFile(id,url.searchParams.get('path') ?? ''));
+        case 'GET /skills/:id/file': return reply(200, hub.skills.readFile(id,url.searchParams.get('path') ?? '', true));
+        case 'PUT /skills/:id/file': return reply(200, hub.skills.writeFile(id,url.searchParams.get('path') ?? '',body.content,body.executable,body.expected_revision));
+        case 'DELETE /skills/:id/file': return reply(200, hub.skills.deleteFile(id,url.searchParams.get('path') ?? '',body.expected_revision));
 
     default: throw new HttpError(404, '공유 작업공간에서 지원하지 않는 요청입니다');
   }
