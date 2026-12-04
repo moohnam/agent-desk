@@ -217,7 +217,8 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
           else if (item) setToast('질문은 Enter로 스레드를 열어 답합니다.');
           break;
         case 'Enter': if (item) openQueueItem(item); break;
-        case 'q': case 'a': setQueueFocus(null); break;
+        case 'a': if (!item) c.openResponseQueue(); else setQueueFocus(null); break;
+        case 'q': setQueueFocus(null); break;
         case '?': setHelp(true); break;
         default: used = false;
       }

@@ -356,12 +356,15 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(approvals,1);
       await page.keyboard.press('a');
       await page.waitForFunction(()=>document.activeElement?.classList.contains('queue-head'));
-      await page.evaluate(async () => {
-        await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify({
-          type:'approval', approval:{id:'ap-local', task_id:'t0', session_id:'s0', tool_name:'Bash',
-            status:'pending', input:{command:'local arrival'}, created_at:'2026-01-03T00:00:00Z'}
-        })});
-      });
+      const pushApproval = (id, created_at, status = 'pending') => page.evaluate(async approval => {
+        await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify({type:'approval', approval})});
+      }, {id, task_id:'t0', session_id:'s0', tool_name:'Bash', status, input:{command:id}, created_at});
+      await pushApproval('later-local','2026-01-04T00:00:00Z');
+      await page.waitForSelector('.queue-row[data-suggested]');
+      await pushApproval('later-local','2026-01-04T00:00:00Z','allowed');
+      await page.waitForSelector('.queue-row[data-suggested]', {hidden:true});
+      assert.ok(await page.$('.queue-head:focus'));
+      await pushApproval('later-local-2','2026-01-04T00:00:00Z');
       await page.waitForSelector('.queue-row[data-suggested]');
       const localDecisions = [];
       page.on('request', req => {
@@ -371,8 +374,17 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(await page.$('.queue-head:focus'));
       assert.equal(await page.$('.queue-row.selected'), null);
       assert.equal(await page.$('[role="dialog"]'), null);
-      await page.keyboard.press('j');
-      await page.waitForFunction(()=>document.activeElement?.closest('.queue-row.selected')?.textContent.includes('local arrival'));
+      // Press j at the first DOM commit showing the newly first request.
+      await page.evaluate(() => {
+        const observer = new MutationObserver(() => {
+          if (document.querySelector('.queue-row[data-suggested] .mono')?.textContent !== 'ap-local') return;
+          observer.disconnect();
+          document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'j', code:'KeyJ', bubbles:true}));
+        });
+        observer.observe(document.querySelector('.queue-list'), {childList:true, attributes:true, subtree:true});
+      });
+      await pushApproval('ap-local','2026-01-03T00:00:00Z');
+      await page.waitForFunction(()=>document.activeElement?.closest('.queue-row.selected')?.textContent.includes('ap-local'));
       await Promise.all([page.waitForRequest(req => req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')), page.keyboard.press('y')]);
       assert.equal(localDecisions.length, 1);
     }));

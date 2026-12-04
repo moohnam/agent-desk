@@ -1,6 +1,6 @@
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { ArrowUpRight, ChevronDown, KeyRound, MessageCircleQuestion } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ENGINE_SHORT, REQUEST_TOOL, engineOf } from '../../shared/compose.ts';
 import { askSummary, isAsk } from './AskCard.tsx';
 import { relTime, toolSummary } from './format.ts';
@@ -56,8 +56,11 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
     const active = document.activeElement as HTMLElement | null;
     if (!row || active?.closest('[role="dialog"], input, textarea, select, [contenteditable="true"]')) return;
     if (!row.contains(active)) row.focus({ preventScroll: true });
-    row.scrollIntoView({ block: 'nearest' });
+    if (focus !== -1) row.scrollIntoView({ block: 'nearest' });
   }, [focus]);
+  useLayoutEffect(() => {
+    if (suggestedId) list.current?.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
+  }, [suggestedId]);
   if (!items.length) return null;
   const otherCount = items.length - visibleCount;
   const otherLabel = otherCount > 0 && <span className="muted small">다른 위치 {otherCount}개</span>;
@@ -133,7 +136,7 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
         );
       })}
       </div>
-      <p className="queue-hint" aria-live={focus === -1 ? 'polite' : undefined} id={panelId + '-hint'}>{focus === -1 ? (suggestedId ? '이 위치에 요청이 도착했습니다. j 또는 ↓로 표시된 행을 선택하세요.' : '이 위치에 대기 중인 요청이 없습니다. Tab으로 다른 위치의 요청을 선택할 수 있습니다.') : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
+      <p className="queue-hint" aria-live={focus === -1 ? 'polite' : undefined} id={panelId + '-hint'}>{focus === -1 ? (suggestedId ? '이 위치에 요청이 도착했습니다. j, ↓ 또는 a로 표시된 행을 선택하세요.' : '이 위치에 대기 중인 요청이 없습니다. Tab을 누르면 접기 버튼으로, 한 번 더 누르면 첫 요청으로 이동합니다.') : focus == null ? 'a 키로 목록 선택 · 버튼으로 바로 승인·거절' : cur?.kind === 'workspace' ? 'j/k 이동 · Enter 연결 요청 확인 · Esc 목록 선택 끝내기' : cur?.kind === 'question' || cur?.kind === 'ask' || (cur?.kind === 'approval' && isAsk(cur.approval.tool_name))
         ? 'j/k 이동 · Enter 스레드에서 답하기 · Esc 목록 선택 끝내기'
         : 'j/k 이동 · y 승인 · n 거절 · Enter 스레드 · Esc 목록 선택 끝내기'}</p>
       </section>}

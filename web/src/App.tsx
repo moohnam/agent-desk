@@ -69,8 +69,8 @@ const SEARCH_DEBOUNCE_MS = 250;
 const VIEW_ICON = { custom: Columns3, project: Folder, task: ListTodo, status: LayoutDashboard };
 /** "작업별 컬럼으로 나누기" makes at most this many columns at once. */
 const SPLIT_MAX = 6;
-/** On a phone there are no columns: one feed of everything, with the thread laid over it. */
 const QUEUE_HEADER = Symbol('queue header');
+/** On a phone there are no columns: one feed of everything, with the thread laid over it. */
 const PHONE_FEED: ColumnDef = { id: 'phone', title: '전체', filter: {} };
 const THREAD_WIDTH = 460;
 /** Idle time after which a feed scrolled away from new posts returns to the top. */
@@ -1385,7 +1385,8 @@ export function App() {
     window.addEventListener('focusin', clear);
     return () => { window.removeEventListener('pointerdown', clear); window.removeEventListener('focusin', clear); };
   }, [activeCol?.id, selectedPost?.id, threadTask]);
-  useEffect(() => {
+  // Install the handler in the same commit as the rows it acts on.
+  useLayoutEffect(() => {
     const keys: DeckKeyContext = {
       help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueFocus, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
