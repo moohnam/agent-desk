@@ -31,8 +31,8 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   } }).outputText;
   const context = { window: { addEventListener() {}, removeEventListener() {} }, exports: {}, require: (name: string) => {
     if (name === './usageReader.ts' && !(name in imports)) return load('usageReader.ts', {}, globals);
-    if (name === './AccountProfiles.tsx') return {TaskAccountProfile:()=>null};
-    if (name === './ThreadUsage.tsx') return { ThreadUsage: () => null };
+    if (name === './AccountProfiles.tsx' && !(name in imports)) return {TaskAccountProfile:'TaskAccountProfile'};
+    if (name === './ThreadUsage.tsx' && !(name in imports)) return { ThreadUsage: 'ThreadUsage' };
     if (name === './keys.ts') return keys;
     if (name === './slackEmoji.ts') return slackEmoji;
     if (name === './EditorInput.tsx' && !(name in imports)) return { EditorInput: () => null, editorText: (text: string) => text, inputElement: (input: any) => input?.element ?? input };
@@ -1576,4 +1576,51 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
     assert.equal(new Set(render().projects.map((p:any)=>p.id)).size,2);
     assert.equal(render().projects.find((p:any)=>p.id===local.id).name,'after');
   } finally {release.resolve();h.unmount();}
+});
+
+
+function taskProfileHarness() {
+  const h=hooks(),requests:{resolve:(value:any)=>void}[]=[],selected:(string|null)[]=[];
+  const jsx=(type:any,props:any)=>({type,props});
+  const {TaskAccountProfile}=load('AccountProfiles.tsx',{
+    react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'../../shared/compose.ts':compose,
+    './Modal.tsx':{Modal:'Modal'},'./settingsPanel.tsx':{useSettingsPanel:()=>({active:true})},
+    './api.ts':{api:{taskAccountProfiles:()=>new Promise(resolve=>requests.push({resolve}))}},
+  });
+  const render=(session:string)=>h.render(()=>TaskAccountProfile({task:{id:'same-task',engine:'claude',reply_session_id:session},onNotice(){},onSelected:(id:string|null)=>selected.push(id)}));
+  const reply=(index:number,id:string|null)=>requests[index].resolve({view:{selectedId:id,defaultId:id,profiles:[{id:'work',name:'업무',status:'ready'},{id:'personal',name:'개인',status:'ready'}]}});
+  const label=(tree:any)=>tree.props.children[0].props.children.join('');
+  return {h,requests,selected,render,reply,label};
+}
+
+test('account label refreshes when context reset replaces the session of the same task',async()=>{
+  const x=taskProfileHarness();x.render('old');x.reply(0,'work');await settleTitle();
+  assert.equal(x.label(x.render('old')),'계정 · 업무');
+  x.render('new');
+  assert.equal(x.requests.length,2,'the new session must query its own account');
+  assert.equal(x.label(x.render('new')),'계정','the former account is cleared while loading');
+  x.reply(1,'personal');await settleTitle();
+  assert.equal(x.label(x.render('new')),'계정 · 개인');
+  assert.equal(x.selected.at(-1),'personal');x.h.unmount();
+});
+
+test('a delayed account response from before context reset cannot replace the new selection',async()=>{
+  const x=taskProfileHarness();x.render('old');x.render('new');
+  assert.equal(x.requests.length,2);
+  x.reply(1,'personal');await settleTitle();x.reply(0,'work');await settleTitle();
+  assert.equal(x.label(x.render('new')),'계정 · 개인');
+  assert.deepEqual(x.selected,['personal']);x.h.unmount();
+});
+
+test('CLI usage stays hidden after context reset until the new session account is known',()=>{
+  const x=threadTitleHarness(),old={...x.task('same'),engine:'claude',reply_session_id:'old'},next={...old,reply_session_id:'new'};
+  const account=(tree:any)=>x.find(tree,n=>n.type==='TaskAccountProfile');
+  const usage=(tree:any)=>x.find(tree,n=>n.type==='ThreadUsage');
+  account(x.render(old)).props.onSelected(null);
+  assert.ok(usage(x.render(old)),'the known CLI account has usage');
+  assert.equal(usage(x.render(next)),undefined,'old CLI usage must not leak into a new managed session');
+  account(x.render(next)).props.onSelected('personal');
+  assert.equal(usage(x.render(next)),undefined);
+  account(x.render(next)).props.onSelected(null);
+  assert.ok(usage(x.render(next)));x.h.unmount();
 });
