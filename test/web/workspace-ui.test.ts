@@ -1677,3 +1677,15 @@ test('an uncertain account selection hides the old account and retains an explic
  find(tree,n=>n?.type==='button'&&n.props.children==='계정 다시 조회').props.onClick();
  x.reply(3,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'계정 · 개인');x.h.unmount();
 });
+
+test('closing a thread cancels the refresh queued behind its account selection',async()=>{
+ const x=taskProfileHarness();x.render('session');x.reply(0,'work');await settleTitle();
+ x.render('session').props.children[0].props.onClick();x.reply(1,'work');await settleTitle();
+ const find=(node:any):any=>node?.type==='select'?node:[node?.props?.children].flat(Infinity).filter(Boolean).map(child=>typeof child==='object'?find(child):undefined).find(Boolean);
+ find(x.render('session')).props.onChange({target:{value:'personal'}});
+ x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}})});
+ x.h.unmount();const callbacks=x.selected.length;
+ x.reply(2,'personal');await settleTitle();
+ assert.equal(x.requests.length,3,'a closed thread must not start another account query');
+ assert.equal(x.selected.length,callbacks,'a closed thread must not update its parent');
+});
