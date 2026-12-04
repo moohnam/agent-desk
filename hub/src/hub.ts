@@ -736,7 +736,7 @@ export class Hub extends DeskCore {
     if ((model || effort || setMode)
       && this.connectorSwitchBlocked(session.id,this.connectorContext.getStore(),false))
       throw new HttpError(409, '다른 외부 연결 계정의 작업이 끝난 뒤 실행 설정을 바꿀 수 있습니다');
-    const input = !wait ? this.addEvent(session.id, taskId, 'user', { text: text.trim(), mode: c.mode, skills: c.skills, delivery: c.delivery, ...(asyncQuestionId !== undefined && { async_question_id: asyncQuestionId }), ...context }) : undefined;
+    const input = !wait && content ? this.addEvent(session.id, taskId, 'user', { text: text.trim(), mode: c.mode, skills: c.skills, delivery: c.delivery, ...(asyncQuestionId !== undefined && { async_question_id: asyncQuestionId }), ...context }) : undefined;
     if (model || effort) {
       this.store.updateSession(session.id, { ...(model && { model }), ...(effort && { effort }) });
       if (live || this.remotes.canQueue(session.id)) this.remotes.handle({ type: 'set_model', sessionId: session.id, model, effort }, { model: session.model, effort: session.effort });

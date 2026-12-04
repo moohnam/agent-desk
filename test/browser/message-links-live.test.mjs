@@ -9,7 +9,7 @@ import { interactionData } from '../../perf-bench/interaction-data.mjs';
 
 let browser;
 // Browser startup has its own budget; individual interactions keep their existing limits.
-before(async()=>{browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});},{timeout:45000});
+before(async()=>{browser=await puppeteer.launch({timeout:45000,executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});},{timeout:60000});
 after(async()=>{await browser?.close();});
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));

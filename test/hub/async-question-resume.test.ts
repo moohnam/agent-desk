@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { Store, now } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
+import { buildPosts } from '../../web/src/posts.ts';
 import { statusLabel } from '../../web/src/format.ts';
 import { signRequest, toolFields } from '../../hub/src/request-proof.ts';
 
@@ -55,5 +56,63 @@ test('incoming agent request cannot permit resume past an unanswered user questi
     await new Promise(res => setImmediate(res));
     assert.equal(runner.sent.filter(x => x.type === 'send' && x.requestInputId === out.id).length, 1);
     assert.equal(hub.taskView(hub.store.getTask(a.id)!).request_wait_reason,undefined);
+  } finally { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+const tick = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); };
+
+for (const tag of ['#ask', '#auto']) test(`a mode-only message (${tag}) must not settle the open question nor unblock the resume`, async () => {
+  let runner!: Runner;
+  const dir = mkdtempSync(join(tmpdir(), 'r15-'));
+  const hub = new Hub(new Store(':memory:'), { skills: new SkillStore(join(dir, 'sk')), runner: (on: any) => (runner = new Runner(on)) } as any);
+  try {
+    runner.say({ type: 'hello', runnerId: 'fake', host: 't', capabilities: { engines: ['codex'], close: true }, sessions: [] });
+    const a = hub.compose(`@w:${dir} #codex 시작`);
+    const start = runner.sent.find(c => c.type === 'start');
+    const sid = start.sessionId;
+    runner.say({ type: 'busy', sessionId: sid, busy: true });
+    hub.store.updateSession(sid, { engine_session_id: 'eng-a' });
+    const c = hub.compose(`@w:${dir} #codex 다른 작업`);
+    const cs = hub.store.latestSession(c.id)!;
+    runner.say({ type: 'busy', sessionId: cs.id, busy: false });
+    const q1 = hub.addEvent(sid, a.id, 'assistant', { text: 'Q1?', questions: [{ title: 'Q1', options: ['예'] }] } as any).id;
+    const input = { session_id: 'eng-a', to: c.id, question: '확인' };
+    const out = hub.requests.request({ sessionId: 'eng-a', to: c.id, text: '확인', resumeProof: signRequest(start.requestCredential, toolFields('desk_request', input)) });
+    runner.say({ type: 'busy', sessionId: sid, busy: false });
+    hub.resolveApproval(out.approval_id!, false);
+    await tick();
+    const sends = () => runner.sent.filter(x => x.type === 'send' && x.requestInputId === out.id).length;
+    let v = hub.taskView(hub.store.getTask(a.id)!);
+    assert.equal(v.request_wait_reason, 'question');
+
+    // The user only switches the approval mode; no text, no turn.
+    const sentBefore = runner.sent.filter(x => x.type === 'send').length;
+    if(tag==='#ask') { hub.sendMessage(a.id,'#auto'); await tick(); }
+    const boundary=hub.store.lastUserTurnInputId(a.id,sid);
+    const userCount=hub.store.listEvents(a.id).filter(e=>e.kind==='user').length;
+    hub.sendMessage(a.id, tag);
+    await tick();
+    v = hub.taskView(hub.store.getTask(a.id)!);
+
+    assert.equal(hub.store.lastUserTurnInputId(a.id,sid),boundary);
+    assert.equal(hub.store.listEvents(a.id).filter(e=>e.kind==='user').length,userCount);
+    assert.equal(v.request_wait_reason,'question');
+    assert.equal(runner.sent.filter(x=>x.type==='send').length,sentBefore);
+    const posts = buildPosts(hub.store.listFeed(1000, undefined, { taskIds: [a.id] }) as any);
+    const qp = posts.find(p => p.event.id === q1) as any;
+    assert.equal(qp.resolution,undefined);
+    assert.equal(hub.store.latestSession(a.id)!.permission_mode,tag==='#auto'?'auto':'default');
+    // Another agent asks A: delivered as a turn, which ends -> scheduleResume.
+    const r = { id: randomUUID(), from_task_id: c.id, from_session_id: cs.id, to_task_id: a.id, to_session_id: sid,
+      text: '진행 상황은?', status: 'approval', answer: null, approval_id: null, queued_id: null, prompt_event_id: null, created_at: now(), answered_at: null } as any;
+    hub.store.createRequest(r);
+    hub.requests.deliverRequest(r);
+    runner.say({ type: 'busy', sessionId: sid, busy: true });
+    runner.say({ type: 'busy', sessionId: sid, busy: false });
+    await tick();
+    assert.deepEqual(hub.store.openAsyncQuestions(a.id).map(q => q.event_id), [q1], 'Q1 was never answered; a mode switch is not an answer');
+    assert.equal(sends(), 0, 'request result must not resume past the unanswered Q1');
+    hub.sendMessage(a.id, tag+' 실제 답변');
+    assert.deepEqual(hub.store.openAsyncQuestions(a.id),[],'mode plus text remains a real answer');
   } finally { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true, force: true }); }
 });
