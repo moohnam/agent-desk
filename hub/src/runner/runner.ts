@@ -54,7 +54,7 @@ export class Runner {
   private piEnabled:boolean;
   private profilesEnabled:boolean;
   private profilesStore?:AccountProfiles;
-  private switchingProfiles=new Set<string>();
+  private switchingProfiles=new Map<string,{rejectedInput:boolean}>();
   private profileRequests=new Map<string,Promise<void>>();
   private get profiles(){return this.profilesStore ??= new AccountProfiles(this.receiptPath+'.profiles',process.env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude'));}
   private usage = new Map<Engine, { requestId: string; report?: UsageReport }>();
@@ -85,7 +85,15 @@ export class Runner {
         case 'default':this.profiles.setDefault(request.id||null);break;
         case 'select':{
           if(this.switchingProfiles.has(request.session))throw new Error('이미 계정을 변경하고 있습니다');
-          this.switchingProfiles.add(request.session);
+          const switching={rejectedInput:false};
+          this.switchingProfiles.set(request.session,switching);
+          const release=()=>{
+            if(this.switchingProfiles.get(request.session)===switching)this.switchingProfiles.delete(request.session);
+            if(!switching.rejectedInput)return;
+            switching.rejectedInput=false;
+            const current=this.sessions.get(request.session);
+            this.emit({type:'busy',sessionId:request.session,busy:!!current&&(effectiveBusy(current)||!!current.modelChange)});
+          };
           let awaitingClose=false;
           try{
             const id=request.id||null;
@@ -100,7 +108,7 @@ export class Runner {
                 const timer=setTimeout(()=>{expired=true;reject(new Error('세션 종료를 아직 확인하지 못했습니다. 종료 후 다시 선택하세요'));},15000);
                 entry.profileClosed=()=>{
                   clearTimeout(timer);
-                  try{if(!expired)this.profiles.bind(request.session,id);this.switchingProfiles.delete(request.session);resolve();}
+                  try{if(!expired)this.profiles.bind(request.session,id);this.switchingProfiles.delete(request.session);if(expired)queueMicrotask(release);resolve();}
                   catch(error){reject(error);}
                 };
                 try{entry.adapter?.close();}catch(e){awaitingClose=false;entry.profileClosed=undefined;clearTimeout(timer);reject(e);}
@@ -109,7 +117,7 @@ export class Runner {
             awaitingClose=false;
             if(!entry)this.profiles.bind(request.session,id);
             this.emit({type:'event',sessionId:request.session,event:{kind:'status',state:'account_changed',detail:{message:'사용자가 계정을 변경했습니다',profileId:id,profileName:this.profiles.view().profiles.find(p=>p.id===id)?.name??'기존 CLI 로그인'}}});
-          }finally{if(!awaitingClose)this.switchingProfiles.delete(request.session);}
+          }finally{if(!awaitingClose||!this.sessions.has(request.session))release();}
           break;
         }
       }
@@ -285,7 +293,7 @@ export class Runner {
         if (mcp && cmd.requestCredential) this.emit({type:'event',sessionId:cmd.sessionId,event:{
           kind:'status',state:'request_receipt',detail:{phase:'bound',proof:signRequest(cmd.requestCredential,['bound',cmd.sessionId])},
         }});
-        if(this.switchingProfiles.has(cmd.sessionId)){this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
+        if(this.switchingProfiles.has(cmd.sessionId)){this.switchingProfiles.get(cmd.sessionId)!.rejectedInput=true;this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
         const old = this.sessions.get(cmd.sessionId);
         if (old) { this.drop(cmd.sessionId, old); old.adapter?.close(); }
         const entry: Entry = { adapter: null, engine:cmd.engine, live: { sessionId: cmd.sessionId, busy: false, approvals: [] }, idleTimer: null, skillsHome: cmd.skillsHome, snapshotHomes: new Set(), deliveryVersion:0, pendingSends:new Set() };
@@ -322,7 +330,7 @@ export class Runner {
         break;
       }
       case 'send': {
-        if(this.switchingProfiles.has(cmd.sessionId)){this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
+        if(this.switchingProfiles.has(cmd.sessionId)){this.switchingProfiles.get(cmd.sessionId)!.rejectedInput=true;this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
         const entry = this.sessions.get(cmd.sessionId);
         if (!entry?.adapter) break;
         let skillSnapshotHome: string | undefined;

@@ -13,7 +13,7 @@ import {workspaceApi} from '../../hub/src/workspace-api.ts';
 import type {RunnerToHub} from '../../shared/protocol.ts';
 import type {StartOptions} from '../../hub/src/runner/engine.ts';
 
-function fixture(t:TestContext){
+function fixture(t:TestContext,deferClose=false){
  const root=mkdtempSync(join(tmpdir(),'ad-profile-queue-'));
  let finish!:(value:unknown)=>void;
  const profiles=new AccountProfiles(join(root,'profiles'),join(root,'original'),()=>new Promise(resolve=>{finish=resolve;}));
@@ -24,7 +24,7 @@ function fixture(t:TestContext){
  const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(root,'skills')),runner:message=>{
   receive=message;
   runner=new Runner('fixture',m=>queueMicrotask(()=>{message(m);if(m.type==='account_profiles')report(m);}),{profiles,receiptPath:join(root,'receipt.db'),start:o=>{
-   starts.push(o);return {send(text){sends.push(text);},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){o.emit({type:'closed',sessionId:o.sessionId});}};
+   starts.push(o);return {send(text){sends.push(text);},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){if(!deferClose)o.emit({type:'closed',sessionId:o.sessionId});}};
   }});
   return {id:'fixture',connected:true,engines:new Set(['claude']),has:id=>runner.snapshot().some(s=>s.sessionId===id),handle:cmd=>runner.handle(cmd)};
  }});
@@ -58,4 +58,27 @@ test('a rejected selection does not release an engine that is still running',asy
  assert.deepEqual(f.sends,[]);assert.equal(f.hub.store.queued({sessionId:f.sid}).length,1);
  f.starts[0].emit({type:'busy',sessionId:f.sid,busy:false});await tick();
  assert.deepEqual(f.sends,['after running turn']);assert.equal(f.hub.store.queued({sessionId:f.sid}).length,0);
+});
+
+for(const success of [false,true])test(`a blocked start permits a new input after ${success?'successful':'rejected'} selection`,async t=>{
+ const f=fixture(t);f.starts[0].emit({type:'closed',sessionId:f.sid});await tick();
+ f.select();f.hub.sendMessage(f.task.id,'blocked start');await tick();
+ f.finish(success);await f.completed;await tick();
+ f.hub.sendMessage(f.task.id,'after blocked start');await tick();
+ assert.equal(f.starts.length,2);assert.equal(f.starts[1].prompt,'after blocked start');
+ assert.equal(f.starts[1].claudeConfigDir,success?f.profiles.directory(f.profile.id):undefined);
+ assert.equal(f.hub.store.queued({sessionId:f.sid}).length,0);assert.deepEqual(f.sends,[]);
+});
+
+test('a late close releases queued input only after an expired selection actually closes',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const f=fixture(t,true);f.starts[0].emit({type:'busy',sessionId:f.sid,busy:false});await tick();
+ f.select();f.hub.sendMessage(f.task.id,'blocked while checking');await tick();
+ f.hub.sendMessage(f.task.id,'waiting for close');f.finish(true);await tick();
+ t.mock.timers.tick(15001);await f.completed;await tick();
+ assert.equal(f.starts.length,1);assert.deepEqual(f.sends,[]);assert.equal(f.hub.store.queued({sessionId:f.sid}).length,1);
+ f.starts[0].emit({type:'closed',sessionId:f.sid});await tick();
+ assert.equal(f.starts.length,2);assert.equal(f.starts[1].prompt,'waiting for close');
+ assert.equal(f.starts[1].claudeConfigDir,undefined,'만료된 계정 선택은 늦게 적용하지 않는다');
+ assert.equal(f.hub.store.queued({sessionId:f.sid}).length,0);
 });

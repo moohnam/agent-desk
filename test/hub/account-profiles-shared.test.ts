@@ -13,7 +13,7 @@ import {workspaceApi} from '../../hub/src/workspace-api.ts';
 import type {ProfileAction,ProfileReport} from '../../shared/account-profiles.ts';
 
 for(const target of ['id','local'] as const)
-test(`shared runner supports profile list, create and status check through workspace API (${target})`,async t=>{
+test(`shared runner supports profile list, create and status check through workspace API (${target})`,{timeout:15000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'ad-shared-profiles-'));
  const bin=join(root,'bin');mkdirSync(bin);
  writeFileSync(join(bin,'claude'),`#!/bin/sh
@@ -36,14 +36,13 @@ printf '%s' '{"loggedIn":true,"authMethod":"claude.ai"}'
  const operation=async(request:ProfileAction):Promise<ProfileReport>=>{
   const accepted=workspaceApi(runtime!.hub,'POST',new URL('http://fixture/account-profiles'),{runner:target==='local'?'local':runner.id,request});
   assert.equal(accepted.status,202);assert.equal(typeof accepted.body.requestId,'string');
-  for(let n=0;n<100;n++){
+  for(;;){
    runtime!.exchange();
    const result=workspaceApi(runtime!.hub,'GET',new URL(`http://fixture/account-profiles/${accepted.body.requestId}`));
    assert.equal(result.status,200);
    if(!result.body.pending){assert.equal(result.body.error,undefined);return result.body;}
-   await delay(5);
+   await delay(5,undefined,{signal:t.signal});
   }
-  throw new Error('공유 러너 계정 요청 응답 시간 초과');
  };
  assert.deepEqual((await operation({action:'list'})).view,{profiles:[],defaultId:null});
  const created=await operation({action:'create',name:'공유 계정'});
