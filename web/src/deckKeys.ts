@@ -108,6 +108,7 @@ export interface DeckKeyContext {
   // What the keys do
   switchView: (v: View) => void;
   setHelp: (open: boolean) => void;
+  openResponseQueue: () => void;
   setQueueFocus: (row: number | null) => void;
   allow: (a: Approval) => void;
   setDenying: (a: Approval) => void;
@@ -363,7 +364,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         if (now - pendingDelete.current < 1500) { deleteColumn(activeCol.def.id); pendingDelete.current = 0; }
         else { pendingDelete.current = now; setToast(`D를 한 번 더 누르면 “${activeCol.def.title}” 컬럼을 삭제합니다.`); }
         break;
-      case 'a': if (queue.length) setQueueFocus(0); else setToast('응답 대기가 없습니다.'); break;
+      case 'a': c.openResponseQueue(); break;
       case '<': case '>':
         if (activeCol) setWidth(activeCol.id, widthOf(activeCol.id) + (e.key === '>' ? WIDTH_STEP : -WIDTH_STEP));
         break;

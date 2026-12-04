@@ -220,13 +220,16 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
     await t.test('status chips follow the execution location and reset to all locations', () => withPage(async page => {
       await page.evaluateOnNewDocument(() => {
         const drafts = Object.fromEntries(['t0', 't2'].map(taskId =>
-          ['reply:' + taskId, {taskId, at: Date.now(), value: '초안'}]));
+          ['reply:' + taskId, {taskId, at: Date.now(), value: {text:'초안', pick:null}}]));
         localStorage.setItem('agent-desk.drafts.v1', JSON.stringify(drafts));
       });
+      const decisions = [];
       await page.setRequestInterception(true);
       page.on('request', request => {
         const url = new URL(request.url());
         const respond = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+        if (url.pathname.endsWith('/subagents')) return void respond([]);
+        if (url.pathname.startsWith('/api/approvals/')) { decisions.push(url.pathname); return void respond({ok:true}); }
         if (url.pathname === '/api/runners') return void respond([{id: 'remote-1', address: 'runner-1'}]);
         if (url.pathname !== '/api/state') return void request.continue();
         const state = interactionData(24)(url);
@@ -237,7 +240,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           if (i === 1 || i === 3) task.status = 'error';
           if (i === 4) task.background = [{id: 'child', type: 'agent'}];
         }
-        state.questions = ['t0', 't2'].map(task_id => ({id: task_id, task_id, status: 'pending', text: '확인', created_at: state.tasks[0].created_at}));
+        state.approvals = ['t0', 't2'].map(task_id => ({id: task_id, task_id, session_id:'s', status:'pending', tool_name:'Bash',input:{command:task_id},created_at: state.tasks[0].created_at}));
         void respond(state);
       });
       await page.goto(origin);
@@ -258,6 +261,16 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await expectCounts(2, 3, 2, 2, 2);
       await page.select(select, 'runner:remote-1');
       await page.keyboard.press('Escape');
+      assert.equal(await page.$eval('.queue-head .count', el => el.textContent), '1');
+      await page.click('.attn .wait');
+      const row = '.queue-row.selected';
+      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t2'),{},row);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('a');
+      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t2'),{},row);
+      await Promise.all([page.waitForResponse(res=>res.url().endsWith('/api/approvals/t2') && res.ok()), page.keyboard.press('y')]);
+      assert.deepEqual(decisions,['/api/approvals/t2']);
+      await page.keyboard.press('Escape');
       // Only t2 and the background-only t4 are running here.
       for (const id of ['t2', 't4']) {
         await page.click('.attn .run');
@@ -273,10 +286,17 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           assert.equal(Math.floor((Number(task.selected)-1)/24),Number(id.slice(1)),JSON.stringify(task));
         }
       }
+      await page.click('button[aria-label="실행 위치 필터"]');
+      await page.select(select, '');
+      await page.keyboard.press('Escape');
+      await page.click('.attn .run');
+      await page.keyboard.press('r');
+      await page.waitForSelector('.thread[data-task="t0"] .reply-box [data-desk-input]');
     }));
 
     await t.test('off-location pending requests stay actionable from the queue and their thread', () => withPage(async page => {
       await page.evaluateOnNewDocument(() => localStorage.setItem('agent-desk.location', 'local'));
+      let approvals = 0;
       await page.setRequestInterception(true);
       page.on('request', request => {
         const url = new URL(request.url());
@@ -296,13 +316,19 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
             {...event,id:502,kind:'question',payload:{questionId:'q2',decision:'pending',text:'확인할까요?'}},
           ],more:false});
         }
-        if (url.pathname === '/api/approvals/ap2') return void respond({ok:true});
+        if (url.pathname === '/api/approvals/ap2') { approvals++; return void respond({ok:true}); }
         void request.continue();
       });
       await page.goto(origin);
       await page.waitForSelector('.attn .wait[aria-label="응답 대기 0개"]');
       await page.waitForSelector('.queue-dock');
       await page.keyboard.press('a');
+      await page.waitForFunction(()=>document.activeElement?.classList.contains('queue-head'));
+      await page.keyboard.press('y');
+      assert.equal(await page.$('.queue-row.selected'),null);
+      assert.equal(await page.$$eval('.queue-row .where small', labels => labels.filter(el=>el.textContent==='다른 위치').length),2);
+      assert.equal(await page.$eval('.queue-head .count',el=>el.textContent),'0');
+      await page.keyboard.press('j');
       await page.waitForSelector('.queue.focused .queue-row.selected');
       assert.equal(await page.$$eval('.queue-row', rows => rows.length), 2);
       await page.keyboard.press('Enter');
@@ -319,6 +345,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const approval = page.waitForRequest(req => req.url().endsWith('/api/approvals/ap2') && req.method() === 'POST');
       await page.keyboard.press('y');
       await approval;
+      assert.equal(approvals,1);
     }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {
