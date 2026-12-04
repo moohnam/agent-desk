@@ -14,7 +14,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import type { SharedWorkspaceView, WorkspaceOperation, WorkspaceRemoval, SshConnectRequest, WorkspaceConnectRequest, OutgoingConnectRequest } from '../../shared/workspace.ts';
 import type { Store } from './db.ts';
-import { HttpError } from './errors.ts';
+import { HttpError, retryableStatus } from './errors.ts';
 import { canonical, digest, json, operation, connectorUserInput } from './shared-workspace.ts';
 import { executeConnectorJob, type ConnectorAuthority, type ConnectorPolicy } from './connector-authority.ts';
 import { connectorInputScopes, type ConnectorScope } from '../../shared/connector-tags.ts';
@@ -709,7 +709,7 @@ export class WorkspaceLinks {
       const literalNote = isNoteInput(op.method, op.path, op.body);
       const text=typeof op.body.text==='string'?op.body.text:typeof op.body.prompt==='string'?op.body.prompt:undefined;
       const path = op.path.split('?')[0];
-      if (!literalNote && text && op.method === 'POST' && (path === '/compose' || path === '/tasks' || /^\/(?:tasks|channels)\/[^/]+\/messages$/.test(path))
+      if (!literalNote && text && op.method === 'POST' && (path === '/compose' || path === '/tasks' || /^\/tasks\/[^/]+\/async-answers$/.test(path) || /^\/(?:tasks|channels)\/[^/]+\/messages$/.test(path))
         && hasScheduledReply(path === '/compose' ? parseComposeTarget(text).text : text))
         throw new HttpError(400, scheduledReplyHint);
       const bundle=!literalNote&&text&&this.skills&&this.needsSkillSnapshot(text)
@@ -784,6 +784,7 @@ export class WorkspaceLinks {
             const reply = await this.request(this.link(id), '/v1/receipts/' + encodeURIComponent(op.id));
             if (this.stopped) return 'unavailable';
             if ('status' in reply && reply.status === 200 && Number.isInteger(reply.body?.status) && reply.body.status >= 200 && reply.body.status < 500) {
+              if (retryableStatus(reply.body.status)) return 'missing';
               await complete(reply.body.status, reply.body.body);
               return 'recorded';
             }
@@ -864,6 +865,7 @@ export class WorkspaceLinks {
                 } catch(error) {this.db.exec('ROLLBACK TO connector_prepare; RELEASE connector_prepare');throw error;}
               } catch (error) {
                 if (!(error instanceof HttpError)) throw error;
+                if (retryableStatus(error.status)) { failure(`http_${error.status}`); break; }
                 this.db.prepare('UPDATE workspace_delivery SET status=?,result=?,prepared_payload=NULL WHERE id=?').run(error.status,JSON.stringify({error:error.message}),row.id);
                 continue;
               }
@@ -908,7 +910,7 @@ export class WorkspaceLinks {
           const requestDenied = 'status' in r && r.status===403 && !!op.body.__desk_connector_grant
             && (r.body?.code==='connector_permission' || r.body?.error==='사용자 입력과 외부 연결 허가가 일치하지 않거나 만료되었습니다'
               || r.body?.error==='입력 태그와 외부 조회 권한 범위가 일치하지 않습니다');
-          if(!('status' in r)||r.status>=500||r.status===401||r.status===403&&!requestDenied||(r.status===409&&r.body?.code==='workspace_mismatch')){failure('status' in r?`http_${r.status}`:'invalid_response');break;}
+          if(!('status' in r)||retryableStatus(r.status)||r.status===401||r.status===403&&!requestDenied||(r.status===409&&r.body?.code==='workspace_mismatch')){failure('status' in r?`http_${r.status}`:'invalid_response');break;}
           await complete(r.status, r.body);
         }catch(error){failure(error instanceof Error ? error.name : 'request_failed');break;}
       }

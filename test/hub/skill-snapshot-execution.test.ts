@@ -121,7 +121,7 @@ test('old local daemon rejects pinned skills and continues to accept plain input
       for (let index; (index = buffer.indexOf('\n')) >= 0;) {
         const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
         const value = JSON.parse(line) as HubToRunner;
-        if (value.type === 'auth') socket.write(JSON.stringify({ type: 'hello', runnerId: 'local-fake', host: 'test',
+        if (value.type === 'auth') socket.write(JSON.stringify({ type:'hello', runnerId: 'local-fake', host: 'test',
           capabilities: { engines: ['codex'], close: true }, sessions: [], protocolVersion: 1 }) + '\n');
         else { commands.push(value); onCommand?.(); }
       }
@@ -201,7 +201,7 @@ test('reconnected old daemon rejects pinned input without deleting an old live s
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
     sockets.add(socket); socket.on('close', () => sockets.delete(socket));
-    socket.once('data', () => socket.write(JSON.stringify({ type: 'hello', runnerId: 'local-fake', host: 'test',
+    socket.once('data', () => socket.write(JSON.stringify({ type:'hello', runnerId: 'local-fake', host: 'test',
       capabilities: { engines: ['codex'], close: true },
       sessions: [{ sessionId: 's', busy: true, approvals: [] }], protocolVersion: 1 }) + '\n'));
   });

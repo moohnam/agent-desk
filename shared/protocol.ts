@@ -50,7 +50,7 @@ export type HubToRunner =
       /** The hub records subagents: the runner may send `subagent` and `subagent_event` for this session. */
       subagents?: true; subagentLinks?: { id: string; toolUseId: string; info?: SubagentInfo }[] }
   /** `steer`: add the message to the running turn (#now) instead of running it after (the hub queues #later). */
-  | { type: 'send'; sessionId: string; requestInputId?: string; text: string; skills?: string[]; steer?: boolean; skillFiles?: SkillTransfer[]; skillSnapshot?: SkillSnapshot }
+  | { type: 'send'; sessionId: string; inputEventId?: number; requestInputId?: string; text: string; skills?: string[]; steer?: boolean; skillFiles?: SkillTransfer[]; skillSnapshot?: SkillSnapshot }
   | { type: 'request_probe'; sessionId:string;requestInputId:string }
   | { type: 'set_mode'; sessionId: string; permissionMode: PermissionMode }
   /** Changes what is given; takes effect from the next turn. */
@@ -119,7 +119,7 @@ export type RunnerToHub =
   | { type: 'usage'; sessionId: string; report: UsageReport }
   | { type: 'engine_session'; sessionId: string; engineSessionId: string }
   | { type: 'event'; sessionId: string; event: RunnerEvent }
-  | { type: 'busy'; sessionId: string; busy: boolean; awaitingContinuation?: boolean }
+  | { type: 'busy'; sessionId: string; busy: boolean; inputEventId?: number; awaitingContinuation?: boolean }
   /** Everything the session has running in the background now (replaces the last list). */
   | { type: 'background'; sessionId: string; tasks: BackgroundTask[] }
   /** Only to a hub that asked for them (`start.subagents`); `subagent` replaces what was known of it. */
@@ -136,7 +136,7 @@ export type RunnerToHub =
   | { type: 'closed'; sessionId: string; error?: string; busy?: boolean; reason?: 'idle' | 'user' | 'shutdown' };
 
 export interface EngineAdapter {
-  send(text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, requestInputId?:string): void;
+  send(text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, requestInputId?:string, inputEventId?:number): void;
   interrupt(): Promise<void>;
   setMode(mode: PermissionMode): Promise<void>;
   setModel(model?: ModelName, effort?: Effort): Promise<void>;
@@ -193,6 +193,7 @@ export function checkHubToRunner(m: unknown): HubToRunner | string {
   if (!str(m.sessionId) || !m.sessionId) return `${m.type}: no sessionId`;
   if ((m.type === 'send' || m.type === 'start' || m.type === 'request_probe') && m.requestInputId !== undefined
     && !(typeof m.requestInputId === 'string' && /^[a-zA-Z0-9-]{16,100}$/.test(m.requestInputId))) return 'bad request input ID';
+  if (m.type === 'send' && m.inputEventId !== undefined && !(Number.isSafeInteger(m.inputEventId) && (m.inputEventId as number) > 0)) return 'bad input event ID';
   if (m.type === 'start' && m.requestCredential !== undefined && !(typeof m.requestCredential === 'string' && /^[\w-]{43}$/.test(m.requestCredential))) return 'bad session credential';
   switch (m.type) {
     case 'request_probe': return m.requestInputId ? m as HubToRunner : 'missing request input ID';
@@ -228,7 +229,14 @@ export function checkRunnerToHub(m: unknown): RunnerToHub | string {
     case 'usage': return checkUsageReport(m.report) ? m as RunnerToHub : 'usage: bad report';
     case 'engine_session': return str(m.engineSessionId) ? m as RunnerToHub : 'engine_session: no id';
     case 'event': return isObj(m.event) && str(m.event.kind) ? m as RunnerToHub : 'event: no kind';
-    case 'busy': return typeof m.busy === 'boolean' ? m as RunnerToHub : 'busy: not a boolean';
+    case 'busy': {
+      if (typeof m.busy !== 'boolean') return 'busy: not a boolean';
+      if (m.inputEventId !== undefined && !(m.busy && Number.isSafeInteger(m.inputEventId) && (m.inputEventId as number) > 0)) {
+        const {inputEventId: ignored, ...state} = m;
+        return state as RunnerToHub;
+      }
+      return m as RunnerToHub;
+    }
     case 'background': return Array.isArray(m.tasks) ? m as RunnerToHub : 'background: no tasks';
     case 'subagent': return isObj(m.subagent) && validSubagentInfo(m.subagent) ? m as RunnerToHub : 'subagent: bad fields';
     case 'subagent_event': return str(m.subagentId) && m.subagentId && isObj(m.event) && validSubagentEvent(m.event)

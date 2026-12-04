@@ -1,3 +1,4 @@
+import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
 import assert from 'node:assert/strict';
 import * as federation from '../../web/src/federation.ts';
@@ -434,7 +435,7 @@ test('different workspaces neither claim each other’s questions nor suppress b
   const window: any = { addEventListener() {} };
   const globals = { localStorage, window, document: { hasFocus: () => false }, Date,
     Notification: class { constructor(_title: string, options: { tag: string }) { tags.push(options.tag); } } };
-  const make = (id: string) => load('notify.ts', { react: {}, './workspace.ts': workspace(id), '../../shared/protocol.ts': {} }, globals,
+  const make = (id: string) => load('notify.ts', { react: {}, './notifyTasks.ts': notifyTasks, './workspace.ts': workspace(id), '../../shared/protocol.ts': {} }, globals,
     '\nexport const review = { claim, deskInFront, deliver };').review;
   const local = make(''), shared = make('runner-a'), other = make('runner-b');
   assert.equal(local.claim('ask:42'), true);
@@ -1575,4 +1576,23 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
     assert.equal(new Set(render().projects.map((p:any)=>p.id)).size,2);
     assert.equal(render().projects.find((p:any)=>p.id===local.id).name,'after');
   } finally {release.resolve();h.unmount();}
+});
+
+
+test('compose preview uses the final control tags and leaves quoted controls in the prompt',()=>{
+ const jsx=(type:any,props:any)=>({type,props});
+ const module=load('Compose.tsx',{
+  react:hooks().react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
+  './api.ts':{},'./workspace.ts':{},'./drafts.ts':{},'./files.ts':{},'./projects.ts':{},'./skills.ts':{},'./settings.ts':{},'./Modal.tsx':{},'./queuedShortcut.ts':{},
+ },{},'\nexport {interpretNew};');
+ const input='@demo:/tmp/demo #codex #ask #opus #high #later 설명 #claude #auto #sonnet #low #now\n> #codex #ask #astra #high #later';
+ const settings={claude:{model:null,effort:null},codex:{model:null,effort:null},agy:{model:null,effort:null}};
+ const view=module.interpretNew(input,[],[],[],settings,[]);
+ const row=(label:string)=>view.rows.find((r:any)=>r.label===label)?.value??'';
+ assert.equal(view.ok,true);
+ assert.match(row('엔진'),/Claude/);
+ assert.match(row('모델'),/sonnet/i);assert.match(row('모델'),/low/);
+ assert.equal(row('요청할 승인 모드'),'#auto');
+ assert.match(row('전달'),/#now/);
+ assert.equal(row('할 일'),compose.parseCompose(input).body);
 });

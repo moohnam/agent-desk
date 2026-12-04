@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { EngineAdapter, HubToRunner, RunnerToHub } from '../../shared/protocol.ts';
+import { checkHubToRunner, checkRunnerToHub, type EngineAdapter, type HubToRunner, type RunnerToHub } from '../../shared/protocol.ts';
 import { Runner } from '../../hub/src/runner/runner.ts';
 
 type Start = NonNullable<ConstructorParameters<typeof Runner>[2]>['start'];
@@ -216,4 +216,24 @@ test('remote agents omit Pi engines and catalogs and reject Pi starts',async()=>
   assert.equal(result.length,1);assert.equal(result[0].type,'closed');
   assert.match((result[0] as {error?:string}).error??'',/로컬 러너/);
  }finally{runnerModelCatalogs.snapshot=snapshot;remote.runner.shutdown();journal.close();}
+});
+
+
+test('turn input correlation survives command validation, adapter delivery and runner output', () => {
+  let delivered: number | undefined;
+  const {runner,out,emit}=setup({send(_text,_skills,_steer,_home,_request,inputEventId){delivered=inputEventId;}});
+  runner.handle(start('turn-boundary'));
+  const command={type:'send' as const,sessionId:'turn-boundary',text:'next',steer:true,inputEventId:42};
+  assert.equal(typeof checkHubToRunner(command),'object');
+  runner.handle(command);
+  assert.equal(delivered,42);
+  emit({type:'busy',sessionId:'turn-boundary',busy:true,inputEventId:42});
+  assert.deepEqual(out.at(-1),{type:'busy',sessionId:'turn-boundary',busy:true,inputEventId:42});
+  assert.equal(typeof checkRunnerToHub(out.at(-1)),'object');
+  for(const inputEventId of [0,-1,1.5,'42',null]) {
+    assert.equal(typeof checkHubToRunner({...command,inputEventId}),'string');
+    assert.deepEqual(checkRunnerToHub({type:'busy',sessionId:'turn-boundary',busy:true,inputEventId}),{type:'busy',sessionId:'turn-boundary',busy:true});
+  }
+  assert.deepEqual(checkRunnerToHub({type:'busy',sessionId:'turn-boundary',busy:false,inputEventId:42}),{type:'busy',sessionId:'turn-boundary',busy:false});
+  runner.handle({type:'close',sessionId:'turn-boundary'});
 });

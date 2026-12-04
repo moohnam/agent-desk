@@ -41,7 +41,7 @@ export type QueuedKind = 'handoff' | 'reset';
 
 /** Optional queue receipt for the message just sent, absent when it was delivered directly. */
 /** `answered`: the message went to the agent as the answer to its waiting question. */
-export interface MessageReceipt { queued_id?: string; answered?: boolean }
+export interface MessageReceipt { queued_id?: string; answered?: boolean; notice?: string }
 
 /** Immutable text selected from a note and attached to an agent message. */
 export type NoteContext = { title: string; text: string }[];
@@ -88,6 +88,7 @@ export interface TaskView<E = WireEvent> extends Task {
   /** The session a scheduled reply is intended to continue. */
   reply_session_id?: string;
   request_wait?: 'waiting' | 'pending';
+  request_wait_reason?: 'question';
   /** Increases on every manual title save, including a save of the same text. */
   title_revision?: number;
   runner_id?: string; runner_label?: string; runner_connected?: boolean; delivery_pending?: number;
@@ -98,9 +99,12 @@ export interface TaskView<E = WireEvent> extends Task {
   pending_approvals: number;
   pending_questions: number;
   /** A Codex async question waiting for my next message, which answers it; null when none. */
+  last_user_message_id?: number | null;
+  last_turn_input_id?: number | null;
+  pending_asks?: { event_id: number; text: string; ts: string }[];
   pending_ask: { event_id: number; text: string; ts: string } | null;
   /** Messages waiting for the running turn to end (#later), oldest first. */
-  queued: { id: string; text: string; created_at: string; scheduled_at?: string; kind?: QueuedKind; channel_entry_count?: number; note_context_count?: number }[];
+  queued: { async_question_id?: number; async_question_watermark?: number; async_question_ids?: number[]; id: string; text: string; created_at: string; scheduled_at?: string; kind?: QueuedKind; channel_entry_count?: number; note_context_count?: number }[];
   /** What the agent left running between turns (subagents, background commands); the session stays open meanwhile. */
   background: BackgroundTask[];
 }

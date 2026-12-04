@@ -86,9 +86,9 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
       pending.current = true; setBusy(true); shortcut.current.reset();
       const version = revision.current, submitted = getDraft(draftKey);
       try {
-        await submitAnswer(answerTarget, text);
+        const receipt = await submitAnswer(answerTarget, text);
         if (version === revision.current && (mounted.current || getDraft(draftKey) === submitted)) { setText(''); setDraft(draftKey, null, { empty: true }); }
-        setNote('답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.');
+        setNote(['답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.', receipt?.notice].filter(Boolean).join(' '));
       } catch (error) { onError(error instanceof Error ? error.message : String(error)); }
       finally { pending.current = false; setBusy(false); }
       return;

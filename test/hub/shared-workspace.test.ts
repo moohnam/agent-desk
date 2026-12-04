@@ -1030,3 +1030,43 @@ test('aborted interactive POST must revoke its unreturned script capability',{ti
   assert.equal(stillLive.status,404,'an aborted activation must release the capability that the client never received');
  } finally {await stop(server);await links.close();hub.remotes.close();store.database.close();await stop(runner);f.close();}
 });
+
+
+test('transient shared operation responses remain pending and retry with the same identity', async () => {
+  for (const status of [408,425,429]) {
+    const store=new Store(':memory:'),links=new WorkspaceLinks(store);
+    try {
+      store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('retry','retry','http://localhost/','workspace','token');
+      let limited=true;const sent:string[]=[];
+      (links as any).request=async (_link:unknown,path:string,init:any)=>{
+        if(path==='/v1/identity')return {status:200,body:{capabilities:{}}};
+        if(path==='/v1/operation'){sent.push(JSON.parse(init.body).id);return limited?{status,body:{error:'temporary'}}:{status:200,body:{ok:true}};}
+        return {status:404,body:{code:'receipt_not_found'}};
+      };
+      const op={id:randomUUID(),method:'POST' as const,path:'/projects',body:{name:'retry',root_path:'/tmp'}};
+      links.enqueue('retry',op);await links.flush('retry');
+      assert.equal(links.deliveries('retry')[0].status,null);
+      limited=false;await links.flush('retry');
+      assert.deepEqual(sent,[op.id,op.id]);
+      assert.deepEqual(links.deliveries('retry'),[]);
+      assert.equal((store.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(op.id) as {status:number}).status,200);
+    } finally {await links.close();store.database.close();}
+  }
+});
+
+
+test('transient legacy receipts never become a completed gateway operation', async () => {
+  for (const status of [408,425,429]) {
+    const store=new Store(':memory:'),links=new WorkspaceLinks(store);
+    try {
+      store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('retry','retry','http://localhost/','workspace','token');
+      (links as any).request=async (_link:unknown,path:string)=>path==='/v1/identity'
+        ? {status:200,body:{capabilities:{}}} : {status:200,body:{status,body:{error:'old transient'}}};
+      const op={id:randomUUID(),method:'POST' as const,path:'/tasks/task/messages',body:{text:'code',code_review:true}};
+      links.enqueue('retry',op);await links.flush('retry');
+      const result=store.database.prepare('SELECT status,result FROM workspace_delivery WHERE id=?').get(op.id) as {status:number;result:string};
+      assert.equal(result.status,409);
+      assert.equal(JSON.parse(result.result).code,'unsupported_feature');
+    } finally {await links.close();store.database.close();}
+  }
+});

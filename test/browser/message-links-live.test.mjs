@@ -1,0 +1,251 @@
+// Message windows stay reachable for live events in every state of opening them; review of #29 reproduced these.
+import assert from 'node:assert/strict';
+import { test, before, after } from 'node:test';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { resolve, extname, sep } from 'node:path';
+import puppeteer from 'puppeteer-core';
+import { interactionData } from '../../perf-bench/interaction-data.mjs';
+
+let browser;
+// Browser startup has its own budget; individual interactions keep their existing limits.
+before(async()=>{browser=await puppeteer.launch({timeout:45000,executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});},{timeout:60000});
+after(async()=>{await browser?.close();});
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function fixture(opts={}){
+  const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[];
+  const all=Array.from({length:50},(_,i)=>i+1);
+  const text={};
+  const special={},sends=[],taskPatch={};
+  const event=id=>({id,task_id:'t0',session_id:'s0',kind:special[id]?.kind??'assistant',ts:'2026-11-25T00:00:00Z',payload:special[id]?.payload??{text:text[id]??`메시지 ${id}`}});
+  const push=id=>{all.push(id);for(const s of streams)s.write(`data: ${JSON.stringify({source:'',message:{type:'event',event:event(id)}})}\n\n`);};
+  const ctl={aroundDelay:0,afterDelay:0,onAround:null,onAfter:null,aroundStatus:{}};
+  const server=createServer(async(req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('retry: 200\n\ndata: {"source":"","connected":true}\n\n');streams.push(res);req.on('close',()=>streams.splice(streams.indexOf(res),1));return;}
+    if(req.method==='POST'&&/\/tasks\/[^/]+\/(?:messages|async-answers)$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
+    if(url.pathname.startsWith('/api/')){
+      let body=data(url)??[];
+      if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
+      if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
+      if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
+        if(url.searchParams.has('around')){
+          const id=Number(url.searchParams.get('around'));
+          if(ctl.aroundStatus[id]){res.writeHead(ctl.aroundStatus[id],{'content-type':'application/json'}).end(JSON.stringify({error:'없는 메시지'}));return;}
+          const max=Math.max(...all);
+          body={events:all.filter(i=>i>=id-100&&i<=id+100).map(event),more:false,newer:all.some(i=>i>id+100)};
+          void max;
+          if(ctl.onAround)await ctl.onAround();
+          if(ctl.aroundDelay)await sleep(ctl.aroundDelay);
+        }
+        else if(url.searchParams.has('after')){
+          const after=Number(url.searchParams.get('after'));body={events:all.filter(i=>i>after).map(event),more:false,incremental:true};
+          if(ctl.onAfter)await ctl.onAfter();
+          if(ctl.afterDelay)await sleep(ctl.afterDelay);
+        }
+        else body={events:all.map(event),more:false};
+      }
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
+    }
+    try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  let context, page;
+  try { context=await browser.createBrowserContext();page=await context.newPage();page.setDefaultTimeout(7000); }
+  catch(error){await context?.close();server.closeAllConnections();await new Promise(r=>server.close(r));throw error;}
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const buttons=()=>page.$$eval('.thread-content .older-posts button',n=>n.map(x=>x.textContent));
+  const close=async()=>{try{await context.close();}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}};
+  return {page,origin,push,ctl,all,text,special,sends,taskPatch,streams,buttons,close,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
+}
+
+test('an event that arrives while the first message window loads is still offered', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    // The hub answers (newest = 50) and then, before the response reaches the browser, event 51 is published.
+    f.ctl.onAround=async()=>{f.ctl.onAround=null;setTimeout(()=>f.push(51),300);};
+    f.ctl.aroundDelay=800;
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="48"].flash');
+    await sleep(800);
+    const b=await f.buttons();
+    assert.ok(b.includes('다음 기록 더 보기'),'event 51 arrived after the window was read, so 다음 기록 더 보기 must be offered');
+  }finally{await f.close();}
+});
+
+test('an event that arrives while the next page loads is still offered', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    // window around 10 reaches 110 only: generate 1..120 so newer=true
+    for(let i=51;i<=120;i++)f.all.push(i);
+    await f.page.goto(f.link(10),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="10"].flash');
+    assert.ok((await f.buttons()).includes('다음 기록 더 보기'));
+    // The hub computes the page (111..120), then event 121 is published before the response arrives.
+    f.ctl.afterDelay=700;
+    f.ctl.onAfter=async()=>{setTimeout(()=>f.push(121),300);};
+    await f.page.evaluate(()=>[...document.querySelectorAll('.thread-content .older-posts button')].find(n=>n.textContent==='다음 기록 더 보기').click());
+    await f.page.waitForSelector('.thread-content [data-post="120"]');
+    await sleep(800);
+    const b=await f.buttons();
+    assert.ok(b.includes('다음 기록 더 보기'),'event 121 is newer than the page, so 다음 기록 더 보기 must be offered');
+  }finally{await f.close();}
+});
+
+test('after a failed link open, a new event of the window still shown is offered', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="48"].flash');
+    assert.ok(!(await f.buttons()).includes('다음 기록 더 보기'));
+    f.ctl.aroundStatus[7]=404;
+    await f.page.evaluate(h=>window.dispatchEvent(new CustomEvent('desk-message-open',{detail:h})),f.link(7));
+    await f.page.waitForFunction(()=>document.body.textContent.includes('없는 메시지'));
+    f.push(51);
+    await sleep(1000);
+    const b=await f.buttons();
+    assert.ok(b.includes('다음 기록 더 보기')||await f.page.$('.thread-content [data-post="51"]'),'event 51 must be reachable');
+  }finally{await f.close();}
+});
+
+test('a malformed agent-desk link in Markdown is plain text', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    f.text[48]='[bad](agent-desk://open?message=1&task=t0) [bad2](agent-desk://evil?message=1&source=local-workspace&task=t0&event=1) [good](agent-desk://open?message=1&source=local-workspace&task=t0&event=1)';
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="48"].flash');
+    const anchors=await f.page.$$eval('.thread-content [data-post="48"] a',n=>n.map(a=>({text:a.textContent,href:a.getAttribute('href'),target:a.target})));
+    assert.ok(!anchors.some(a=>a.text.startsWith('bad')),'malformed agent-desk links must not be rendered as links');
+  }finally{await f.close();}
+});
+
+test('a window cut before the answer keeps an answered Codex question from taking a second reply', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    // The question at 10 is answered at 250, beyond the window that ends at 110.
+    for(let id=51;id<=260;id++)f.all.push(id);
+    f.special[10]={kind:'assistant',payload:{text:'어느 쪽으로 할까요?',questions:[{title:'방향',options:['A','B']}]}};
+    f.special[250]={kind:'user',payload:{text:'A'}};
+    await f.page.goto(f.link(10),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="10"] .ask-card');
+    const state=await f.page.$eval('.thread-content [data-post="10"] .ask-card',card=>({
+      disabled:[...card.querySelectorAll('.ask-opt')].every(button=>button.disabled),note:card.querySelector('.resolution')?.textContent}));
+    assert.equal(state.disabled,true,'the choices are not live');
+    assert.equal(state.note,'지금 답을 기다리는 질문이 아닙니다');
+    await f.page.$eval('.thread-content [data-post="10"] .ask-opt',button=>button.click());
+    await sleep(300);
+    assert.deepEqual(f.sends,[],'no second reply is sent');
+  }finally{await f.close();}
+});
+
+test('events recorded while the stream is down are offered once it reconnects', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="48"].flash');
+    assert.ok(!(await f.buttons()).includes('다음 기록 더 보기'));
+    // The stream drops, 51..55 are recorded meanwhile, and the reconnect snapshot reports the newest of them.
+    for(const stream of [...f.streams])stream.end();
+    for(let id=51;id<=55;id++)f.all.push(id);
+    f.taskPatch.t0={last_event:{id:55,task_id:'t0',session_id:'s0',kind:'assistant',ts:'2026-11-25T00:00:01Z',payload:null}};
+    await f.page.waitForFunction(()=>[...document.querySelectorAll('.thread-content button')].some(button=>button.textContent==='다음 기록 더 보기'),{timeout:5000});
+  }finally{await f.close();}
+});
+
+test('an approval decided past the end of the window is not called expired', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    for(let id=51;id<=200;id++)f.all.push(id);
+    f.special[12]={kind:'approval',payload:{approvalId:'ap1',toolName:'Bash',input:{command:'ls'},decision:'pending'}};
+    f.special[150]={kind:'approval',payload:{approvalId:'ap1',decision:'allowed'}};
+    await f.page.goto(f.link(9),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="12"] .resolution');
+    assert.equal(await f.page.$eval('.thread-content [data-post="12"] .resolution',node=>node.textContent),'처리됨');
+  }finally{await f.close();}
+});
+
+test('in the live thread an earlier unanswered Codex question still takes an answer', {timeout:30000}, async()=>{
+  const f=await fixture();
+  try{
+    f.special[44]={kind:'assistant',payload:{text:'질문 1',questions:[{title:'DB',options:['sqlite','pg']}]}};
+    f.special[46]={kind:'assistant',payload:{text:'질문 2',questions:[{title:'언어',options:['ts','rust']}]}};
+    // The hub reports every unanswered question, with the newest retained for older clients.
+    f.taskPatch.t0={pending_asks:[44,46].map(event_id=>({event_id,text:'질문',ts:'2026-11-25T00:00:00Z'})),pending_ask:{event_id:46,text:'질문 2',ts:'2026-11-25T00:00:00Z'}};
+    await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.thread-content [data-post="44"].flash');
+    await f.page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].find(button=>button.textContent==='최신으로').click());
+    await f.page.waitForFunction(()=>!document.querySelector('.thread-content .older-posts'));
+    await f.page.waitForSelector('.thread-content [data-post="44"] .ask-card');
+    const locked=await f.page.$eval('.thread-content [data-post="44"] .ask-card',card=>[...card.querySelectorAll('.ask-opt')].every(button=>button.disabled));
+    assert.equal(locked,false);
+  }finally{await f.close();}
+});
+
+
+test('a follow-up waiting for an unanswered question shows its reason', {timeout:30000}, async()=>{
+ const f=await fixture();
+ try {
+  f.taskPatch.t0={status:'done',request_wait:'pending',request_wait_reason:'question'};
+  await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+  await f.page.waitForFunction(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기'));
+  f.taskPatch.t0={status:'done',request_wait:'pending'};
+  const task=(await (await fetch(f.origin+'/api/state')).json()).tasks.find(t=>t.id==='t0');
+  for(const stream of f.streams)stream.write(`data: ${JSON.stringify({source:'',message:{type:'task',task}})}\n\n`);
+  await f.page.waitForFunction(()=>document.body.textContent.includes('문의 후속 작업 대기'));
+  assert.equal(await f.page.evaluate(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기')),false);
+ } finally {await f.close();}
+});
+
+
+test('mode request receipt is shown and cleared when the toggle is used', {timeout:30000}, async()=>{
+  const notice='자동 승인 모드 적용을 요청했습니다.';
+  const f=await fixture({receipt:{notice}});
+  try{
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.reply-box textarea');
+    await f.page.type('.reply-box textarea','#auto');
+    await f.page.click('.reply-box .btn.primary');
+    await f.page.waitForFunction(text=>document.querySelector('.reply-note')?.textContent===text,{},notice);
+    assert.equal(await f.page.$eval('.reply-box textarea',e=>e.value),'');
+    assert.equal(f.sends.length,1);
+    assert.equal(f.sends[0].text,'#auto');
+    await f.page.click('.reply-tools button.toggle');
+    await f.page.waitForFunction(text=>document.querySelector('.reply-note')?.textContent!==text,{},notice);
+  }finally{await f.close();}
+});
+
+
+for(const result of [{queued_id:'queued'}, {answered:true}]) test(`mode retry notice preserves ${result.answered?'answer':'queue'} acknowledgement`,{timeout:30000},async()=>{
+  const notice='승인·질문 대기 또는 다른 계정의 작업 중이므로 같은 모드 재적용은 생략했습니다.';
+  const f=await fixture({receipt:{notice,...result}});
+  try {
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.reply-box textarea');
+    await f.page.type('.reply-box textarea','#auto 3번으로');
+    await f.page.click('.reply-box .btn.primary');
+    const expected=result.answered?'이 답글로 답했습니다':'대기열에 넣었습니다';
+    await f.page.waitForFunction((notice,expected)=>{
+      const text=document.querySelector('.reply-note')?.textContent??'';
+      return text.includes(notice)&&text.includes(expected);
+    },{},notice,expected);
+  } finally {await f.close();}
+});
+
+
+test('answer-target composer preserves the async answer receipt notice', {timeout:30000},async()=>{
+ const notice='자동 승인 모드 적용을 요청했습니다.';
+ const f=await fixture({receipt:{answered:true,notice}});
+ try {
+  f.special[44]={kind:'assistant',payload:{text:'어떻게 할까요?',questions:[{title:'방향',options:[]}]}};
+  f.taskPatch.t0={status:'running',busy:true,pending_asks:[{event_id:44,text:'질문',ts:'2026-11-25T00:00:00Z'}]};
+  await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
+  await f.page.waitForSelector('.thread-content [data-post="44"] .ask-card .link');
+  await f.page.click('.thread-content [data-post="44"] .ask-card .link');
+  await f.page.type('.reply-box textarea','- 답변입니다');
+  await f.page.click('.reply-box .btn.primary');
+  await f.page.waitForFunction(notice=>[...document.querySelectorAll('.reply-note')].some(e=>e.textContent.includes('답변을 반영했습니다')&&e.textContent.includes(notice)),{},notice);
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0].text,'#now\n\n- 답변입니다');
+ }finally{await f.close();}
+});

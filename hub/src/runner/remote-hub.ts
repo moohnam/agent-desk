@@ -256,8 +256,15 @@ export class RemoteRunners implements RunnerPort {
       if (Buffer.byteLength(JSON.stringify(files)) > 4 * 1024 * 1024) throw new HttpError(413, '원격 전송할 데스크 스킬은 합계 4 MiB 이하여야 합니다');
       cmd = { ...cmd, skillFiles: files };
     }
-    this.db.prepare('INSERT INTO remote_command (runner_id, session_id, kind, payload) VALUES (?, ?, ?, ?)')
+    const inserted = this.db.prepare('INSERT INTO remote_command (runner_id, session_id, kind, payload) VALUES (?, ?, ?, ?)')
       .run(peer.id, cmd.sessionId, cmd.type, JSON.stringify(previousModel ? { ...cmd, previousModel } : cmd));
+    // Only coalesce commands never offered in an exchange. Unacknowledged deliveries must replay unchanged.
+    if (cmd.type === 'set_mode') this.db.prepare(`DELETE FROM remote_command
+      WHERE runner_id = ? AND session_id = ? AND kind = 'set_mode'
+        AND seq > (SELECT sent_through FROM remote_runner WHERE id = ?) AND seq < ?
+        AND seq > COALESCE((SELECT max(seq) FROM remote_command WHERE runner_id = ?
+          AND session_id = ? AND (kind IS NULL OR kind != 'set_mode') AND seq < ?), 0)`)
+      .run(peer.id, cmd.sessionId, peer.id, inserted.lastInsertRowid, peer.id, cmd.sessionId, inserted.lastInsertRowid);
     // A start already queued but not reported by the runner must not look like a lost session.
     this.notify();
   }
@@ -320,6 +327,7 @@ export class RemoteRunners implements RunnerPort {
     let ack = peer.event_ack, previous = 0;
     // A subagent report this hub cannot read is passed over: a record must not hold up the session's delivery.
     const unreadable = new Set<number>();
+    const validated = new Map<number, RunnerToHub>();
     for (const item of input.events) {
       let event = checkRunnerToHub(item?.value);
       const raw = item?.value as unknown as { type?: unknown; sessionId?: unknown } | undefined;
@@ -330,6 +338,7 @@ export class RemoteRunners implements RunnerPort {
       if (!integer(item?.seq) || item.seq < 1 || item.seq <= previous || typeof event === 'string' || event.type === 'hello' || event.type === 'usage'
         || (item.created_at !== undefined && (typeof item.created_at !== 'string' || item.created_at.length > 30 || !Number.isFinite(Date.parse(item.created_at))))
         || (this.store.getSession(event.sessionId)?.runner_id !== id && this.store.getSession(event.sessionId))) throw new HttpError(403, '다른 러너의 이벤트이거나 잘못된 이벤트입니다');
+      validated.set(item.seq, event);
       previous = item.seq;
       if (item.seq <= ack) continue;
       if (item.seq !== ack + 1) throw new HttpError(409, `이벤트 ${ack + 1}부터 다시 보내세요`);
@@ -343,7 +352,7 @@ export class RemoteRunners implements RunnerPort {
     this.db.exec('SAVEPOINT remote_exchange');
     try {
       this.db.prepare('DELETE FROM remote_command WHERE runner_id = ? AND seq <= ?').run(id, input.commandAck);
-      for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) this.onMessage(item.value, item.created_at);
+      for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) this.onMessage(validated.get(item.seq)!, item.created_at);
       this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ? WHERE id = ?')
         .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, id);
       if (!input.more) {

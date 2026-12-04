@@ -1,3 +1,4 @@
+import { HttpError } from '../../hub/src/errors.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync, unlinkSync } from 'node:fs';
@@ -824,6 +825,20 @@ test('outbox retries freeze scoped grants and legacy recovery checks receipts be
   try {
     await f.connect();await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
     const link=await links.attach({name:'runner',url:`http://127.0.0.1:${(server.address() as {port:number}).port}`,token:'a'.repeat(43)});
+    const originalIssue=authority.issue.bind(authority);
+    for(const status of [429,503]) {
+      const retryId=randomUUID(),before=received.length;
+      links.enqueue(link.id,{id:retryId,method:'POST',path:'/tasks/t/messages',body:{text:'#jira 조회'}});
+      authority.issue=()=>{throw new HttpError(status,'temporary grant limit');};
+      await links.flush(link.id);
+      assert.equal(received.length,before,'grant preparation must not dispatch or complete the operation');
+      assert.equal((store.database.prepare('SELECT status FROM workspace_delivery WHERE id=?').get(retryId) as {status:number|null}).status,null);
+      authority.issue=originalIssue;
+      await links.flush(link.id);
+      assert.equal(received.length,before+1);
+      assert.equal(JSON.parse(received.at(-1)!).id,retryId);
+    }
+    received.length=0;
     const scoped=randomUUID();links.enqueue(link.id,{id:scoped,method:'POST',path:'/tasks/t/messages',body:{text:'#jira 조회'}});
     fail=true;await links.flush(link.id);fail=false;await links.flush(link.id);
     assert.equal(received.length,2);assert.equal(received[0],received[1]);

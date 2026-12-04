@@ -67,3 +67,46 @@ test('diff quotes stay literal after a delivery tag or unfinished draft markup',
     assert.deepEqual(mentionsIn(text),[]);
   }
 });
+
+
+test('last approval mode tag wins without reading quoted code as a tag',()=>{
+ assert.equal(parse('#auto #ask').mode,'default');
+ assert.equal(parse('#ask #auto').mode,'auto');
+ assert.equal(parse('#auto #ask #auto 진행').mode,'auto');
+ assert.equal(parse('#ask\n```\n#auto\n```').mode,'default');
+});
+
+
+for(const quote of ['> 원 요청: #auto 실행','- #auto 모드 설명','1. #auto 모드 설명','<!-- #auto -->','<span>#auto</span>','"예시 #auto"','```\n#auto\n```']) test(`quoted approval mode stays literal: ${quote}`,()=>{
+ const input=`#ask 진행\n${quote}`;
+ const result=parse(input);
+ assert.equal(result.mode,'default');
+ assert.ok(result.body.includes(quote));
+ assert.equal(parse(input+'\n\n#auto').mode,'auto');
+ assert.equal(parse(quote).mode,undefined);
+});
+
+
+test('last tag wins independently for every single-valued control',()=>{
+ const result=parseCompose('#claude #codex #ask #opus #high #later 설명 #claude #auto #sonnet #low #now');
+ assert.equal(result.engine,'claude');assert.equal(result.mode,'auto');assert.equal(result.model,'sonnet');assert.equal(result.effort,'low');assert.equal(result.delivery,'now');
+ assert.equal(result.body,'설명');
+ assert.equal(parseCompose('#astra #custom',[],false,{custom:'sonnet'}).model,'sonnet');
+ assert.equal(parseCompose('#custom #astra',[],false,{custom:'sonnet'}).model,'astra');
+});
+for(const wrap of [(s:string)=>`> ${s}`,(s:string)=>`- ${s}`,(s:string)=>`<!-- ${s} -->`,(s:string)=>`<span>${s}</span>`,(s:string)=>`"${s}"`,(s:string)=>'```\n'+s+'\n```']) test(`all quoted control tags stay literal: ${wrap('#tags')}`,()=>{
+ const quote=wrap('#codex #auto #astra #high #now #review #slack');
+ const text=`#claude #ask #sonnet #low #later 지시\n${quote}`;
+ const web=parseCompose(text,['review'],true),server=parseCompose(text,['review'],false);
+ assert.deepEqual(web,server);
+ assert.equal(web.engine,'claude');assert.equal(web.mode,'default');assert.equal(web.model,'sonnet');assert.equal(web.effort,'low');assert.equal(web.delivery,'later');assert.deepEqual(web.skills,[]);
+ assert.ok(web.body.includes(quote));
+});
+
+
+test('generated immediate delivery prefix stays outside list and quote answers',()=>{
+ for(const text of ['- 답변입니다','> 답변입니다','<!-- 답변 -->']) {
+  const parsed=parseCompose(`#now\n\n${text}`,[],false);
+  assert.equal(parsed.delivery,'now');assert.equal(parsed.body,text);
+ }
+});

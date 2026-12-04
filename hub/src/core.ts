@@ -76,6 +76,13 @@ export class DeskCore {
 
   taskView(task: Task): TaskView {
     const session = this.store.latestSessionWithRunnerLabel(task.id);
+    const queued = this.store.queued({taskId: task.id});
+    const reservedCandidates = this.store.openAsyncQuestions(task.id, session?.id ?? null, true);
+    const watermark = Math.max(0, ...queued.map(q => q.async_question_watermark ?? 0));
+    const reservedIds = new Set(queued.map(q => q.async_question_id));
+    const pendingAsks = reservedCandidates.filter(a => a.event_id > watermark && !reservedIds.has(a.event_id));
+    const resumeBoundary = session?.request_wait === 'pending' ? this.store.lastUserTurnInputId(task.id, session.id) ?? 0 : null;
+    const waitingForAnswer = resumeBoundary !== null && pendingAsks.some(q => q.event_id > resumeBoundary);
     const cwd = session?.cwd ?? this.store.taskCwd(task.id);
     return {
       ...task,
@@ -87,6 +94,7 @@ export class DeskCore {
       model: session?.model ?? null,
       effort: session?.effort ?? null,
       ...(session?.request_wait && {request_wait:session.request_wait}),
+      ...(waitingForAnswer && {request_wait_reason:'question' as const}),
       ...(session?.source === 'app' && { reply_session_id: session.id }),
       runner_id: session?.runner_id,
       runner_label: session?.source === 'app' ? session.runner_label ?? undefined : undefined,
@@ -96,9 +104,15 @@ export class DeskCore {
       source: session?.source ?? null,
       last_event: this.store.lastEvent(task.id, task.kind === 'note') ?? null,
       ...this.store.pendingCounts(task.id),
-      pending_ask: this.store.openAsyncQuestion(task.id),
-      queued: [...this.store.queued({ taskId: task.id }).map((q) => ({
-        id: q.id, text: q.text, created_at: q.created_at, ...(q.kind && q.kind !== 'scheduled' && { kind: q.kind }),
+      last_user_message_id: this.store.lastInputMessageId(task.id),
+      last_turn_input_id: this.store.lastTurnInputId(task.id, session?.id ?? null),
+      pending_asks: pendingAsks,
+      pending_ask: pendingAsks[0] ?? null,
+      queued: [...queued.map((q) => ({
+        id: q.id, text: q.text, created_at: q.created_at,
+        ...(q.async_question_id != null && { async_question_id: q.async_question_id }),
+        ...(q.async_question_watermark != null && { async_question_watermark: q.async_question_watermark,
+          async_question_ids: q.session_id === session?.id ? reservedCandidates.filter(a => a.event_id <= q.async_question_watermark!).map(a => a.event_id) : [] }), ...(q.kind && q.kind !== 'scheduled' && { kind: q.kind }),
         ...(q.channel_context && { channel_entry_count: q.channel_context.entries.length }),
         ...(q.note_context && { note_context_count: q.note_context.length }),
       })), ...this.store.scheduledReplies(task.id).map(({ id, text, created_at, scheduled_at }) => ({ id, text, created_at, scheduled_at }))],
@@ -137,6 +151,9 @@ export class DeskCore {
 
   /** Records an event of `kind` with that kind's payload (shared/events.ts) and publishes it. */
   addEvent<K extends EventKind>(sessionId: string, taskId: string, kind: K, payload: EventPayloads[K]): Event {
+    const session = kind === 'user' ? this.store.getSession(sessionId) : undefined;
+    if (session) payload = {...payload, continues_turn: (payload as EventPayloads['user']).delivery === 'now'
+      && session.engine !== 'agy' && this.busy.has(sessionId) && this.runner.has(sessionId)};
     const event = this.store.addEvent(sessionId, taskId, kind, payload, this.eventTime);
     this.store.touchTask(taskId);
     // Live events come cut like the feed's (feedEvent); an open thread fetches clipped ones whole.

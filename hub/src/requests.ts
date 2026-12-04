@@ -14,7 +14,7 @@ const BACKGROUND_CONTINUATION_MS = 15_000;
 /** How a question reaches the target's session: the hub's message delivery (hub.ts). */
 export interface Delivery {
   /** Sends `body` to the session now, resuming it if it isn't live. */
-  dispatch(sessionId: string, body: string, skills: string[], steer?: boolean): void;
+  dispatch(sessionId: string, body: string, skills: string[], steer?: boolean, inputEventId?: number): void;
   /** Sends the session's oldest waiting message if it has no turn running. */
   drain(sessionId: string): void;
   scheduleResume(sessionId:string): void;
@@ -395,7 +395,7 @@ export class AgentRequests {
    * message went, not a target.
    */
   private resumedAfter(taskId:string,userEventId:number) {
-    return !!this.core.store.database.prepare("SELECT 1 FROM event WHERE task_id=? AND id>? AND kind='status' AND json_extract(payload_json,'$.state')='request_continuation' LIMIT 1")
+    return !!this.core.store.database.prepare("SELECT 1 FROM event WHERE task_id=? AND id>? AND kind='status' AND json_valid(payload_json) AND json_extract(payload_json,'$.state')='request_continuation' LIMIT 1")
       .get(taskId,userEventId);
   }
 
@@ -464,8 +464,8 @@ export class AgentRequests {
       this.queueRequest(r, session.id);
       this.delivery.drain(session.id);
     } else {
-      this.startRequest(r, session.id, steer ? 'now' : 'later');
-      this.delivery.dispatch(session.id, this.requestPrompt(r), [], steer);
+      const inputEventId = this.startRequest(r, session.id, steer ? 'now' : 'later');
+      this.delivery.dispatch(session.id, this.requestPrompt(r), [], steer, inputEventId);
     }
   }
 
@@ -488,6 +488,7 @@ export class AgentRequests {
         from: remote ? `${remote.project_name}#${remote.seq}` : this.core.taskLabel(from!), title: remote?.title ?? from!.title },
     });
     this.core.store.updateRequest(r.id, { status: 'running', prompt_event_id: e.id, to_session_id: sessionId });
+    return e.id;
   }
 
   /** Every request is answered by its own desk_reply, never by unrelated turn output. */

@@ -68,23 +68,24 @@ function isNoise(e: HubEvent, prev: Post | undefined): boolean {
 }
 
 /**
- * Turns an id-ordered event stream into chronological posts. Tool calls, results and
+ * Turns the displayed event stream into posts while preserving its order. Tool calls, results and
  * routine status changes attach to the preceding post of the same task; an approval
  * decision attaches to its request, and a question's cancellation or answer to the question.
  * An answer (`user` event with `answers`) still gets its own post as well.
+ * Async question resolution uses ID order independently of the feed display timestamps.
  */
 export function buildPosts(events: HubEvent[]): Post[] {
+  // Invalid legacy payloads are warnings, never answers. Keep the original records untouched.
+  if (events.some(e => !e.payload || typeof e.payload !== 'object' || Array.isArray(e.payload)))
+    events = events.map(e => !e.payload || typeof e.payload !== 'object' || Array.isArray(e.payload)
+      ? { ...e, kind: 'status', payload: { state: 'warning', detail: { message: '손상된 기록을 표시할 수 없습니다.' } } } : e);
   const posts: Post[] = [];
   const lastByTask = new Map<string, Post>();
   const requests = new Map<string, Post>();
   const questions = new Map<string, Post>();
-  /** A Codex async question (assistant post with `questions`) per task, answered by the next user message. */
-  const asyncAsks = new Map<string, Post>();
+  /** Explicit answers resolve one question; queued replies resolve only their captured range. */
+  const asyncAsks = new Map<number, Post>();
   for (const e of events) {
-    if (e.kind === 'user') {
-      const q = asyncAsks.get(e.task_id);
-      if (q) { q.resolution ??= e; asyncAsks.delete(e.task_id); }
-    }
     if (e.kind === 'approval' && e.payload.decision !== 'pending') {
       const req = requests.get(e.payload.approvalId);
       if (req) { req.resolution = e; continue; }
@@ -108,7 +109,26 @@ export function buildPosts(events: HubEvent[]): Post[] {
     lastByTask.set(e.task_id, post);
     if (kind === 'approval') requests.set(e.payload.approvalId, post);
     if (kind === 'question') questions.set(e.payload.questionId, post);
-    if (kind === 'assistant' && e.payload.questions?.length) asyncAsks.set(e.task_id, post);
+    if (kind === 'assistant' && e.payload.questions?.length) asyncAsks.set(e.id, post);
+  }
+  if (!asyncAsks.size) return posts;
+  // Feed display order may follow timestamps. Resolve questions in event-ID order instead.
+  const pending = new Map<string, Map<number, Post>>();
+  const candidates = events.filter(e => e.kind === 'user' || asyncAsks.has(e.id)).sort((a,b)=>a.id-b.id);
+  for (const e of candidates) {
+    const ask = asyncAsks.get(e.id);
+    if (ask) {
+      if (!pending.has(e.task_id)) pending.set(e.task_id,new Map());
+      pending.get(e.task_id)!.set(e.id,ask);
+    } else if (e.kind === 'user' && !Object.hasOwn(e.payload,'request')) {
+      const open = pending.get(e.task_id);
+      if (!open) continue;
+      for (const [id,q] of open) {
+        if (e.payload.async_question_id !== undefined && e.payload.async_question_id !== id) continue;
+        if (e.payload.async_question_id === undefined && e.payload.async_question_watermark != null && id > e.payload.async_question_watermark) continue;
+        q.resolution ??= e; open.delete(id);
+      }
+    }
   }
   return posts;
 }

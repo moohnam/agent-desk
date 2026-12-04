@@ -381,6 +381,36 @@ test('newest feed publishes partial results and suppresses late progress after c
  }finally{release();globalThis.fetch=original;}
 });
 
+
+test('async questions and answers scope their identities and route answers to the native event', async () => {
+ const input=state();input.tasks[0].pending_asks=[{event_id:1,text:'A',ts:''},{event_id:2,text:'B',ts:''}];
+ assert.deepEqual(mapState('async-source',3,input).tasks[0].pending_asks?.map(q=>q.event_id),[eventId(3,1),eventId(3,2)]);
+ assert.equal(mapEvent('async-source',3,{...event(4),kind:'user',payload:{text:'yes',async_question_id:1}}).payload.async_question_id,eventId(3,1));
+ const original=globalThis.fetch, requests:{path:string;body:unknown}[]=[];
+ globalThis.fetch=async(input,init)=>{
+   const path=String(input);
+   if(path==='/api/workspaces')return Response.json([{id:'async-source',view_index:3,name:'workspace',url:'',workspace_id:'uuid',pending:0}]);
+   requests.push({path,body:JSON.parse(String(init?.body))});
+   return Response.json({task_id:'task',queued_id:'queue'});
+ };
+ try {
+   await discoverSources(true);
+   await api.answerAsync(scopeId('async-source','task'),eventId(3,1),'yes');
+   assert.deepEqual(requests,[{path:'/api/workspaces/async-source/tasks/task/async-answers',body:{event_id:1,text:'yes'}}]);
+ }finally{globalThis.fetch=original;}
+});
+
+test('question reservations and input boundary retain source event identity', () => {
+ const input=state();input.tasks[0].last_user_message_id=5;input.tasks[0].last_turn_input_id=1;
+ input.tasks[0].queued=[{id:'q',text:'reply',created_at:'',async_question_id:2,async_question_watermark:4,async_question_ids:[2,3]}];
+ const task=mapState('reservation-source',3,input).tasks[0];
+ assert.equal(task.last_user_message_id,eventId(3,5));
+ assert.equal(task.last_turn_input_id,eventId(3,1));
+ assert.deepEqual(task.queued[0].async_question_ids,[eventId(3,2),eventId(3,3)]);
+ assert.equal(task.queued[0].async_question_id,eventId(3,2));
+ assert.equal(task.queued[0].async_question_watermark,eventId(3,4));
+});
+
 test('a project rename scopes the returned ID and refreshes cached names for mention routing while offline', async () => {
  const original = globalThis.fetch;
  const source = 'project-rename';
@@ -432,4 +462,12 @@ test('only an explicit local compose selection sends its workspace choice to the
    assert.equal(calls.at(-1)!.path,'/api/compose');
    assert.equal(calls.at(-1)!.headers.get('x-desk-workspace'),'local');
  }finally{globalThis.fetch=original;}
+});
+
+
+test('shared question watermarks preserve the zero boundary and source identity',()=>{
+ for(const watermark of [0,1,100]) {
+  const e=mapEvent('remote',2,{...event(200),kind:'user',payload:{text:'reply',async_question_watermark:watermark}});
+  assert.equal(e.payload.async_question_watermark,eventId(2,1)+watermark-1);
+ }
 });

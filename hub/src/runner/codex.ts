@@ -47,7 +47,7 @@ function mcpText(result: Json): string {
 }
 
 /** A message waiting for its turn: the text and the desk skills it names. */
-interface Turn { text: string; requestInputId?:string; skills?: string[]; skillSnapshotHome?: string }
+interface Turn { text: string; inputEventId?:number; requestInputId?:string; skills?: string[]; skillSnapshotHome?: string }
 
 /** An approval the app answers: the JSON-RPC request to reply to and how to phrase the reply. */
 interface Pending { requestId: Id; reply: (allow: boolean, message?: string, answers?: Answers) => Json }
@@ -322,6 +322,7 @@ export const startCodex: StartEngine = (opts) => {
 
   /** Runs a turn; the queue calls it once the thread has started. */
   const startTurn = (turn: Turn) => {
+    if (turn.inputEventId !== undefined) emit({type:'busy',sessionId,busy:true,inputEventId:turn.inputEventId});
     const input = turnInput(turn);
     if (model && model !== reported) {
       reported = model;
@@ -392,20 +393,20 @@ export const startCodex: StartEngine = (opts) => {
 
   // A model switch looks the id up first; messages sent after it wait so their turn runs on the new model.
   let switching: Promise<unknown> = Promise.resolve();
-  const send = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, requestInputId?:string) => {
+  const send = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, requestInputId?:string, inputEventId?:number) => {
     emit({ type: 'busy', sessionId, busy: true });
-    void switching.then(() => deliver(text, skills, steer, skillSnapshotHome,requestInputId));
+    void switching.then(() => deliver(text, skills, steer, skillSnapshotHome,requestInputId,inputEventId));
   };
-  const deliver = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, requestInputId?:string) => {
+  const deliver = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, requestInputId?:string, inputEventId?:number) => {
     if (closing) return;
     if (steer && turns.active && threadId && turnId) {
       // Adds the input to the running turn; if that turn ended meanwhile, run it as the next turn.
-      const turn = { text, skills, skillSnapshotHome,requestInputId };
+      const turn = { text, skills, skillSnapshotHome,requestInputId,inputEventId };
       request('turn/steer', { threadId, input: turnInput(turn, true), expectedTurnId: turnId }).catch(() => {
         if (closing) return;
         turns.push(turn);
       });
-    } else turns.push({ text, skills, skillSnapshotHome,requestInputId });
+    } else turns.push({ text, skills, skillSnapshotHome,requestInputId,inputEventId });
   };
   send(opts.prompt, opts.skills, false, opts.skillSnapshotHome,opts.requestInputId);
 

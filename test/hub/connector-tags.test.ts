@@ -33,6 +33,7 @@ test('code, quotes, references, HTML, escapes and channel names do not grant per
 
 test('only the direct user input selects services, never approval answers or quoted attachments',()=>{
   assert.deepEqual(connectorInputScopes('POST','/tasks/id/messages',{text:'#slack 읽어줘',quoted:'#jira'}),['slack']);
+  assert.deepEqual(connectorInputScopes('POST','/tasks/id/async-answers',{text:'#slack 확인',event_id:1}),['slack']);
   assert.deepEqual(connectorInputScopes('POST','/channels/id/messages',{text:'#confluence 확인'}),['confluence']);
   for(const path of ['/approvals/id','/tasks/id/handoff','/tasks/id/reset'])
     assert.deepEqual(connectorInputScopes('POST',path,{text:'#jira',answers:{q:'#slack'}}),[]);

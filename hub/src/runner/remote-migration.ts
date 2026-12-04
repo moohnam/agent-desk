@@ -117,14 +117,17 @@ function verifySkillBundle(files:SkillFile[],target:SkillStore) {
   for(const [name,group] of groups)if(existingFiles(join(target.home,'skills',name)).length!==group.size)
     throw new Error(`대상 ${name} 스킬 파일 일부가 빠졌습니다`);
 }
+// Keep the exported v1 fingerprint format, but compare DB contents independently of ALTER column order.
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) =>
+  item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+const contents = ({runner_id, address, rows, legacy, skills}: RemoteTransfer) => ({runner_id, address, rows, legacy, skills});
 const placeholders=(values:unknown[])=>values.map(()=>'?').join(',');
 const select=(db:DatabaseSync,table:Table,where='1',args:(string|number)[]=[]):Row[]=> {
   const rows = db.prepare(`SELECT * FROM ${table} WHERE ${where} ORDER BY rowid`).all(...args) as Row[];
-  // Keep the fingerprint identical for ordinary rows in bundles produced before notes were added.
-  const optional = table === 'task' ? 'kind' : table === 'queued' ? 'note_context_json' : undefined;
-  if (optional) for (const row of rows) if (row[optional] === null) delete row[optional];
-  if (table === 'queued') for (const row of rows) for (const field of ['request_mentions_json', 'request_local_mentions_json'])
-    if (row[field] === null) delete row[field];
+  // Absent nullable additions must not change legacy fingerprints or require newer target columns.
+  const optional = table === 'task' ? ['kind'] : table === 'queued' ? ['note_context_json', 'async_question_id', 'async_question_watermark', 'request_mentions_json', 'request_local_mentions_json'] : [];
+  for (const row of rows) for (const column of optional) if (row[column] === null) delete row[column];
   return rows;
 };
 const hasTable=(db:DatabaseSync,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
@@ -305,7 +308,7 @@ export function verifyRemoteImport(bundle:RemoteTransfer,destination:DatabaseSyn
   const imported=destination.prepare('SELECT fingerprint,activated_at,aborted_at,skill_peer_id FROM remote_import WHERE runner_id=?').get(bundle.runner_id) as
     {fingerprint:string;activated_at:string|null;aborted_at:string|null;skill_peer_id:string|null}|undefined;
   if(imported?.fingerprint!==bundle.fingerprint||imported.activated_at||imported.aborted_at)throw new Error('대상 원격 DB가 준비 상태가 아닙니다');
-  for(const table of tablesOf(bundle).filter(table=>table!=='task_number'))if(JSON.stringify(select(destination,table))!==JSON.stringify(bundle.rows[table]))
+  for(const table of tablesOf(bundle).filter(table=>table!=='task_number'))if(canonical(select(destination,table))!==canonical(bundle.rows[table]))
     throw new Error(`대상 원격 DB의 ${table} 기록이 내보낸 원본과 다릅니다`);
   verifyTaskNumbers(bundle,destination);
   if(bundle.skills.length&&!skipSkillFiles){
@@ -472,7 +475,7 @@ export function commitRemoteTransfer(db:DatabaseSync,bundle:RemoteTransfer,verif
     const old=db.prepare('SELECT fingerprint FROM remote_migration WHERE runner_id=?').get(bundle.runner_id) as {fingerprint:string}|undefined;
     if(old){if(old.fingerprint!==bundle.fingerprint)throw new Error('기존 이관 기록과 다른 묶음입니다');db.exec('COMMIT');
       return db.prepare('SELECT runner_id,fingerprint,committed_at FROM remote_migration WHERE runner_id=?').get(bundle.runner_id) as RemoteCommitReceipt;}
-    if(collect(db,bundle.runner_id,sourceSkills).fingerprint!==bundle.fingerprint)throw new Error('내보낸 뒤 원본 기록이 변경되었습니다');
+    if(canonical(contents(collect(db,bundle.runner_id,sourceSkills)))!==canonical(contents(bundle)))throw new Error('내보낸 뒤 원본 기록이 변경되었습니다');
     for(const table of ['event','approval','question','queued','session'] as Table[])for(const row of bundle.rows[table]!)
       db.prepare(`DELETE FROM ${table} WHERE id=?`).run(row.id);
     const movedTasks=bundle.rows.task.map(t=>String(t.id));

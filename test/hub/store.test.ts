@@ -204,3 +204,23 @@ test('time cursor pages delayed runner events and equal timestamps without gaps'
     assert.deepEqual(s.listFeed(2,undefined,{}, {ts:b.ts,id:Number.MAX_SAFE_INTEGER}).map(e=>e.id),[a.id,b.id]);
   }finally{s.database.close();}
 });
+
+test('ordinary feed filters do not validate large unrelated tool bodies', () => {
+ const store=new Store(':memory:');
+ try {
+  store.createProject({id:'p',name:'p',root_path:'/tmp',created_at:TS});
+  store.createTask({id:'t',project_id:'p',title:'task',status:'done',checkpoint_md:null,created_by:'test',created_at:TS,updated_at:TS});
+  store.addEvent('s','t','user',{text:'hello'});
+  for(let i=0;i<20;i++)store.addEvent('s','t','tool_result',{text:'x'.repeat(50000)});
+  let largeValidations=0;
+  store.database.function('json_valid',{deterministic:true},value=>{
+   const raw=String(value);if(raw.length>40000)largeValidations++;
+   try {JSON.parse(raw);return 1;} catch {return 0;}
+  });
+  assert.equal(store.listFeed(100,undefined,{kinds:['user']}).length,1);
+  assert.equal(store.listFeed(100,undefined,{q:'hello'}).length,1);
+  assert.equal(largeValidations,0,'unrelated tool bodies are filtered before JSON validation');
+  store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES(?,?,?,?,?)').run('s','t',TS,'tool_result','broken');
+  assert.equal(store.listFeed(100,undefined,{q:'손상된 기록'}).length,1,'warning searches still discover damaged tool rows');
+ } finally {store.database.close();}
+});
