@@ -72,7 +72,6 @@ const IMPORTED = '{"imported":true';
 const TEXT_KINDS = ['user', 'assistant', 'update', 'question', 'approval', 'status'];
 /** The text a post shows (web postText), so a search does not match JSON keys or other fields. */
 const VALID_PAYLOAD = `CASE WHEN json_valid(e.payload_json) THEN json_type(e.payload_json)='object' ELSE 0 END`;
-const FEED_KIND = `CASE WHEN (${VALID_PAYLOAD}) THEN e.kind ELSE 'status' END`;
 const POST_TEXT = `CASE WHEN (${VALID_PAYLOAD}) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END`;
 
 /** Whether an event starts a post (web postKind): the rest attaches to the post before it. */
@@ -94,12 +93,21 @@ function feedWhere(f: FeedFilter): { where: string; args: string[] } {
   within('e.task_id', f.taskIds);
   within('t.project_id', f.projectIds);
   within('t.status', f.statuses);
-  within(FEED_KIND, f.kinds);
+  if (f.kinds?.length) {
+    // Non-alert filters reject unrelated kinds before inspecting large tool payloads.
+    if (!f.kinds.includes('status')) { within('e.kind',f.kinds);where.push(`(${VALID_PAYLOAD})`); }
+    else {
+      where.push(`(e.kind IN (${f.kinds.map(()=>'?').join(',')}) OR NOT (${VALID_PAYLOAD}))`);
+      args.push(...f.kinds);
+    }
+  }
   if (f.q) {
     // A task whose title matches brings all its events; otherwise the events whose text does.
     const like = `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    where.push(`(t.title LIKE ? ESCAPE '\\' OR (${FEED_KIND} IN (${TEXT_KINDS.map(() => '?').join(',')}) AND ${POST_TEXT} LIKE ? ESCAPE '\\'))`);
-    args.push(like, ...TEXT_KINDS, like);
+    where.push(`(t.title LIKE ? ESCAPE '\\' OR CASE WHEN e.kind IN (${TEXT_KINDS.map(() => '?').join(',')})
+      THEN ${POST_TEXT} LIKE ? ESCAPE '\\'
+      ELSE CASE WHEN '손상된 기록을 표시할 수 없습니다.' LIKE ? ESCAPE '\\' THEN NOT (${VALID_PAYLOAD}) ELSE 0 END END)`);
+    args.push(like, ...TEXT_KINDS, like, like);
   }
   return { where: where.join(' AND '), args };
 }

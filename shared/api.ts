@@ -88,6 +88,7 @@ export interface TaskView<E = WireEvent> extends Task {
   /** The session a scheduled reply is intended to continue. */
   reply_session_id?: string;
   request_wait?: 'waiting' | 'pending';
+  request_wait_reason?: 'question';
   /** Increases on every manual title save, including a save of the same text. */
   title_revision?: number;
   runner_id?: string; runner_label?: string; runner_connected?: boolean; delivery_pending?: number;

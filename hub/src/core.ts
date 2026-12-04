@@ -81,6 +81,8 @@ export class DeskCore {
     const watermark = Math.max(0, ...queued.map(q => q.async_question_watermark ?? 0));
     const reservedIds = new Set(queued.map(q => q.async_question_id));
     const pendingAsks = reservedCandidates.filter(a => a.event_id > watermark && !reservedIds.has(a.event_id));
+    const resumeBoundary = session?.request_wait === 'pending' ? this.store.lastUserTurnInputId(task.id, session.id) ?? 0 : null;
+    const waitingForAnswer = resumeBoundary !== null && pendingAsks.some(q => q.event_id > resumeBoundary);
     const cwd = session?.cwd ?? this.store.taskCwd(task.id);
     return {
       ...task,
@@ -92,6 +94,7 @@ export class DeskCore {
       model: session?.model ?? null,
       effort: session?.effort ?? null,
       ...(session?.request_wait && {request_wait:session.request_wait}),
+      ...(waitingForAnswer && {request_wait_reason:'question' as const}),
       ...(session?.source === 'app' && { reply_session_id: session.id }),
       runner_id: session?.runner_id,
       runner_label: session?.source === 'app' ? session.runner_label ?? undefined : undefined,

@@ -1,11 +1,16 @@
 // Message windows stay reachable for live events in every state of opening them; review of #29 reproduced these.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { interactionData } from '../../perf-bench/interaction-data.mjs';
+
+let browser;
+// Browser startup has its own budget; individual interactions keep their existing limits.
+before(async()=>{browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});},{timeout:45000});
+after(async()=>{await browser?.close();});
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function fixture(opts={}){
@@ -46,11 +51,12 @@ async function fixture(opts={}){
     try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
-  const browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});
-  const page=await browser.newPage();page.setDefaultTimeout(7000);
+  let context, page;
+  try { context=await browser.createBrowserContext();page=await context.newPage();page.setDefaultTimeout(7000); }
+  catch(error){await context?.close();server.closeAllConnections();await new Promise(r=>server.close(r));throw error;}
   const origin=`http://127.0.0.1:${server.address().port}`;
   const buttons=()=>page.$$eval('.thread-content .older-posts button',n=>n.map(x=>x.textContent));
-  const close=async()=>{await browser.close();server.closeAllConnections();await new Promise(r=>server.close(r));};
+  const close=async()=>{try{await context.close();}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}};
   return {page,origin,push,ctl,all,text,special,sends,taskPatch,streams,buttons,close,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
 }
 
@@ -174,4 +180,19 @@ test('in the live thread an earlier unanswered Codex question still takes an ans
     const locked=await f.page.$eval('.thread-content [data-post="44"] .ask-card',card=>[...card.querySelectorAll('.ask-opt')].every(button=>button.disabled));
     assert.equal(locked,false);
   }finally{await f.close();}
+});
+
+
+test('a follow-up waiting for an unanswered question shows its reason', {timeout:30000}, async()=>{
+ const f=await fixture();
+ try {
+  f.taskPatch.t0={status:'done',request_wait:'pending',request_wait_reason:'question'};
+  await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+  await f.page.waitForFunction(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기'));
+  f.taskPatch.t0={status:'done',request_wait:'pending'};
+  const task=(await (await fetch(f.origin+'/api/state')).json()).tasks.find(t=>t.id==='t0');
+  for(const stream of f.streams)stream.write(`data: ${JSON.stringify({source:'',message:{type:'task',task}})}\n\n`);
+  await f.page.waitForFunction(()=>document.body.textContent.includes('문의 후속 작업 대기'));
+  assert.equal(await f.page.evaluate(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기')),false);
+ } finally {await f.close();}
 });

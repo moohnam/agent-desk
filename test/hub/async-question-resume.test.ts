@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { Store, now } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
+import { statusLabel } from '../../web/src/format.ts';
 import { signRequest, toolFields } from '../../hub/src/request-proof.ts';
 
 class Runner { connected = true; id = 'fake'; engines = new Set(['codex']); sent: any[] = []; live = new Set<string>(); on: any;
@@ -45,10 +46,14 @@ test('incoming agent request cannot permit resume past an unanswered user questi
     await new Promise(res => setImmediate(res));
     assert.ok(hub.store.lastTurnInputId(a.id, sid)! > q1, 'notification boundary still includes delivered requests');
     const resumed = runner.sent.filter(x => x.type === 'send' && x.requestInputId === out.id).length;
+    const view=hub.taskView(hub.store.getTask(a.id)!);
+    assert.equal(view.request_wait_reason,'question');
+    assert.equal(statusLabel(view as import('../../web/src/types.ts').TaskView),'미답 질문으로 후속 작업 대기');
     assert.equal(resumed, 0, 'incoming agent requests must not permit resume past an unanswered question');
     hub.sendMessage(a.id, '사용자 답변');
     runner.say({ type: 'busy', sessionId: sid, busy: false });
     await new Promise(res => setImmediate(res));
     assert.equal(runner.sent.filter(x => x.type === 'send' && x.requestInputId === out.id).length, 1);
+    assert.equal(hub.taskView(hub.store.getTask(a.id)!).request_wait_reason,undefined);
   } finally { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true, force: true }); }
 });
