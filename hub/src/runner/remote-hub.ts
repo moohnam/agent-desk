@@ -25,7 +25,8 @@ const integer = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
 const ALIVE_MS = 15_000;
 const UPDATE_RUNNER = '러너를 업데이트한 뒤 스레드에서 필요한 요청을 다시 보내세요.';
 
-function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean }) {
+function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean }) {
+  if(command.type==='account_profiles'&&!caps.accounts)return '계정 프로필';
   if ((command.type === 'start' || command.type === 'set_model') && modelReference(command.model) && caps.models === false) return '실제 모델 ID 선택';
   if (command.type === 'start' && command.connectorMcp && !caps.connector) return '외부 연결 도구';
   if (command.type === 'start' && command.instructions !== undefined && command.instructions !== DEFAULT_INSTRUCTIONS && !caps.instructions) return '사용자 지침';
@@ -283,7 +284,7 @@ export class RemoteRunners implements RunnerPort {
     const peer = this.sessionPeer(cmd.sessionId);
     if (!peer) { this.local.handle(cmd); return; }
     const feature = unsupported(cmd, { models: this.modelSupport.get(peer.id),
-      connector: peer.connector_mcp === 1, instructions: peer.instructions === 1, skills: peer.skill_snapshot === 1 });
+      connector: peer.connector_mcp === 1, instructions: peer.instructions === 1, skills: peer.skill_snapshot === 1, accounts:this.profileSupport.has(peer.id) });
     if (feature) throw new HttpError(409, `현재 원격 러너는 ${feature} 기능을 지원하지 않습니다. ${UPDATE_RUNNER}`);
     if (cmd.type === 'start') {
       const location = remoteLocation(cmd.cwd);
@@ -315,8 +316,8 @@ export class RemoteRunners implements RunnerPort {
     let rejected = false;
     let uncertainThrough = 0;
     const live = new Map(input.sessions.map(session => [session.sessionId, session]));
-    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot };
-    if (caps.models && caps.connector && caps.instructions && caps.skills) return false;
+    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles };
+    if (caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts) return false;
     for (const row of this.commandBatch(peer.id)) {
       const command = JSON.parse(row.payload) as StoredCommand;
       const feature = unsupported(command, caps);
@@ -332,8 +333,9 @@ export class RemoteRunners implements RunnerPort {
       const pending = this.db.prepare("SELECT 1 FROM remote_command WHERE session_id = ? AND kind IN ('start','send') LIMIT 1").get(command.sessionId);
       const session = live.get(command.sessionId);
       const uncertain = offered !== undefined;
-      const message = `원격 러너가 ${feature} 기능을 지원하지 않아 이 요청${removed.length > 1 ? '과 같은 세션의 후속 요청' : ''}의 전달을 중단했습니다. ${uncertain ? '이미 전송을 시도한 요청은 실행 여부를 먼저 확인하세요. ' : ''}${UPDATE_RUNNER}`;
-      this.onRejected(command.sessionId, { message, sequences, uncertain, busy: !!(pending || session?.busy || session?.approvals.length),
+      const message = `원격 러너가 ${feature} 기능을 지원하지 않아 이 요청${removed.length > 1 ? '과 같은 세션의 후속 요청' : ''}의 전달을 중단했습니다. ${uncertain ? '이미 전송을 시도한 요청은 실행 여부를 먼저 확인하세요. ' : ''}${command.type==='account_profiles'?'러너를 업데이트한 뒤 계정 목록을 다시 조회하세요.':UPDATE_RUNNER}`;
+      if(command.type==='account_profiles')this.acceptProfiles({requestId:command.sessionId,error:message},peer.id);
+      else this.onRejected(command.sessionId, { message, sequences, uncertain, busy: !!(pending || session?.busy || session?.approvals.length),
         invalidatesQueue: command.type !== 'send', previousModel: command.previousModel });
     }
     // A fresh sequence, using the existing no-op close on a reserved non-session ID, lets even
@@ -402,7 +404,7 @@ export class RemoteRunners implements RunnerPort {
       if (!input.more) for (const row of this.commandBatch(id)) {
         const { previousModel: _, ...value } = JSON.parse(row.payload) as StoredCommand;
         // A batch may reveal more commands after pruning. Leave an incompatible sequence for the next exchange.
-        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot })) break;
+        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles })) break;
         bytes += Buffer.byteLength(row.payload);
         if (bytes > 8 * 1024 * 1024) break;
         commands.push({ seq: row.seq, value });

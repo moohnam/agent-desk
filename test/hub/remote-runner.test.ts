@@ -745,7 +745,7 @@ test('profile metadata commands reach remote runners without an engine session a
 for(const offered of [false,true])test(`losing profile support rejects ${offered?'offered':'unoffered'} metadata without blocking ordinary work`,()=>{
  const t=setup();try{
   const id=t.registered.runner.id;
-  const exchange=(accountProfiles?:boolean)=>t.hub.atomic(()=>t.hub.remotes.exchange(id,{...t.request(),modelCatalogs:{},connectorMcp:true,instructions:true,accountProfiles}));
+  const exchange=(accountProfiles?:true)=>t.hub.atomic(()=>t.hub.remotes.exchange(id,{...t.request(),modelCatalogs:{},connectorMcp:true,instructions:true,accountProfiles}));
   exchange(true);
   const {requestId}=t.hub.remotes.profileOperation(id,{action:'list'});
   const previous=offered?exchange(true).commands[0]:undefined;

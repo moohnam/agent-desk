@@ -64,7 +64,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     body: input ? JSON.stringify(input) : undefined,
     signal,
   };
-  const bounded = /^\/(?:skills|runners|channels)(?:\/|$)/.test(route) || route === '/settings';
+  const account = /^\/(?:account-profiles(?:\/|$)|tasks\/[^/]+\/account-profiles$)/.test(route);
+  const bounded = account || /^\/(?:skills|runners|channels)(?:\/|$)/.test(route) || route === '/settings';
   const read = async (requestSignal?: AbortSignal) => {
     const res = await fetch(`${sourceBase(source)}${path}`, {...init, signal: requestSignal});
     const data = await res.json().catch(error => { if (requestSignal?.aborted) throw requestSignal.reason; return {}; });
@@ -76,7 +77,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     return { res, data };
   };
   const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
-  const { res, data } = await send().catch(e=>{if(requestId&&!signal?.aborted&&!(e instanceof RequestTimeout))return send();throw e;});
+  const { res, data } = await send().catch(e=>{if(requestId&&!account&&!signal?.aborted&&!(e instanceof RequestTimeout))return send();throw e;});
   if (!res.ok) {
     if (codeReview && res.status >= 400 && res.status < 500 && ![408,425,429].includes(res.status) && typeof data.error === 'string')
       throw new CodeSendRejected(data.error);
@@ -257,15 +258,17 @@ async function feedCount(q:FeedQuery,signal?:AbortSignal,scope?:string,details=f
 export const FEED_PAGE = 1000;
 
 async function accountRequest(path:string,body:unknown,source='') {
-  const {requestId}=await call<{requestId:string}>('POST',path,body,undefined,source);
-  if(typeof requestId!=='string')throw new Error('계정 기능을 사용하려면 허브와 러너를 업데이트하세요');
-  const until=Date.now()+45000;
-  while(Date.now()<until){
-    const result=await call<import('../../shared/account-profiles.ts').ProfileReport & {pending?:boolean}>('GET',`/account-profiles/${encodeURIComponent(requestId)}`,undefined,undefined,source);
-    if(!result.pending){if(result.error)throw new Error(result.error);if(!result.view)throw new Error('계정 응답을 확인하지 못했습니다');return result;}
-    await new Promise(resolve=>setTimeout(resolve,300));
-  }
-  throw new Error('계정 처리 결과를 아직 확인하지 못했습니다. 다시 조회하세요.');
+  const input=body as {action?:string;request?:{action?:string}};
+  return requestWithTimeout(async signal=>{
+    const {requestId}=await call<{requestId:string}>('POST',path,body,signal,source);
+    if(typeof requestId!=='string')throw new Error('계정 기능을 사용하려면 허브와 러너를 업데이트하세요');
+    while(!signal.aborted){
+      const result=await call<import('../../shared/account-profiles.ts').ProfileReport & {pending?:boolean}>('GET',`/account-profiles/${encodeURIComponent(requestId)}`,undefined,signal,source);
+      if(!result.pending){if(result.error)throw new Error(result.error);if(!result.view)throw new Error('계정 응답을 확인하지 못했습니다');return result;}
+      await new Promise(resolve=>setTimeout(resolve,300));
+    }
+    throw signal.reason;
+  },undefined,(input.action??input.request?.action)==='list'?'GET':'POST',45000);
 }
 
 export const api = {

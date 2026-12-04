@@ -25,7 +25,7 @@ export function ThreadHead({ task, project, projects = [], onMoved, model, event
   /** The subagent pane: open, and how many of the task's subagents run now. */
   subagents?: { open: boolean; running: number }; onSubagents?: () => void;
 }) {
-  const [profileSelection,setProfileSelection]=useState<{key:string;id:string|null}>();
+  const [profileSelection,setProfileSelection]=useState<{key:string;id:string|null|undefined}>();
   const profileKey=task&&JSON.stringify([task.id,task.reply_session_id,task.runner_id,task.engine]);
   const isNote = task?.kind === 'note';
   const workdir = task?.cwd ?? project?.root_path;

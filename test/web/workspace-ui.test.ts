@@ -1580,18 +1580,18 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
 
 
 function taskProfileHarness() {
-  const h=hooks(),requests:{resolve:(value:any)=>void}[]=[],selected:(string|null|undefined)[]=[],streams:any[]=[];
+  const h=hooks(),requests:{resolve:(value:any)=>void;reject:(error:Error)=>void}[]=[],selected:(string|null|undefined)[]=[],streams:any[]=[],notices:string[]=[];
   const jsx=(type:any,props:any)=>({type,props});
   const {TaskAccountProfile}=load('AccountProfiles.tsx',{
     react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'../../shared/compose.ts':compose,
     './Modal.tsx':{Modal:'Modal'},'./settingsPanel.tsx':{useSettingsPanel:()=>({active:true})},
-    './api.ts':{api:{taskAccountProfiles:()=>new Promise(resolve=>requests.push({resolve}))}},
+    './api.ts':{api:{taskAccountProfiles:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))}},
     './sourceStream.ts':{openSourceStream:()=>{const stream={onopen:null,onerror:null,onmessage:null,close(){}};streams.push(stream);return stream;}},
   });
-  const render=(session:string)=>h.render(()=>TaskAccountProfile({task:{id:'same-task',engine:'claude',reply_session_id:session},onNotice(){},onSelected:(id:string|null|undefined)=>selected.push(id)}));
+  const render=(session:string)=>h.render(()=>TaskAccountProfile({task:{id:'same-task',engine:'claude',reply_session_id:session},onNotice:(message:string)=>notices.push(message),onSelected:(id:string|null|undefined)=>selected.push(id)}));
   const reply=(index:number,id:string|null)=>requests[index].resolve({view:{selectedId:id,defaultId:id,profiles:[{id:'work',name:'업무',status:'ready'},{id:'personal',name:'개인',status:'ready'}]}});
   const label=(tree:any)=>tree.props.children[0].props.children.join('');
-  return {h,requests,selected,streams,render,reply,label};
+  return {h,requests,selected,streams,notices,render,reply,label};
 }
 
 test('account label refreshes when context reset replaces the session of the same task',async()=>{
@@ -1643,4 +1643,37 @@ test('reconnecting revalidates an account change missed while disconnected',asyn
  assert.equal(x.selected.at(-1),undefined);x.streams[0].onopen();
  assert.equal(x.requests.length,2);x.reply(1,'personal');await settleTitle();
  assert.equal(x.label(x.render('same-session')),'계정 · 개인');x.h.unmount();
+});
+
+
+test('account stream ignores unrelated updates and does not duplicate the initial query',async()=>{
+ const x=taskProfileHarness();x.render('session');x.streams[0].onopen();assert.equal(x.requests.length,1);
+ for(const [task,session,state] of [['other','session','account_changed'],['same-task','old','account_changed'],['same-task','session','turn_done']])
+  x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:task,session_id:session,kind:'status',payload:{state}}})});
+ assert.equal(x.requests.length,1);x.reply(0,'work');await settleTitle();x.h.unmount();
+});
+
+test('the selecting window retains its completion notice when its own change arrives over SSE',async()=>{
+ const x=taskProfileHarness();x.render('session');x.reply(0,'work');await settleTitle();
+ x.render('session').props.children[0].props.onClick();x.reply(1,'work');await settleTitle();
+ const find=(node:any):any=>node?.type==='select'?node:[node?.props?.children].flat(Infinity).filter(Boolean).map(child=>typeof child==='object'?find(child):undefined).find(Boolean);
+ find(x.render('session')).props.onChange({target:{value:'personal'}});
+ x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}})});
+ assert.equal(x.requests.length,3,'the in-flight selection is not replaced by a read');
+ x.reply(2,'personal');await settleTitle();assert.equal(x.notices.length,1);assert.equal(x.requests.length,4);
+ x.reply(3,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'계정 · 개인');x.h.unmount();
+});
+
+
+test('an uncertain account selection hides the old account and retains an explicit read-only recovery',async()=>{
+ const x=taskProfileHarness();x.render('session');x.reply(0,null);await settleTitle();
+ x.render('session').props.children[0].props.onClick();x.reply(1,null);await settleTitle();
+ const find=(node:any,match:(n:any)=>boolean):any=>match(node)?node:[node?.props?.children].flat(Infinity).filter(Boolean).map(child=>typeof child==='object'?find(child,match):undefined).find(Boolean);
+ find(x.render('session'),n=>n?.type==='select').props.onChange({target:{value:'personal'}});
+ x.requests[2].reject(new Error('처리 여부를 확인하지 못했습니다'));await settleTitle();
+ const tree=x.render('session');assert.equal(x.label(tree),'계정');assert.equal(x.selected.at(-1),undefined);
+ assert.match(find(tree,n=>n?.props?.role==='alert').props.children,/처리 여부를 확인하지 못했습니다/);
+ assert.equal(x.requests.length,3,'the uncertain write is not repeated automatically');
+ find(tree,n=>n?.type==='button'&&n.props.children==='계정 다시 조회').props.onClick();
+ x.reply(3,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'계정 · 개인');x.h.unmount();
 });
