@@ -161,7 +161,7 @@ test('bounded message windows announce live arrivals through pending reads and r
     await page.type('.reply-box textarea','실시간 기록 중에도 보존할 초안');
     assert.equal(await next(),false);
     append(51);append(52);
-    await new Promise(resolve=>setTimeout(resolve,250));
+    await waitNext();
     assert.equal(await next(),true,'new SSE events must restore the next-history action');
     assert.deepEqual(await posts(),[48,49,50]);
     hold='after';await clickNext();await waitHeld();append(53);
@@ -232,7 +232,7 @@ test('async questions stay independently answerable across live arrivals and que
     assert.equal(await page.$eval(option(48),el=>el.disabled),false,'SSE 뒤에도 A는 미답 상태');
     await page.click(option(48));
     await page.waitForFunction(sel=>document.querySelector(sel)?.disabled,{},option(48));
-    assert.deepEqual(answers,[{event_id:48,text:'진행 #now'}]);
+    assert.deepEqual(answers,[{event_id:48,text:'#now\n\n진행'}]);
     await page.waitForFunction(()=>document.querySelector('.thread-content [data-post="48"] .resolution')?.textContent.includes('답변 대기 중'));
     assert.equal(await page.$eval(option(49),el=>el.disabled),false,'A 답변은 B를 닫지 않음');
     update([pending(a),pending(b)]);

@@ -214,3 +214,19 @@ test('hub starts with the same last control values shown in compose preview',()=
   assert.match(start.prompt,/^설명\s+> #codex #ask #astra #high #later$/);
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+
+test('large pasted text and explicit ask remain responsive through Hub.sendMessage',()=>{
+ let runner!: Runner;
+ const dir=mkdtempSync(join(tmpdir(),'tag-perf-'));
+ const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
+ try {
+  runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex'],close:true},sessions:[]});
+  const task=hub.compose(`@w:${dir} #codex #auto 시작`),sid=hub.store.latestSession(task.id)!.id;
+  runner.say({type:'busy',sessionId:sid,busy:false});
+  const text='<b>#1</b> '.repeat(50000)+' #ask';
+  const begin=performance.now();hub.sendMessage(task.id,text);const ms=performance.now()-begin;
+  console.log(`Hub.sendMessage 500KB plus #ask: ${ms.toFixed(1)}ms`);
+  assert.ok(ms<2000);assert.equal(hub.store.getSession(sid)!.permission_mode,'default');
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});

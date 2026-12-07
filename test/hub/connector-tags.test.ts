@@ -20,7 +20,7 @@ test('code, quotes, references, HTML, escapes and channel names do not grant per
     '\\#slack','#slack-channel','/#jira','https://example.com/#slack','#slack에']) {
     assert.deepEqual(connectorTags(text),{scopes:[],body:text},text);
   }
-  for(const text of ['```text\n```not-a-close\n#slack\n```','> 인용한 내용\n#jira','[설명\n#confluence\n](https://example.com)','$$\n#slack\n$$'])
+  for(const text of ['```text\n```not-a-close\n#slack\n```','[설명\n#confluence\n](https://example.com)'])
     assert.deepEqual(connectorTags(text),{scopes:[],body:text},text);
   assert.deepEqual(connectorTags('```html\n<div>\n```\n#slack').scopes,['slack']);
   for(const text of ['예시 <code> #slack </code> 입니다','<span title="</span>"> #jira </span>',"'don't #slack'",'~~#slack~~',
@@ -37,4 +37,25 @@ test('only the direct user input selects services, never approval answers or quo
   assert.deepEqual(connectorInputScopes('POST','/channels/id/messages',{text:'#confluence 확인'}),['confluence']);
   for(const path of ['/approvals/id','/tasks/id/handoff','/tasks/id/reset'])
     assert.deepEqual(connectorInputScopes('POST',path,{text:'#jira',answers:{q:'#slack'}}),[]);
+});
+
+
+test('explicit new lines and prices are not Markdown continuations',()=>{
+ assert.deepEqual(connectorTags('> 인용한 내용\n#jira').scopes,['jira']);
+ assert.deepEqual(connectorTags('$$\n#slack\n$$').scopes,['slack']);
+ for(const [text,scopes] of [['@w - #slack 요약',['slack']],['@w 1. #jira 정리',['jira']],['@w > #slack 요약',[]]] as const) {
+  assert.deepEqual(connectorInputScopes('POST','/compose',{text}),scopes);
+  assert.equal(parseCompose(text).body.includes('Slack')||parseCompose(text).body.includes('Jira'),scopes.length>0);
+ }
+});
+
+
+test('code masking preserves the next quoted line instead of granting its service',()=>{
+ for(const text of ['```\ncode\n```\n> #slack 설명','    code\n- #auto #slack 설명','- 설명\n  #slack 예시'])
+  assert.deepEqual(connectorTags(text).scopes,[]);
+});
+
+
+test('quoted-looking fence text inside code never grants a service',()=>{
+ for(const prefix of ['> ','- '])assert.deepEqual(connectorTags('```\n'+prefix+'```\n#slack\n```').scopes,[]);
 });

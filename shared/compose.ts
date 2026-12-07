@@ -1,4 +1,5 @@
-import { CONNECTOR_SCOPES, connectorTags, maskCodeBlocks, maskControlTags } from './connector-tags.ts';
+import { splitComposeTarget } from './tag-syntax.ts';
+import { CONNECTOR_SCOPES, maskCodeBlocks, maskControlTags } from './connector-tags.ts';
 // Parses the compose box syntax shared by the hub and the web UI (no Node imports here).
 //   @name          continue the latest task of an existing project
 //   @name#N        continue task N of the project (tasks are numbered 1, 2, … per project)
@@ -184,10 +185,7 @@ const NOTE_TARGET = /^@([^\s:@#]+)(?:#(\d+))?(?::(\S+))?(?=\s|$)/;
 
 /** A leading route and the input with only that route removed. */
 export function parseComposeTarget(text: string): { mention?: ComposeMention; text: string } {
-  const m = MENTION.exec(text);
-  if (!m || !/^(\s*#[^\s#@]+)*\s*$/.test(text.slice(0, m.index))) return { text };
-  return { mention: { name: m[2], no: m[3] ? Number(m[3]) : undefined, path: m[4] },
-    text: text.slice(0, m.index) + m[1] + text.slice(m.index + m[0].length) };
+  return splitComposeTarget(text);
 }
 
 /** `@project #note title` or `#note @project title`, with the title kept literal. */
@@ -222,8 +220,9 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
   let effort: Effort | undefined;
   let delivery: Delivery | undefined;
   const used: string[] = [];
-  body = connectorTags(body).body;
-  const literalMask=maskControlTags(body);
+  const candidates = new Set([...RESERVED_TAGS,...known,...Object.keys(modelTags)]);
+  const hasControl = [...body.matchAll(new RegExp(TAG.source,'gi'))].some(m=>candidates.has(m[2].toLowerCase()));
+  const literalMask=hasControl ? maskControlTags(body,new Set([...known,...CONNECTOR_SCOPES])) : body;
   body = body.replace(TAG, (all, pre: string, tag: string, offset: number) => {
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();
@@ -232,6 +231,7 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
     if ((MODEL_TAGS as string[]).includes(t)) { model = t as ModelName; return pre; }
     if ((EFFORT_TAGS as string[]).includes(t)) { effort = t as Effort; return pre; }
     if ((DELIVERY_TAGS as string[]).includes(t)) { delivery = t as Delivery; return pre; }
+    if ((CONNECTOR_SCOPES as readonly string[]).includes(t)) return pre + ({slack:'Slack',jira:'Jira',confluence:'Confluence'} as Record<string,string>)[t];
     if (!known.has(t) && modelTags[t]) { model = modelTags[t]; return pre; }
     if (known.has(t)) { if (!used.includes(t)) used.push(t); return pre; }
     return all;

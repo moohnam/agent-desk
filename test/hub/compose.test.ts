@@ -110,3 +110,51 @@ test('generated immediate delivery prefix stays outside list and quote answers',
   assert.equal(parsed.delivery,'now');assert.equal(parsed.body,text);
  }
 });
+
+for(const text of ['- A\n- B\n#now','> 로그\n#codex 진행',"'90s 날짜 버그\n\n#ask",'로그에 "connection reset 계속 나와 #ask','Vec<String> 타입 #opus #review','Promise<void> 반환 #high','답변 <yes> #now','예산 $5 에서 #ask 확인 상한 $10']) test(`explicit tags survive surrounding prose: ${text}`,()=>{
+ const c=parseCompose(text,['review']);
+ if(text.includes('#now'))assert.equal(c.delivery,'now');
+ if(text.includes('#codex'))assert.equal(c.engine,'codex');
+ if(text.includes('#ask'))assert.equal(c.mode,'default');
+ if(text.includes('#opus')){assert.equal(c.model,'opus');assert.deepEqual(c.skills,['review']);}
+ if(text.includes('#high'))assert.equal(c.effort,'high');
+});
+test('list skill requests apply, but quoted control examples stay literal',()=>{
+ assert.deepEqual(parseCompose('- #review 이 PR 봐줘',['review']).skills,['review']);
+ assert.equal(parseCompose('#ask 설명\n- #auto 모드 설명').mode,'default');
+ assert.equal(parseCompose('- #review #auto 설명',['review']).mode,undefined);
+});
+for(const document of ['## #auto 모드 설명','| 모드 | 태그 |\n| --- | --- |\n| 자동 | #auto |','본문[^1]\n\n[^1]: #auto 참고']) test(`document markup stays literal: ${document}`,()=>{
+ const c=parseCompose('#ask 설명\n\n'+document);
+ assert.equal(c.mode,'default');assert.ok(c.body.includes(document));
+});
+test('large text has bounded control parsing cost with and without real tags',()=>{
+ for(const text of ['<b>#1</b> '.repeat(50000),'<b>#1</b> '.repeat(50000)+' #ask',('<b></i>').repeat(25000)+' #ask',' #slack'.repeat(20000)]) {
+  const start=performance.now(), c=parseCompose(text), ms=performance.now()-start;
+  console.log(`tag scan ${text.length} chars: ${ms.toFixed(1)}ms`);
+  assert.ok(ms<2000,`tag scan took ${ms}ms`);
+  if(text.endsWith('#ask'))assert.equal(c.mode,'default');
+ }
+});
+
+
+for(const quote of ['```\ncode\n```\n> #auto 설명','    code\n- #auto 설명','- 설명\n  #auto 모드 설명']) test(`literal block boundaries survive earlier code: ${quote}`,()=>{
+ assert.equal(parseCompose('#ask\n'+quote).mode,'default');
+ assert.ok(parseCompose('#ask\n'+quote).body.includes('#auto'));
+});
+
+
+test('unmatched punctuation does not consume later balanced quotes or explicit lines',()=>{
+ assert.equal(parseCompose(`#ask '90s 날짜: " #auto " 설명`).mode,'default');
+ assert.equal(parseCompose('#ask\na | b\n#now 진행 | 확인').delivery,'now');
+ for(const close of ['```','````'])assert.equal(parseCompose('#auto\n- ```\n  예시\n  '+close+'\n#ask').mode,'default');
+});
+
+
+test('fences strip only the container prefixes present when they opened',()=>{
+ for(const prefix of ['> ','- ']) {
+  const text='#ask\n```\n'+prefix+'```\n#auto\n```';
+  assert.equal(parseCompose(text).mode,'default');
+ }
+ assert.equal(parseCompose('#auto\n> ```\n> 예시\n#ask').mode,'default');
+});
