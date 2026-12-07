@@ -363,6 +363,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         list.style.maxHeight = '32px';
         list.scrollTop = 12;
       });
+      await page.hover('.queue-list');
+      await page.mouse.wheel({deltaX:40});
       await pushApproval('auto-follow','2026-01-04T00:00:00Z');
       await page.waitForFunction(() => {
         const list = document.querySelector('.queue-list');
@@ -2338,6 +2340,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.keyboard.press('a');
       await page.keyboard.press('j');
       await page.keyboard.press('Escape');
+      await page.keyboard.press('Tab');
+      await page.waitForSelector('.queue-row.selected .yes:focus');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$('.queue-dock :focus'), null);
+      await page.keyboard.press('a');
+      await page.keyboard.press('j');
       await page.keyboard.press('Tab');
       await page.waitForSelector('.queue-row.selected .yes:focus');
       const approval = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/approvals/many1'));

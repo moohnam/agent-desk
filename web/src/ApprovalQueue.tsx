@@ -39,8 +39,21 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
   const panelId = useId();
   const header = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const dock = useRef<HTMLElement>(null);
   const manualScroll = useRef(false);
-  const keepScroll = () => { if (focus === -1) manualScroll.current = true; };
+  const scrollStart = useRef<number | null>(null);
+  const rememberScroll = () => {
+    if (focus === -1 && list.current && scrollStart.current === null) scrollStart.current = list.current.scrollTop;
+  };
+  const checkScroll = () => {
+    if (scrollStart.current !== null && list.current && list.current.scrollTop !== scrollStart.current) {
+      manualScroll.current = true;
+    }
+  };
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (focus === null && active instanceof HTMLElement && dock.current?.contains(active)) active.blur();
+  }, [focus]);
   // The list shows whenever something waits, not only in keyboard mode (`focus`, entered with `a`).
   // Folded away, it opens again when a new item arrives.
   const [folded, setFolded] = useState(false);
@@ -61,15 +74,32 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
     if (focus !== -1) row.scrollIntoView({ block: 'nearest' });
   }, [focus]);
   useLayoutEffect(() => {
+    scrollStart.current = null;
     if (focus !== -1) manualScroll.current = false;
     if (suggestedId && !manualScroll.current) list.current?.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
   }, [suggestedId, focus]);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el || focus !== -1) return;
+    let frame = 0;
+    const wheel = (e: WheelEvent) => {
+      if (!e.deltaY || (e.deltaY < 0 ? el.scrollTop <= 0 : el.scrollTop + el.clientHeight >= el.scrollHeight)) return;
+      // Read before the native scroll, even when the compositor can scroll independently.
+      scrollStart.current ??= el.scrollTop;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => { checkScroll(); scrollStart.current = null; });
+      });
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => { cancelAnimationFrame(frame); el.removeEventListener('wheel', wheel); };
+  }, [focus]);
   if (!items.length && focus === null) return null;
   const otherCount = items.length - visibleCount;
   const otherLabel = otherCount > 0 && <span className="muted small">다른 위치 {otherCount}개</span>;
   const cur = focus != null ? items[focus] : undefined;
   return (
-    <aside className="queue-dock" aria-label="응답 대기"
+    <aside ref={dock} className="queue-dock" aria-label="응답 대기"
       // Leaving the panel (for the compose box, a column) ends keyboard mode, so y/n act on the deck
       // again; a dialog opened from the panel (deny) keeps it.
       onBlur={(e) => {
@@ -87,17 +117,20 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
         <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(null); }}><ChevronDown /></button>
       </header>
       <div className="queue-list" ref={list}
-        onWheel={keepScroll} onTouchMove={keepScroll}
+        onScroll={checkScroll}
+        onTouchStart={rememberScroll} onTouchMove={rememberScroll}
+        onTouchEnd={() => { checkScroll(); scrollStart.current = null; }}
         onPointerDown={e => {
+          // Overlay scrollbars may not reserve a gutter. A press alone never counts as a scroll.
           const el = e.currentTarget;
-          if (e.target !== el || el.scrollHeight <= el.clientHeight) return;
-          const x = e.clientX - el.getBoundingClientRect().left;
-          if (x < el.clientLeft || x >= el.clientLeft + el.clientWidth) keepScroll();
+          const bounds = el.getBoundingClientRect();
+          if (e.button === 0 && (e.target === el || e.clientX >= bounds.right - 16 || e.clientX < bounds.left + 16)) rememberScroll();
         }}
+        onPointerUp={() => { checkScroll(); scrollStart.current = null; }}
         onMouseDown={e => {
           // A direct action runs on click. Keep the deck's focus, including on browsers
           // that would focus the containing row. Tab navigation uses the normal focus path.
-          if (e.button === 0 && (e.target as Element).closest('button')) e.preventDefault();
+          if (e.button !== 0 || (e.target as Element).closest('button')) e.preventDefault();
         }}>
       {items.map((item, i) => {
         if (item.kind === 'workspace') return (
