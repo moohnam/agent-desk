@@ -21,6 +21,7 @@ export interface SshPeerView {
 }
 
 export interface SshConnectRequest {
+  queue_order?: number;
   id: string; name: string; ownerName: string; fingerprint: string; created_at: string;
 }
 export interface WorkspaceConnectRequest extends SshConnectRequest {

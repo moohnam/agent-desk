@@ -9,32 +9,39 @@ import { projectColor } from './projects.ts';
 import type { Approval, Question, TaskView } from './types.ts';
 
 /** Something an agent is blocked on: a tool approval, or a question answered in its thread. */
-export type QueueItem =
+export type QueueItem = { queue_order?: number } & (
   | { kind: 'approval'; id: string; task_id: string; created_at: string; approval: Approval }
   | { kind: 'question'; id: string; task_id: string; created_at: string; question: Question }
   /** A Codex async question: its turn goes on, and my next message in the thread answers it. */
   | { kind: 'ask'; id: string; task_id: string; created_at: string; text: string }
-  | { kind: 'workspace'; id: string; task_id: ''; created_at: string; request: WorkspaceConnectRequest };
+  | { kind: 'workspace'; id: string; task_id: ''; created_at: string; request: WorkspaceConnectRequest });
 
 /** Pending approvals and questions, Codex's async ones included, oldest first. */
-export function queueItems(approvals: Iterable<Approval>, questions: Iterable<Question>, tasks: Iterable<TaskView> = [], requests: WorkspaceConnectRequest[] = []): QueueItem[] {
+export function queueItems(approvals: Iterable<Approval>, questions: Iterable<Question>, tasks: Iterable<TaskView> = [], requests: WorkspaceConnectRequest[] = [], legacyReceiptOrder?: ReadonlyMap<string, number>): QueueItem[] {
   const out: QueueItem[] = [];
   for (const t of tasks) {
     const q = t.pending_ask;
-    if (q) out.push({ kind: 'ask', id: `ask:${q.event_id}`, task_id: t.id, created_at: q.ts, text: q.text });
+    if (q) out.push({ kind: 'ask', id: `ask:${q.event_id}`, task_id: t.id, created_at: q.ts, queue_order: q.queue_order, text: q.text });
   }
-  for (const a of approvals) out.push({ kind: 'approval', id: a.id, task_id: a.task_id, created_at: a.created_at, approval: a });
-  for (const q of questions) out.push({ kind: 'question', id: q.id, task_id: q.task_id, created_at: q.created_at, question: q });
-  for (const request of requests) out.push({kind:'workspace',id:`workspace:${request.linkId}:${request.id}`,task_id:'',created_at:request.created_at,request});
-  return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  for (const a of approvals) out.push({ kind: 'approval', id: a.id, task_id: a.task_id, created_at: a.created_at, queue_order: a.queue_order, approval: a });
+  for (const q of questions) out.push({ kind: 'question', id: q.id, task_id: q.task_id, created_at: q.created_at, queue_order: q.queue_order, question: q });
+  for (const request of requests) out.push({kind:'workspace',id:`workspace:${request.linkId}:${request.id}`,task_id:'',created_at:request.created_at,queue_order:request.queue_order,request});
+  const previous = (item: QueueItem) => legacyReceiptOrder?.get(item.kind + '/' + item.id) ?? Infinity;
+  return out.sort((a, b) => {
+    if (a.queue_order !== undefined && b.queue_order !== undefined) return a.queue_order - b.queue_order;
+    if (a.queue_order !== undefined) return 1;
+    if (b.queue_order !== undefined) return -1;
+    return previous(a) - previous(b) || a.created_at.localeCompare(b.created_at);
+  });
 }
 
 /** The oldest request stays detailed; later requests keep their direct mouse actions. */
-export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locationLabel, onAllow, onDeny, onOpen, onFocus, onError }: {
+export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locationLabel, decisionStates, onAllow, onDeny, onOpen, onFocus, onError }: {
   onError?: (message: string) => void;
   items: QueueItem[]; visibleCount: number; tasks: Map<string, TaskView>; queueActive: boolean;
   locationLabel: (item: QueueItem) => string;
-  onAllow: (a: Approval, detailed: boolean) => void; onDeny: (a: Approval, detailed: boolean) => void;
+  decisionStates?: ReadonlyMap<string, 'sending' | 'sent' | 'failed'>;
+  onAllow: (a: Approval) => void; onDeny: (a: Approval) => void;
   onOpen: (item: QueueItem) => void; onFocus: (active: boolean) => void;
 }) {
   const panelId = useId();
@@ -80,6 +87,8 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
   };
   const renderRow = (item: QueueItem, i: number) => {
     const detailed = i === 0;
+    const decision = decisionStates?.get(item.id);
+    const decisionPending = decision === 'sending' || decision === 'sent';
     const task = tasks.get(item.task_id);
     const engine = task?.engine ?? 'claude';
     const question = item.kind === 'question' || item.kind === 'ask' || (item.kind === 'approval' && isAsk(item.approval.tool_name));
@@ -117,10 +126,16 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
           <time dateTime={item.created_at}>{relTime(item.created_at)}</time>
         </>}
         <span className="acts">
-          {item.kind === 'workspace' ? <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" onClick={() => onOpen(item)}>요청 확인</button>
+          {item.kind === 'workspace' ? <>
+            {decisionPending && <span role="status" className="muted small">{decision === 'sending' ? '전송 중…' : '처리 결과 대기 중…'}</span>}
+            {decision === 'failed' && <span role="status" className="error small">전송 실패 · 다시 시도하세요</span>}
+            <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" onClick={() => onOpen(item)}>요청 확인</button>
+          </>
             : item.kind === 'approval' && !question ? <>
-              <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval, detailed)}>승인</button>
-              <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval, detailed)}>거절</button>
+              {decisionPending && <span role="status" className="muted small">{decision === 'sending' ? '전송 중…' : '처리 결과 대기 중…'}</span>}
+              {decision === 'failed' && <span role="status" className="error small">전송 실패 · 다시 시도하세요</span>}
+              <button disabled={decisionPending} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval)}>승인</button>
+              <button disabled={decisionPending} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval)}>거절</button>
             </> : <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '스레드에서 답하기 (Enter)' : '스레드에서 답하기'} onClick={() => onOpen(item)}>답하기</button>}
           {item.kind !== 'workspace' && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="icon-btn" title={detailed ? '스레드 (Enter)' : '스레드'} onClick={() => onOpen(item)} aria-label="스레드 열기"><ArrowUpRight /></button>}
         </span>

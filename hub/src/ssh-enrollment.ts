@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SshConnectRequest } from '../../shared/workspace.ts';
 import { HttpError } from './errors.ts';
+import { initQueueOrder, queueOrder } from './queue-order.ts';
 import type { SshAuthority } from './ssh-authority.ts';
 import { publicKey, SSH_ENROLL_NAMESPACE, verifySignature } from './ssh-signature.ts';
 
@@ -33,6 +34,9 @@ export class SshEnrollment {
       CREATE TABLE IF NOT EXISTS ssh_enrollment_request (
       id TEXT PRIMARY KEY, key TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, name TEXT NOT NULL, ownerName TEXT NOT NULL,
       created_at TEXT NOT NULL, expires INTEGER NOT NULL, decision INTEGER NOT NULL DEFAULT 0);`);
+    initQueueOrder(db);
+    for (const row of db.prepare('SELECT id FROM ssh_enrollment_request ORDER BY created_at,id').all() as {id:string}[])
+      queueOrder(db,'','workspace',row.id);
   }
 
   private cleanup() {
@@ -100,7 +104,7 @@ export class SshEnrollment {
     this.cleanup();
     return (this.db.prepare('SELECT * FROM ssh_enrollment_request WHERE decision=0 ORDER BY created_at').all() as unknown as Pending[])
       .filter(request => !this.approved(request)).map(({ id, name, ownerName, fingerprint, created_at }) =>
-        ({ id, name, ownerName, fingerprint, created_at }));
+        ({ id, name, ownerName, fingerprint, created_at, queue_order:queueOrder(this.db,'','workspace',id) }));
   }
 
   async decide(peer: string, requestId: string, approve: boolean, authorize: () => void) {

@@ -51,11 +51,11 @@ function SettingSection({title, description, visible, register, children, preloa
 }
 
 /** Editors stay mounted after first expansion so folding or changing sections preserves drafts. */
-export function SettingsDialog({ local, onClose, channels, onOpenChannel, tasks, onOpenSession, floatingThread, onThreadLayoutChange, onChanged, manageChannels=true, updates, updateAvailable, runnerProblem }: {
+export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpenChannel, tasks, onOpenSession, floatingThread, onThreadLayoutChange, onChanged, manageChannels=true, updates, updateAvailable, runnerProblem }: {
   local:boolean; onClose:()=>void; channels:Channel[]; onOpenChannel:(channel:Channel)=>void;
   tasks:ReadonlyMap<string,TaskView>; onOpenSession:(taskId:string)=>void;
   floatingThread:boolean; onThreadLayoutChange?:(floating:boolean)=>void;
-  onChanged:()=>Promise<unknown>; manageChannels?:boolean; updates:UpdatesState; updateAvailable:boolean; runnerProblem?:RunnerConnectionProblem;
+  onManagePeers:(id:string)=>void; onChanged:()=>Promise<unknown>; manageChannels?:boolean; updates:UpdatesState; updateAvailable:boolean; runnerProblem?:RunnerConnectionProblem;
 }) {
   const { confirm, confirmation } = useConfirm();
   const diffWrap=useDiffWrap();
@@ -113,7 +113,7 @@ export function SettingsDialog({ local, onClose, channels, onOpenChannel, tasks,
         <section className="settings-content" hidden={section!=='runners'} aria-label="러너·세션">
           {runnerProblem && <p className="error small" role="status">{runnerGuidance[runnerProblem]}</p>}
           {panel('runners','열린 세션','현재 실행 중인 엔진과 터미널 세션',<SessionsPanel tasks={tasks} onOpen={async id=>{if(await canClose()){onOpenSession(id);onClose();}}}/>)}
-          {local?panel('runners','러너 연결 관리','원격 머신 등록과 공유 러너 연결',<RunnersDialog onClose={close}/>):<p className="muted small">러너 등록과 연결 관리는 허브가 실행 중인 기기에서 할 수 있습니다.</p>}
+          {local?panel('runners','러너 연결 관리','원격 머신 등록과 공유 러너 연결',<RunnersDialog onManagePeers={onManagePeers} onClose={close}/>):<p className="muted small">러너 등록과 연결 관리는 허브가 실행 중인 기기에서 할 수 있습니다.</p>}
           {panel('runners','공유 러너 전달 내역','연결 대기 또는 처리에 실패한 요청',<WorkspaceDeliveries/>)}
         </section>
         <section className="settings-content" hidden={section!=='version'} aria-label="업데이트">

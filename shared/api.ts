@@ -23,12 +23,14 @@ export interface WireEvent<P = unknown> {
 }
 
 export interface Approval<I = unknown> {
+  queue_order?: number;
   id: string; session_id: string; task_id: string; tool_name: string; input: I;
   status: 'pending' | 'allowed' | 'denied' | 'cancelled' | 'expired' | 'lost'; created_at: string;
 }
 
 /** A question an attached (MCP) agent asked the user; it waits for the answer. */
 export interface Question {
+  queue_order?: number;
   id: string; session_id: string; task_id: string; text: string;
   status: 'pending' | 'answered' | 'cancelled'; answer: string | null; created_at: string; answered_at: string | null;
 }
@@ -98,7 +100,7 @@ export interface TaskView<E = WireEvent> extends Task {
   pending_approvals: number;
   pending_questions: number;
   /** A Codex async question waiting for my next message, which answers it; null when none. */
-  pending_ask: { event_id: number; text: string; ts: string } | null;
+  pending_ask: { event_id: number; text: string; ts: string; queue_order?: number } | null;
   /** Messages waiting for the running turn to end (#later), oldest first. */
   queued: { id: string; text: string; created_at: string; scheduled_at?: string; kind?: QueuedKind; channel_entry_count?: number; note_context_count?: number }[];
   /** What the agent left running between turns (subagents, background commands); the session stays open meanwhile. */

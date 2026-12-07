@@ -772,14 +772,21 @@ export function DenyDialog({ approval, onClose, onDone, onResolve }: {
 }) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const area = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { area.current?.focus(); }, []);
   const submit = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    setError(null);
     try {
       await onResolve(approval, text.trim());
       onDone();
     }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { submitting.current = false; setBusy(false); }
   };
   return (
     <Modal title="거절 사유" onClose={onClose}>
@@ -787,15 +794,15 @@ export function DenyDialog({ approval, onClose, onDone, onResolve }: {
         <blockquote className="quote"><b>{approval.tool_name}</b> 실행을 거절합니다.
           <pre className="deny-target">{toolSummary(approval.tool_name, approval.input)}</pre>
         </blockquote>
-        <textarea ref={area} className="input" rows={3} value={text} placeholder="에이전트에게 전달할 거절 사유 (비워도 됨)"
+        <textarea ref={area} disabled={busy} className="input" rows={3} value={text} placeholder="에이전트에게 전달할 거절 사유 (비워도 됨)"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (!imeKey(e.nativeEvent) && !e.defaultPrevented && !e.repeat && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }} />
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         <div className="form-actions">
           <span className="muted"><kbd>⌘</kbd><kbd>↵</kbd> 거절 · Esc 취소</span>
           <span className="spacer" />
           <button className="btn" onClick={onClose}>취소</button>
-          <button className="btn danger" onClick={submit}>거절</button>
+          <button className="btn danger" disabled={busy} onClick={submit}>{busy ? '전송 중…' : error ? '다시 거절' : '거절'}</button>
         </div>
       </div>
     </Modal>

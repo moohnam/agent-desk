@@ -506,9 +506,12 @@ test('response queue always sends shortcuts to its global first request and keep
       await page.type(`${denyDialog} textarea`,'지나간 요청');
       await push(page,{type:'approval',approval:{...approvals[0],status:'allowed'}});
       await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='echo B');
-      if(await page.$(denyDialog)) await page.click(`${denyDialog} .danger`);
+      await page.click(`${denyDialog} .danger`);
+      const warning = await page.waitForSelector(`${denyDialog} [role=alert]`);
+      assert.match(await warning.evaluate(el => el.textContent), /이미 처리되었거나 종료된 요청/);
+      assert.equal(await page.$eval(`${denyDialog} textarea`, el => el.value), '지나간 요청');
       await resolved([]);
-      if(await page.$(denyDialog)) await closeDialog(page,denyDialog,'Escape');
+      await closeDialog(page,denyDialog,'Escape');
       await page.click(`${row(0)} .yes`);
       await resolved([allow('apB')]);
     });

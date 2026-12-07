@@ -119,9 +119,10 @@ export function App() {
   const [widths, setWidth] = useColumnWidths();
   const [queueActive, setQueueActive] = useState(false);
   // Keep successful submissions locked until the hub confirms their removal as well.
-  const resolvingApprovals = useRef(new Map<string, Promise<void>>());
+  const resolvingApprovals = useRef(new Map<string, { operation: Promise<void>; status: 'sending' | 'sent' }>());
+  const pendingQueueIds = useRef(new Set<string>());
+  const [queueDecisionStates, setQueueDecisionStates] = useState<ReadonlyMap<string, 'sending' | 'sent' | 'failed'>>(new Map());
   const queueActionGuardUntil = useRef(0);
-  const previousQueueHead = useRef('');
   const [threadTask, setThreadTask] = useState<string | null>(null);
   const references = useThreadReferences(threadTask, hub.gone);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
@@ -149,6 +150,7 @@ export function App() {
     return !isNarrow();
   });
   const [denying, setDenying] = useState<Approval | null>(null);
+  const denyingFromQueue = useRef(false);
   const [columnDialog, setColumnDialog] = useState<{ column?: ColumnDef } | null>(null);
   const [menu, setMenu] = useState<{ colId: string; x: number; y: number } | null>(null);
   /** The column whose name is being edited in its header. */
@@ -541,24 +543,27 @@ export function App() {
 
   const workspaceRequests=useWorkspaceRequests(hub.local);
   // The dock and thread shortcuts must still reach pending requests at other locations.
-  const queue = useMemo(() => queueItems(hub.approvals.values(), hub.questions.values(), hub.tasks.values(), workspaceRequests.requests),
+  const legacyReceiptOrder = useRef<ReadonlyMap<string, number>>(new Map());
+  const queue = useMemo(() => queueItems(hub.approvals.values(), hub.questions.values(), hub.tasks.values(), workspaceRequests.requests, legacyReceiptOrder.current),
     [hub.approvals, hub.questions, hub.tasks, workspaceRequests.requests]);
+  useLayoutEffect(() => {
+    legacyReceiptOrder.current = new Map(queue.flatMap((item, index) => item.queue_order === undefined ? [[item.kind + '/' + item.id, index] as const] : []));
+  }, [queue]);
   const visibleQueue = useMemo(() => locationFilter
     ? queue.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id))
     : queue, [queue, locationFilter, visibleTasks]);
-  const queueHead = queue[0];
-  const queueHeadKey = queueHead ? JSON.stringify([queueHead.kind, queueHead.task_id, queueHead.id]) : '';
   useLayoutEffect(() => {
-    const previous = previousQueueHead.current;
-    if (!previous || !queueHeadKey) queueActionGuardUntil.current = 0;
-    else if (previous !== queueHeadKey) queueActionGuardUntil.current = performance.now() + 450;
-    previousQueueHead.current = queueHeadKey;
-  }, [queueHeadKey]);
-  useLayoutEffect(() => {
-    for (const id of resolvingApprovals.current.keys()) {
-      if (!hub.approvals.has(id)) resolvingApprovals.current.delete(id);
+    const pending = new Set(queue.map(item => item.id));
+    pendingQueueIds.current = pending;
+    for (const [id, entry] of resolvingApprovals.current) {
+      if (!pending.has(id) && entry.status === 'sent') resolvingApprovals.current.delete(id);
     }
-  }, [hub.approvals]);
+    setQueueDecisionStates(previous => {
+      const keep = (id: string) => pending.has(id) || resolvingApprovals.current.get(id)?.status === 'sending';
+      if (![...previous.keys()].some(id => !keep(id))) return previous;
+      return new Map([...previous].filter(([id]) => keep(id)));
+    });
+  }, [queue]);
   // Mode owns the keys until explicitly left, even if a refresh temporarily empties the queue.
   const openResponseQueue = () => {
     if (queueActive) setQueueActive(false);
@@ -1114,34 +1119,73 @@ export function App() {
 
   const fail = (err: unknown) => setToast(err instanceof Error ? err.message : String(err));
   const approvalReady = (a: Approval) => {
-    if (!hub.approvals.has(a.id)) return false;
+    if (!hub.approvals.has(a.id)) {
+      setToast('이미 처리되었거나 종료된 요청입니다. 현재 대기 목록을 확인해 주세요.');
+      return false;
+    }
     if (!resolvingApprovals.current.has(a.id)) return true;
     setToast('요청을 처리하고 있습니다. 결과가 반영될 때까지 기다려 주세요.');
     return false;
   };
-  const resolveApproval = (a: Approval, allowed: boolean, message?: string): Promise<void> => {
-    const pending = resolvingApprovals.current.get(a.id);
-    if (pending) return pending;
-    if (!hub.approvals.has(a.id)) return Promise.resolve();
-    const operation = api.resolve(a.id, allowed, message).then(() => {}).catch(error => {
-      // A failed submission can be retried; a successful HTTP response still awaits hub state.
-      if (resolvingApprovals.current.get(a.id) === operation) resolvingApprovals.current.delete(a.id);
-      throw error;
-    });
-    resolvingApprovals.current.set(a.id, operation);
-    return operation;
-  };
-  const beginDeny = (a: Approval) => { if (approvalReady(a)) setDenying(a); };
-  const queueHeadReady = () => {
+  const queueDecisionReady = () => {
     if (performance.now() >= queueActionGuardUntil.current) return true;
-    setToast('첫 요청이 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요.');
+    setToast('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.');
     return false;
   };
+  const resolveQueueDecision = (id: string, present: boolean, action: () => Promise<unknown>, fromQueue = false): Promise<void> => {
+    const pending = resolvingApprovals.current.get(id);
+    if (pending) return Promise.reject(new Error(pending.status === 'sending'
+      ? '요청을 전송 중입니다. 결과가 반영될 때까지 기다려 주세요.'
+      : '이미 처리를 요청했습니다. 대기 목록에 결과가 반영될 때까지 기다려 주세요.'));
+    if (!present) return Promise.reject(new Error('이미 처리되었거나 종료된 요청입니다. 현재 대기 목록을 확인해 주세요.'));
+    if (fromQueue && !queueDecisionReady()) return Promise.reject(new Error('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.'));
+    // Only a submission from this screen starts the guard. Queue changes never reset it.
+    queueActionGuardUntil.current = performance.now() + 450;
+    setQueueDecisionStates(previous => new Map(previous).set(id, 'sending'));
+    const operation = Promise.resolve().then(action).catch(error => {
+      // A shared workspace can acknowledge durable receipt before the runner reconnects.
+      if (error instanceof SharedPending) return error;
+      throw error;
+    }).then(receipt => {
+      const entry = resolvingApprovals.current.get(id);
+      if (entry?.operation === operation) {
+        if (pendingQueueIds.current.has(id)) {
+          entry.status = 'sent';
+          setQueueDecisionStates(previous => new Map(previous).set(id, 'sent'));
+        } else {
+          resolvingApprovals.current.delete(id);
+          setQueueDecisionStates(previous => { const next = new Map(previous); next.delete(id); return next; });
+        }
+      }
+      setToast(receipt instanceof SharedPending ? receipt.message : '요청을 전송했습니다. 처리 결과를 기다립니다.');
+    }).catch(error => {
+      // A failed submission can be retried; a successful HTTP response still awaits hub state.
+      if (resolvingApprovals.current.get(id)?.operation === operation) {
+        resolvingApprovals.current.delete(id);
+        setQueueDecisionStates(previous => {
+          const next = new Map(previous);
+          if (pendingQueueIds.current.has(id)) next.set(id, 'failed');
+          else next.delete(id);
+          return next;
+        });
+      }
+      throw error;
+    });
+    resolvingApprovals.current.set(id, { operation, status: 'sending' });
+    return operation;
+  };
+  const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) =>
+    resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);
+  const beginDeny = (a: Approval, fromQueue = false) => {
+    if (!approvalReady(a) || fromQueue && !queueDecisionReady()) return;
+    denyingFromQueue.current = fromQueue;
+    setDenying(a);
+  };
   // An agent's question can't be approved blindly: `y` takes the user to its options instead.
-  const allow = (a: Approval) => {
+  const allow = (a: Approval, fromQueue = false) => {
     if (!approvalReady(a)) return;
     if (isAsk(a.tool_name)) answerQuestion(a.task_id, a.id);
-    else void resolveApproval(a, true).catch(fail);
+    else void resolveApproval(a, true, undefined, fromQueue).catch(fail);
   };
   const openQueueItem = (item: QueueItem) => {
     // A Codex async question: answered by a reply in its thread.
@@ -1441,7 +1485,7 @@ export function App() {
   // Install the handler in the same commit as the rows it acts on.
   useLayoutEffect(() => {
     const keys: DeckKeyContext = {
-      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, queueHeadReady, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
+      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
       noteAction: (postId, action) => {
         const button = threadFeed()?.querySelector<HTMLButtonElement>(`[data-post="${postId}"] button[data-note-action="${action}"]:not(:disabled)`);
@@ -1454,6 +1498,7 @@ export function App() {
         button.click();
       },
       switchView, setHelp, setQueueActive, openResponseQueue, allow, setDenying: beginDeny, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
+      queueAllow: a => allow(a, true), queueDeny: a => beginDeny(a, true),
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
       closeCode: codeVisible ? closeCode : subagentsVisible ? closeSubagents : undefined,
@@ -1712,8 +1757,7 @@ export function App() {
       )}
 
       <ApprovalQueue onError={setToast} items={queue} visibleCount={visibleQueue.length} tasks={hub.tasks} queueActive={queueActive} locationLabel={queueLocationLabel}
-        onAllow={(approval, detailed) => { if (!detailed || queueHeadReady()) allow(approval); }}
-        onDeny={(approval, detailed) => { if (!detailed || queueHeadReady()) beginDeny(approval); }}
+        decisionStates={queueDecisionStates} onAllow={a => allow(a, true)} onDeny={a => beginDeny(a, true)}
         onOpen={openQueueItem} onFocus={setQueueActive} />
 
       <div className={`workspace${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>
@@ -1806,8 +1850,8 @@ export function App() {
       {renamingProject && hub.projects.some(p => p.id === renamingProject) && <ProjectRenameDialog
         key={renamingProject} project={hub.projects.find(p => p.id === renamingProject)!}
         onClose={() => setRenamingProject(null)} onRenamed={hub.updateProject} onNotice={setToast} />}
-      {denying && <DenyDialog approval={denying} onClose={() => setDenying(null)} onDone={() => setDenying(null)}
-        onResolve={(approval, message) => resolveApproval(approval, false, message || undefined)} />}
+      {denying && <DenyDialog key={denying.id} approval={denying} onClose={() => setDenying(null)} onDone={() => setDenying(current => current?.id === denying.id ? null : current)}
+        onResolve={(approval, message) => resolveApproval(approval, false, message || undefined, denyingFromQueue.current)} />}
       {columnDialog && (
         <ColumnDialog column={columnDialog.column} projects={hub.projects} tasks={taskList} channels={[...hub.channels.values()]}
           onManageChannels={() => { setColumnDialog(null); setChannelsOpen(true); }}
@@ -1832,15 +1876,19 @@ export function App() {
             setFocusCol(id);
           }} />
       )}
-      {settingsOpen && <SettingsDialog local={hub.local} onClose={() => setSettingsOpen(false)}
+      {settingsOpen && <SettingsDialog onManagePeers={setWorkspaceApproval} local={hub.local} onClose={() => setSettingsOpen(false)}
         channels={[...hub.channels.values()]} onOpenChannel={openChannel} tasks={hub.tasks} onOpenSession={openThread}
         floatingThread={floatPref} onThreadLayoutChange={phone ? undefined : changeThreadLayout}
         onChanged={hub.refresh} manageChannels={!workspaceId} updates={updates} updateAvailable={newVersion} runnerProblem={hub.runnerProblem} />}
       {skillsOpen && <SkillsDialog onClose={() => setSkillsOpen(false)} />}
       {accessOpen && <AccessDialog access={hub.access} onError={setToast} onClose={() => setAccessOpen(false)} />}
       {modelOpen && <ModelDialog onClose={() => setModelOpen(false)} />}
-      {runnersOpen && <RunnersDialog onClose={() => setRunnersOpen(false)} />}
-      {workspaceApproval && <SshPeers workspaceId={workspaceApproval} requestsView={workspaceRequests} onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
+      {runnersOpen && <RunnersDialog onManagePeers={setWorkspaceApproval} onClose={() => setRunnersOpen(false)} />}
+      {workspaceApproval && <SshPeers workspaceId={workspaceApproval} requestsView={workspaceRequests}
+        decisionStates={queueDecisionStates}
+        onDecision={(request, action) => resolveQueueDecision(`workspace:${request.linkId}:${request.id}`,
+          workspaceRequests.requests.some(item => item.linkId === request.linkId && item.id === request.id), action, true)}
+        onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
       {workspaceOpen && <WorkspaceDialog value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
     </div>

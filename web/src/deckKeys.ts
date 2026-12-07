@@ -94,8 +94,6 @@ export interface DeckKeyContext {
   queue: QueueItem[];
   /** Queue shortcuts always act on its first item, irrespective of pointer or Tab focus. */
   queueActive: boolean;
-  /** Briefly pause y/n when an already active queue replaces its first request. */
-  queueHeadReady?: () => boolean;
   activeCol: DeckColumn | undefined;
   activeIdx: number;
   selectedPost: Post | undefined;
@@ -114,6 +112,9 @@ export interface DeckKeyContext {
   setQueueActive: (active: boolean) => void;
   allow: (a: Approval) => void;
   setDenying: (a: Approval) => void;
+  /** Queue actions share its submission guard; deck actions keep their selected post target. */
+  queueAllow?: (a: Approval) => void;
+  queueDeny?: (a: Approval) => void;
   setToast: (text: string) => void;
   fail: (err: unknown) => void;
   openQueueItem: (item: QueueItem) => void;
@@ -202,11 +203,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     if (help && !mine) { if (e.key === '?' || e.key === 'q') setHelp(false); return; }
 
     if (queueActive) {
-      if ((key === 'y' || key === 'n') && c.queueHeadReady && !c.queueHeadReady()) {
-        e.preventDefault();
-        return;
-      }
-      if (onResponseQueueKey(key, queue, { allow, deny: setDenying, open: openQueueItem, hint: setToast })) {
+      if (onResponseQueueKey(key, queue, { allow: c.queueAllow ?? allow, deny: c.queueDeny ?? setDenying, open: openQueueItem, hint: setToast })) {
         e.preventDefault();
         return;
       }

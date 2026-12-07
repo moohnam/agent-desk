@@ -1,5 +1,6 @@
 import { HttpError } from './errors.ts';
 import { InputOrigin } from './input-origin.ts';
+import { initQueueOrder, queueOrder, type QueueKind } from './queue-order.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -283,6 +284,34 @@ export class Store {
       CREATE INDEX IF NOT EXISTS queued_session_ord ON queued(session_id, ord);
       CREATE INDEX IF NOT EXISTS queued_task_ord ON queued(task_id, ord);`);
     seedTaskNumbers(this.db);
+    initQueueOrder(this.db);
+    this.seedQueueOrder();
+  }
+  private seedQueueOrder() {
+    if (this.db.prepare("SELECT 1 FROM queue_receipt_meta WHERE key='seeded_v1'").get()) return;
+    this.db.exec('SAVEPOINT seed_queue_order');
+    try {
+      // Old databases have no cross-kind receipt order. Seed it once from their
+      // recorded times and stable identities; all future arrivals use the sequence.
+      const legacy = this.db.prepare(`SELECT 'approval' AS kind,id,created_at AS at FROM approval WHERE status='pending'
+        UNION ALL SELECT 'question',id,created_at FROM question WHERE status='pending'
+        UNION ALL SELECT 'ask',CAST(id AS TEXT),ts FROM event WHERE kind='assistant'
+          AND id IN (SELECT max(e.id) FROM event e WHERE e.kind='assistant' AND e.payload_json LIKE '%"questions":[%'
+            AND e.id>coalesce((SELECT max(u.id) FROM event u WHERE u.task_id=e.task_id AND u.kind='user'),0) GROUP BY e.task_id)
+          AND json_valid(payload_json) AND json_array_length(payload_json,'$.questions')>0
+        ORDER BY at,kind,id`).all() as {kind:QueueKind;id:string;at:string}[];
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ssh_enrollment_request'").get()) {
+        for (const row of this.db.prepare('SELECT id,created_at AS at FROM ssh_enrollment_request WHERE decision=0 AND expires>?').all(Date.now()) as {id:string;at:string}[])
+          legacy.push({...row,kind:'workspace'});
+        legacy.sort((a,b)=>a.at.localeCompare(b.at)||a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
+      }
+      for (const row of legacy) this.queueOrder('',row.kind,row.id);
+      this.db.prepare("INSERT INTO queue_receipt_meta(key) VALUES ('seeded_v1')").run();
+      this.db.exec('RELEASE seed_queue_order');
+    } catch (error) { this.db.exec('ROLLBACK TO seed_queue_order; RELEASE seed_queue_order'); throw error; }
+  }
+  queueOrder(source: string, kind: QueueKind, id: string): number {
+    return queueOrder(this.db,source,kind,id);
   }
   channelRecord(id: string): ChannelRecord | undefined {
     return this.db.prepare('SELECT * FROM channel WHERE id = ?').get(id) as unknown as ChannelRecord | undefined;
@@ -677,6 +706,7 @@ export class Store {
   createApproval(a: Approval) {
     this.db.prepare('INSERT INTO approval VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(a.id, a.session_id, a.task_id, a.tool_name, JSON.stringify(a.input), a.status, a.created_at);
+    a.queue_order = this.queueOrder('','approval',a.id);
   }
   setApprovalStatus(id: string, status: Approval['status']) {
     this.db.prepare('UPDATE approval SET status = ? WHERE id = ?').run(status, id);
@@ -686,7 +716,7 @@ export class Store {
       unknown as (Omit<Approval, 'input'> & { input_json: string }) | undefined;
     if (!row) return undefined;
     const { input_json, ...a } = row;
-    return { ...a, input: JSON.parse(input_json) };
+    return { ...a, input: JSON.parse(input_json), queue_order:this.queueOrder('','approval',a.id) };
   }
   pendingCounts(taskId: string) {
     return this.db.prepare(`SELECT
@@ -697,21 +727,24 @@ export class Store {
   pendingApprovals(): Approval[] {
     const rows = this.db.prepare("SELECT * FROM approval WHERE status = 'pending' ORDER BY created_at").all() as
       unknown as (Omit<Approval, 'input'> & { input_json: string })[];
-    return rows.map(({ input_json, ...a }) => ({ ...a, input: JSON.parse(input_json) }));
+    return rows.map(({ input_json, ...a }) => ({ ...a, input: JSON.parse(input_json), queue_order:this.queueOrder('','approval',a.id) }));
   }
 
   createQuestion(q: Question) {
     this.db.prepare('INSERT INTO question VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(q.id, q.session_id, q.task_id, q.text, q.status, q.answer, q.created_at, q.answered_at);
+    q.queue_order = this.queueOrder('','question',q.id);
   }
   getQuestion(id: string): Question | undefined {
-    return this.db.prepare('SELECT * FROM question WHERE id = ?').get(id) as unknown as Question | undefined;
+    const question = this.db.prepare('SELECT * FROM question WHERE id = ?').get(id) as unknown as Question | undefined;
+    return question && {...question,queue_order:this.queueOrder('','question',question.id)};
   }
   setQuestionStatus(id: string, status: Question['status'], answer: string | null = null) {
     this.db.prepare('UPDATE question SET status = ?, answer = ?, answered_at = ? WHERE id = ?').run(status, answer, now(), id);
   }
   pendingQuestions(): Question[] {
-    return this.db.prepare("SELECT * FROM question WHERE status = 'pending' ORDER BY created_at").all() as unknown as Question[];
+    return (this.db.prepare("SELECT * FROM question WHERE status = 'pending' ORDER BY created_at").all() as unknown as Question[])
+      .map(question=>({...question,queue_order:this.queueOrder('','question',question.id)}));
   }
   createRequest(r: AgentRequest) {
     this.db.prepare(`INSERT INTO request (id, from_task_id, from_session_id, to_task_id, to_session_id, text, status, answer,
@@ -750,14 +783,14 @@ export class Store {
    * The task's Codex async question still unanswered: an agent message with `questions` that no
    * message of mine followed (the next one is the answer).
    */
-  openAsyncQuestion(taskId: string): { event_id: number; text: string; ts: string } | null {
+  openAsyncQuestion(taskId: string): { event_id: number; text: string; ts: string; queue_order?: number } | null {
     const lastUser = this.lastEventOf(taskId, 'user')?.id ?? 0;
     const row = this.db.prepare(`SELECT id, ts, payload_json FROM event WHERE task_id = ? AND kind = 'assistant' AND id > ?
       AND payload_json LIKE '%"questions":[%' ORDER BY id DESC LIMIT 1`).get(taskId, lastUser) as
       { id: number; ts: string; payload_json: string } | undefined;
     if (!row) return null;
     const p = JSON.parse(row.payload_json) as { text?: string; questions?: unknown[] };
-    return p.questions?.length ? { event_id: row.id, text: p.text ?? '', ts: row.ts } : null;
+    return p.questions?.length ? { event_id: row.id, text: p.text ?? '', ts: row.ts, queue_order:this.queueOrder('','ask',String(row.id)) } : null;
   }
 
   /** Projects whose root contains `path`, deepest first. */

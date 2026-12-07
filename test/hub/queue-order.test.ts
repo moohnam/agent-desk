@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { Store } from '../../hub/src/db.ts';
+import { initQueueOrder } from '../../hub/src/queue-order.ts';
+import type { Approval, Question } from '../../shared/api.ts';
+
+const approval = (id:string,created_at='2030-01-01T00:00:00.000Z'):Approval => ({
+  id,session_id:'session',task_id:'task',tool_name:'write_file',input:{},status:'pending',created_at,
+});
+const question = (id:string,created_at='1990-01-01T00:00:00.000Z'):Question => ({
+  id,session_id:'session',task_id:'task',text:'질문',status:'pending',answer:null,created_at,answered_at:null,
+});
+
+test('mixed receipt order ignores producer timestamps, persists and only reads on replay',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-queue-order-'));
+  let store=new Store(join(dir,'desk.db'));
+  t.after(()=>{store.database.close();rmSync(dir,{recursive:true,force:true});});
+  const a=approval('z');store.createApproval(a);
+  const q=question('a');store.createQuestion(q);
+  const event=store.addEvent('session','task','assistant',{text:'비동기 질문',questions:[{question:'어떻게 할까요?'}]},'1900-01-01T00:00:00.000Z');
+  const ask=store.openAsyncQuestion('task')!;
+  const connection=store.queueOrder('peer','workspace','a');
+  assert.deepEqual([a.queue_order,q.queue_order,ask.queue_order,connection],[1,2,3,4]);
+  assert.equal(ask.event_id,event.id);
+  const changes=()=>store.database.prepare('SELECT total_changes() AS n').get()!.n;
+  const before=changes();
+  assert.equal(store.pendingApprovals()[0].queue_order,1);
+  assert.equal(store.getApproval(a.id)!.queue_order,1);
+  assert.equal(store.pendingQuestions()[0].queue_order,2);
+  assert.equal(store.getQuestion(q.id)!.queue_order,2);
+  assert.equal(store.openAsyncQuestion('task')!.queue_order,3);
+  assert.equal(store.queueOrder('peer','workspace','a'),4);
+  assert.equal(changes(),before);
+  store.database.close();store=new Store(join(dir,'desk.db'));
+  assert.equal(store.getApproval(a.id)!.queue_order,1);
+  assert.equal(store.getQuestion(q.id)!.queue_order,2);
+  assert.equal(store.openAsyncQuestion('task')!.queue_order,3);
+  assert.equal(store.queueOrder('peer','workspace','a'),4);
+  assert.equal(store.queueOrder('other-peer','workspace','a'),5);
+  assert.equal(store.queueOrder('peer','approval','a'),6);
+});
+
+test('legacy pending records receive one stable mixed order and migration does not run twice',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-queue-legacy-'));
+  let store=new Store(join(dir,'desk.db'));
+  t.after(()=>{store.database.close();rmSync(dir,{recursive:true,force:true});});
+  // Insert through the old schema paths, without the new receipt allocator.
+  store.database.exec('DROP TRIGGER queue_receipt_approval; DROP TRIGGER queue_receipt_question; DROP TRIGGER queue_receipt_event');
+  store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('a','s','t','write','{}','pending','2000-01-03');
+  store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('done','s','t','write','{}','allowed','2000-01-01');
+  store.database.prepare('INSERT INTO question VALUES (?,?,?,?,?,?,?,?)').run('q','s','t','?', 'pending',null,'2000-01-02',null);
+  store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES (?,?,?,?,?)')
+    .run('s','t','2000-01-01','assistant',JSON.stringify({questions:[{question:'?'}]}));
+  // An answered historic async question must not consume a migration receipt.
+  store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES (?,?,?,?,?)')
+    .run('s','answered','1990-01-01','assistant',JSON.stringify({questions:[{question:'?'}]}));
+  store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES (?,?,?,?,?)')
+    .run('s','answered','1990-01-02','user',JSON.stringify({text:'답변'}));
+  store.database.exec('DELETE FROM queue_receipt_meta');
+  store.database.close();store=new Store(join(dir,'desk.db'));
+  assert.deepEqual([store.openAsyncQuestion('t')!.queue_order,store.getQuestion('q')!.queue_order,store.getApproval('a')!.queue_order],[1,2,3]);
+  assert.equal(store.database.prepare('SELECT count(*) AS n FROM queue_receipt').get()!.n,3);
+  assert.equal(store.openAsyncQuestion('answered'),null);
+  store.database.close();store=new Store(join(dir,'desk.db'));
+  assert.equal(store.database.prepare('SELECT count(*) AS n FROM queue_receipt').get()!.n,3);
+  const next=question('new','1980-01-01');store.createQuestion(next);assert.equal(next.queue_order,4);
+});
+
+test('receipt allocation participates in the surrounding hub transaction',t=>{
+  const store=new Store(':memory:');t.after(()=>store.database.close());
+  store.database.exec('SAVEPOINT operation');
+  store.createApproval(approval('rollback'));
+  store.database.exec('ROLLBACK TO operation; RELEASE operation');
+  assert.equal(store.getApproval('rollback'),undefined);
+  assert.equal(store.database.prepare('SELECT count(*) AS n FROM queue_receipt').get()!.n,0);
+  const q=question('accepted');store.createQuestion(q);assert.equal(q.queue_order,1);
+});
+
+test('receipt failure rolls back autocommit approval, question and async event inserts',t=>{
+  const store=new Store(':memory:');t.after(()=>store.database.close());
+  store.database.exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON queue_receipt
+    BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;`);
+  assert.throws(()=>store.createApproval(approval('failed')),/receipt unavailable/);
+  assert.throws(()=>store.createQuestion(question('failed')),/receipt unavailable/);
+  assert.throws(()=>store.addEvent('s','t','assistant',{questions:[{question:'?'}]}),/receipt unavailable/);
+  for (const table of ['approval','question','event'])
+    assert.equal(store.database.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n,0);
+});
+
+test('standalone SSH database allocates its receipt atomically at insert',t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  db.exec('CREATE TABLE ssh_enrollment_request(id TEXT PRIMARY KEY)');initQueueOrder(db);
+  db.prepare('INSERT INTO ssh_enrollment_request VALUES (?)').run('first');
+  assert.deepEqual({...db.prepare('SELECT source,kind,id,seq FROM queue_receipt').get()},
+    {source:'',kind:'workspace',id:'first',seq:1});
+  db.exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON queue_receipt
+    BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;`);
+  assert.throws(()=>db.prepare('INSERT INTO ssh_enrollment_request VALUES (?)').run('failed'),/receipt unavailable/);
+  assert.equal(db.prepare("SELECT 1 FROM ssh_enrollment_request WHERE id='failed'").get(),undefined);
+});
