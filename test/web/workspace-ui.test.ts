@@ -1580,7 +1580,7 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
 });
 
 
-test('compose preview uses the final control tags and leaves quoted controls in the prompt',()=>{
+test('compose preview uses the final control tags including non-code quotes',()=>{
  const jsx=(type:any,props:any)=>({type,props});
  const module=load('Compose.tsx',{
   react:hooks().react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
@@ -1591,10 +1591,10 @@ test('compose preview uses the final control tags and leaves quoted controls in 
  const view=module.interpretNew(input,[],[],[],settings,[]);
  const row=(label:string)=>view.rows.find((r:any)=>r.label===label)?.value??'';
  assert.equal(view.ok,true);
- assert.match(row('엔진'),/Claude/);
- assert.match(row('모델'),/sonnet/i);assert.match(row('모델'),/low/);
- assert.equal(row('요청할 승인 모드'),'#auto');
- assert.match(row('전달'),/#now/);
+ assert.match(row('엔진'),/Codex/);
+ assert.match(row('모델'),/astra/i);assert.match(row('모델'),/high/);
+ assert.equal(row('요청할 승인 모드'),'#ask');
+ assert.match(row('전달'),/#later/);
  assert.equal(row('할 일'),compose.parseCompose(input).body);
 
 });

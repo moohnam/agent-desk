@@ -1,0 +1,24 @@
+{
+  "name": "@agent-desk/micromark-code",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "dependencies": {
+    "micromark-core-commonmark": "2.0.4",
+    "micromark-factory-space": "2.1.0",
+    "micromark-util-character": "2.1.1",
+    "micromark-util-chunked": "2.0.1",
+    "micromark-util-combine-extensions": "2.0.1",
+    "micromark-util-edit-map": "1.0.0",
+    "micromark-util-resolve-all": "2.0.1",
+    "micromark-util-subtokenize": "2.1.0",
+    "micromark-util-types": "2.0.3"
+  }
+}

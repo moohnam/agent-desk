@@ -6,95 +6,123 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { parseCompose } from '../../shared/compose.ts';
 import { connectorInputScopes } from '../../shared/connector-tags.ts';
+import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
 
-// Each row pins every output field, including preserved text and connector admission.
-const result=(body:string, fields:Record<string,unknown>={})=>({mention:undefined,mode:undefined,
-  engine:undefined,model:undefined,effort:undefined,delivery:undefined,skills:[],body,...fields});
-const rows: {text:string; expected:ReturnType<typeof result>; scopes:string[]}[]=[];
-function row(text:string,body:string,fields:Record<string,unknown>={},scopes:string[]=[]) {
-  rows.push({text,expected:result(body,fields),scopes});
+const parser=unified().use(remarkParse).use(remarkGfm);
+function oracleMask(text:string) {
+  const chars=text.split('');
+  const stack:any[]=[parser.parse(text)];
+  while(stack.length) {
+    const node=stack.pop();
+    if(node.type==='code'||node.type==='inlineCode') {
+      for(let i=node.position.start.offset;i<node.position.end.offset;i++)
+        if(chars[i]!=='\n'&&chars[i]!=='\r')chars[i]='\0';
+    } else for(const child of node.children??[])stack.push(child);
+  }
+  return chars.join('');
 }
-for(const literal of ['> 원 요청: #auto 실행','- #auto 설명','<!-- #auto -->',
-  '| 모드 | 태그 |\n|-|-|\n| 자동 | #auto |','| x |\n|:--|\n| #auto |',
-  '# 제목 #auto','[^a]: #auto','"예시 #auto"',"'예시 #auto'",'<code> #auto </code>',
-  '`x #auto`','\\``x #auto 확인`','- a\n\n  #auto 설명','1. a\n\n   #auto 설명',
-  '- a\n  ```\n  예시\n  ```\n\n  #auto 설명',
-  '```\n> ```\n#auto\n```','```\n- ```\n#auto\n```',
-  '[example #auto ][ref]\n\n[ref]: https://example.test']) {
-  row('#ask\n'+literal,literal,{mode:'default'});
-}
-for(const direct of ['Vec<String> 설명 #ask','Promise<void> 설명 #ask','<yes> 설명 #ask',
-  '로그에 "connection reset #ask',"'90s 이야기 #ask",'$5 비용 #ask 이후 $10',
-  '이 함수 고쳐 줘\n    #ask 확인 받고 진행','로그에 ` 하나\n\n#ask\n\n다음 ` 확인',
-  '[1단계\n\n#ask 진행\n\n2단계]','[링크](http://x 설명\n\n#ask 진행\n\n) 끝',
-  '2024. 12. 회의록 #ask']) {
-  row('#auto\n'+direct,direct.replace('#ask','').trim(),{mode:'default'});
-}
-row('#ask\n배열 a[0 과 #auto 처리 b]','배열 a[0 과  처리 b]',{mode:'auto'});
-row('#ask\n작업:\n2. 둘 #auto','작업:\n2. 둘',{mode:'auto'});
-row('#ask\nx | y #auto\n|---|','x | y \n|---|',{mode:'auto'});
-row('- A\n- B\n#now','- A\n- B',{delivery:'now'});
-row('> 로그\n#codex 진행','> 로그\n 진행',{engine:'codex'});
-row('- #review 이 PR 봐줘','-  이 PR 봐줘',{skills:['review']});
-row('- #review #auto 예시','-  #auto 예시',{skills:['review']});
-row('@w - #slack 요약','- Slack 요약',{mention:{name:'w',no:undefined,path:undefined}},['slack']);
-row('#ask #opus #high #later 설명 #auto #sonnet #low #now','설명',{mode:'auto',model:'sonnet',effort:'low',delivery:'now'});
-for(const [reference,definition] of [['ref','> [ref]: https://x.test'],['ref','- [ref]: https://x.test'],
-  ['re f','[re\nf]: https://x.test'],['a\\]b','[a\\]b]: https://x.test'],['STRASSE','[straße]: https://x.test'],
-  ['re`f`','[re`f`]: https://x.test'],['<ref>','[<ref>]: https://x.test']]) {
-  const literal='[example #auto ]['+reference+']\n\n'+definition;
-  row('#ask\n'+literal,literal,{mode:'default'});
-}
-for(const definition of ['[ref]:','[ref]: invalid url'])
-  row('#ask\n[example #auto ][ref]\n\n'+definition,'[example  ][ref]\n\n'+definition,{mode:'auto'});
-for(const eol of ['\n','\r','\r\n']) {
-  for(const literal of ['```'+eol+'#auto'+eol+'```',eol+'    #auto',eol+' \t#auto'])
-    row('#ask'+eol+literal,literal.trim(),{mode:'default'});
-  row('#ask'+eol+'`예시'+eol+'#auto'+eol+'`','`예시'+eol+'#auto'+eol+'`',{mode:'default'});
-  row('로그'+eol+'```'+eol+'#slack'+eol,'로그'+eol+'```'+eol+'#slack');
-  row('로그'+eol+eol+'    #slack','로그'+eol+eol+'    #slack');
-}
-test('review corpus pins all controls, preserved body and connector permissions',()=>{
-  for(const {text,expected,scopes} of rows) {
-    assert.deepEqual(parseCompose(text,['review']),expected,text);
-    assert.deepEqual(connectorInputScopes('POST','/compose',{text}),scopes,text);
+
+// Complete outputs are pinned independently of the implementation and oracle.
+const tagSet='#auto #codex #sonnet #low #now #review #slack';
+const empty={mention:undefined,mode:undefined,engine:undefined,model:undefined,
+  effort:undefined,delivery:undefined,skills:[]};
+const active={...empty,mode:'auto',engine:'codex',model:'sonnet',effort:'low',delivery:'now',skills:['review']};
+test('only code is literal for every tag category, including nested fences and CR',()=>{
+  const literal=[(s:string)=>'```\n'+s+'\n```',(s:string)=>'~~~\n'+s+'\n~~~',
+    (s:string)=>'    '+s,(s:string)=>'` '+s+' `',(s:string)=>'> ```\n> '+s+'\n> ```',
+    (s:string)=>'- ~~~\n  '+s+'\n  ~~~'];
+  const applied:[(s:string)=>string,string][]=[
+    [s=>'> '+s,'>       Slack'],[s=>'- '+s,'-       Slack'],
+    [s=>'<!-- '+s+' -->','<!--       Slack -->'],[s=>'" '+s+' "','"       Slack "'],
+    [s=>'[ '+s+' ]','[       Slack ]'],[s=>'~~ '+s+' ~~','~~       Slack ~~'],
+    [s=>'| x | y |\n|-|-|\n| '+s+' | x |','| x | y |\n|-|-|\n|       Slack | x |'],
+    [s=>'[r]: /url " '+s+' "','[r]: /url "       Slack "']];
+  for(const eol of ['\n','\r','\r\n'])for(const wrap of literal) {
+    const input=wrap(tagSet).replaceAll('\n',eol);
+    assert.deepEqual(parseCompose(input,['review']),{...empty,body:normalizeTagInput(input).trim()},input);
+    assert.deepEqual(connectorInputScopes('POST','/compose',{text:input}),[],input);
+  }
+  for(const [wrap,body] of applied) {
+    const input=wrap(tagSet);
+    assert.deepEqual(parseCompose(input,['review']),{...active,body},input);
+    assert.deepEqual(connectorInputScopes('POST','/compose',{text:input}),['slack'],input);
+  }
+  assert.deepEqual(parseCompose('#ask #opus #high #later #auto #sonnet #low #now'),
+    {...empty,mode:'auto',model:'sonnet',effort:'low',delivery:'now',body:''});
+});
+
+test('r23/r24 code boundaries remain protected while surrounding markup applies tags',()=>{
+  const rows:[string,'auto'|'default'][]=[
+    ['#ask\n\n``` a`b\n```\n#auto','default'],
+    ['#ask\n\n<!-- note -->\n    #auto','default'],
+    ['#ask\n\nheading\n===\n    #auto','default'],
+    ['#ask\r```\r#auto\r','default'],
+    ['#ask\n\\``x #auto example`','default'],
+    ['#auto\n`one\n\n#ask\n\ntwo`','default'],
+    ['#ask\n\n- first `\n- next` #auto example','auto'],
+    ['#ask\n\n> first `\n> next` #auto example','auto'],
+    ['#ask\n\n> `first\n> #auto example`','default'],
+    ['#ask\n\n<div>\n    #auto','auto'],
+    ['#ask\n\n| a | b |\n|-|-|\n#auto','auto'],
+    ['#ask\n\n1. first\nlazy\n2. #auto example','auto'],
+  ];
+  for(const [text,mode] of rows) {
+    assert.equal(parseCompose(text).mode,mode,text);
+    assert.equal(codeMask(text),oracleMask(text),text);
+    const connector=text.replaceAll('#auto','#slack').replaceAll('#ask','text');
+    const expected=[...oracleMask(connector).matchAll(/(^|\s)#slack(?=\s|$)/g)].length?['slack']:[];
+    assert.deepEqual(connectorInputScopes('POST','/compose',{text:connector}),expected,text);
   }
 });
 
-test('seeded Markdown oracle protects literal tags across block and inline contexts',()=>{
-  const parser=unified().use(remarkParse).use(remarkGfm);
-  const wrappers=[(s:string)=>'`'+s+'`',(s:string)=>'`` '+s+' ``',(s:string)=>'\\``'+s+'`',
-    (s:string)=>'```text\n'+s+'\n```',(s:string)=>'~~~\n'+s+'\n~~~',(s:string)=>'    '+s,
-    (s:string)=>'- note\n\n  '+s,(s:string)=>'1. note\n\n   '+s,(s:string)=>'> '+s,
-    (s:string)=>'| A | B |\n|-|-|\n| x | '+s+' |',(s:string)=>'<div>\n'+s+'\n</div>',
-    (s:string)=>'a\\|b | c\n--- | ---\n'+s+' | x',
-    (s:string)=>'---\n    '+s,(s:string)=>'| a | b |\n| - | - |\n    '+s,
-    (s:string)=>'[label '+s+'](https://example.test)',
-    (s:string)=>'[label '+s+'][ref]\n\n[ref]: https://example.test',
-    (s:string)=>'[label '+s+'][ref]\n\n> [ref]: https://example.test',
-    (s:string)=>'[label '+s+'][STRASSE]\n\n- [straße]: https://example.test'];
-  let seed=0x2925;
-  const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed;};
-  let comparisons=0;
-  for(let i=0;i<480;i++) {
-    const tag=i%2?'#auto':'#slack', wrapper=wrappers[random()%wrappers.length];
-    const eol=['\n','\r','\r\n'][random()%3];
-    const text=('#ask\n\n'+wrapper('sample '+tag+' example')).replaceAll('\n',eol);
-    const offset=text.indexOf(tag),tree=parser.parse(text);
-    let literal=false;
-    function visit(node:any) {
-      if(['code','inlineCode','list','blockquote','table','html','link','linkReference'].includes(node.type) &&
-        node.position?.start.offset<=offset && node.position?.end.offset>offset)literal=true;
-      for(const child of node.children??[])visit(child);
-    }
-    visit(tree);assert.ok(literal,'oracle fixture must be literal: '+text);
-    assert.equal(parseCompose(text).mode,'default',text);
-    assert.deepEqual(connectorInputScopes('POST','/compose',{text}),[],text);
-    comparisons++;
+// The reviewer r24 corpus generator, fixed seed; no skipped Markdown contexts.
+const SEED=101;
+let s = SEED;
+const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 0x100000000; };
+const pick = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
+const prefixes = ['', '', '', '', '- ', '* ', '+ ', '1. ', '2. ', '2) ', '10. ', '> ', '> > ', '>', '  ', '   ', '    ', '      ', '\t', '> - ', '- > ', '  - ', '1. - ', '- [ ] ', '2024. '];
+const words = ['a', 'b', 'x y', '#auto', '#auto', '#slack', '#ask', '`', '``', '`#auto`', '|', '| a |', '|-|', '---', '===', '<div>', '</div>', '<b>', '</b>', '<!--', '-->', '[a]', '[a]: /u', '[x](y)', ']', '[', '(', ')', '\\', '\\`', '~~', '~~a', 'a~~', '```', '~~~', '#', '##', '[^1]', '[^1]:', '**', '*', '_', '<https://x>', '&amp;', ':-:', '|:-|', 'q'];
+const blocks = [
+  () => pick(['- ', '* ', '1. ', '2. ', '10) ']) + 'item ' + pick(['#auto', '#slack', 'x']) + pick(['', '\n  more #auto', '\n\n  para #auto', '\nlazy #auto', '\nlazy\nlazy2 #auto', '\n    deep #auto']),
+  () => '> quote ' + pick(['#auto', 'x']) + pick(['', '\n> more #auto', '\nlazy #auto', '\n>\n> #auto']),
+  () => pick(['```', '~~~', '````', ' ```', '   ~~~']) + pick(['', 'js', ' a`b']) + '\n#auto\n' + pick(['```', '~~~', '````', '', ' ```', '    ```']),
+  () => '    code #auto',
+  () => pick(['| a | b |', 'a | b', '|a|', 'a\\|b | c']) + '\n' + pick(['|-|-|', '--- | ---', '|:-|', '|-|', ':-: | -']) + '\n' + pick(['| #auto | x |', '#auto | x', '| #auto |', 'x #auto']),
+  () => pick(['<div>', '<details>', '<pre>', '<!--', '<b>', '<table>', '<p>', '<script>', '<?x', '<!X', '<![CDATA[']) + pick(['', ' #auto', '\n#auto']) + pick(['', '\n</div>', '\n-->', '\n</b>', '\n</pre>', '\n?>', '\n]]>', '>']),
+  () => '[' + pick(['a', 'ref', 'A b']) + ']: ' + pick(['/u', '<x y>', '/u "t #auto"', '\n  /u', '/u\n  "t\n#auto"']),
+  () => pick(['x [a] #auto', '[l #auto](u)', '[l #auto][a]', '[a #auto]', '`c #auto`', '``c ` #auto``', 'x ` #auto', '\\` #auto `', 'plain #auto', 'plain #slack', '2024. #auto', '2. #auto', 'a\n2. #auto', 'a\n1. #auto', 'a\n- #auto', 'a\n* * *\n#auto', 'a\n===\n#auto', '# h #auto', 'x  \n#auto', '#auto', '<a href="#auto"> #auto']),
+];
+function gen2() {
+  const n = 1 + Math.floor(rnd() * 4), parts: string[] = [];
+  for (let i = 0; i < n; i++) parts.push(pick(blocks)());
+  const text = parts.map((p, i) => (i ? pick(['\n', '\n\n', '\n\n']) : '') + (rnd() < 0.2 ? pick(['> ', '- ', '  ', '1. ']) : '') + p).join('');
+  return rnd() < 0.8 ? text : text.replace(/\n/g, pick(['\r', '\r\n']));
+}
+function gen() {
+  if (rnd() < 0.5) return gen2();
+  const lines: string[] = [], n = 1 + Math.floor(rnd() * 7);
+  for (let i = 0; i < n; i++) {
+    if (rnd() < 0.15) { lines.push(rnd() < 0.5 ? '' : pick(['   ', '>'])); continue; }
+    let l = pick(prefixes); const k = 1 + Math.floor(rnd() * 4);
+    for (let j = 0; j < k; j++) l += (j ? pick([' ', ' ', '']) : '') + pick(words);
+    lines.push(l);
   }
-  assert.equal(comparisons,480);
-});
+  const eol = rnd() < 0.8 ? '\n' : pick(['\r', '\r\n']);
+  return lines.join(eol);
+}
 
+
+test('50000 seeded remark/GFM cases agree on code ranges, mode and connector admission', {timeout:120000},()=>{
+  for(let i=0;i<50000;i++) {
+    const text=normalizeTagInput(gen());
+    const expected=oracleMask(text),actual=codeMask(text);
+    assert.equal(actual,expected,`seed ${SEED} case ${i}: ${JSON.stringify(text)}`);
+    const tags=[...expected.matchAll(/(^|\s)#(auto|ask|slack)(?=\s|$)/g)];
+    const mode=tags.filter(m=>m[2]!=='slack').at(-1)?.[2];
+    assert.equal(parseCompose(text).mode,mode==='auto'?'auto':mode==='ask'?'default':undefined,text);
+    assert.deepEqual(connectorInputScopes('POST','/compose',{text}),tags.some(m=>m[2]==='slack')?['slack']:[],text);
+  }
+});
 test('1–2 MiB adversarial delimiters stay bounded in a terminable worker', {timeout:60000}, async()=>{
   const moduleUrl=new URL('../../shared/compose.ts',import.meta.url).href;
   await new Promise<void>((resolve,reject)=>{
@@ -108,7 +136,10 @@ test('1–2 MiB adversarial delimiters stay bounded in a terminable worker', {ti
         n=>'\\r\\n \\t'.repeat(Math.floor(n/4))+' #ask',n=>'<!--'+' '.repeat(n)+' #ask',
         n=>'---\\n'.repeat(Math.floor(n/4))+' #ask',n=>'#'.repeat(n)+' #ask',
         n=>'['.repeat(n/2)+']'.repeat(n/2)+' #ask\\n\\n[ref]: https://example.test',
-        n=>'<b>#1</b> '.repeat(Math.floor(n/10))+' #ask\\n\\n[ref]: https://example.test'];
+        n=>'<b>#1</b> '.repeat(Math.floor(n/10))+' #ask\\n\\n[ref]: https://example.test',
+        n=>'<b>#1</b> '.repeat(Math.floor(n/10))+' \x60 #ask',
+        n=>'~~~\\n'+('x'.repeat(n))+'\\n#auto\\n~~~\\n#ask',
+        n=>'> '.repeat(100000)+'x'.repeat(n-200000)+' ]: \x60 #auto \x60',n=>'~~a'.repeat(Math.floor(n/3))+' \x60 #auto \x60'];
       for(let p=0;p<patterns.length;p++){let previous=0;for(const size of [1048576,2097152]){
         const text=patterns[p](size),start=performance.now(),cpu=process.cpuUsage();parseCompose(text);
         const ms=performance.now()-start,used=process.cpuUsage(cpu),cpuMs=(used.user+used.system)/1000;
@@ -120,4 +151,29 @@ test('1–2 MiB adversarial delimiters stay bounded in a terminable worker', {ti
     worker.on('error',error=>{clearTimeout(timeout);reject(error);});
     worker.on('exit',code=>{clearTimeout(timeout);if(code)reject(new Error('worker exit '+code));});
   });
+});
+
+// A fresh worker per size releases the millions of container tokens before the
+// next sample. This also catches accidental restoration of full-stack snapshots.
+test('one and two MiB of nested quotes keep code positions and linear CPU cost', {timeout:90000}, async()=>{
+  const moduleUrl=new URL('../../shared/tag-syntax.ts',import.meta.url).href;
+  let previous=0;
+  for(const size of [1048576,2097152]) {
+    const sample=await new Promise<{cpuMs:number;maxRSSKiB:number}>((resolve,reject)=>{
+      const worker=new Worker(`const {parentPort}=require('node:worker_threads');
+        (async()=>{const {codeMask}=await import(${JSON.stringify(moduleUrl)});
+        const text='>'.repeat(${size})+' #auto '+String.fromCharCode(96)+'#ask'+String.fromCharCode(96);
+        const start=process.cpuUsage(),mask=codeMask(text),used=process.cpuUsage(start);
+        if(!mask.includes('#auto')||mask.includes('#ask'))throw Error('deep code range changed');
+        parentPort.postMessage({cpuMs:(used.user+used.system)/1000,maxRSSKiB:process.resourceUsage().maxRSS});
+        })().catch(e=>{throw e;});`,{eval:true,resourceLimits:{maxOldGenerationSizeMb:2048}});
+      const timer=setTimeout(()=>{void worker.terminate();reject(new Error('deep quote parser exceeded 40 seconds'));},40000);
+      worker.once('message',message=>{clearTimeout(timer);void worker.terminate().then(()=>resolve(message));});
+      worker.once('error',error=>{clearTimeout(timer);reject(error);});
+    });
+    console.log('deep quote sample',{size,...sample});
+    assert.ok(sample.cpuMs<10000,`CPU budget exceeded: ${sample.cpuMs}`);
+    if(previous)assert.ok(sample.cpuMs<Math.max(2000,previous*3.5),'doubling depth must not restore quadratic stack copies');
+    previous=sample.cpuMs;
+  }
 });

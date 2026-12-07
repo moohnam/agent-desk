@@ -1,4 +1,4 @@
-import { codeMask, controlMask, splitComposeTarget, tagPattern } from './tag-syntax.ts';
+import { codeMask, controlMask, normalizeTagInput, splitComposeTarget, tagPattern } from './tag-syntax.ts';
 export const CONNECTOR_SCOPES = ['slack', 'jira', 'confluence'] as const;
 export type ConnectorScope = typeof CONNECTOR_SCOPES[number];
 const labels: Record<ConnectorScope, string> = { slack: 'Slack', jira: 'Jira', confluence: 'Confluence' };
@@ -7,8 +7,9 @@ export const maskCodeBlocks = codeMask;
 export const maskControlTags = controlMask;
 
 export function connectorTags(text: string, mask?: string): {scopes: ConnectorScope[]; body: string} {
+  text=normalizeTagInput(text);
   if (!/#(?:slack|jira|confluence)\b/i.test(text)) return {scopes:[],body:text};
-  mask ??= controlMask(text,new Set(CONNECTOR_SCOPES));
+  mask ??= controlMask(text);
   const scopes:ConnectorScope[]=[],parts:string[]=[]; let offset=0;
   for(const m of text.matchAll(new RegExp(tagPattern.source,'gi'))) {
     const tag=m[2].toLowerCase() as ConnectorScope,at=m.index+m[1].length;

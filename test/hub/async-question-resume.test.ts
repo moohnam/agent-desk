@@ -181,7 +181,7 @@ test('closed session with mode and body starts now while mode-only waits for nex
 });
 
 
-test('quoted auto tags never override an explicit ask request sent to the runner',()=>{
+test('non-code auto tags override earlier ask requests sent to the runner',()=>{
  let runner!: Runner;
  const dir=mkdtempSync(join(tmpdir(),'mode-quote-'));
  const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
@@ -193,10 +193,10 @@ test('quoted auto tags never override an explicit ask request sent to the runner
    runner.say({type:'busy',sessionId:sid,busy:false});
    const before=runner.sent.length;
    hub.sendMessage(task.id,`#ask 진행\n${quoted}`);
-   assert.equal(hub.store.getSession(sid)!.permission_mode,'default');
+   assert.equal(hub.store.getSession(sid)!.permission_mode,'auto');
    const modes=runner.sent.slice(before).filter(c=>c.type==='set_mode');
-   assert.deepEqual(modes.map(c=>c.permissionMode),['default']);
-   assert.ok(runner.sent.slice(before).some(c=>c.type==='send'&&c.text.includes(quoted)));
+   assert.deepEqual(modes.map(c=>c.permissionMode),['auto']);
+   assert.ok(runner.sent.slice(before).some(c=>c.type==='send'&&c.text.replace(/\s+/g,' ').includes(quoted.replace('#auto','').replace(/\s+/g,' '))));
   }
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
@@ -210,8 +210,8 @@ test('hub starts with the same last control values shown in compose preview',()=
   runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex','claude'],close:true},sessions:[]});
   hub.compose(`@w:${dir} #codex #ask #opus #high #later 설명 #claude #auto #sonnet #low #now\n> #codex #ask #astra #high #later`);
   const start=runner.sent.find(c=>c.type==='start');
-  assert.equal(start.engine,'claude');assert.equal(start.permissionMode,'auto');assert.equal(start.model,'sonnet');assert.equal(start.effort,'low');
-  assert.match(start.prompt,/^설명\s+> #codex #ask #astra #high #later$/);
+  assert.equal(start.engine,'codex');assert.equal(start.permissionMode,'default');assert.equal(start.model,'astra');assert.equal(start.effort,'high');
+  assert.match(start.prompt,/^설명\s+>$/);
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -231,7 +231,7 @@ test('large pasted text and explicit ask remain responsive through Hub.sendMessa
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test('literal syntax never escalates a real start and paragraph boundaries allow ask on an auto session',()=>{
+test('non-code tags apply at real start while code stays literal and explicit ask changes an auto session',()=>{
  let runner!:Runner;
  const dir=mkdtempSync(join(tmpdir(),'tag-boundaries-'));
  const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
@@ -240,7 +240,7 @@ test('literal syntax never escalates a real start and paragraph boundaries allow
   for(const text of ['#ask\n\n- README\n\n  #auto 설명','#ask\n\n| A | B |\n|-|-|\n| x | #auto |',
     '#ask\r```\r#auto\r','#ask\n\\``x #auto 확인`','#ask\n\n---\n    #auto']) {
    hub.compose(`@w:${dir} #new #codex ${text}`);
-   assert.equal(runner.sent.filter(c=>c.type==='start').at(-1)?.permissionMode,'default',text);
+   assert.equal(runner.sent.filter(c=>c.type==='start').at(-1)?.permissionMode,text.includes('- README')||text.includes('| A |')?'auto':'default',text);
   }
   const task=hub.compose(`@w:${dir} #codex #auto 시작`),sid=hub.store.latestSession(task.id)!.id;
   for(const text of ['이 함수 고쳐 줘\n    #ask 확인 받고 진행','로그에 ` 하나\n\n#ask\n\n다음 ` 확인',

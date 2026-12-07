@@ -1,4 +1,4 @@
-import { splitComposeTarget } from './tag-syntax.ts';
+import { normalizeTagInput, splitComposeTarget } from './tag-syntax.ts';
 import { CONNECTOR_SCOPES, maskCodeBlocks, maskControlTags } from './connector-tags.ts';
 // Parses the compose box syntax shared by the hub and the web UI (no Node imports here).
 //   @name          continue the latest task of an existing project
@@ -211,6 +211,7 @@ export function mentionsIn(text: string): { name: string; no?: number }[] {
  * out; elsewhere, and in replies, mentions stay in the text the agent gets.
  */
 export function parseCompose(text: string, skills: Iterable<string> = [], route = true, modelTags: Readonly<Record<string, ModelName>> = {}): Composed {
+  text = normalizeTagInput(text);
   const known = new Set([...skills].filter(name => !(CONNECTOR_SCOPES as readonly string[]).includes(name)));
   const target = route ? parseComposeTarget(text) : { text };
   let body = target.text;
@@ -222,7 +223,7 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
   const used: string[] = [];
   const candidates = new Set([...RESERVED_TAGS,...known,...Object.keys(modelTags)]);
   const hasControl = [...body.matchAll(new RegExp(TAG.source,'gi'))].some(m=>candidates.has(m[2].toLowerCase()));
-  const literalMask=hasControl ? maskControlTags(body,new Set([...known,...CONNECTOR_SCOPES])) : body;
+  const literalMask=hasControl ? maskControlTags(body) : body;
   body = body.replace(TAG, (all, pre: string, tag: string, offset: number) => {
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();
