@@ -288,12 +288,15 @@ export class Store {
     this.seedQueueOrder();
   }
   private seedQueueOrder() {
-    if (this.db.prepare("SELECT 1 FROM queue_receipt_meta WHERE key='seeded_v1'").get()) return;
+    if (this.db.prepare("SELECT 1 FROM queue_receipt_meta WHERE key='seeded_v2'").get()) return;
+    const seededV1 = !!this.db.prepare("SELECT 1 FROM queue_receipt_meta WHERE key='seeded_v1'").get();
     this.db.exec('SAVEPOINT seed_queue_order');
     try {
       // Old databases have no cross-kind receipt order. Seed it once from their
       // recorded times and stable identities; all future arrivals use the sequence.
-      const legacy = this.db.prepare(`SELECT 'approval' AS kind,id,created_at AS at FROM approval WHERE status='pending'
+      // Lost and denied approvals can become pending again when a runner reconnects.
+      // Reserve their original place too, before any post-upgrade receipts arrive.
+      const legacy = this.db.prepare(`SELECT 'approval' AS kind,id,created_at AS at FROM approval
         UNION ALL SELECT 'question',id,created_at FROM question WHERE status='pending'
         UNION ALL SELECT 'ask',CAST(id AS TEXT),ts FROM event WHERE kind='assistant'
           AND id IN (SELECT max(e.id) FROM event e WHERE e.kind='assistant' AND e.payload_json LIKE '%"questions":[%'
@@ -305,8 +308,39 @@ export class Store {
           legacy.push({...row,kind:'workspace'});
         legacy.sort((a,b)=>a.at.localeCompare(b.at)||a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
       }
-      for (const row of legacy) this.queueOrder('',row.kind,row.id);
-      this.db.prepare("INSERT INTO queue_receipt_meta(key) VALUES ('seeded_v1')").run();
+      if (seededV1) {
+        const receipts = this.db.prepare('SELECT source,kind,id FROM queue_receipt ORDER BY seq').all() as
+          {source:string;kind:QueueKind;id:string;at?:string}[];
+        const times = new Map(legacy.map(row=>[`${row.kind}\0${row.id}`,row.at]));
+        const known = new Set(receipts.filter(row=>row.source==='').map(row=>`${row.kind}\0${row.id}`));
+        const missing = legacy.filter(row=>row.kind==='approval' && !known.has(`approval\0${row.id}`));
+        if (missing.length) {
+          for (const row of receipts) if (row.source==='') row.at=times.get(`${row.kind}\0${row.id}`);
+          // v1 skipped non-pending approvals. Insert them using available local
+          // timestamps, preserving every established receipt's relative order.
+          // Remote receipts have no comparable local timestamp and are not anchors.
+          const merged: typeof receipts = [];
+          let next = 0;
+          for (const receipt of receipts) {
+            while (next<missing.length && receipt.at!==undefined) {
+              const row = missing[next];
+              if (row.at > receipt.at) break;
+              if (row.at === receipt.at && (row.kind > receipt.kind || (row.kind === receipt.kind && row.id >= receipt.id))) break;
+              merged.push({...row, source:''});
+              next++;
+            }
+            merged.push(receipt);
+          }
+          for (;next<missing.length;next++) merged.push({...missing[next],source:''});
+          this.db.exec('DELETE FROM queue_receipt');
+          const insert = this.db.prepare('INSERT INTO queue_receipt(seq,source,kind,id) VALUES (?,?,?,?)');
+          merged.forEach((row,index)=>insert.run(index+1,row.source,row.kind,row.id));
+        }
+      } else {
+        for (const row of legacy) this.queueOrder('',row.kind,row.id);
+      }
+      this.db.prepare("INSERT OR IGNORE INTO queue_receipt_meta(key) VALUES ('seeded_v1')").run();
+      this.db.prepare("INSERT INTO queue_receipt_meta(key) VALUES ('seeded_v2')").run();
       this.db.exec('RELEASE seed_queue_order');
     } catch (error) { this.db.exec('ROLLBACK TO seed_queue_order; RELEASE seed_queue_order'); throw error; }
   }

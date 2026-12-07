@@ -44,7 +44,7 @@ test('mixed receipt order ignores producer timestamps, persists and only reads o
   assert.equal(store.queueOrder('peer','approval','a'),6);
 });
 
-test('legacy pending records receive one stable mixed order and migration does not run twice',t=>{
+test('legacy approvals of every status receive their original mixed order before replay',t=>{
   const dir=mkdtempSync(join(tmpdir(),'desk-queue-legacy-'));
   let store=new Store(join(dir,'desk.db'));
   t.after(()=>{store.database.close();rmSync(dir,{recursive:true,force:true});});
@@ -52,6 +52,11 @@ test('legacy pending records receive one stable mixed order and migration does n
   store.database.exec('DROP TRIGGER queue_receipt_approval; DROP TRIGGER queue_receipt_question; DROP TRIGGER queue_receipt_event');
   store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('a','s','t','write','{}','pending','2000-01-03');
   store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('done','s','t','write','{}','allowed','2000-01-01');
+  store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('lost','s','t','write','{}','lost','1999-01-01');
+  store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('denied','s','t','write','{}','denied','1999-02-01');
+  // Equal timestamps use stable identities rather than insertion order.
+  store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('b-same','s','t','write','{}','pending','2000-01-04');
+  store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('a-same','s','t','write','{}','pending','2000-01-04');
   store.database.prepare('INSERT INTO question VALUES (?,?,?,?,?,?,?,?)').run('q','s','t','?', 'pending',null,'2000-01-02',null);
   store.database.prepare('INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES (?,?,?,?,?)')
     .run('s','t','2000-01-01','assistant',JSON.stringify({questions:[{question:'?'}]}));
@@ -62,12 +67,41 @@ test('legacy pending records receive one stable mixed order and migration does n
     .run('s','answered','1990-01-02','user',JSON.stringify({text:'답변'}));
   store.database.exec('DELETE FROM queue_receipt_meta');
   store.database.close();store=new Store(join(dir,'desk.db'));
-  assert.deepEqual([store.openAsyncQuestion('t')!.queue_order,store.getQuestion('q')!.queue_order,store.getApproval('a')!.queue_order],[1,2,3]);
-  assert.equal(store.database.prepare('SELECT count(*) AS n FROM queue_receipt').get()!.n,3);
+  const ids=['lost','denied','done','a','a-same','b-same'];
+  assert.deepEqual(ids.map(id=>store.getApproval(id)!.queue_order),[1,2,3,6,7,8]);
+  assert.deepEqual([store.openAsyncQuestion('t')!.queue_order,store.getQuestion('q')!.queue_order],[4,5]);
+  assert.equal(store.database.prepare('SELECT count(*) AS n FROM queue_receipt').get()!.n,8);
   assert.equal(store.openAsyncQuestion('answered'),null);
+  const next=question('new','1980-01-01');store.createQuestion(next);assert.equal(next.queue_order,9);
+  for(const id of ['lost','denied'])store.setApprovalStatus(id,'pending');
   store.database.close();store=new Store(join(dir,'desk.db'));
-  assert.equal(store.database.prepare('SELECT count(*) AS n FROM queue_receipt').get()!.n,3);
-  const next=question('new','1980-01-01');store.createQuestion(next);assert.equal(next.queue_order,4);
+  assert.equal(store.database.prepare('SELECT count(*) AS n FROM queue_receipt').get()!.n,9);
+  assert.deepEqual(ids.map(id=>store.getApproval(id)!.queue_order),[1,2,3,6,7,8]);
+  assert.equal(store.getQuestion('new')!.queue_order,9);
+});
+
+test('v1 migration restores skipped approvals without reversing existing receipt order',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-queue-v1-'));
+  let store=new Store(join(dir,'desk.db'));
+  t.after(()=>{store.database.close();rmSync(dir,{recursive:true,force:true});});
+  const received=approval('received','2000-01-03');store.createApproval(received);
+  // Once receipt allocation exists, a producer clock must not reorder known rows.
+  const earlierClock=question('earlier-clock','1980-01-01');store.createQuestion(earlierClock);
+  store.queueOrder('remote','approval','remote');
+  store.database.exec("DROP TRIGGER queue_receipt_approval; DELETE FROM queue_receipt_meta WHERE key='seeded_v2'");
+  for(const [id,status,at] of [['lost','lost','1999-01-01'],['allowed','allowed','2000-01-02'],['denied','denied','2000-01-04']])
+    store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run(id,'s','t','write','{}',status,at);
+  store.database.close();store=new Store(join(dir,'desk.db'));
+  const orders=()=>[store.getApproval('lost')!.queue_order,store.getApproval('allowed')!.queue_order,
+    store.getApproval('received')!.queue_order,store.getQuestion('earlier-clock')!.queue_order,
+    store.queueOrder('remote','approval','remote'),store.getApproval('denied')!.queue_order];
+  assert.deepEqual(orders(),[1,2,3,4,5,6]);
+  const fresh=approval('fresh','1900-01-01');store.createApproval(fresh);
+  assert.ok(fresh.queue_order!>6);
+  store.setApprovalStatus('lost','pending');store.setApprovalStatus('denied','pending');
+  store.database.close();store=new Store(join(dir,'desk.db'));
+  assert.deepEqual(orders(),[1,2,3,4,5,6]);
+  assert.equal(store.getApproval('fresh')!.queue_order,fresh.queue_order);
 });
 
 test('receipt allocation participates in the surrounding hub transaction',t=>{

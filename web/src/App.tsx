@@ -122,7 +122,7 @@ export function App() {
   const resolvingApprovals = useRef(new Map<string, { operation: Promise<void>; status: 'sending' | 'sent' }>());
   const pendingQueueIds = useRef(new Set<string>());
   const [queueDecisionStates, setQueueDecisionStates] = useState<ReadonlyMap<string, 'sending' | 'sent' | 'failed'>>(new Map());
-  const queueActionGuardUntil = useRef(0);
+  const queueGuardDeadlines = useRef(new Map<string, number>());
   const [threadTask, setThreadTask] = useState<string | null>(null);
   const references = useThreadReferences(threadTask, hub.gone);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
@@ -1128,7 +1128,8 @@ export function App() {
     return false;
   };
   const queueDecisionReady = () => {
-    if (performance.now() >= queueActionGuardUntil.current) return true;
+    const now = performance.now();
+    if (![...queueGuardDeadlines.current.values()].some(until => until > now)) return true;
     setToast('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.');
     return false;
   };
@@ -1140,7 +1141,11 @@ export function App() {
     if (!present) return Promise.reject(new Error('이미 처리되었거나 종료된 요청입니다. 현재 대기 목록을 확인해 주세요.'));
     if (fromQueue && !queueDecisionReady()) return Promise.reject(new Error('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.'));
     // Only a submission from this screen starts the guard. Queue changes never reset it.
-    queueActionGuardUntil.current = performance.now() + 450;
+    const started = performance.now();
+    for (const [key, until] of queueGuardDeadlines.current) {
+      if (until <= started) queueGuardDeadlines.current.delete(key);
+    }
+    queueGuardDeadlines.current.set(id, started + 450);
     setQueueDecisionStates(previous => new Map(previous).set(id, 'sending'));
     const operation = Promise.resolve().then(action).catch(error => {
       // A shared workspace can acknowledge durable receipt before the runner reconnects.
@@ -1162,6 +1167,7 @@ export function App() {
       // A failed submission can be retried; a successful HTTP response still awaits hub state.
       if (resolvingApprovals.current.get(id)?.operation === operation) {
         resolvingApprovals.current.delete(id);
+        queueGuardDeadlines.current.delete(id);
         setQueueDecisionStates(previous => {
           const next = new Map(previous);
           if (pendingQueueIds.current.has(id)) next.set(id, 'failed');

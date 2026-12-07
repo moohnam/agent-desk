@@ -51,9 +51,10 @@ test('response queue always sends shortcuts to its global first request and keep
           res.writeHead(202, {'content-type':'application/json'}).end(JSON.stringify({shared_pending:true,operation_id:'fixture-pending'}));
           return;
         }
-        if (path === failNextApproval) {
+        if (path === failNextApproval?.path) {
+          const {status} = failNextApproval;
           failNextApproval = null;
-          res.writeHead(503, {'content-type':'application/json'}).end(JSON.stringify({error:'fixture approval failure'}));
+          res.writeHead(status, {'content-type':'application/json'}).end(JSON.stringify({error:'fixture approval failure'}));
           return;
         }
       }
@@ -382,18 +383,13 @@ test('response queue always sends shortcuts to its global first request and keep
       if (key==='n') { await page.waitForSelector(denyDialog); await page.click(`${denyDialog} .danger`); }
       await resolved([allow('apA'),key==='y'?allow('apB'):deny('apB')]);
     });
-    await scenario('a failed approval allows an explicit retry only after its post-action interval', async page => {
-      failNextApproval = '/api/approvals/apA';
+    for (const status of [500,409]) await scenario(`a failed HTTP ${status} approval immediately allows an explicit retry`, async page => {
+      failNextApproval = {path:'/api/approvals/apA',status};
       await page.keyboard.press('a');
       await freezeClock(page);
       await page.keyboard.press('y');
       await page.waitForFunction(() => document.querySelector('.toast')?.textContent === 'fixture approval failure');
       await resolved([allow('apA')]);
-      await page.keyboard.press('y');
-      await advanceClock(page,449);
-      await page.keyboard.press('y');
-      await resolved([allow('apA')]);
-      await advanceClock(page,1);
       await page.keyboard.press('y');
       await resolved([allow('apA'),allow('apA')]);
       await afterResponse(page);
