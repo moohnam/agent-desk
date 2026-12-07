@@ -32,7 +32,10 @@ test('response queue always sends shortcuts to its global first request and keep
     if (path.startsWith('/api/')) {
       if (req.method === 'POST') {
         let raw = ''; for await (const chunk of req) raw += chunk;
-        mutations.push({path, body: raw ? JSON.parse(raw) : null});
+        const body = raw ? JSON.parse(raw) : null;
+        // Opening a thread can also read its account list via POST.
+        const readsProfiles = /^\/api\/tasks\/[^/]+\/account-profiles$/.test(path) && body?.action === 'list';
+        if (!readsProfiles) mutations.push({path, body});
       }
       let body = data(url) ?? [];
       if (path === '/api/state') body = { ...body, tasks: body.tasks.map(task => ({ ...task, source: 'app', ...(task.id === 't2' ? {runner_id:'remote-1'} : {}) })), approvals };
