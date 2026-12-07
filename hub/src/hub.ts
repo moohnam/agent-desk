@@ -728,6 +728,8 @@ export class Hub extends DeskCore {
     const offline = !this.remotes.ready(session.id);
     const wait = !asked && content && (foreignInput || this.approvalPending(session.id) || this.connectorSwitchBlocked(session.id,this.connectorContext.getStore()) || offline ||
       this.requests.awaitsContinuation(session.id) || (c.delivery !== 'now' && (busy || this.store.queued({ sessionId: session.id }).length > 0)));
+    if (!wait && !asked && content && busy && engine === 'agy' && c.delivery === 'now')
+      this.remotes.requireAgySteering(session.id);
     // Like the mode, a model or effort tag changes the session at once; a running turn keeps its
     // model and the change applies from the next turn.
     const model = c.model; // An explicit repeat also retries a runner-side model-change failure.
@@ -791,7 +793,7 @@ export class Hub extends DeskCore {
       this.publishTask(taskId);
       this.drain(session.id);
     } else {
-      this.dispatch(session.id, c.body, c.skills, busy && engine !== 'agy' && c.delivery === 'now', skillSnapshot, undefined, input?.id);
+      this.dispatch(session.id, c.body, c.skills, busy && c.delivery === 'now', skillSnapshot, undefined, input?.id);
       if (receipt && c.mode && !model && !effort && !live && !this.remotes.canQueue(session.id) && !retryBlocked)
         receipt.notice = `${c.mode === 'auto' ? '자동 승인' : '승인 요청'} 모드로 실행을 요청했습니다.`;
     }
@@ -978,7 +980,7 @@ export class Hub extends DeskCore {
     if (this.runner.has(sessionId)) {
       unavailable = this.activateConnector(sessionId,context) || unavailable;
       warn();
-      this.runner.handle({ type: 'send', sessionId, ...(inputEventId !== undefined && {inputEventId}), ...(requestInputId && {requestInputId}), text: body+(this.connectorBroker?.inputNote(sessionId)??''), skills, steer, skillSnapshot });
+      this.runner.handle({ type: 'send', sessionId, ...(steer && session.engine === 'agy' && {requiresAgySteering:true as const}), ...(inputEventId !== undefined && {inputEventId}), ...(requestInputId && {requestInputId}), text: body+(this.connectorBroker?.inputNote(sessionId)??''), skills, steer, skillSnapshot });
     } else {
       // A new engine process: whatever ran in the background before went with the old one.
       this.background.delete(sessionId);
@@ -1142,7 +1144,8 @@ export class Hub extends DeskCore {
     if (this.store.origins.stopping(q.session_id) || this.foreignRun(q.session_id,this.store.origins.queued(q.id))) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     if (scheduled) this.store.dropScheduledReply(taskId, queuedId);
     if (!scheduled && !this.store.dequeue(q.id)) throw new HttpError(404, '대기 중인 메시지가 없습니다. 이미 보냈을 수 있습니다');
-    const steer = this.store.getSession(q.session_id)?.engine !== 'agy' && this.busy.has(q.session_id) && this.runner.has(q.session_id);
+    const steer = this.busy.has(q.session_id) && this.runner.has(q.session_id);
+    if (steer && this.store.getSession(q.session_id)?.engine === 'agy') this.remotes.requireAgySteering(q.session_id);
     if (steer && this.store.origins.run(q.session_id)?.peerId !== this.store.origins.queued(q.id)?.peerId) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     this.store.origins.restore(q.id, () => {
       const inputEventId = this.sendQueued(q.async_question_id == null ? { ...q, async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0 } : q, steer ? 'now' : 'later');

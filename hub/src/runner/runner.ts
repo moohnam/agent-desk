@@ -148,7 +148,7 @@ export class Runner {
   }
 
   /** `close`: understands the close command (older runners ignore it). */
-  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
+  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agySteering:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
 
   usageReports() {
     return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []);

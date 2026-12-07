@@ -22,6 +22,7 @@ class FakeRunner implements RunnerPort {
   engines = new Set(['claude', 'codex', 'agy']);
   sent: HubToRunner[] = [];
   sendError?: Error;
+  agySteeringSupported = true;
   private live = new Set<string>();
   private onMessage: (m: RunnerToHub) => void;
   private onConnection: (c: boolean) => void;
@@ -1982,12 +1983,32 @@ test('a missing live engine starts a new turn despite stale hub busy state', t =
 });
 
 
-test('AGY immediate inputs are new turns and task views share one question scan',t=>{
+test('a legacy AGY runner rejects steering before any mode command leaves the hub', t=>{
+  const {hub,runner,dir,taskId,sessionId}=started(setup(),'#agy #ask initial');
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  runner.agySteeringSupported=false;
+  const before=runner.sent.length;
+  assert.throws(()=>hub.sendMessage(taskId,'update #now #auto'),/AGY 현재 턴/);
+  assert.equal(runner.sent.length,before);
+  assert.equal(hub.store.getSession(sessionId)?.permission_mode,'default');
+  hub.sendMessage(taskId,'ordinary #later');
+  const waiting=hub.store.queued({taskId})[0];
+  assert.throws(()=>hub.sendQueuedNow(taskId,waiting.id),/AGY 현재 턴/);
+  assert.equal(hub.store.queued({taskId})[0].id,waiting.id);
+});
+
+test('AGY immediate inputs steer the running turn and task views share one question scan',t=>{
  const {hub,runner,dir,taskId,sessionId}=started(setup(),'#agy initial');
  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
  hub.sendMessage(taskId,'next #now');
- assert.equal(runner.last('send')!.steer,false);
- assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn:boolean}).continues_turn,false);
+ assert.equal(runner.last('send')!.steer,true);
+ assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn:boolean}).continues_turn,true);
+ hub.sendMessage(taskId,'queued #later');
+ const queued=hub.store.queued({taskId})[0];
+ assert.ok(queued);
+ hub.sendQueuedNow(taskId,queued.id);
+ assert.equal(runner.last('send')!.steer,true);
+ assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn:boolean}).continues_turn,true);
  let probes=0;const has=runner.has.bind(runner);runner.has=id=>{probes++;return has(id);};
  hub.addEvent(sessionId,taskId,'user',{text:'ordinary',delivery:'later'});
  assert.equal(probes,1,'only taskView live status probes the runner');

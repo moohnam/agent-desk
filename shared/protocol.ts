@@ -28,7 +28,7 @@ export interface SkillSnapshot { version: 1; selected: string[]; files: SkillTra
 export const PROTOCOL_VERSION = 1;
 
 /** What a runner can do: the engines it runs, and `close`: it understands the close command. */
-export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true }
+export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; agySteering?: true; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true }
 
 /** A Codex question asked in passing (delivery 'async'): the user's next message answers it. */
 export interface AsyncQuestion { title: string; options: string[] }
@@ -51,7 +51,7 @@ export type HubToRunner =
       /** The hub records subagents: the runner may send `subagent` and `subagent_event` for this session. */
       subagents?: true; subagentLinks?: { id: string; toolUseId: string; info?: SubagentInfo }[] }
   /** `steer`: add the message to the running turn (#now) instead of running it after (the hub queues #later). */
-  | { type: 'send'; sessionId: string; inputEventId?: number; requestInputId?: string; text: string; skills?: string[]; steer?: boolean; skillFiles?: SkillTransfer[]; skillSnapshot?: SkillSnapshot }
+  | { type: 'send'; sessionId: string; inputEventId?: number; requestInputId?: string; text: string; skills?: string[]; steer?: boolean; requiresAgySteering?: true; skillFiles?: SkillTransfer[]; skillSnapshot?: SkillSnapshot }
   | { type: 'request_probe'; sessionId:string;requestInputId:string }
   | { type: 'set_mode'; sessionId: string; permissionMode: PermissionMode }
   /** Changes what is given; takes effect from the next turn. */
