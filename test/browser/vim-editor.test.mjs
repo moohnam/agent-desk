@@ -2263,8 +2263,13 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
 
       const decision = id => page.waitForRequest(request => request.method() === 'POST'
         && new URL(request.url()).pathname === `/api/approvals/${id}`);
+      await page.evaluate(() => {
+        window.__queueTestNow=performance.now();
+        Object.defineProperty(performance,'now',{configurable:true,value:()=>window.__queueTestNow});
+      });
       const [allowed] = await Promise.all([decision('allow-request'), page.click(`${row} .yes`)]);
       assert.deepEqual(JSON.parse(allowed.postData()), {allow: true});
+      await page.evaluate(()=>{window.__queueTestNow+=450;});
       await page.click('.queue-row[data-queue-index="1"] .no');
       await page.type('[role="dialog"] textarea', '다시 확인');
       const [denied] = await Promise.all([decision('deny-request'), page.click('[role="dialog"] .danger')]);
