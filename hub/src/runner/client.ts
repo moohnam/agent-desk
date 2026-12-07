@@ -36,6 +36,7 @@ export interface RunnerPort {
   has(sessionId: string): boolean;
   /** Absent on test and legacy ports; only an explicit false forbids pinned inputs. */
   readonly skillSnapshotSupported?: boolean;
+  readonly agySteeringSupported?: boolean;
   readonly connectorMcpSupported?: boolean;
   /** Sends a command; throws when not connected. */
   handle(cmd: HubToRunner): void;
@@ -67,6 +68,7 @@ export class RunnerClient implements RunnerPort {
   private live = new Set<string>();
   private supportsSkillSnapshot = false;
   private supportsInstructions = false;
+  private supportsAgySteering = false;
   private supportsConnectorMcp = false;
   private supportsIpv6Mcp = false;
   private supportsModelCatalogs = false;
@@ -100,6 +102,7 @@ export class RunnerClient implements RunnerPort {
   }
 
   get connected() { return this.socket !== null && this.id !== null; }
+  get agySteeringSupported() { return this.supportsAgySteering; }
   get skillSnapshotSupported() { return this.supportsSkillSnapshot; }
 
   get connectorMcpSupported() {
@@ -113,6 +116,8 @@ export class RunnerClient implements RunnerPort {
 
   handle(cmd: HubToRunner) {
     if (!this.connected || !this.socket || this.socket.destroyed || this.socket.writable===false) throw new Error('runner not connected');
+    if (cmd.type === 'send' && cmd.requiresAgySteering && !this.supportsAgySteering)
+      throw new HttpError(409,'AGY 현재 턴에 전달하려면 로컬 러너를 업데이트하세요. 다음 턴으로 보내려면 #later를 사용하세요.');
     if ((cmd.type === 'start' || cmd.type === 'set_model') && cmd.model && modelReference(cmd.model) && !this.supportsModelCatalogs)
       throw new HttpError(409,'현재 로컬 러너는 실제 모델 ID 선택을 지원하지 않습니다. 러너를 업데이트한 뒤 다시 보내주세요');
     if ((cmd.type === 'start' || cmd.type === 'send') && cmd.skillSnapshot && !this.supportsSkillSnapshot)
@@ -179,6 +184,7 @@ export class RunnerClient implements RunnerPort {
           this.live = new Set(m.sessions.map((s) => s.sessionId));
           this.engines = new Set(m.capabilities.engines);
           this.supportsSkillSnapshot = !!m.capabilities.skillSnapshot;
+          this.supportsAgySteering = m.capabilities.agySteering === true;
           this.supportsInstructions = !!m.capabilities.instructions;
           this.supportsConnectorMcp = !!m.capabilities.connectorMcp;
           this.supportsIpv6Mcp = m.capabilities.ipv6Mcp === true;

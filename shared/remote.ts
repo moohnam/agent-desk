@@ -23,6 +23,7 @@ export interface RemoteExchange {
   accountProfiles?:true;
   accountAutoSwitch?:true;
   accountPriority?:true;
+  agySteering?:true;
   usageReports?: import('./runner-usage.ts').UsageReport[];
   /** Absent from old agents; only true means frozen desk skill commands are safe to deliver. */
   skillSnapshot?: boolean;

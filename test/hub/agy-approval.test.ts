@@ -287,3 +287,136 @@ test('AGY parent prompts recover new response-only completions once and release 
     assert.deepEqual(answers.map(a=>a[2]),['first','second','third'],'an active watcher does not suppress a parent-prompt rescan');
   }finally{monitor.reset();rmSync(dir,{recursive:true,force:true});}
 });
+
+for (const firstReply of ['original','steer']) for (const steerReason of ['end_turn','cancelled']) test(`AGY overlaps #now but keeps #later queued until both replies (${firstReply} first, steer ${steerReason})`, () => {
+  const dir=mkdtempSync(join(tmpdir(),'desk-agy-steer-'));
+  try {
+    const cli=join(dir,'agy');
+    writeFileSync(cli,`#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import {createInterface} from 'node:readline';
+import {existsSync, writeFileSync} from 'node:fs';
+import {setTimeout as wait} from 'node:timers/promises';
+if(process.argv[2]==='models'){console.log('gemini-3.8-flash-medium');process.exit(0);}
+const reply=(id,result)=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
+let original;
+for await(const line of createInterface({input:process.stdin})){
+  const r=JSON.parse(line);
+  if(r.method!=='session/prompt'){
+    reply(r.id,r.method==='initialize'?{protocolVersion:1}:r.method==='session/new'?{sessionId:'native'}:{});
+    continue;
+  }
+  assert.equal(r.params.sessionId,'native');
+  const text=r.params.prompt[0].text;
+  if(original===undefined){assert.ok(text.endsWith('initial'));original=r.id;writeFileSync('active','');continue;}
+  if(text==='steer'){
+    const ids=${JSON.stringify(firstReply)}==='original'?[original,r.id]:[r.id,original];
+    reply(ids[0],{stopReason:ids[0]===original?'end_turn':${JSON.stringify(steerReason)}});
+    writeFileSync('partial','');
+    while(!existsSync('finish'))await wait(5);
+    reply(ids[1],{stopReason:ids[1]===original?'end_turn':${JSON.stringify(steerReason)}});
+  }else{
+    assert.equal(text,'later');
+    reply(r.id,{stopReason:'end_turn'});
+  }
+}
+`,{mode:0o755});
+    const adapter=new URL('../../hub/src/runner/agy.ts',import.meta.url).href;
+    const driver=`
+import assert from 'node:assert/strict';
+import {existsSync,writeFileSync} from 'node:fs';
+import {setTimeout as wait} from 'node:timers/promises';
+import {startAgy} from ${JSON.stringify(adapter)};
+const endings=[]; let idle=0;
+const engine=startAgy({sessionId:'desk',cwd:process.cwd(),prompt:'initial',permissionMode:'default',emit(m){
+  if(m.type==='busy'&&!m.busy)idle++;
+  if(m.type==='event'&&m.event.kind==='status'){
+    if(m.event.state==='error')throw Error(m.event.detail.message);
+    if(['interrupted','turn_done'].includes(m.event.state))endings.push(m.event.state);
+  }
+}});
+try{
+  if (${JSON.stringify(firstReply)}==='steer') while(!existsSync('active'))await wait(5);
+  engine.send('steer',[],true);
+  engine.send('later');
+  while(!existsSync('partial'))await wait(5);
+  await wait(40);
+  assert.deepEqual([endings,idle],[[],0]);
+  writeFileSync('finish','');
+  while(!idle)await wait(5);
+  assert.deepEqual([endings,idle],[[${JSON.stringify(steerReason)}==='cancelled'?'interrupted':'turn_done','turn_done'],1]);
+}finally{engine.close();}
+`;
+    const result=spawnSync(process.execPath,['--input-type=module','-e',driver],{
+      cwd:dir,env:{...process.env,AGY_BIN:cli},encoding:'utf8',timeout:8000,
+    });
+    assert.equal(result.status,0,result.stderr||String(result.error));
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test('AGY starts a #now awaiting mode acknowledgement before the following ordinary input when its turn ends', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-agy-mode-order-'));
+  try {
+    const cli = join(dir, 'agy');
+    writeFileSync(cli, `#!/usr/bin/env node
+import {createInterface} from 'node:readline';
+import {writeFileSync} from 'node:fs';
+if (process.argv[2] === 'models') { console.log('gemini-3.8-flash-medium'); process.exit(0); }
+const reply = (id, result) => console.log(JSON.stringify({jsonrpc:'2.0', id, result}));
+const received = [];
+let original;
+for await (const line of createInterface({input:process.stdin})) {
+  const r = JSON.parse(line);
+  if (r.method === 'session/prompt') {
+    if (original === undefined) {
+      original = r.id;
+      writeFileSync('active', '');
+    } else {
+      received.push(r.params.prompt[0].text);
+      reply(r.id, {stopReason:'end_turn'});
+      if (received.length === 2) {
+        writeFileSync('order', JSON.stringify(received));
+        writeFileSync('received-both', '');
+      }
+    }
+  } else if (r.method === 'session/set_mode' && r.params.modeId === 'auto') {
+    reply(original, {stopReason:'end_turn'});
+    reply(r.id, {});
+  } else {
+    reply(r.id, r.method === 'initialize' ? {protocolVersion:1} : r.method === 'session/new' ? {sessionId:'native'} : {});
+  }
+}
+`, {mode:0o755});
+    const adapter = new URL('../../hub/src/runner/agy.ts', import.meta.url).href;
+    const driver = `
+import assert from 'node:assert/strict';
+import {existsSync, readFileSync} from 'node:fs';
+import {setTimeout as wait} from 'node:timers/promises';
+import {startAgy} from ${JSON.stringify(adapter)};
+const boundaries = [];
+const engine = startAgy({sessionId:'desk', cwd:process.cwd(), prompt:'original', permissionMode:'default', emit(m) {
+  if (m.type === 'busy' && !m.busy) boundaries.push('idle');
+  if (m.type === 'busy' && m.busy && m.inputEventId !== undefined) boundaries.push(m.inputEventId);
+  if (m.type === 'event' && m.event.kind === 'status') {
+    if (m.event.state === 'error') throw Error(m.event.detail.message);
+    if (m.event.state === 'turn_done') boundaries.push('done');
+  }
+}});
+try {
+  while (!existsSync('active')) await wait(5);
+  const changing = engine.setMode('auto');
+  engine.send('steer', [], true, undefined, undefined, 222);
+  engine.send('ordinary', [], false, undefined, undefined, 333);
+  await changing;
+  while (!existsSync('received-both')) await wait(5);
+  assert.deepEqual(JSON.parse(readFileSync('order', 'utf8')), ['steer', 'ordinary']);
+  while (boundaries.length < 6) await wait(5);
+  assert.deepEqual(boundaries, ['done', 222, 'done', 333, 'done', 'idle']);
+} finally { engine.close(); }
+`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', driver], {
+      cwd:dir, env:{...process.env, AGY_BIN:cli}, encoding:'utf8', timeout:8000,
+    });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});

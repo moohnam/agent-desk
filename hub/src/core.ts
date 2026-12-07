@@ -153,7 +153,7 @@ export class DeskCore {
   addEvent<K extends EventKind>(sessionId: string, taskId: string, kind: K, payload: EventPayloads[K]): Event {
     const session = kind === 'user' ? this.store.getSession(sessionId) : undefined;
     if (session) payload = {...payload, continues_turn: (payload as EventPayloads['user']).delivery === 'now'
-      && session.engine !== 'agy' && this.busy.has(sessionId) && this.runner.has(sessionId)};
+      && this.busy.has(sessionId) && this.runner.has(sessionId)};
     const event = this.store.addEvent(sessionId, taskId, kind, payload, this.eventTime);
     this.store.touchTask(taskId);
     // Live events come cut like the feed's (feedEvent); an open thread fetches clipped ones whole.

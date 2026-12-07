@@ -15,7 +15,7 @@ import type { SkillStore } from '../skills.ts';
 import { checkUsageReport, type UsageReading, type UsageReport, type UsageRequest, type UsageTarget } from '../../../shared/runner-usage.ts';
 import { UsageProbe } from './usage-probe.ts';
 
-type Peer = { id: string; address: string; token_hash: string; journal_id: string | null; event_ack: number; sent_through: number; last_seen: string | null; engines: string; sessions: string; skill_snapshot: number; instructions: number; connector_mcp: number };
+type Peer = { id: string; address: string; token_hash: string; journal_id: string | null; event_ack: number; sent_through: number; last_seen: string | null; engines: string; sessions: string; skill_snapshot: number; instructions: number; connector_mcp: number; agy_steering: number };
 type CommandRow = { seq: number; payload: string };
 type PreviousModel = Pick<Session, 'model' | 'effort'>;
 type StoredCommand = HubToRunner & { previousModel?: PreviousModel };
@@ -25,7 +25,8 @@ const integer = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
 const ALIVE_MS = 15_000;
 const UPDATE_RUNNER = '러너를 업데이트한 뒤 스레드에서 필요한 요청을 다시 보내세요.';
 
-function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean; autoSwitch?:boolean; priority?:boolean }) {
+function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean; autoSwitch?:boolean; priority?:boolean; agySteering?:boolean }) {
+  if(command.type==='send' && command.requiresAgySteering && !caps.agySteering)return 'AGY 현재 턴 전달';
   if(command.type==='account_profiles'&&!caps.accounts)return '계정 프로필';
   if(command.type==='account_profiles' && command.request.action==='priority' && !caps.priority)return '계정 우선순위';
   if(command.type==='account_profiles' && command.request.action==='autoSwitch' && !caps.autoSwitch)return '계정 자동 전환';
@@ -57,6 +58,8 @@ export function ensureRemoteTables(db:DatabaseSync) {
     db.exec('ALTER TABLE remote_runner ADD COLUMN skill_snapshot INTEGER NOT NULL DEFAULT 0');
   if (!(db.prepare('PRAGMA table_info(remote_runner)').all() as {name:string}[]).some(c=>c.name==='instructions'))
     db.exec('ALTER TABLE remote_runner ADD COLUMN instructions INTEGER NOT NULL DEFAULT 0');
+  if (!(db.prepare('PRAGMA table_info(remote_runner)').all() as {name:string}[]).some(c=>c.name==='agy_steering'))
+    db.exec('ALTER TABLE remote_runner ADD COLUMN agy_steering INTEGER NOT NULL DEFAULT 0');
   if (!(db.prepare('PRAGMA table_info(remote_runner)').all() as {name:string}[]).some(c=>c.name==='connector_mcp'))
     db.exec('ALTER TABLE remote_runner ADD COLUMN connector_mcp INTEGER NOT NULL DEFAULT 0');
 }
@@ -212,6 +215,11 @@ export class RemoteRunners implements RunnerPort {
   private online(p: Peer) { return !this.syncing.has(p.id) && this.heartbeatAlive(p); }
   ready(sessionId: string) { const p = this.sessionPeer(sessionId); return p ? this.online(p) : this.local.connected; }
   canQueue(sessionId: string) { return !!this.sessionPeer(sessionId); }
+  requireAgySteering(sessionId: string) {
+    const peer = this.sessionPeer(sessionId);
+    if (peer ? peer.agy_steering !== 1 : this.local.agySteeringSupported === false)
+      throw new HttpError(409,'AGY 현재 턴에 전달하려면 러너를 업데이트하세요. 다음 턴으로 보내려면 #later를 사용하세요.');
+  }
   canConnector(sessionId: string) { const peer = this.sessionPeer(sessionId);
     return peer ? peer.connector_mcp === 1 : this.local.connectorMcpSupported === true; }
   canSnapshot(sessionId?: string) { const peer = sessionId ? this.sessionPeer(sessionId) : undefined;
@@ -294,7 +302,7 @@ export class RemoteRunners implements RunnerPort {
     const peer = this.sessionPeer(cmd.sessionId);
     if (!peer) { this.local.handle(cmd); return; }
     const feature = unsupported(cmd, { models: this.modelSupport.get(peer.id),
-      connector: peer.connector_mcp === 1, instructions: peer.instructions === 1, skills: peer.skill_snapshot === 1, accounts:this.profileSupport.has(peer.id) });
+      agySteering: peer.agy_steering === 1, connector: peer.connector_mcp === 1, instructions: peer.instructions === 1, skills: peer.skill_snapshot === 1, accounts:this.profileSupport.has(peer.id) });
     if (feature) throw new HttpError(409, `현재 원격 러너는 ${feature} 기능을 지원하지 않습니다. ${UPDATE_RUNNER}`);
     if (cmd.type === 'start') {
       const location = remoteLocation(cmd.cwd);
@@ -333,15 +341,15 @@ export class RemoteRunners implements RunnerPort {
     let rejected = false;
     let uncertainThrough = 0;
     const live = new Map(input.sessions.map(session => [session.sessionId, session]));
-    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority };
-    if (caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts && caps.autoSwitch && caps.priority) return false;
+    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true };
+    if (caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts && caps.autoSwitch && caps.priority && caps.agySteering) return false;
     for (const row of this.commandBatch(peer.id)) {
       const command = JSON.parse(row.payload) as StoredCommand;
       const feature = unsupported(command, caps);
       if (!feature || command.type === 'auth') continue;
       const removed = this.db.prepare(`DELETE FROM remote_command WHERE runner_id = ? AND session_id = ? AND
-        (seq = ? OR (seq > ? AND (kind IN ('start','send') OR (? = 1 AND kind = 'set_model')))) RETURNING seq`)
-        .all(peer.id, command.sessionId, row.seq, row.seq, command.type === 'set_model' ? 1 : 0) as { seq: number }[];
+        (seq = ? OR (? AND seq > ? AND (kind IN ('start','send') OR (? = 1 AND kind = 'set_model')))) RETURNING seq`)
+        .all(peer.id, command.sessionId, row.seq, Number(!(command.type === 'send' && command.requiresAgySteering && !caps.agySteering)), row.seq, command.type === 'set_model' ? 1 : 0) as { seq: number }[];
       if (!removed.length) continue;
       rejected = true;
       const sequences = removed.map(entry => entry.seq).sort((a, b) => a - b);
@@ -409,8 +417,8 @@ export class RemoteRunners implements RunnerPort {
         else this.onMessage(value,item.created_at);
       }
       this.profilesHello(id,input.accountProfiles===true,input.accountAutoSwitch===true,input.accountPriority===true);
-      this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ? WHERE id = ?')
-        .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, id);
+      this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ?, agy_steering = ? WHERE id = ?')
+        .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, input.agySteering === true ? 1 : 0, id);
       if (!input.more) {
         const rejected = this.rejectUnsupported(peer, input);
         this.syncing.delete(id);
@@ -424,7 +432,7 @@ export class RemoteRunners implements RunnerPort {
       if (!input.more) for (const row of this.commandBatch(id)) {
         const { previousModel: _, ...value } = JSON.parse(row.payload) as StoredCommand;
         // A batch may reveal more commands after pruning. Leave an incompatible sequence for the next exchange.
-        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority })) break;
+        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true })) break;
         bytes += Buffer.byteLength(row.payload);
         if (bytes > 8 * 1024 * 1024) break;
         commands.push({ seq: row.seq, value });

@@ -80,7 +80,7 @@ function stopTree(proc: ChildProcess, signal: NodeJS.Signals) {
 }
 
 /** A message waiting for its turn. */
-interface Turn { text: string; skills?: string[]; skillSnapshotHome?: string }
+interface Turn { text: string; inputEventId?: number; skills?: string[]; skillSnapshotHome?: string }
 
 interface Pending { answer(allow: boolean): void; timer: NodeJS.Timeout }
 
@@ -101,6 +101,7 @@ export const startAgy: StartEngine = (opts) => {
   let switching: Promise<void> = Promise.resolve();
   let selectionError: Error | undefined;
   let deliveryVersion = 0;
+  let deliveryOrder = Promise.resolve();
   const deferredSends = new Set<symbol>();
   /** The model id the running process uses; a different wanted one restarts it between turns. */
   let running: string | null = null;
@@ -109,8 +110,10 @@ export const startAgy: StartEngine = (opts) => {
   let conversationId: string | null = opts.fork ? null : opts.resume ?? null;
   let child: ChildProcess | null = null;
   let closing = false;
-  /** agy can't add to a running turn, so every message waits for the turn before it. */
-  const turns = new TurnQueue<Turn>((turn) => void startTurn(turn), (busy) => emit({ type: 'busy', sessionId, busy }));
+  /** Ordinary inputs wait for the preceding turn. Steering uses the active ACP session. */
+  const turns = new TurnQueue<Turn>((turn) => void startTurn(turn), busy => {
+    if (busy || !deferredSends.size) emit({type:'busy',sessionId,busy});
+  });
   const pending = new Map<string, Pending>();
   const stderrTail = new StderrTail();
   /** The last stderr lines, to add to a message about the process ending. */
@@ -121,6 +124,7 @@ export const startAgy: StartEngine = (opts) => {
   let modeChange = Promise.resolve();
   let first = true;
   let prompting = false;
+  let steerActive: ((input: Turn) => void) | undefined;
   let assistantText = '';
   const tools = new Map<string, string>();
   const flushText = () => {
@@ -138,6 +142,7 @@ export const startAgy: StartEngine = (opts) => {
   const turnEnded = (state: 'turn_done' | 'error' | 'interrupted', detail: Record<string, unknown>) => {
     if (!turns.active) return;
     prompting = false;
+    steerActive = undefined;
     flushText();
     if(state !== 'turn_done') {
       for (const id of tools.values()) event({kind:'tool_result',toolUseId:id,isError:true,text:'끝나지 않음'});
@@ -304,7 +309,10 @@ export const startAgy: StartEngine = (opts) => {
   /** Runs a turn; the queue calls it when the one before has ended. */
   const startTurn = async (turn: Turn) => {
     const seq = ++turnSeq;
+    if (turn.inputEventId !== undefined) emit({type:'busy',sessionId,busy:true,inputEventId:turn.inputEventId});
     const current = () => !closing && turns.active && seq === turnSeq;
+    const earlyInputs: Turn[] = [];
+    steerActive = input => { earlyInputs.push(input); };
     try {
       const choice = family, wantedEffort = effort, version = selectionVersion;
       let model = selectedId;
@@ -329,8 +337,33 @@ export const startAgy: StartEngine = (opts) => {
       if (appliedMode !== mode) throw new Error(`승인 모드를 확인할 수 없어 입력을 실행하지 않았습니다. ${MODE_LABEL[mode]} 태그와 입력을 다시 보내세요.`);
       children.beforePrompt(readySession!);
       prompting = true;
-      const result = await proc.call('session/prompt',{sessionId:readySession,prompt:[{type:'text',text:turnText(turn)}]});
-      if (current()) turnEnded(result?.stopReason==='cancelled'?'interrupted':'turn_done',{subtype:result?.stopReason});
+      const session = readySession!;
+      const prompt = (input: Turn) => proc.call('session/prompt', {
+        sessionId: session, prompt: [{type:'text', text:turnText(input)}],
+      });
+      // Either RPC can reply first. The queue advances once all prompts in this turn settle.
+      const outstanding = new Set<Promise<void>>();
+      let nextPrompt = 0;
+      let latestReply: { index: number; reason?: string } | undefined;
+      steerActive = input => {
+        const index = ++nextPrompt;
+        const sent = prompt(input).then(result => {
+          if (!latestReply || index > latestReply.index) latestReply = {index, reason:result?.stopReason};
+        }, error => {
+          if (current()) event({kind:'status',state:'warning',detail:{message:`AGY에 추가 지시를 전달하지 못했습니다: ${error.message}`}});
+        }).finally(() => outstanding.delete(sent));
+        outstanding.add(sent);
+      };
+      const original = prompt(turn);
+      for (const input of earlyInputs) steerActive(input);
+      let result;
+      try {
+        result = await original;
+      } finally {
+        while (current() && outstanding.size) await Promise.all(outstanding);
+      }
+      const reason = latestReply?.reason ?? result?.stopReason;
+      if (current()) turnEnded(reason==='cancelled'?'interrupted':'turn_done',{subtype:reason});
     } catch (err) {
       if (!current()) return;
       turnEnded('error', { message: `agy 요청 실패: ${err instanceof Error ? err.message : String(err)}` });
@@ -341,21 +374,39 @@ export const startAgy: StartEngine = (opts) => {
     event({ kind: 'status', state: 'warning', detail: { message: 'agy는 대화 복제(#fork)를 지원하지 않아 새 대화로 시작합니다' } });
   }
 
-  const send = (text: string, skills?: string[], _steer?: boolean, skillSnapshotHome?: string) => {
+  const send = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, _requestInputId?: string, inputEventId?: number) => {
     if (closing) return;
+    const targetTurn = turns.active ? turnSeq : turnSeq + 1;
     const version = deliveryVersion, token = Symbol();
     deferredSends.add(token);
     emit({ type: 'busy', sessionId, busy: true });
-    // #now waits like #later (see turns).
-    void switching.then(() => {
-      deferredSends.delete(token);
+    // Routing is ordered; the ACP prompts themselves may overlap. A mode change
+    // must not let a later input start a different turn ahead of this one.
+    deliveryOrder = Promise.all([deliveryOrder, switching]).then(async () => {
       if (closing || version !== deliveryVersion) return;
       if (selectionError) {
+        deferredSends.delete(token);
         event({kind:'status',state:'error',detail:{message:`모델 변경을 적용하지 못해 입력을 실행하지 않았습니다: ${selectionError.message}`}});
-        if (!turns.active) emit({type:'busy',sessionId,busy:false});
+        if (!turns.active && !deferredSends.size) emit({type:'busy',sessionId,busy:false});
         return;
       }
-      turns.push({ text, skills, skillSnapshotHome });
+      const input = { text, skills, skillSnapshotHome, inputEventId };
+      if (steer && steerActive && prompting) {
+        let change;
+        do {
+          change = modeChange;
+          await change.catch(() => {});
+        } while (change !== modeChange);
+        if (closing || version !== deliveryVersion) return;
+        if (prompting && appliedMode !== mode) {
+          deferredSends.delete(token);
+          event({kind:'status',state:'warning',detail:{message:'승인 모드를 확인할 수 없어 추가 지시를 전달하지 않았습니다.'}});
+          return;
+        }
+      }
+      deferredSends.delete(token);
+      if (steer && steerActive && targetTurn === turnSeq) steerActive(input);
+      else turns.push(input);
     });
   };
   send(opts.prompt, opts.skills, false, opts.skillSnapshotHome);

@@ -878,3 +878,19 @@ test('an older profile-capable runner can take ordinary work after a pending aut
   assert.throws(()=>t.hub.remotes.profileOperation(id,{action:'autoSwitch',enabled:false}),/자동 전환/);
  }finally{t.cleanup();}
 });
+
+test('remote AGY steering checks the connected runner and preserves ordinary sends after a downgrade',()=>{
+  const t=setup();
+  try {
+    const task=t.hub.compose(`@remote:ws20:${t.dir} #agy initial`);
+    t.exchange();t.exchange();
+    assert.throws(()=>t.hub.sendMessage(task.id,'immediate #now'),/AGY 현재 턴/);
+    const id=t.registered.runner.id;
+    t.hub.atomic(()=>t.hub.remotes.exchange(id,{...t.request(),agySteering:true}));
+    t.hub.sendMessage(task.id,'immediate #now');
+    const sessionId=t.store.latestSession(task.id)!.id;
+    t.hub.remotes.handle({type:'send',sessionId,text:'ordinary'});
+    const reply=t.exchange();
+    assert.deepEqual(reply.commands.filter(c=>c.value.type==='send').map(c=>c.value.type==='send'&&c.value.text),['ordinary']);
+  } finally {t.cleanup();}
+});
