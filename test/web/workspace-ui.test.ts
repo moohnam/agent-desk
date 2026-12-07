@@ -33,10 +33,10 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   const context = { window: { addEventListener() {}, removeEventListener() {} }, exports: {}, require: (name: string) => {
     if (name === './usageReader.ts' && !(name in imports)) return load('usageReader.ts', {}, globals);
     if (name === './ThreadUsage.tsx') return { ThreadUsage: () => null };
-    if (name === './format.ts' && !(name in imports)) return format;
     if (name === './keys.ts') return keys;
     if (name === './slackEmoji.ts') return slackEmoji;
     if (name === './EditorInput.tsx' && !(name in imports)) return { EditorInput: () => null, editorText: (text: string) => text, inputElement: (input: any) => input?.element ?? input };
+    if (name === './format.ts' && !(name in imports)) return format;
     assert.ok(name in imports, `missing mock: ${name}`);
     return imports[name];
   }, ...globals };
