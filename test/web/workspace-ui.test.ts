@@ -18,6 +18,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as compose from '../../shared/compose.ts';
 import * as modelCatalog from '../../shared/model-catalog.ts';
+import * as format from '../../web/src/format.ts';
 import * as scheduledReply from '../../shared/scheduled-reply.ts';
 import * as runnerUsage from '../../shared/runner-usage.ts';
 import * as questionInput from '../../shared/question-input.ts';
@@ -37,6 +38,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
     if (name === './keys.ts') return keys;
     if (name === './slackEmoji.ts') return slackEmoji;
     if (name === './EditorInput.tsx' && !(name in imports)) return { EditorInput: () => null, editorText: (text: string) => text, inputElement: (input: any) => input?.element ?? input };
+    if (name === './format.ts' && !(name in imports)) return format;
     assert.ok(name in imports, `missing mock: ${name}`);
     return imports[name];
   }, ...globals };

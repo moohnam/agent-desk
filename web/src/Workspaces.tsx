@@ -87,11 +87,11 @@ function Deliveries({workspaceId,onClose,inline=false}:{workspaceId:string;onClo
   </div>;
   return inline?content:<Modal title="공유 러너 전달 내역" onClose={onClose}>{content}</Modal>;
 }
-export function WorkspaceConnections() {
+export function WorkspaceConnections({onManagePeers}: {onManagePeers:(id:string)=>void}) {
   const [links,setLinks]=useState<SharedWorkspaceView[]>([]);
   const [name,setName]=useState(''),[url,setUrl]=useState(''),[token,setToken]=useState(''),[edit,setEdit]=useState<string>();
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
-  const [ssh,setSsh]=useState(true),[publicKey,setPublicKey]=useState(''),[workspaceId,setWorkspaceId]=useState(''),[manage,setManage]=useState<string>();
+  const [ssh,setSsh]=useState(true),[publicKey,setPublicKey]=useState(''),[workspaceId,setWorkspaceId]=useState('');
   const [keys,setKeys]=useState<{key:string; fingerprint:string; comment:string}[]>([]),[loadingKeys,setLoadingKeys]=useState(true);
   const [hubName,setHubName]=useState(''),[ownerName,setOwnerName]=useState(''),[requesting,setRequesting]=useState(false);
   const [outgoing,setOutgoing]=useState<OutgoingConnectRequest[]>([]);
@@ -144,7 +144,7 @@ export function WorkspaceConnections() {
     {links.map(l=><div key={l.id} className="field-group"><strong>{l.name}</strong> · 미전달 {l.pending}개
       <div className="row">
       <button className="btn" onClick={()=>{setEdit(l.id);setName(l.name);setUrl(l.url);setToken('');setSsh(true);setRequesting(!l.publicKey);setPublicKey(l.publicKey??defaultKey);setWorkspaceId(l.workspace_id);}}>연결 갱신</button>
-      {l.publicKey&&<button className="btn" onClick={()=>setManage(l.id)}>허브 승인 관리</button>}
+      {l.publicKey&&<button className="btn" onClick={()=>onManagePeers(l.id)}>허브 승인 관리</button>}
       <button className="btn" disabled={busy||!!l.pending} onClick={async()=>{if(busy)return;setBusy(true);try{await workspaceCall(`/${l.id}`,'DELETE');await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}}>연결 제거</button></div>
     </div>)}
     {outgoing.map(item=><p className="small" role="status" key={item.id}>{item.name} ·
@@ -169,36 +169,46 @@ export function WorkspaceConnections() {
       <button className="btn" disabled={busy || requesting&&ssh&&!keys.some(k=>k.key===publicKey)}>{requesting&&ssh?'연결 요청 보내기':edit?'연결 갱신':'공유 러너 연결'}</button>
     </form>
     <p className="small muted">기존 원격 러너와 공유 러너는 실행 방식이 다릅니다. 공유 러너를 먼저 설치하고 SSH 터널 또는 HTTPS 연결을 준비하세요. 최초 관리자는 러너 머신에서 등록하며, 이후 허브는 관리자가 승인합니다.</p>
-    {manage&&<SshPeers workspaceId={manage} onClose={()=>setManage(undefined)}/>}
     <button className="btn" disabled={busy} onClick={()=>void refresh().catch(e=>setError(e.message))}>목록 다시 확인</button>
     {error&&<p className="error">{error}</p>}
   </section>;
 }
 
-export function SshPeers({workspaceId,onClose,requestsView}:{workspaceId:string;onClose:()=>void;
-  requestsView?:ReturnType<typeof useWorkspaceRequests>}) {
+export function SshPeers({workspaceId,onClose,requestsView,onDecision,decisionStates}:{workspaceId:string;onClose:()=>void;
+  requestsView?:ReturnType<typeof useWorkspaceRequests>;
+  decisionStates?:ReadonlyMap<string,'sending'|'sent'|'failed'>;
+  onDecision?:(request:WorkspaceConnectRequest,action:()=>Promise<unknown>)=>Promise<void>}) {
   const { confirm, confirmation } = useConfirm();
   const [peers,setPeers]=useState<SshPeerView[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [name,setName]=useState(''),[ownerName,setOwnerName]=useState(''),[publicKey,setPublicKey]=useState('');
+  const performing=useRef(false);
   const base=`/${workspaceId}/ssh-peers`;
   const ownRequests=useWorkspaceRequests(!requestsView);
   const incoming=requestsView??ownRequests;
   const requests=incoming.requests.filter(request=>request.linkId===workspaceId);
-  const decide=(id:string,approve:boolean)=>workspaceCall(`/${workspaceId}/ssh-requests/${id}`,'POST',{approve});
+  const decide=(request:WorkspaceConnectRequest,approve:boolean)=>{
+    const action=()=>workspaceCall(`/${workspaceId}/ssh-requests/${request.id}`,'POST',{approve});
+    return onDecision?onDecision(request,action):action();
+  };
 
   const refresh=()=>workspaceCall<SshPeerView[]>(base).then(setPeers);
   useEffect(()=>{void refresh().catch(e=>setError(e.message));},[workspaceId]);
-  const perform=async(work:()=>Promise<unknown>)=>{if(busy)return;setBusy(true);setError('');try{await work();await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
+  const perform=async(work:()=>Promise<unknown>)=>{if(performing.current)return;performing.current=true;setBusy(true);setError('');try{await work();await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{performing.current=false;setBusy(false);}};
   return <>{confirmation}<Modal title="공유 러너 허브 승인" onClose={onClose}><div className="form">
     <button className="btn" disabled={busy} onClick={()=>void perform(refresh)}>상태 다시 확인</button>
     <p className="small">첫 관리자 허브에서만 승인할 수 있습니다. 연결 권한을 취소하면 해당 허브가 요청한 실행을 중단하고 대기 입력을 취소합니다.</p>
-    {requests.map(request=><div key={request.id} className="field-group">
+    {requests.map(request=>{
+      const status=decisionStates?.get(`workspace:${request.linkId}:${request.id}`);
+      const pending=status==='sending'||status==='sent';
+      return <div key={request.id} className="field-group">
       <strong>연결 요청 · {request.name} · {request.ownerName}</strong><p className="small">{request.fingerprint}</p>
+      {pending&&<p className="small" role="status">{status==='sending'?'전송 중…':'처리 결과 대기 중…'}</p>}
+      {status==='failed'&&<p className="error" role="status">전송 실패 · 다시 시도하세요</p>}
       <div className="row">
-        <button className="btn" disabled={busy} onClick={()=>void perform(async()=>{await decide(request.id,true);await incoming.refresh();})}>승인</button>
-        <button className="btn" disabled={busy} onClick={()=>void perform(async()=>{await decide(request.id,false);await incoming.refresh();})}>거절</button>
+        <button className="btn" disabled={busy||pending} onClick={()=>void perform(async()=>{await decide(request,true);await incoming.refresh();})}>승인</button>
+        <button className="btn" disabled={busy||pending} onClick={()=>void perform(async()=>{await decide(request,false);await incoming.refresh();})}>거절</button>
       </div>
-    </div>)}
+    </div>;})}
     {peers.map(p=><div className="field-group" key={p.peerId}><strong>{p.name} · {p.ownerName}</strong><p className="small">{p.admin?'관리자':p.revoked?'연결 취소됨':'승인됨'} · {p.fingerprint}</p>
       {!p.admin&&!p.revoked&&<button className="btn" disabled={busy} onClick={async()=>{if(await confirm(`${p.name}의 실행과 대기 입력을 중단하고 연결 권한을 취소할까요?`))void perform(()=>workspaceCall(`${base}/${p.peerId}`,'DELETE'));}}>연결 권한 취소</button>}
     </div>)}

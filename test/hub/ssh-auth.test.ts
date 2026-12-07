@@ -100,9 +100,11 @@ test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation an
   await assert.rejects(sshLogin(url,workspace.id,enrolledKey,AbortSignal.timeout(10000)),{status:401});
   const list=async (auth=headers)=>fetch(url+'/v1/ssh/requests',{headers:auth});
   assert.equal((await list({...headers,authorization:`Bearer ${memberSession.token}`})).status,403);
-  let [incoming]=await (await list()).json() as {id:string;name:string;ownerName:string;fingerprint:string}[];
+  let [incoming]=await (await list()).json() as {id:string;name:string;ownerName:string;fingerprint:string;queue_order:number}[];
   assert.equal(incoming.ownerName,initial.ownerName);
   assert.equal(incoming.fingerprint,publicKey(enrolledKey).fingerprint);
+  assert.ok(Number.isSafeInteger(incoming.queue_order) && incoming.queue_order>0);
+  assert.equal((await (await list()).json() as typeof incoming[])[0].queue_order,incoming.queue_order);
   const respond=(approve:boolean,auth=headers)=>fetch(url+'/v1/ssh/requests/'+incoming.id,{
     method:'POST',headers:{...auth,'content-type':'application/json'},body:JSON.stringify({approve}),
   });

@@ -1,4 +1,5 @@
-import type { Post } from './types.ts';
+import { ASK_USER } from '../../shared/protocol.ts';
+import type { Approval, Post } from './types.ts';
 
 /** Some WebKit IME confirmation events are marked only by the legacy key code. */
 export function imeKey(e: KeyboardEvent): boolean {
@@ -24,6 +25,28 @@ export function releaseImeEscape(stroke: number | undefined, event: KeyboardEven
 /** Without a selected post, reply to the column's task or its newest post (feed order). */
 export function replyTaskId(selected: Post | undefined, threadTask: string | null, columnTaskIds?: string[], newest?: Post): string | null {
   return selected?.taskId ?? threadTask ?? (columnTaskIds?.length === 1 ? columnTaskIds[0] : null) ?? newest?.taskId ?? null;
+}
+
+/** In queue mode, keyboard actions always target the oldest request in the full queue. */
+export function onResponseQueueKey<Item extends { kind: string; approval?: Approval }>(key: string, queue: readonly Item[], actions: {
+  allow: (approval: Approval) => void;
+  deny: (approval: Approval) => void;
+  open: (item: Item) => void;
+  hint: (message: string) => void;
+}): boolean {
+  // Consume navigation even in an empty queue, so it cannot move the deck underneath.
+  if (['j', 'k', 'ArrowDown', 'ArrowUp'].includes(key)) return true;
+  if (!['y', 'n', 'Enter'].includes(key)) return false;
+  const item = queue[0];
+  if (!item) return true;
+  if (key === 'Enter') actions.open(item);
+  else if (item.kind === 'approval' && item.approval && item.approval.tool_name !== ASK_USER) {
+    if (key === 'y') actions.allow(item.approval);
+    else actions.deny(item.approval);
+  } else actions.hint(item.kind === 'workspace'
+    ? '연결 요청은 Enter로 승인 관리에서 확인합니다.'
+    : '질문은 Enter로 스레드를 열어 답합니다.');
+  return true;
 }
 
 /**
