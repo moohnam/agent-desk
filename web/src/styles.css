@@ -310,7 +310,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .md strong { color: var(--md-bold); font-size: 1.04em; }
 .md em { color: var(--md-italic); font-size: 1.02em; }
 .md :is(strong, em) :is(strong, em) { font-size: inherit; }
-.md strong em { color: var(--md-bold); }
+.md em strong { font-size: calc(1.04em / 1.02); }
+.md strong :is(strong, em) { font-size: inherit; color: var(--md-bold); }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin: 0 0 8px; }
