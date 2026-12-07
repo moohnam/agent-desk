@@ -3,7 +3,7 @@ import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
 import { enrollmentCall, requestEnrollment, sshLogin } from './ssh-client.ts';
 import { agentPublicKeys, validatePublicKey } from './ssh-signature.ts';
 import { readSse } from './sse-reader.ts';
-import type { EngineUsage, HubMessage } from '../../shared/api.ts';
+import type { DeskState, EngineUsage, HubMessage } from '../../shared/api.ts';
 import { isNoteInput, needsDefaultInstructions, NOTE_CUT_ROUTE, workspaceRoute } from './workspace-api.ts';
 import { checkUsageReading, checkUsageTargets, type UsageReading, type UsageTarget } from '../../shared/runner-usage.ts';
 import type { UsageQuery } from './runner/usage-probe.ts';
@@ -11,7 +11,7 @@ import { DEFAULT_INSTRUCTIONS } from './instruction-store.ts';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { Readable } from 'node:stream';
+import { once } from 'node:events';
 import type { SharedWorkspaceView, WorkspaceOperation, WorkspaceRemoval, SshConnectRequest, WorkspaceConnectRequest, OutgoingConnectRequest } from '../../shared/workspace.ts';
 import type { Store } from './db.ts';
 import { HttpError } from './errors.ts';
@@ -52,6 +52,7 @@ export class WorkspaceLinks {
   instructions?: () => string;
   connectorAuthority?: ConnectorAuthority;
   private db:DatabaseSync;
+  private store: Store;
   private sshSessions=new Map<string,{key:string;token:string;expires:number}>();
   private sshLogins=new Map<string,Promise<{token:string;expires:number}>>();
   private skills?:SkillStore;
@@ -77,6 +78,7 @@ export class WorkspaceLinks {
   private removalCache?: {local?:string;items:WorkspaceRemoval[]};
   private invalidateRemovals() { this.removalCache=undefined;this.removalRevision=randomUUID(); }
   constructor(store:Store,skills?:SkillStore) {
+    this.store=store;
     this.db=store.database;
     this.skills=skills;
     this.db.exec(`PRAGMA synchronous=FULL;
@@ -139,6 +141,31 @@ export class WorkspaceLinks {
     const value = JSON.stringify(names);
     const changed = this.db.prepare('INSERT INTO workspace_project_names VALUES(?,?) ON CONFLICT(link_id) DO UPDATE SET projects_json=excluded.projects_json WHERE projects_json<>excluded.projects_json').run(id,value).changes;
     if (changed) this.projectNameVersions.set(id, (this.projectNameVersions.get(id) ?? 0) + 1);
+  }
+  /** Each workspace has its own sequence. Only the viewing hub can order requests across workspaces. */
+  private stampQueueState(id: string, state: Partial<DeskState>) {
+    const pending: {kind: 'approval' | 'question' | 'ask'; key: string; row: {queue_order?: number}; time: string}[] = [];
+    for (const row of state.approvals ?? []) if (row.status === 'pending')
+      pending.push({kind:'approval', key:row.id, row, time:row.created_at});
+    for (const row of state.questions ?? []) if (row.status === 'pending')
+      pending.push({kind:'question', key:row.id, row, time:row.created_at});
+    for (const task of state.tasks ?? []) {
+      const row = task.pending_ask;
+      if (row) pending.push({kind:'ask', key:String(row.event_id), row, time:row.ts});
+    }
+    // A snapshot can be our first observation of several requests. Use the peer's
+    // ordering within that batch only; legacy peers supply creation times.
+    pending.sort((a, b) => (a.row.queue_order ?? Infinity) - (b.row.queue_order ?? Infinity)
+      || a.time.localeCompare(b.time) || a.kind.localeCompare(b.kind) || a.key.localeCompare(b.key));
+    for (const {kind,key,row} of pending) row.queue_order = this.store.queueOrder(id,kind,key);
+  }
+  private stampQueueMessage(id: string, message: HubMessage) {
+    if (message.type === 'approval' && message.approval.status === 'pending')
+      message.approval.queue_order = this.store.queueOrder(id,'approval',message.approval.id);
+    if (message.type === 'question' && message.question.status === 'pending')
+      message.question.queue_order = this.store.queueOrder(id,'question',message.question.id);
+    if (message.type === 'task' && message.task.pending_ask)
+      message.task.pending_ask.queue_order = this.store.queueOrder(id,'ask',String(message.task.pending_ask.event_id));
   }
   private rememberProjectMessage(id: string, message: HubMessage) {
     if (message.type !== 'project' && message.type !== 'removed') return;
@@ -220,7 +247,11 @@ export class WorkspaceLinks {
       try {
         const reply = await this.request(link,'/v1/ssh/requests');
         if ('status' in reply && reply.status===200 && Array.isArray(reply.body))
-          return (reply.body as SshConnectRequest[]).map(item=>({...item,linkId:link.id,workspaceName:link.name}));
+          return (reply.body as SshConnectRequest[])
+            .sort((a,b)=>(a.queue_order??Infinity)-(b.queue_order??Infinity)
+              ||a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id))
+            .map(item=>({...item,linkId:link.id,workspaceName:link.name,
+              queue_order:this.store.queueOrder(link.id,'workspace',item.id)}));
       } catch { /* An offline or older runner has no requests to show here. */ }
       return [];
     }));
@@ -548,7 +579,10 @@ export class WorkspaceLinks {
     const version = this.projectNameVersions.get(id);
     const reply=await this.request(this.link(id),`/v1/read?path=${encodeURIComponent(path)}`,{signal},false,timeout,usage);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
-    if (path === '/state' && reply.status === 200 && this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, reply.body?.projects);
+    if (path.split('?')[0] === '/state' && reply.status === 200 && reply.body) {
+      this.stampQueueState(id, reply.body);
+      if (this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, reply.body.projects);
+    }
     return reply;
   }
   async runnerUsageTargets(id: string, signal?: AbortSignal): Promise<UsageTarget[]> {
@@ -927,6 +961,7 @@ export class WorkspaceLinks {
         if(signal.aborted||reply.signal.aborted)return;
         const message=JSON.parse(data) as HubMessage;
         if(!message||typeof message.type!=='string')throw new Error('invalid stream message');
+        this.stampQueueMessage(id, message);
         this.rememberProjectMessage(id, message);
         receive(message);
       });
@@ -950,16 +985,23 @@ export class WorkspaceLinks {
       if(!r.response.ok){release();throw new HttpError(r.response.status,'공유 러너 스트림에 연결하지 못했습니다');}
       res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'});
       onStreamOpen?.();
-      if(r.response.body){const stream=Readable.fromWeb(r.response.body as never);stream.on('error',()=>res.destroy());stream.pipe(res);}
-      else {release();res.end();}return;
+      const write = async (frame: string) => {
+        if (!res.write(frame)) await once(res, 'drain', {signal: r.signal});
+      };
+      try {
+        if (r.response.body) await readSse(r.response.body, data => {
+          const message = JSON.parse(data) as HubMessage;
+          this.stampQueueMessage(id, message);
+          return write(`data: ${JSON.stringify(message)}\n\n`);
+        }, undefined, line => write(line + '\n\n'));
+        res.end();
+      } catch { res.destroy(); }
+      finally { release(); }
+      return;
     }
     if(req.method==='GET'||req.method==='HEAD') {
-      const version = this.projectNameVersions.get(id);
-      const r=await this.request(link,`/v1/read?path=${encodeURIComponent(path)}`);
-      if('status' in r){
-        if (path === '/state' && r.status === 200 && this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, r.body?.projects);
-        return json(res,r.status,r.body);
-      }return;
+      const r=await this.read(id,path);
+      return json(res,r.status,r.body);
     }
     const requestId=req.headers['x-desk-operation-id'];
     const limit = workspaceRoute(req.method!,path) === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined;

@@ -58,7 +58,7 @@ function fixtureServer() {
         const note = layout === 'note' || layout === 'note-order' || layout === 'note-emoji';
         if (layout === 'workspace-request' || layout === 'queue-reorder') {
           const connection={ id:'request-key',linkId:'shared-link',workspaceName:'srv19 공유',name:'oh-mac',
-            ownerName:'오 사용자',fingerprint:'SHA256:fixture',created_at:'2026-01-01T00:00:00Z' };
+            ownerName:'오 사용자',fingerprint:'SHA256:fixture',created_at:'2026-01-01T00:00:00Z',queue_order:layout==='queue-reorder'?3:1 };
           if (url.pathname==='/api/workspaces/ssh-requests' || url.pathname==='/api/workspaces/shared-link/ssh-peers' ||
               url.pathname==='/api/workspaces/shared-link/ssh-requests/request-key') {
             response.writeHead(200,{'content-type':'application/json'});
@@ -83,9 +83,9 @@ function fixtureServer() {
           ...(request.headers['x-desk-settings-update'] && { current: 'old', latest: 'new' }),
         };
         if (layout === 'queue-many') {
-          if (url.pathname==='/api/state') body.approvals=Array.from({length:6},(_,i)=>({
+          if (url.pathname==='/api/state') body.approvals=Array.from({length:24},(_,i)=>({
             id:'many'+i,task_id:'t0',session_id:'s0',tool_name:'Bash',input:{command:'cmd'+i},
-            status:'pending',created_at:'2026-01-02T00:00:0'+i+'Z',
+            status:'pending',created_at:'2026-01-02T00:00:'+String(i).padStart(2,'0')+'Z',queue_order:i+1,
           })).filter(a=>!settledApprovals.has(a.id));
           if (request.method==='POST' && url.pathname.startsWith('/api/approvals/')) {
             const id=url.pathname.split('/').at(-1);
@@ -97,7 +97,7 @@ function fixtureServer() {
         }
         if (layout === 'queue-reorder' && url.pathname==='/api/state') {
           body.approvals=['first','second'].map((id,index)=>({id,task_id:'t'+index,session_id:'s'+index,
-            tool_name:'Bash',input:{command:id},status:'pending',created_at:`2026-01-02T00:00:0${index}Z`}));
+            tool_name:'Bash',input:{command:id},status:'pending',created_at:`2026-01-02T00:00:0${index}Z`,queue_order:index+1}));
         }
         if (layout === 'request-markdown' && url.pathname === '/api/preview' && request.method === 'POST')
           body = {name: 'readme.md', kind: 'markdown', url: '/_preview/request/readme.md', text: '승인 링크 미리보기'};
@@ -216,6 +216,165 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await callback(page);
       } finally { await context.close(); }
     };
+
+    await t.test('status chips follow the execution location and reset to all locations', () => withPage(async page => {
+      await page.evaluateOnNewDocument(() => {
+        const drafts = Object.fromEntries(['t0', 't2'].map(taskId =>
+          ['reply:' + taskId, {taskId, at: Date.now(), value: {text:'초안', pick:null}}]));
+        localStorage.setItem('agent-desk.drafts.v1', JSON.stringify(drafts));
+      });
+      const decisions = [];
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const url = new URL(request.url());
+        const respond = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+        if (url.pathname.endsWith('/subagents')) return void respond([]);
+        if (url.pathname.startsWith('/api/approvals/')) { decisions.push(url.pathname); return void respond({ok:true}); }
+        if (url.pathname === '/api/runners') return void respond([{id: 'remote-1', address: 'runner-1'}]);
+        if (url.pathname !== '/api/state') return void request.continue();
+        const state = interactionData(24)(url);
+        for (const [i, task] of state.tasks.entries()) {
+          task.source = 'app';
+          if (i >= 2) task.runner_id = 'remote-1';
+          if (i === 0 || i === 2) task.status = 'running';
+          if (i === 1 || i === 3) task.status = 'error';
+          if (i === 4) task.background = [{id: 'child', type: 'agent'}];
+        }
+        state.approvals = ['t0', 't2'].map(task_id => ({id: task_id, task_id, session_id:'s', status:'pending', tool_name:'Bash',input:{command:task_id},created_at: state.tasks[0].created_at}));
+        void respond(state);
+      });
+      await page.goto(origin);
+      const expectCounts = (wait, run, stall, draft, err) => page.waitForFunction(expected =>
+        ['wait','run','stall','draft','err'].every((key, i) => Number(document.querySelector('.attn .' + key + ' b')?.textContent ?? 0) === expected[i]),
+        {}, [wait, run, stall, draft, err]).catch(async err => {
+          throw new Error('표시된 통계: ' + await page.$$eval('.attn .chip', chips => chips.map(chip => chip.getAttribute('aria-label')).join(', ')), {cause:err});
+        });
+      await expectCounts(2, 3, 2, 2, 2);
+      await page.click('button[aria-label="실행 위치 필터"]');
+      const select = 'select[aria-label="실행 위치 필터"]';
+      await page.select(select, 'local');
+      await expectCounts(1, 1, 1, 1, 1);
+      await page.waitForSelector(select + ' option[value="runner:remote-1"]');
+      await page.select(select, 'runner:remote-1');
+      await expectCounts(1, 2, 1, 1, 1);
+      await page.select(select, '');
+      await expectCounts(2, 3, 2, 2, 2);
+      await page.select(select, 'runner:remote-1');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$eval('.queue-head .count', el => el.textContent), '1');
+      await page.click('.attn .wait');
+      const row = '.queue-row.selected';
+      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t0'),{},row);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('a');
+      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t0'),{},row);
+      await Promise.all([page.waitForResponse(res=>res.url().endsWith('/api/approvals/t0') && res.ok()), page.keyboard.press('y')]);
+      assert.deepEqual(decisions,['/api/approvals/t0']);
+      await page.keyboard.press('Escape');
+      // Only t2 and the background-only t4 are running here.
+      for (const id of ['t2', 't4']) {
+        await page.click('.attn .run');
+        const task = await page.evaluate(() => ({
+          open: document.querySelector('.thread')?.dataset.task,
+          selected: document.querySelector('.post.flash')?.dataset.post,
+        }));
+        if (task.open) {
+          assert.equal(task.open,id);
+          await page.keyboard.press('Escape');
+          await page.waitForSelector('.thread', {hidden:true});
+        } else {
+          assert.equal(Math.floor((Number(task.selected)-1)/24),Number(id.slice(1)),JSON.stringify(task));
+        }
+      }
+      await page.click('button[aria-label="실행 위치 필터"]');
+      await page.select(select, '');
+      await page.keyboard.press('Escape');
+      await page.click('.attn .run');
+      await page.keyboard.press('r');
+      await page.waitForSelector('.thread[data-task="t0"] .reply-box [data-desk-input]');
+    }));
+
+    await t.test('off-location pending requests stay actionable from the queue and their thread', () => withPage(async page => {
+      await page.evaluateOnNewDocument(() => localStorage.setItem('agent-desk.location', 'local'));
+      let approvals = 0;
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const url = new URL(request.url());
+        const respond = body => request.respond({status:200, contentType:'application/json', body:JSON.stringify(body)});
+        if (url.pathname === '/api/state') {
+          const state = interactionData(24)(url);
+          Object.assign(state.tasks[2], {source:'external', runner_id:'remote-1'});
+          const common = {task_id:'t2', session_id:'s2', status:'pending', created_at:state.tasks[2].created_at};
+          state.approvals = [{...common, id:'ap2', queue_order:1, tool_name:'Bash', input:{command:'echo test'}}];
+          state.questions = [{...common, id:'q2', queue_order:2, text:'확인할까요?'}];
+          return void respond(state);
+        }
+        if (url.pathname === '/api/tasks/t2/events') {
+          const event = {task_id:'t2', session_id:'s2', ts:'2026-01-01T00:00:00Z'};
+          return void respond({events:[
+            {...event,id:501,kind:'user',payload:{text:'기존 대화'}},
+            {...event,id:502,kind:'question',payload:{questionId:'q2',decision:'pending',text:'확인할까요?'}},
+          ],more:false});
+        }
+        if (url.pathname === '/api/approvals/ap2') { approvals++; return void respond({ok:true}); }
+        void request.continue();
+      });
+      await page.goto(origin);
+      await page.waitForSelector('.attn .wait:not(.zero):enabled[aria-label="응답 대기 0개 · 다른 위치 2개"]');
+      await page.waitForSelector('.queue-dock');
+      await page.keyboard.press('a');
+      await page.waitForSelector('.queue.focused .queue-row.detail.selected');
+      assert.equal(await page.$$eval('.queue-row .queue-location', labels => labels.filter(el=>el.textContent==='remote-1').length),2);
+      assert.equal(await page.$eval('.queue-head .count',el=>el.textContent),'0');
+      assert.equal(await page.$eval('.attn .wait b',el=>el.textContent),'0');
+      for (const key of ['j','k','ArrowDown','ArrowUp']) await page.keyboard.press(key);
+      assert.equal(await page.$eval('.queue-row.selected', el=>el.dataset.queueIndex),'0');
+      await page.keyboard.press('n');
+      await page.waitForSelector('[role="dialog"][aria-label="거절 사유"]');
+      await page.keyboard.press('Escape');
+      assert.equal(approvals,0);
+      await page.keyboard.press('Enter');
+      const post = '.thread[data-task="t2"] [data-post="501"]';
+      await page.waitForSelector(post);
+      await page.click(post);
+      await page.keyboard.press('r');
+      await page.waitForFunction(() => document.activeElement?.dataset.question === 'q2');
+      await page.click(post);
+      await page.keyboard.press('n');
+      await page.waitForSelector('[role="dialog"][aria-label="거절 사유"]');
+      await page.keyboard.press('Escape');
+      await page.click(post);
+      await page.evaluate(() => {window.__approvalResponseAt=performance.now();});
+      await Promise.all([
+        page.waitForRequest(req => req.url().endsWith('/api/approvals/ap2') && req.method() === 'POST'),
+        page.keyboard.press('y'),
+      ]);
+      assert.equal(approvals,1);
+      await page.keyboard.press('a');
+      const push = message => page.evaluate(async message => {
+        await fetch('/__fixture/subagent-message', {method:'POST',body:JSON.stringify(message)});
+      }, message);
+      await push({type:'approval',approval:{id:'ap-local',task_id:'t0',session_id:'s0',tool_name:'Bash',status:'pending',input:{command:'ap-local'},created_at:'2026-01-03T00:00:00Z',queue_order:3}});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===3);
+      assert.match(await page.$eval('.queue-row.detail .tool', el=>el.textContent),/echo test/);
+      assert.equal(await page.$('.queue-row[data-queue-index="2"] .tool'),null);
+      await push({type:'approval',approval:{id:'ap2',task_id:'t2',status:'allowed'}});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail')?.textContent.includes('확인할까요?'));
+      await push({type:'question',question:{id:'q2',task_id:'t2',status:'answered'}});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='ap-local');
+      // A later promotion adds no new delay after the original response interval.
+      await page.waitForFunction(() => performance.now() >= window.__approvalResponseAt + 450);
+      await Promise.all([
+        page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')),
+        page.keyboard.press('y'),
+      ]);
+      await push({type:'approval',approval:{id:'ap-local',task_id:'t0',status:'allowed'}});
+      await page.waitForSelector('.queue-row',{hidden:true});
+      await page.keyboard.press('y');
+      assert.equal(approvals,1,'an empty active queue must not send y to the underlying thread');
+      await page.keyboard.press('a');
+      await page.waitForSelector('.queue.focused',{hidden:true});
+    }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {
       await page.goto(origin);
@@ -2134,7 +2293,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('[aria-label="응답 대기 접기"]');
       await page.evaluate(() => {
         const send = message => window.deskTestStream.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({source:'',message})}));
-        const common = {task_id:'t0',session_id:'s0',created_at:new Date().toISOString()};
+        const common = {task_id:'t0',session_id:'s0',created_at:'2026-01-01T12:00:00Z'};
         send({type:'approval',approval:{...common,id:'first',tool_name:'Bash',input:{},status:'allowed'}});
         send({type:'approval',approval:{...common,id:'next',tool_name:'desk_request',input:{to:'@target#1',description:'후속 문의\n둘째 줄\n\n- **확인할 항목**'},status:'pending'}});
         for (const [i,kind] of ['tool_result','assistant','status'].entries())
@@ -2174,41 +2333,80 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
 
       const decision = id => page.waitForRequest(request => request.method() === 'POST'
         && new URL(request.url()).pathname === `/api/approvals/${id}`);
+      await page.evaluate(() => {
+        window.__queueTestNow=performance.now();
+        Object.defineProperty(performance,'now',{configurable:true,value:()=>window.__queueTestNow});
+      });
       const [allowed] = await Promise.all([decision('allow-request'), page.click(`${row} .yes`)]);
       assert.deepEqual(JSON.parse(allowed.postData()), {allow: true});
+      await page.evaluate(()=>{window.__queueTestNow+=450;});
       await page.click('.queue-row[data-queue-index="1"] .no');
       await page.type('[role="dialog"] textarea', '다시 확인');
       const [denied] = await Promise.all([decision('deny-request'), page.click('[role="dialog"] .danger')]);
       assert.deepEqual(JSON.parse(denied.postData()), {allow: false, message: '다시 확인'});
     }));
 
-    await t.test('each pending approval has a card until that approval is settled', () => withPage(async page => {
+    await t.test('the first approval has details and settling it promotes the next request', () => withPage(async page => {
       await page.setViewport({width:390,height:480});
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-many'});
       await page.goto(origin,{waitUntil:'domcontentloaded'});
-      const labels = () => page.$$eval('.queue-row .mono',els=>els.map(el=>el.textContent));
-      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===6);
-      assert.deepEqual(await labels(),['cmd0','cmd1','cmd2','cmd3','cmd4','cmd5']);
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===24);
+      assert.equal(await page.$$eval('.queue-row.detail',rows=>rows.length),1);
+      assert.equal(await page.$$eval('.queue-row.compact',rows=>rows.length),23);
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'cmd0');
+      assert.equal(await page.$$eval('.queue-row.compact .tool',rows=>rows.length),0);
       await page.$eval('.queue-list',list=>{list.scrollTop=list.scrollHeight;});
       assert.ok(await page.$eval('.queue-list',list=>{
         const bottom=list.lastElementChild.getBoundingClientRect().bottom;
         return list.scrollTop>0 && bottom<=list.getBoundingClientRect().bottom+1 && bottom<=innerHeight;
       }));
+      await page.evaluate(() => {
+        window.__queueTestNow=performance.now();
+        Object.defineProperty(performance,'now',{configurable:true,value:()=>window.__queueTestNow});
+      });
+      const direct = page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/many3'));
       await page.click('.queue-row[data-queue-index="3"] .yes');
-      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===5);
-      assert.deepEqual(await labels(),['cmd0','cmd1','cmd2','cmd4','cmd5']);
+      assert.deepEqual(JSON.parse((await direct).postData()),{allow:true});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===23);
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'cmd0');
+      assert.equal(await page.$('.queue.focused'),null);
+      await page.keyboard.press('a');
+      await page.waitForSelector('.queue-row.detail:focus', {visible:true});
+      await page.keyboard.press('Escape');
+      await page.$eval('.queue-list',list=>{list.scrollTop=list.scrollHeight;});
+      await page.keyboard.press('a');
+      await page.waitForSelector('.queue-row.detail:focus', {visible:true});
+      assert.ok(await page.$eval('.queue-row.detail', row => {
+        const {left,top,width,height} = row.getBoundingClientRect();
+        return row.contains(document.elementFromPoint(left+width/2,top+height/2));
+      }));
+      assert.ok(await page.$eval('.queue-list',list=>list.scrollTop>0));
+      for (const key of ['j','j','k','Tab']) await page.keyboard.press(key);
+      await page.evaluate(()=>{window.__queueTestNow+=450;});
+      const oldest=page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/many0'));
+      await page.keyboard.press('y');
+      assert.deepEqual(JSON.parse((await oldest).postData()),{allow:true});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='cmd1');
+      assert.equal(await page.$$eval('.queue-row',rows=>rows.length),22);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$('.queue-dock :focus'),null);
     }));
 
-    await t.test('an older connection request cannot redirect keyboard approval to another item', () => withPage(async page => {
+    await t.test('a late connection with an older creation time stays after the existing approval shortcut target', () => withPage(async page => {
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-reorder'});
       await page.goto(origin,{waitUntil:'domcontentloaded'});
       await page.waitForSelector('.queue-row[data-queue-index="1"] .yes');
-      await page.click('.queue-row[data-queue-index="1"] .where');
+      await page.keyboard.press('a');
+      await page.click('.queue-row[data-queue-index="1"]');
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-reorder','x-desk-request-ready':'1'});
-      await page.waitForFunction(()=>document.querySelector('.queue-row[data-queue-index="0"]')?.textContent.includes('oh-mac'),{timeout:10000});
-      const sent=page.waitForRequest(request=>request.method()==='POST' && new URL(request.url()).pathname.includes('/approvals/'));
+      await page.waitForFunction(()=>document.querySelector('.queue-row[data-queue-index="2"]')?.textContent.includes('oh-mac'),{timeout:10000});
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'first');
+      const submitted=page.waitForRequest(request=>request.method()==='POST' && new URL(request.url()).pathname==='/api/approvals/first');
       await page.keyboard.press('y');
-      assert.match(new URL((await sent).url()).pathname,/\/approvals\/second(?:\/|$)/);
+      assert.deepEqual(JSON.parse((await submitted).postData()),{allow:true});
+      assert.equal(await page.$('[role="dialog"][aria-label="공유 러너 허브 승인"]'),null);
+      await page.click('.queue-row[data-queue-index="2"] .yes');
+      await page.waitForSelector('[role="dialog"][aria-label="공유 러너 허브 승인"]');
     }));
 
     for (const editorMode of ['vim', 'emacs']) {
