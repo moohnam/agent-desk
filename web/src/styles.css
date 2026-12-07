@@ -1,4 +1,5 @@
 :root {
+  --md-bold: #c82829; --md-italic: #718c00;
   --bg: #eef0f3; --col: #ffffff; --col-head: #fbfbfc; --hover: #f5f6f8; --sel: #eef2ff;
   --border: #e2e5ea; --line: #d4d8df; --text: #15171c; --muted: #6b7280; --faint: #9aa1ad;
   --accent: #4f46e5; --accent-soft: #eef0ff; --accent-text: #fff;
@@ -14,6 +15,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
+    --md-bold: #a5b4fc; --md-italic: #5eead4;
     --bg: #0b0d11; --col: #14171d; --col-head: #171a21; --hover: #1a1e26; --sel: #1d2140;
     --border: #252a34; --line: #343a47; --text: #e6e8ec; --muted: #9aa2b1; --faint: #687083;
     --accent: #8b93ff; --accent-soft: #1e2244; --accent-text: #0b0d11;
@@ -305,6 +307,10 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .link.more { display: block; margin-top: 2px; }
 
 .md { white-space: normal; }
+.md strong { color: var(--md-bold); font-size: 1.04em; }
+.md em { color: var(--md-italic); font-size: 1.02em; }
+.md :is(strong, em) :is(strong, em) { font-size: inherit; }
+.md strong em { color: var(--md-bold); }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin: 0 0 8px; }

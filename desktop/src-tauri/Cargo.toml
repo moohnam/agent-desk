@@ -30,3 +30,8 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# AppKit objects must be tested on the main thread, not Rust's test worker.
+[[test]]
+name = "navigation_menu"
+harness = false
