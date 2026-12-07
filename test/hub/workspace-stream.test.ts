@@ -62,13 +62,16 @@ test('gateway orders pending requests across peers by receipt and keeps that ord
   const ts = '2026-01-01T00:00:00Z';
   const approval = { id:'same', status:'pending', created_at:ts, queue_order:10 };
   const question = { id:'q', status:'pending', created_at:ts, queue_order:9 };
+  const older={event_id:1,text:'first',ts:'2030-01-01',queue_order:11};
+  const newer={event_id:2,text:'second',ts:'2000-01-01',queue_order:12};
+  const tasks=[{id:'task',pending_ask:newer,pending_asks:[newer,older]}];
   const serve = async (peer: string) => {
     const server = createServer((req, res) => {
       if (req.url === '/v1/identity') res.end(JSON.stringify({version:1, workspace_id:peer}));
       else if (req.url === '/v1/stream') {
         res.writeHead(200, {'content-type':'text/event-stream'});
         res.write(': ready\n\ndata: ' + JSON.stringify({type:'approval', approval}) + '\n\n');
-      } else res.end(JSON.stringify({projects:[], tasks:[], questions:[question], approvals:[approval]}));
+      } else res.end(JSON.stringify({projects:[], tasks, questions:[question], approvals:[approval]}));
     });
     servers.push(server);
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -106,6 +109,12 @@ test('gateway orders pending requests across peers by receipt and keeps that ord
     assert.ok(firstOrder < b.questions[0].queue_order);
     assert.ok(b.questions[0].queue_order < b.approvals[0].queue_order);
     assert.ok(b.approvals[0].queue_order < a.questions[0].queue_order);
+    for(const state of [a,b]) {
+      const [newer,older]=state.tasks[0].pending_asks;
+      assert.ok(state.approvals[0].queue_order<older.queue_order);
+      assert.ok(older.queue_order<newer.queue_order);
+      assert.equal(state.tasks[0].pending_ask.queue_order,newer.queue_order);
+    }
     await links.close(); store.database.close();
     store = new Store(db); links = new WorkspaceLinks(store);
     assert.deepEqual((await links.read(second.id,'/state')).body,b);

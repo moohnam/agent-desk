@@ -89,3 +89,51 @@ test('a column filter matches by task, kind, status and text', () => {
   assert.ok(matches({ query: 'ci' }, post, task), 'the task title counts');
   assert.ok(!matches({ query: 'deploy' }, post, task));
 });
+
+
+test('an explicit async reply resolves only its question while ordinary messages close every pending question', () => {
+  const questions = [{ title: '방향', options: ['A', 'B'] }];
+  const a = ev('assistant', { text: '첫 질문', questions });
+  const b = ev('assistant', { text: '둘째 질문', questions });
+  const explicit = ev('user', { text: 'A', async_question_id: a.id });
+  const posts = buildPosts([a, b, explicit]);
+  assert.equal(posts[0].resolution, explicit);
+  assert.equal(posts[1].resolution, undefined);
+  const generic = ev('user', { text: '다음으로' });
+  const closed = buildPosts([a, b, generic]);
+  assert.equal(closed[0].resolution, generic);
+  assert.equal(closed[1].resolution, generic);
+  const missing = buildPosts([a, b, { ...explicit, payload: { ...explicit.payload, async_question_id: 999999 } }]);
+  assert.ok(missing.slice(0, 2).every(post => !post.resolution));
+});
+
+
+test('explicit question answers override a watermark without closing other questions', () => {
+  const a=ev('assistant',{text:'A',questions:[{title:'A'}]});
+  const b=ev('assistant',{text:'B',questions:[{title:'B'}]});
+  const answer=ev('user',{text:'B 답',async_question_id:b.id,async_question_watermark:a.id});
+  const posts=buildPosts([a,b,answer]);
+  assert.equal(posts.find(p=>p.id===a.id)!.resolution,undefined);
+  assert.equal(posts.find(p=>p.id===b.id)!.resolution?.id,answer.id);
+});
+
+
+test('question resolution uses IDs without changing timestamp display order',()=>{
+ const a=ev('assistant',{text:'A',questions:[{title:'A'}]});
+ const reply=ev('user',{text:'답'});
+ const future=ev('assistant',{text:'B',questions:[{title:'B'}]});
+ const ordered=[future,reply,a];
+ const posts=buildPosts(ordered);
+ assert.deepEqual(posts.map(p=>p.id),ordered.map(e=>e.id));
+ assert.equal(posts.find(p=>p.id===a.id)!.resolution?.id,reply.id);
+ assert.equal(posts.find(p=>p.id===future.id)!.resolution,undefined);
+});
+
+test('nonobject payloads are warnings and cannot resolve questions',()=>{
+ const ask=ev('assistant',{text:'A',questions:[{title:'A'}]});
+ for(const payload of [null,false,0,'text',[]]) {
+  const posts=buildPosts([ask,ev('user',payload as any)]);
+  assert.equal(posts[0].resolution,undefined);
+  assert.equal(posts[1].kind,'alert');
+ }
+});

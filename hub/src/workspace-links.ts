@@ -1,3 +1,4 @@
+import { InputLimitError } from '../../shared/input-limits.ts';
 import { signRequest, toolFields } from './request-proof.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
 import { enrollmentCall, requestEnrollment, sshLogin } from './ssh-client.ts';
@@ -14,10 +15,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { SharedWorkspaceView, WorkspaceOperation, WorkspaceRemoval, SshConnectRequest, WorkspaceConnectRequest, OutgoingConnectRequest } from '../../shared/workspace.ts';
 import type { Store } from './db.ts';
-import { HttpError } from './errors.ts';
+import { HttpError, retryableStatus } from './errors.ts';
 import { canonical, digest, json, operation, connectorUserInput } from './shared-workspace.ts';
 import { executeConnectorJob, type ConnectorAuthority, type ConnectorPolicy } from './connector-authority.ts';
-import { connectorInputScopes, type ConnectorScope } from '../../shared/connector-tags.ts';
+import { validatePromptInput, connectorInputScopes, type ConnectorScope } from '../../shared/connector-tags.ts';
 import type { ConnectorJob } from './connector-broker.ts';
 import { readBody } from './body.ts';
 import { DocumentPermissionError, TemporaryFiles } from './shared-files.ts';
@@ -150,8 +151,7 @@ export class WorkspaceLinks {
     for (const row of state.questions ?? []) if (row.status === 'pending')
       pending.push({kind:'question', key:row.id, row, time:row.created_at});
     for (const task of state.tasks ?? []) {
-      const row = task.pending_ask;
-      if (row) pending.push({kind:'ask', key:String(row.event_id), row, time:row.ts});
+      for (const row of [...(task.pending_asks ?? []), ...(task.pending_ask ? [task.pending_ask] : [])]) pending.push({kind:'ask', key:String(row.event_id), row, time:row.ts});
     }
     // A snapshot can be our first observation of several requests. Use the peer's
     // ordering within that batch only; legacy peers supply creation times.
@@ -164,8 +164,7 @@ export class WorkspaceLinks {
       message.approval.queue_order = this.store.queueOrder(id,'approval',message.approval.id);
     if (message.type === 'question' && message.question.status === 'pending')
       message.question.queue_order = this.store.queueOrder(id,'question',message.question.id);
-    if (message.type === 'task' && message.task.pending_ask)
-      message.task.pending_ask.queue_order = this.store.queueOrder(id,'ask',String(message.task.pending_ask.event_id));
+    if (message.type === 'task') this.stampQueueState(id, {tasks:[message.task]});
   }
   private rememberProjectMessage(id: string, message: HubMessage) {
     if (message.type !== 'project' && message.type !== 'removed') return;
@@ -741,9 +740,10 @@ export class WorkspaceLinks {
       if (this.startingEnrollment.has(link.workspace_id)||enrollment)
         throw new HttpError(409,'SSH 연결 요청을 처리 중입니다. 연결이 갱신된 뒤 다시 보내세요');
       const literalNote = isNoteInput(op.method, op.path, op.body);
+      if(!literalNote)validatePromptInput(op.method,op.path,op.body);
       const text=typeof op.body.text==='string'?op.body.text:typeof op.body.prompt==='string'?op.body.prompt:undefined;
       const path = op.path.split('?')[0];
-      if (!literalNote && text && op.method === 'POST' && (path === '/compose' || path === '/tasks' || /^\/(?:tasks|channels)\/[^/]+\/messages$/.test(path))
+      if (!literalNote && text && op.method === 'POST' && (path === '/compose' || path === '/tasks' || /^\/tasks\/[^/]+\/async-answers$/.test(path) || /^\/(?:tasks|channels)\/[^/]+\/messages$/.test(path))
         && hasScheduledReply(path === '/compose' ? parseComposeTarget(text).text : text))
         throw new HttpError(400, scheduledReplyHint);
       const bundle=!literalNote&&text&&this.skills&&this.needsSkillSnapshot(text)
@@ -818,6 +818,7 @@ export class WorkspaceLinks {
             const reply = await this.request(this.link(id), '/v1/receipts/' + encodeURIComponent(op.id));
             if (this.stopped) return 'unavailable';
             if ('status' in reply && reply.status === 200 && Number.isInteger(reply.body?.status) && reply.body.status >= 200 && reply.body.status < 500) {
+              if (retryableStatus(reply.body.status)) return 'missing';
               await complete(reply.body.status, reply.body.body);
               return 'recorded';
             }
@@ -839,6 +840,15 @@ export class WorkspaceLinks {
             }
           }
           const literalNote = isNoteInput(op.method, op.path, op.body);
+          try { if(!literalNote)validatePromptInput(op.method,op.path,op.body); }
+          catch(error) {
+            if(!(error instanceof InputLimitError))throw error;
+            // Legacy queued input may predate limits, or already have executed.
+            const state=await receipt();
+            if(state==='unavailable')break;
+            if(state==='missing')await complete(400,{error:error.message});
+            continue;
+          }
           const codeReview = workspaceRoute(op.method, op.path) === 'POST /tasks/:id/messages' && op.body.code_review === true;
           if (literalNote || op.body.note_context !== undefined || codeReview) {
             const identity = await this.request(this.link(id), '/v1/identity');
@@ -898,6 +908,7 @@ export class WorkspaceLinks {
                 } catch(error) {this.db.exec('ROLLBACK TO connector_prepare; RELEASE connector_prepare');throw error;}
               } catch (error) {
                 if (!(error instanceof HttpError)) throw error;
+                if (retryableStatus(error.status)) { failure(`http_${error.status}`); break; }
                 this.db.prepare('UPDATE workspace_delivery SET status=?,result=?,prepared_payload=NULL WHERE id=?').run(error.status,JSON.stringify({error:error.message}),row.id);
                 continue;
               }
@@ -942,7 +953,7 @@ export class WorkspaceLinks {
           const requestDenied = 'status' in r && r.status===403 && !!op.body.__desk_connector_grant
             && (r.body?.code==='connector_permission' || r.body?.error==='사용자 입력과 외부 연결 허가가 일치하지 않거나 만료되었습니다'
               || r.body?.error==='입력 태그와 외부 조회 권한 범위가 일치하지 않습니다');
-          if(!('status' in r)||r.status>=500||r.status===401||r.status===403&&!requestDenied||(r.status===409&&r.body?.code==='workspace_mismatch')){failure('status' in r?`http_${r.status}`:'invalid_response');break;}
+          if(!('status' in r)||retryableStatus(r.status)||r.status===401||r.status===403&&!requestDenied||(r.status===409&&r.body?.code==='workspace_mismatch')){failure('status' in r?`http_${r.status}`:'invalid_response');break;}
           await complete(r.status, r.body);
         }catch(error){failure(error instanceof Error ? error.name : 'request_failed');break;}
       }

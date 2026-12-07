@@ -7,7 +7,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Hub } from './hub.ts';
 import type { Store } from './db.ts';
-import { HttpError } from './errors.ts';
+import { HttpError, retryableStatus } from './errors.ts';
 import { readBody } from './body.ts';
 import { isNoteInput, localAuthorityRoute, workspaceApi, workspaceRoute, type WorkspaceResult } from './workspace-api.ts';
 import type { WorkspaceOperation } from '../../shared/workspace.ts';
@@ -22,12 +22,12 @@ import { handleWorkspaceBroker } from './request-broker.ts';
 import { ConnectorBroker, type ConnectorExecutionContext, type ConnectorCompletion } from './connector-broker.ts';
 import { handleConnectorMcp } from './connector-mcp.ts';
 import type { ConnectorGrant, ConnectorIdentity } from './connector-authority.ts';
-import { connectorInputScopes } from '../../shared/connector-tags.ts';
+import { validatePromptInput, connectorInputScopes } from '../../shared/connector-tags.ts';
 import { connectorTagTools } from './connectors.ts';
 import { usageQuery, workspaceUsage } from './runner/usage-probe.ts';
 
 export const connectorUserInput = (method: string, path: string) => method === 'POST'
-  && (/^\/(compose|tasks)$/.test(path.split('?')[0]) || /^\/tasks\/[^/]+\/(messages|reset|handoff)$/.test(path.split('?')[0])
+  && (/^\/(compose|tasks)$/.test(path.split('?')[0]) || /^\/tasks\/[^/]+\/(messages|async-answers|reset|handoff)$/.test(path.split('?')[0])
     || /^\/approvals\/[^/]+$/.test(path.split('?')[0]) || /^\/channels\/[^/]+\/messages$/.test(path.split('?')[0]));
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -147,9 +147,11 @@ export class SharedWorkspace {
     if (prior) {
       if (prior.peer_id!==peer) throw new HttpError(409,'다른 허브에서 이미 사용한 명령 ID입니다. 새 명령으로 다시 보내세요');
       if (prior.digest !== hash) throw new HttpError(409,'같은 명령 ID의 내용이 바뀌었습니다');
-      return JSON.parse(prior.result);
+      const result=JSON.parse(prior.result);
+      if (!retryableStatus(result.status)) return result;
     }
     const literalNote = isNoteInput(op.method, op.path, op.body, this.hub);
+    if (!literalNote) validatePromptInput(op.method, op.path, op.body);
     if(!literalNote && op.body.__desk_skill_bundle!==undefined)
       applySkillBundle(this.db,this.hub.skills,peer,op.id,op.body.__desk_skill_bundle as SkillBundle);
     const snapshot=literalNote ? undefined : op.body.__desk_skill_ref
@@ -182,7 +184,9 @@ export class SharedWorkspace {
       if (held) {
         if(held.peer_id!==peer)throw new HttpError(409,'다른 허브에서 이미 사용한 명령 ID입니다. 새 명령으로 다시 보내세요');
         if (held.digest !== hash) throw new HttpError(409, '같은 명령 ID의 내용이 바뀌었습니다');
-        return JSON.parse(held.result);
+        const result=JSON.parse(held.result);
+        if (!retryableStatus(result.status)) return result;
+        this.db.prepare('DELETE FROM workspace_receipt WHERE id=?').run(op.id);
       }
       let result: WorkspaceResult;
       const url = new URL(op.path, 'http://workspace');
@@ -198,9 +202,10 @@ export class SharedWorkspace {
           () => workspaceApi(this.hub,op.method,url,inputBody,acceptedAt))
         : workspaceApi(this.hub,op.method,url,inputBody,acceptedAt))))))); }
       catch (e) {
-        if (!(e instanceof HttpError) || e.status >= 500) throw e;
+        if (!(e instanceof HttpError) || retryableStatus(e.status)) throw e;
         result = {status:e.status,body:{error:e.message}};
       }
+      if (retryableStatus(result.status)) throw new HttpError(result.status, result.body?.error ?? '다시 시도해 주세요');
       this.db.prepare('INSERT INTO workspace_receipt VALUES (?,?,?,?,?)').run(op.id,peer,hash,JSON.stringify(result),new Date().toISOString());
       this.db.prepare('DELETE FROM shared_skill_prepare WHERE peer_id=? AND op_id=?').run(peer,op.id);
       return result;
@@ -304,7 +309,8 @@ export class SharedWorkspace {
         }
         if(req.method==='GET'&&url.pathname.startsWith('/v1/receipts/')) {
           const receipt=this.db.prepare('SELECT result FROM workspace_receipt WHERE id=? AND peer_id=?').get(url.pathname.slice('/v1/receipts/'.length),peer) as {result:string}|undefined;
-          return receipt?json(res,200,JSON.parse(receipt.result)):json(res,404,{code:'receipt_not_found',error:'처리 기록이 없습니다'});
+          const result=receipt && JSON.parse(receipt.result);
+          return result && !retryableStatus(result.status)?json(res,200,result):json(res,404,{code:'receipt_not_found',error:'처리 기록이 없습니다'});
         }
         if (url.pathname.startsWith('/v1/connectors/') && this.connectorBroker) {
           if (req.method === 'GET' && url.pathname === '/v1/connectors/poll') return json(res, 200, this.connectorBroker.poll(peer));

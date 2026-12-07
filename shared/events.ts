@@ -30,6 +30,12 @@ export interface RequestMentionBinding { name: string; workspace_id: string; pro
 export interface LocalRequestMention { name: string; project_id: string }
 
 export interface UserPayload {
+  /** Set by the hub when this input joins an already running turn. */
+  continues_turn?: boolean;
+  /** The assistant question event answered by this message. */
+  async_question_id?: number;
+  /** Ordinary queued replies settle only questions observed when the reply was queued. */
+  async_question_watermark?: number;
   /** Local project identities captured before an input waits in a queue or schedule. */
   request_local_mentions?: LocalRequestMention[];
   /** Stable targets captured by the authenticated gateway when this user input was accepted. */

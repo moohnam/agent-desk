@@ -15,10 +15,18 @@ const question = (id:string,created_at='1990-01-01T00:00:00.000Z'):Question => (
   id,session_id:'session',task_id:'task',text:'질문',status:'pending',answer:null,created_at,answered_at:null,
 });
 
+function sessionFixture(store:Store, taskId:string, sessionId:string) {
+ const at='2026-01-01T00:00:00.000Z';
+ store.createProject({id:'p',name:'test',root_path:'/tmp/test',created_at:at});
+ store.createTask({id:taskId,project_id:'p',title:'test',status:'running',checkpoint_md:null,created_by:'me',created_at:at,updated_at:at});
+ store.createSession({id:sessionId,task_id:taskId,engine:'codex',engine_session_id:null,cwd:'/tmp/test',source:'app',status:'running',runner_id:'r',created_at:at,permission_mode:'default',model:null,effort:null});
+}
+
 test('mixed receipt order ignores producer timestamps, persists and only reads on replay',t=>{
   const dir=mkdtempSync(join(tmpdir(),'desk-queue-order-'));
   let store=new Store(join(dir,'desk.db'));
   t.after(()=>{store.database.close();rmSync(dir,{recursive:true,force:true});});
+  sessionFixture(store,'task','session');
   const a=approval('z');store.createApproval(a);
   const q=question('a');store.createQuestion(q);
   const event=store.addEvent('session','task','assistant',{text:'비동기 질문',questions:[{question:'어떻게 할까요?'}]},'1900-01-01T00:00:00.000Z');
@@ -48,6 +56,7 @@ test('legacy approvals of every status receive their original mixed order before
   const dir=mkdtempSync(join(tmpdir(),'desk-queue-legacy-'));
   let store=new Store(join(dir,'desk.db'));
   t.after(()=>{store.database.close();rmSync(dir,{recursive:true,force:true});});
+  sessionFixture(store,'t','s');
   // Insert through the old schema paths, without the new receipt allocator.
   store.database.exec('DROP TRIGGER queue_receipt_approval; DROP TRIGGER queue_receipt_question; DROP TRIGGER queue_receipt_event');
   store.database.prepare('INSERT INTO approval VALUES (?,?,?,?,?,?,?)').run('a','s','t','write','{}','pending','2000-01-03');
@@ -135,4 +144,16 @@ test('standalone SSH database allocates its receipt atomically at insert',t=>{
     BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;`);
   assert.throws(()=>db.prepare('INSERT INTO ssh_enrollment_request VALUES (?)').run('failed'),/receipt unavailable/);
   assert.equal(db.prepare("SELECT 1 FROM ssh_enrollment_request WHERE id='failed'").get(),undefined);
+});
+
+test('all async questions retain receipt order and explicit answers remove only their target',()=>{
+ const store=new Store(':memory:');
+ try {
+  sessionFixture(store,'task','session');
+  const first=store.addEvent('session','task','assistant',{text:'first',questions:[{question:'first?'}]},'2030-01-01');
+  const second=store.addEvent('session','task','assistant',{text:'second',questions:[{question:'second?'}]},'2000-01-01');
+  assert.deepEqual(store.openAsyncQuestions('task').map(q=>[q.event_id,q.queue_order]),[[second.id,2],[first.id,1]]);
+  store.addEvent('session','task','user',{text:'answer',async_question_id:second.id});
+  assert.deepEqual(store.openAsyncQuestions('task').map(q=>[q.event_id,q.queue_order]),[[first.id,1]]);
+ }finally{store.database.close();}
 });

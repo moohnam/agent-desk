@@ -1,3 +1,4 @@
+import { isMessageEvent } from '../../shared/message-links.ts';
 import { subagentPreviews } from '../../shared/api.ts';
 import { SUBAGENT_PAGE_SIZE } from './subagents.ts';
 import { readPromptTemplates, savePromptTemplates } from './prompt-templates.ts';
@@ -72,6 +73,7 @@ const routes = [
   'PATCH /tasks/:id',
   'POST /tasks/:id/move',
   'POST /tasks/:id/messages',
+  'POST /tasks/:id/async-answers',
   'POST /tasks/:id/scheduled-replies',
   'PATCH /tasks/:id/notes/:id',
   'DELETE /tasks/:id/notes/:id',
@@ -157,7 +159,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
   const parts = ['api', ...url.pathname.split('/').filter(Boolean)];
   const id = parts[2];
   const route = workspaceRoute(method, url.pathname);
-  const required = route === 'POST /compose' || route === 'POST /tasks/:id/messages' || route === 'POST /tasks/:id/scheduled-replies' || route === 'POST /tasks/:id/reset' || route === 'PATCH /tasks/:id/notes/:id' ? ['text']
+  const required = route === 'POST /compose' || route === 'POST /tasks/:id/messages' || route === 'POST /tasks/:id/async-answers' || route === 'POST /tasks/:id/scheduled-replies' || route === 'POST /tasks/:id/reset' || route === 'PATCH /tasks/:id/notes/:id' ? ['text']
     : route === 'PATCH /projects/:id' ? ['name'] : route === 'POST /projects' ? ['name','root_path'] : route === 'POST /tasks' ? ['project_id','prompt']
     : route === 'POST /questions/:id' ? ['answer'] : [];
   if (required.some(key=>typeof body[key] !== 'string')) throw new HttpError(400,'필수 입력은 문자열이어야 합니다');
@@ -219,6 +221,19 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           // `since`: a thread opened at an older post loads from that post on. `before`: the page of
           // history before a client's oldest event; `more`: still older events exist. `ids`: just
           // those events, whole (live events come cut, like the feed's).
+          if (url.searchParams.has('around')) {
+            const targetId = Number(url.searchParams.get('around'));
+            // Thrown, not returned: the shared and split-local readers keep only a returned body, never its status.
+            if (!Number.isSafeInteger(targetId) || targetId < 1) throw new HttpError(400, '잘못된 메시지 식별자입니다');
+            const task = hub.store.getTask(id);
+            const target = hub.store.eventsByIds(id, [targetId])[0];
+            if (!task || task.kind === 'note' || !target || !isMessageEvent(target))
+              throw new HttpError(404, '메시지가 없거나 링크로 열 수 없는 카드입니다');
+            const older = hub.store.listEvents(id, 100, undefined, targetId);
+            const newer = hub.store.eventsAfter(id, targetId, 101);
+            return reply(200, { events: [...older, target, ...newer.slice(0, 100)],
+              more: hub.store.hasEventsBefore(id, older[0]?.id ?? targetId), newer: newer.length > 100 });
+          }
           const ids = url.searchParams.get('ids');
           if (ids) {
             const list = ids.split(',').map(Number).filter(Number.isInteger).slice(0, 500);
@@ -274,6 +289,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           });
           return reply(202, { ok: true, task_id, ...receipt });
         }
+        case 'POST /tasks/:id/async-answers':
+          return reply(202, hub.answerAsyncQuestion(id, body.event_id, body.text));
         case 'POST /tasks/:id/scheduled-replies':
           return reply(202, hub.scheduleReply(id, body.text, body.scheduled_at, scheduleAcceptedAt, body.session_id, inputContext(body).request_mentions));
         case 'PATCH /tasks/:id/notes/:id':

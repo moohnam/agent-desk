@@ -355,6 +355,7 @@ function interpretNew(text: string, projects: Project[], tasks: TaskView[], skil
   if (hasScheduledReply(route.text)) return { ok: false, rows: [{ label: '예약', value: scheduledReplyHint, tone: 'bad' }] };
   const modelTags = catalogModelTags(catalogsForTarget(runners,{rootPath:mention?.path ?? project?.root_path}),skillNames(skills));
   const c = parseCompose(text, skillNames(skills),true,modelTags);
+  if(c.problem)return {ok:false,rows:[{label:'입력 제한',value:c.problem,tone:'bad'}]};
   const rows: Row[] = [];
   let ok = true;
   let continuing: TaskView | undefined;
@@ -601,7 +602,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const taskEngine = (task.engine ?? DEFAULT_ENGINE) as EngineName;
   const otherEngine = !fresh && !!c.engine && c.engine !== taskEngine;
   const modelTag = !!(c.model || c.effort);
-  const problem = modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
+  const problem = c.problem ?? modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
   const content = !!(c.body || c.skills.length);
   const auto = task.permission_mode === 'auto';
   const running = isRunning(task);
@@ -628,15 +629,15 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const answerBusy = useRef(false);
   const submit = async (fromShortcut = false) => {
     if (answerTarget) {
-      if (busy || answerBusy.current || !text.trim() || schedule) return;
+      if (busy || answerBusy.current || !text.trim() || schedule || c.problem) return;
       answerBusy.current = true; setBusy(true); shortcut.current.reset();
       const unchanged = revision.current, submitted = getDraft(draftKey);
       try {
-        await submitAnswer(answerTarget, text);
+        const receipt = await submitAnswer(answerTarget, text);
         if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submitted)) {
           setDraft(draftKey, null, { empty: true }); setText(''); setPick(null);
         }
-        setSent('답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.');
+        setSent(['답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.', receipt?.notice].filter(Boolean).join(' '));
       } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
       finally { answerBusy.current = false; setBusy(false); }
       return;
@@ -660,12 +661,12 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       scheduledAttempt.current = undefined;
       setText(''); setPick(null);
     }
-    setSent(r.shared_pending ? (reservation ? '허브에 예약 요청을 보관했습니다. 공유 러너가 받으면 예약이 확정됩니다.' : new SharedPending().message) : r.task_id !== task.id ? `${delivery === 'fork' ? '포크한 ' : ''}새 작업을 시작했습니다. 피드에서 이어 볼 수 있습니다.`
+    setSent([r.shared_pending ? (reservation ? '허브에 예약 요청을 보관했습니다. 공유 러너가 받으면 예약이 확정됩니다.' : new SharedPending().message) : r.task_id !== task.id ? `${delivery === 'fork' ? '포크한 ' : ''}새 작업을 시작했습니다. 피드에서 이어 볼 수 있습니다.`
       : attempt ? `${scheduledTime.format(new Date(attempt.at))}에 전송을 예약했습니다.`
       : r.answered ? '에이전트의 질문에 이 답글로 답했습니다.'
       : r.queued_id && task.runner_id?.startsWith('remote-') && task.runner_connected === false ? '메시지를 보관했습니다. 러너 재연결 후 순서대로 전달합니다.'
       : r.queued_id ? `대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.${fromShortcut ? ' 입력을 바꾸지 않고 ⌘Enter를 한 번 더 누르면 지금 보냅니다.' : ''}`
-      : running && delivery !== 'now' && content ? '대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.' : null);
+      : running && delivery !== 'now' && content ? '대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.' : null, r.notice].filter(Boolean).join(' ') || null);
     if (request !== null) await promote(shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined));
   };
 
@@ -694,7 +695,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   // A #new or #fork reply carries its tags into the new task instead of switching this task.
   const switches = branch ? '' : [c.mode && MODE_LABEL[c.mode], c.model && modelLabel(c.model), c.effort && `effort ${c.effort}`]
     .filter(Boolean).join(' · ');
-  const note = scheduleError ? { warn: true, text: scheduleError }
+  const note = c.problem ? {warn:true,text:c.problem}
+    : scheduleError ? { warn: true, text: scheduleError }
     : scheduled ? { warn: false, text: scheduled.relativeMinutes
       ? `보낸 시각에서 ${scheduled.relativeMinutes}분 뒤에 전송을 예약합니다.`
       : `${scheduledTime.format(new Date(scheduled.at))}에 전송을 예약합니다.` }
@@ -748,7 +750,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         <button className="toggle" aria-pressed={auto} disabled={busy}
           title={auto ? (task.engine === 'agy' ? '#ask 요청 · agy 설정에 따라 확인' : '#ask 요청 · 매번 확인')
             : (task.engine === 'agy' ? '#auto 요청 · 안전한 작업은 자동 허용하고 필요할 때 확인' : '#auto 요청 · 자동 승인')}
-          onClick={() => { shortcut.current.reset(); void send(auto ? '#ask' : '#auto'); }}>#auto</button>
+          onClick={() => { shortcut.current.reset(); setSent(null); void send(auto ? '#ask' : '#auto'); }}>#auto</button>
         {choices.map((d) => (
           <button key={d} className="toggle" aria-pressed={delivery === d} disabled={!!c.delivery || !!schedule}
             title={c.delivery ? '본문의 태그를 따릅니다' : `이 답글을 #${d}: ${DELIVERY_LABEL[d]}`}
@@ -758,7 +760,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         </>}
         <span className="spacer" />
         <span><kbd>⌘</kbd><kbd>↵</kbd></span>
-        <button className="btn primary" disabled={busy || (answerTarget ? !text.trim() || !!schedule : task.source === 'external' || !ok)} onClick={() => void submit()}>{answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}</button>
+        <button className="btn primary" disabled={busy || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)} onClick={() => void submit()}>{answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}</button>
       </div>
     </div>
   );

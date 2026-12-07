@@ -13,15 +13,14 @@ export type QueueItem = { queue_order?: number } & (
   | { kind: 'approval'; id: string; task_id: string; created_at: string; approval: Approval }
   | { kind: 'question'; id: string; task_id: string; created_at: string; question: Question }
   /** A Codex async question: its turn goes on, and my next message in the thread answers it. */
-  | { kind: 'ask'; id: string; task_id: string; created_at: string; text: string }
+  | { kind: 'ask'; event_id: number; id: string; task_id: string; created_at: string; text: string }
   | { kind: 'workspace'; id: string; task_id: ''; created_at: string; request: WorkspaceConnectRequest });
 
 /** Pending approvals and questions, Codex's async ones included, oldest first. */
 export function queueItems(approvals: Iterable<Approval>, questions: Iterable<Question>, tasks: Iterable<TaskView> = [], requests: WorkspaceConnectRequest[] = [], legacyReceiptOrder?: ReadonlyMap<string, number>): QueueItem[] {
   const out: QueueItem[] = [];
   for (const t of tasks) {
-    const q = t.pending_ask;
-    if (q) out.push({ kind: 'ask', id: `ask:${q.event_id}`, task_id: t.id, created_at: q.ts, queue_order: q.queue_order, text: q.text });
+    for (const q of t.pending_asks ?? (t.pending_ask ? [t.pending_ask] : [])) out.push({ kind: 'ask', event_id: q.event_id, id: `ask:${q.event_id}`, task_id: t.id, created_at: q.ts, queue_order: q.queue_order, text: q.text });
   }
   for (const a of approvals) out.push({ kind: 'approval', id: a.id, task_id: a.task_id, created_at: a.created_at, queue_order: a.queue_order, approval: a });
   for (const q of questions) out.push({ kind: 'question', id: q.id, task_id: q.task_id, created_at: q.created_at, queue_order: q.queue_order, question: q });

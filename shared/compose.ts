@@ -1,4 +1,6 @@
-import { CONNECTOR_SCOPES, connectorTags, maskCodeBlocks } from './connector-tags.ts';
+import { checkInputSize, InputLimitError } from './input-limits.ts';
+import { normalizeTagInput, splitComposeTarget } from './tag-syntax.ts';
+import { CONNECTOR_SCOPES, maskCodeBlocks, maskControlTags } from './connector-tags.ts';
 // Parses the compose box syntax shared by the hub and the web UI (no Node imports here).
 //   @name          continue the latest task of an existing project
 //   @name#N        continue task N of the project (tasks are numbered 1, 2, … per project)
@@ -141,6 +143,7 @@ const EFFORT_HELP: Record<Effort, string> = {
   low: 'effort 낮게', medium: 'effort 보통', high: 'effort 높게', xhigh: 'effort 매우 높게',
   max: 'effort 최대, 지원하지 않는 모델은 high', ultra: 'Codex 전용 effort 최상',
 };
+/** Single-valued controls use the last unquoted tag of each kind. */
 /** Every built-in tag and what it does, in the order the compose box suggests them. */
 export const TAG_HELP: { tag: string; help: string }[] = [
   ...CONNECTOR_SCOPES.map(tag => ({tag, help: `이번 요청에만 ${tag === 'slack' ? 'Slack' : tag === 'jira' ? 'Jira' : 'Confluence'} 읽기·검색 허용`})),
@@ -160,6 +163,7 @@ export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export interface ComposeMention { name: string; no?: number; path?: string }
 
 export interface Composed {
+  problem?: string;
   /** `no`: the task number after `#`. */
   mention?: ComposeMention;
   mode?: PermissionMode;
@@ -183,10 +187,7 @@ const NOTE_TARGET = /^@([^\s:@#]+)(?:#(\d+))?(?::(\S+))?(?=\s|$)/;
 
 /** A leading route and the input with only that route removed. */
 export function parseComposeTarget(text: string): { mention?: ComposeMention; text: string } {
-  const m = MENTION.exec(text);
-  if (!m || !/^(\s*#[^\s#@]+)*\s*$/.test(text.slice(0, m.index))) return { text };
-  return { mention: { name: m[2], no: m[3] ? Number(m[3]) : undefined, path: m[4] },
-    text: text.slice(0, m.index) + m[1] + text.slice(m.index + m[0].length) };
+  return splitComposeTarget(text);
 }
 
 /** `@project #note title` or `#note @project title`, with the title kept literal. */
@@ -203,7 +204,15 @@ export function parseNoteCompose(text: string): { mention?: ComposeMention; titl
 
 /** Every `@name` or `@name#N` in `text`, in order (paths dropped). */
 export function mentionsIn(text: string): { name: string; no?: number }[] {
-  return [...(text.includes('@')?maskCodeBlocks(text):text).matchAll(new RegExp(MENTION.source, 'g'))].map((m) => ({ name: m[2], no: m[3] ? Number(m[3]) : undefined }));
+  try {
+    return [...(text.includes('@')?maskCodeBlocks(text):text).matchAll(new RegExp(MENTION.source, 'g'))].map((m) => ({ name: m[2], no: m[3] ? Number(m[3]) : undefined }));
+  } catch (error) {
+    // Historical events may predate admission limits. Do not crash request
+    // authorization or grant unverified mentions from an unbounded document.
+    // New submissions are rejected explicitly by parseCompose/admission.
+    if (error instanceof InputLimitError) return [];
+    throw error;
+  }
 }
 
 /**
@@ -212,6 +221,14 @@ export function mentionsIn(text: string): { name: string; no?: number }[] {
  * out; elsewhere, and in replies, mentions stay in the text the agent gets.
  */
 export function parseCompose(text: string, skills: Iterable<string> = [], route = true, modelTags: Readonly<Record<string, ModelName>> = {}): Composed {
+  try { checkInputSize(text); return parseComposeChecked(text,skills,route,modelTags); }
+  catch (error) {
+    if (!(error instanceof InputLimitError)) throw error;
+    return {body:text,skills:[],problem:error.message};
+  }
+}
+function parseComposeChecked(text: string, skills: Iterable<string>, route: boolean, modelTags: Readonly<Record<string, ModelName>>): Composed {
+  text = normalizeTagInput(text);
   const known = new Set([...skills].filter(name => !(CONNECTOR_SCOPES as readonly string[]).includes(name)));
   const target = route ? parseComposeTarget(text) : { text };
   let body = target.text;
@@ -221,17 +238,18 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
   let effort: Effort | undefined;
   let delivery: Delivery | undefined;
   const used: string[] = [];
-  body = connectorTags(body).body;
-  const literalMask=body.includes('#')?maskCodeBlocks(body):body;
+  const originalMask=maskControlTags(text);
+  const literalMask=route ? splitComposeTarget(text,originalMask).text : originalMask;
   body = body.replace(TAG, (all, pre: string, tag: string, offset: number) => {
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();
-    if ((ENGINES as string[]).includes(t)) { engine ??= t as EngineName; return pre; }
-    if (MODE_TAGS[t]) { mode ??= MODE_TAGS[t]; return pre; }
-    if ((MODEL_TAGS as string[]).includes(t)) { model ??= t as ModelName; return pre; }
-    if ((EFFORT_TAGS as string[]).includes(t)) { effort ??= t as Effort; return pre; }
-    if ((DELIVERY_TAGS as string[]).includes(t)) { delivery ??= t as Delivery; return pre; }
-    if (!known.has(t) && modelTags[t]) { model ??= modelTags[t]; return pre; }
+    if ((ENGINES as string[]).includes(t)) { engine = t as EngineName; return pre; }
+    if (MODE_TAGS[t]) { mode = MODE_TAGS[t]; return pre; }
+    if ((MODEL_TAGS as string[]).includes(t)) { model = t as ModelName; return pre; }
+    if ((EFFORT_TAGS as string[]).includes(t)) { effort = t as Effort; return pre; }
+    if ((DELIVERY_TAGS as string[]).includes(t)) { delivery = t as Delivery; return pre; }
+    if ((CONNECTOR_SCOPES as readonly string[]).includes(t)) return pre + ({slack:'Slack',jira:'Jira',confluence:'Confluence'} as Record<string,string>)[t];
+    if (!known.has(t) && modelTags[t]) { model = modelTags[t]; return pre; }
     if (known.has(t)) { if (!used.includes(t)) used.push(t); return pre; }
     return all;
   });

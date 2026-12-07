@@ -352,7 +352,7 @@ export class Runner {
             this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:`모델 변경 실패로 입력을 실행하지 않았습니다: ${entry.modelError}. 모델·effort 태그를 다시 지정해 재시도하세요.`}}});
             return;
           }
-          entry.adapter.send(cmd.text, cmd.skills, cmd.steer, skillSnapshotHome,cmd.requestInputId);
+          entry.adapter.send(cmd.text, cmd.skills, cmd.steer, skillSnapshotHome,cmd.requestInputId,cmd.inputEventId);
         };
         if (entry.modelChange) {
           const token = Symbol(); entry.pendingSends.add(token); this.reportBusy(cmd.sessionId,entry);

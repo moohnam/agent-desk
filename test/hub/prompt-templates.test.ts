@@ -61,6 +61,15 @@ test('direct message receipts replay exactly once and reject changed retries',as
     assert.deepEqual(messageReceipt(hub,peer,id,'/tasks/t/messages',body,send),{status:200,body:{task_id:'t',count:1}});
     assert.deepEqual(messageReceipt(hub,peer,id,'/tasks/t/messages',body,send),{status:200,body:{task_id:'t',count:1}});
     assert.equal(sends,1);
+    for(const status of [408,425,429,503]){
+      const retry='rollback-transient-'+status;
+      assert.throws(()=>messageReceipt(hub,peer,retry,'/tasks/t/messages',body,()=>{
+        db.database.prepare('INSERT INTO workspace_receipt VALUES(?,?,?,?,?)').run('partial-side-effect',peer,'hash','{}','now');
+        return {status,body:{error:'temporary'}};
+      }), (error:unknown)=>(error as {status:number}).status===status);
+      assert.equal(db.database.prepare('SELECT 1 FROM workspace_receipt WHERE id=?').get('partial-side-effect'),undefined);
+      assert.equal(db.database.prepare('SELECT 1 FROM workspace_receipt WHERE id=?').get(retry),undefined);
+    }
     assert.throws(()=>messageReceipt(hub,peer,id,'/tasks/t/messages',{text:'changed'},send),/내용이 다릅니다/);
     assert.throws(()=>messageReceipt(hub,'another',id,'/tasks/t/messages',body,send),/내용이 다릅니다/);
   }finally{authority.connectorBroker?.close();hub.dispose();db.database.close();rmSync(dir,{recursive:true,force:true});}

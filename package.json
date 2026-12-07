@@ -3,7 +3,8 @@
   "private": true,
   "workspaces": [
     "hub",
-    "web"
+    "web",
+    "vendor/micromark-code"
   ],
   "scripts": {
     "hub": "npm --workspace hub run dev",

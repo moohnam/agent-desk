@@ -294,7 +294,7 @@ test('an older local runner accepts ordinary starts on an IPv6 hub without recei
   const events = new EventEmitter();
   const server = createServer(socket => readLines(socket, message => {
     if ((message as HubToRunner).type === 'auth') writeLine(socket, {
-      type: 'hello', runnerId: 'legacy', host: 'local', sessions: [], protocolVersion: 1,
+      type:'hello', runnerId: 'legacy', host: 'local', sessions: [], protocolVersion: 1,
       capabilities: { engines: ['codex'], connectorMcp: true },
     } satisfies RunnerToHub);
     else { commands.push(message); events.emit('command'); }
@@ -476,6 +476,11 @@ test('cross-account mode and model tags cannot change a running grant before que
     }
     f.hub.withConnectorContext(f.context('B'),()=>f.hub.sendMessage(f.task.id,'설정을 바꾸지 않는 대기 입력'));
     assert.equal(f.store.queued().length,1);
+    const commands=f.sent.length;
+    f.hub.withConnectorContext(f.context('B'),()=>f.hub.sendMessage(f.task.id,`${MODE_LABEL[original.permission_mode]} 같은 모드 대기 입력`));
+    assert.equal(f.sent.length,commands,'same-mode retry must not mutate the other account turn');
+    assert.equal(f.store.queued().length,2);
+    assert.equal(f.store.getSession(f.start.sessionId)?.permission_mode,original.permission_mode);
     f.hub.withConnectorContext(f.context('A'),()=>f.hub.sendMessage(f.task.id,tag));
     assert.equal(f.store.getSession(f.start.sessionId)?.permission_mode,mode);
   } finally {f.close();}

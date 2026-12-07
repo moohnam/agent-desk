@@ -500,7 +500,7 @@ test('a message sent mid-turn waits (#later) and goes when the turn ends', () =>
   assert.equal(runner.last('send'), undefined);
   assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued.map((q) => q.text), ['그다음 이것도']);
   runner.say({ type: 'busy', sessionId, busy: false });
-  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, text: '그다음 이것도', skills: [], steer: false, skillSnapshot: undefined });
+  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, inputEventId: hub.store.lastEventOf(taskId,'user')!.id, text: '그다음 이것도', skills: [], steer: false, skillSnapshot: undefined });
   assert.equal(hub.taskView(hub.store.getTask(taskId)!).queued.length, 0);
   assert.equal(status(hub, taskId), 'running');
 });
@@ -508,7 +508,7 @@ test('a message sent mid-turn waits (#later) and goes when the turn ends', () =>
 test('#now joins the running turn instead of waiting', () => {
   const { hub, runner, taskId, sessionId } = started();
   hub.sendMessage(taskId, '#now 이것도 같이');
-  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, text: '이것도 같이', skills: [], steer: true, skillSnapshot: undefined });
+  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, inputEventId: hub.store.lastEventOf(taskId,'user')!.id, text: '이것도 같이', skills: [], steer: true, skillSnapshot: undefined });
 });
 
 test('a queue receipt promotes exactly its message once, leaving identical and older messages queued', () => {
@@ -520,7 +520,7 @@ test('a queue receipt promotes exactly its message once, leaving identical and o
   const queued = hub.taskView(hub.store.getTask(taskId)!).queued;
   assert.equal(receipt.queued_id, queued[2].id);
   hub.sendQueuedNow(taskId, receipt.queued_id!);
-  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, text: '같은 내용', skills: [], steer: true, skillSnapshot: undefined });
+  assert.deepEqual(runner.last('send'), { type: 'send', sessionId, inputEventId: hub.store.lastEventOf(taskId,'user')!.id, text: '같은 내용', skills: [], steer: true, skillSnapshot: undefined });
   assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued.map(q => q.id), queued.slice(0, 2).map(q => q.id));
   const count = runner.sent.length;
   assert.throws(() => hub.sendQueuedNow(taskId, receipt.queued_id!), /이미 보냈을 수 있습니다/);
@@ -1762,4 +1762,257 @@ for (const busy of [false,true]) test(`saving a Pi model resumes retained input 
   hub.setSettings({pi:{model:'model:pi:lmstudio/small'}});
   assert.equal(runner.sent.filter(c=>c.type==='send').length,1);
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('message windows remain bounded around old cards and page every intervening event', () => {
+  const { hub, dir } = setup();
+  const task = hub.compose(`@links:${dir} first`);
+  const initial = hub.store.listEvents(task.id)[0];
+  for (let i = 0; i < 1600; i++) hub.addEvent(initial.session_id, task.id, 'assistant', { text: `message ${i}` });
+  const read = (query: string) => workspaceApi(hub, 'GET', new URL(`/tasks/${task.id}/events?${query}`, 'http://workspace'));
+  // Rejections are thrown, so the shared and split-local readers, which keep only a returned body, keep the status too.
+  const rejected = (query: string) => { try { read(query); return 200; } catch (error) { assert.ok(error instanceof HttpError); return error.status; } };
+  const all = hub.store.listEvents(task.id, 2000);
+  const target = all[20];
+  const page = read(`around=${target.id}`);
+  assert.equal(page.status, 200);
+  assert.ok(page.body.events.length <= 201);
+  assert.ok(page.body.events.some((event: { id: number }) => event.id === target.id));
+  assert.equal(page.body.newer, true);
+  const seen = [...page.body.events];
+  let more = page.body.newer;
+  while (more) {
+    const next = read(`after=${seen.at(-1).id}`);
+    assert.ok(next.body.events.length <= 500);
+    seen.push(...next.body.events);
+    more = next.body.more;
+  }
+  assert.deepEqual(seen.map(event => event.id), all.map(event => event.id));
+  assert.equal(rejected('around=0'), 400);
+  assert.equal(rejected('around=99999999'), 404);
+  const status = all.find(event => event.kind === 'status');
+  if (status) assert.equal(rejected(`around=${status.id}`), 404);
+  const other = hub.compose('@links #new other');
+  const otherEvent = hub.store.listEvents(other.id)[0];
+  assert.equal(rejected(`around=${otherEvent.id}`), 404);
+  const note = workspaceApi(hub, 'POST', new URL('/compose', 'http://workspace'), { text: '@links #note memo' }).body;
+  assert.equal(note.kind, 'note', JSON.stringify(note));
+  const noteEvent = hub.store.addEvent(note.id, note.id, 'user', { text: 'memo', revision: 0 });
+  assert.throws(() => workspaceApi(hub, 'GET', new URL(`/tasks/${note.id}/events?around=${noteEvent.id}`, 'http://workspace')), (error: unknown) => error instanceof HttpError && error.status === 404);
+  hub.dispose();
+  hub.store.database.close();
+});
+
+test('async answers resolve individual questions, reserve the queue, and reopen on cancellation', (t) => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const ask = (text: string) => hub.store.addEvent(sessionId, taskId, 'assistant', { text, questions: [{ question: text }] });
+  const a = ask('A'), b = ask('B');
+  const answer = (event_id: number, text = 'answer') => workspaceApi(hub, 'POST', new URL(`/tasks/${taskId}/async-answers`, 'http://workspace'), { event_id, text });
+  assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).pending_asks?.map(q => q.event_id), [b.id, a.id]);
+  assert.equal(answer(a.id).status, 202);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [b.id]);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).queued[0].async_question_id, a.id);
+  assert.throws(() => answer(a.id), (e: unknown) => e instanceof HttpError && e.status === 409 && /대기 중/.test(e.message));
+  hub.cancelQueued(taskId, hub.store.queued()[0].id);
+  assert.equal(hub.store.openAsyncQuestions(taskId).length, 2);
+  assert.equal(answer(a.id).status, 202);
+  runner.say({ type: 'busy', sessionId, busy: false });
+  assert.equal((hub.store.lastEventOf(taskId, 'user')?.payload as { async_question_id?: number }).async_question_id, a.id);
+  assert.match(runner.last('send')!.text, /"question":"A"/);
+  assert.doesNotMatch(runner.last('send')!.text, /"question":"B"/);
+  assert.match(runner.last('send')!.text, /사용자 답변[\s\S]*answer/);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_user_message_id, hub.store.lastEventOf(taskId, 'user')!.id);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [b.id]);
+  assert.throws(() => answer(a.id), (e: unknown) => e instanceof HttpError && e.status === 409);
+  assert.throws(() => answer(b.id, '#new diverted'), (e: unknown) => e instanceof HttpError && e.status === 400);
+  assert.throws(() => answer(-1), (e: unknown) => e instanceof HttpError && e.status === 400);
+  hub.sendMessage(taskId, '#now general followup');
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+});
+
+test('async answers never consume approval questions and reject another task or old session', (t) => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const question = hub.store.addEvent(sessionId, taskId, 'assistant', { text: 'async', questions: [{ question: 'async' }] });
+  const other = hub.compose(`@web:${dir} other`);
+  assert.throws(() => hub.answerAsyncQuestion(other.id, question.id, 'wrong task'), (e: unknown) => e instanceof HttpError && e.status === 404);
+  runner.say({ type: 'approval_request', sessionId, approvalId: 'separate-question', toolName: 'AskUserQuestion',
+    input: { questions: [{ question: 'approval question' }] } });
+  hub.answerAsyncQuestion(taskId, question.id, 'async answer');
+  assert.equal(runner.last('approval_result'), undefined);
+  assert.equal(hub.store.getApproval('separate-question')?.status, 'pending');
+  assert.equal(hub.store.queued({ taskId })[0].async_question_id, question.id);
+  const persisted = join(dir, 'queued-answer.sqlite');
+  hub.store.database.prepare('VACUUM INTO ?').run(persisted);
+  const reopened = new Store(persisted);
+  try {
+    assert.equal(reopened.queued({ taskId })[0].async_question_id, question.id);
+    assert.deepEqual(reopened.openAsyncQuestions(taskId), []);
+    reopened.dequeue(reopened.queued({ taskId })[0].id);
+    assert.equal(reopened.openAsyncQuestions(taskId)[0].event_id, question.id);
+  } finally { reopened.database.close(); }
+  const oldQuestion = hub.store.addEvent('old-session', taskId, 'assistant', { text: 'old', questions: [{ question: 'old' }] });
+  assert.throws(() => hub.answerAsyncQuestion(taskId, oldQuestion.id, 'old answer'), (e: unknown) => e instanceof HttpError && e.status === 404);
+});
+
+test('ordinary queued replies reserve preceding async questions by event order and cancellation restores them', (t) => {
+  const { hub, runner, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const ask = (text: string) => hub.store.addEvent(sessionId, taskId, 'assistant', { text, questions: [{ question: text }] });
+  const a = ask('A'), b = ask('B');
+  hub.sendMessage(taskId, 'ordinary answer');
+  const queued = hub.store.queued({ taskId })[0];
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+  assert.throws(() => hub.answerAsyncQuestion(taskId, a.id, 'duplicate'), (e: unknown) => e instanceof HttpError && e.status === 409 && /대기 중/.test(e.message));
+  const c = ask('C');
+  // Wall-clock ties and backwards timestamps cannot change which questions preceded the reply.
+  hub.store.database.prepare('UPDATE event SET ts = ? WHERE id = ?').run(a.ts, c.id);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [c.id]);
+  const persisted = join(dir, 'ordinary-queue.sqlite');
+  hub.store.database.prepare('VACUUM INTO ?').run(persisted);
+  const reopened = new Store(persisted);
+  try {
+    assert.deepEqual(reopened.openAsyncQuestions(taskId).map(q => q.event_id), [c.id]);
+    reopened.dequeue(queued.id);
+    assert.deepEqual(reopened.openAsyncQuestions(taskId).map(q => q.event_id), [c.id, b.id, a.id]);
+  } finally { reopened.database.close(); }
+  hub.sendMessage(taskId, 'second ordinary answer');
+  const second = hub.store.queued({ taskId })[1];
+  hub.cancelQueued(taskId, queued.id);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
+  hub.cancelQueued(taskId, second.id);
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [c.id, b.id, a.id]);
+  // System and legacy unmarked queue entries are not ordinary composer replies.
+  for (const kind of [undefined, 'handoff', 'reset', 'scheduled'] as const) {
+    hub.store.enqueue({ id: `system-${kind}`, task_id: taskId, session_id: sessionId, text: 'system', body: 'system', skills: [], mode: null, created_at: c.ts, kind });
+  }
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [c.id, b.id, a.id]);
+  for (const q of hub.store.queued({ taskId })) hub.store.dequeue(q.id);
+  hub.sendMessage(taskId, 'final ordinary answer');
+  const d = ask('D');
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [d.id]);
+  runner.say({ type: 'busy', sessionId, busy: false });
+  // Sending the queued reply preserves the same question boundary as its reservation.
+  assert.deepEqual(hub.store.openAsyncQuestions(taskId).map(q => q.event_id), [d.id]);
+  assert.equal((hub.store.lastEventOf(taskId, 'user')?.payload as { async_question_id?: number }).async_question_id, undefined);
+});
+
+
+test('ordinary queue without async questions still captures its input boundary', (t) => {
+  const { hub, dir, taskId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  hub.sendMessage(taskId, 'no question to reserve');
+  assert.equal(hub.store.queued({ taskId })[0].async_question_watermark, hub.store.lastEvent(taskId)!.id);
+});
+
+
+test('delivered agent requests restore the notification input boundary after reload', t => {
+  const {hub, dir, taskId, sessionId} = started();
+  t.after(() => {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const question = hub.store.addEvent(sessionId, taskId, 'assistant', {text:'old question', questions:[{question:'old question'}]});
+  const request = hub.store.addEvent(sessionId, taskId, 'user', {text:'agent request', request:{id:'test-request'}});
+  assert.ok(request.id > question.id);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_user_message_id, request.id);
+});
+
+
+test('turn input boundary survives immediate steering and separates the next turn', t => {
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const initial=hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id;
+  assert.ok(initial);
+  hub.sendMessage(taskId,'join #now');
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,initial);
+  assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn?:boolean}).continues_turn,true);
+  runner.say({type:'busy',sessionId,busy:false});
+  hub.sendMessage(taskId,'next #now');
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,hub.store.lastEventOf(taskId,'user')!.id);
+  assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn?:boolean}).continues_turn,false);
+});
+
+test('general queued replies expose only currently unanswered questions in the current session', t => {
+  const {hub,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const ask=(text:string)=>hub.store.addEvent(sessionId,taskId,'assistant',{text,questions:[{question:text}]});
+  const old=ask('answered');
+  hub.store.addEvent(sessionId,taskId,'user',{text:'answer',async_question_id:old.id});
+  const current=ask('open');
+  hub.sendMessage(taskId,'general queued');
+  assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued[0].async_question_ids,[current.id]);
+  hub.store.createSession({...hub.store.getSession(sessionId)!,id:'replacement',created_at:'2099-01-01',status:'running'});
+  assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued[0].async_question_ids,[]);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,null);
+});
+
+
+test('runner turn start corrects a stale steering decision before completion, even without an idle transition', async t => {
+  const {taskNotificationTransition} = await import('../../web/src/notifyTasks.ts');
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  const question = hub.store.addEvent(sessionId,taskId,'assistant',{text:'old question',questions:[{question:'old question'}]});
+  const answered = hub.store.addEvent(sessionId,taskId,'assistant',{text:'answered question',questions:[{question:'answered question'}]});
+  hub.answerAsyncQuestion(taskId,answered.id,'answer #now');
+  const input = hub.store.lastEventOf(taskId,'user')!;
+  assert.equal(runner.last('send')?.inputEventId,input.id);
+  assert.equal((input.payload as {continues_turn:boolean}).continues_turn,true);
+  runner.say({type:'busy',sessionId,busy:true,inputEventId:input.id});
+  const running=hub.taskView(hub.store.getTask(taskId)!);
+  assert.equal(running.last_turn_input_id,input.id);
+  assert.deepEqual(running.pending_asks!.map(q=>q.event_id),[question.id]);
+  runner.say({type:'busy',sessionId,busy:true,inputEventId:input.id});
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
+  const before=taskNotificationTransition({...running,last_event:null}).snapshot;
+  runner.say({type:'busy',sessionId,busy:false});
+  assert.equal(taskNotificationTransition({...hub.taskView(hub.store.getTask(taskId)!),last_event:null},before).done,true);
+  assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn:boolean}).continues_turn,false);
+});
+
+test('a missing live engine starts a new turn despite stale hub busy state', t => {
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  runner.has=()=>false;
+  hub.sendMessage(taskId,'next #now');
+  assert.equal(runner.last('start')?.sessionId,sessionId);
+  const input=hub.store.lastEventOf(taskId,'user')!;
+  assert.equal((input.payload as {continues_turn:boolean}).continues_turn,false);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
+  hub.store.markTurnInput('another-session',input.id);
+  assert.equal(hub.taskView(hub.store.getTask(taskId)!).last_turn_input_id,input.id);
+});
+
+
+test('AGY immediate inputs are new turns and task views share one question scan',t=>{
+ const {hub,runner,dir,taskId,sessionId}=started(setup(),'#agy initial');
+ t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+ hub.sendMessage(taskId,'next #now');
+ assert.equal(runner.last('send')!.steer,false);
+ assert.equal((hub.store.lastEventOf(taskId,'user')!.payload as {continues_turn:boolean}).continues_turn,false);
+ let probes=0;const has=runner.has.bind(runner);runner.has=id=>{probes++;return has(id);};
+ hub.addEvent(sessionId,taskId,'user',{text:'ordinary',delivery:'later'});
+ assert.equal(probes,1,'only taskView live status probes the runner');
+ let scans=0;const read=hub.store.openAsyncQuestions.bind(hub.store);
+ hub.store.openAsyncQuestions=(...args)=>{scans++;return read(...args);};
+ hub.taskView(hub.store.getTask(taskId)!);assert.equal(scans,1);
+ assert.equal(hub.store.lastTurnInputId(taskId,null),null);
+});
+
+for (const oldQuestion of [true, false]) test(`agent result resume ${oldQuestion ? 'ignores previous-turn' : 'waits for current-turn'} unanswered questions`, async t => {
+  const {hub,runner,sessionId,taskId,dir}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});});
+  hub.store.updateSession(sessionId,{engine_session_id:'question-resume-engine'});
+  const peer=hub.createTask(hub.store.getTask(taskId)!.project_id,'peer','work','default','claude');
+  const ask=()=>hub.addEvent(sessionId,taskId,'assistant',{text:'미답 질문',questions:[{title:'질문',options:[]}]});
+  const old=oldQuestion ? ask() : undefined;
+  hub.addEvent(sessionId,taskId,'user',{text:'다음 입력',async_question_watermark:0});
+  const question=old ?? ask();
+  const {signRequest,toolFields}=await import('../../hub/src/request-proof.ts');
+  const input={session_id:'question-resume-engine',to:peer.id,question:'확인'};
+  const token=(runner.sent.find(c=>c.type==='start'&&c.sessionId===sessionId) as Extract<HubToRunner,{type:'start'}>).requestCredential;
+  const request=hub.requests.request({sessionId:input.session_id,to:peer.id,text:input.question,resumeProof:signRequest(token,toolFields('desk_request',input))});
+  hub.resolveApproval(request.approval_id!,false);
+  runner.say({type:'busy',sessionId,busy:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(runner.sent.filter(c=>c.type==='send'&&c.requestInputId===request.id).length,oldQuestion ? 1 : 0);
+  assert.ok(hub.store.openAsyncQuestions(taskId).some(q=>q.event_id===question.id),'unanswered history is not silently discarded');
 });

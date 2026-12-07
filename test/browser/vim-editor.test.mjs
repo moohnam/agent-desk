@@ -109,12 +109,17 @@ function fixtureServer() {
         }
 
         if (note && url.pathname === '/api/state') body.tasks = body.tasks.map(task => ({ ...task, kind: 'note' }));
+        // Like the hub, the task reports the question it still waits on.
+        if (layout?.startsWith('async-') && url.pathname === '/api/state')
+          body.tasks = body.tasks.map(task => ({ ...task, pending_ask: { event_id: 300, text: '에이전트의 질문', ts: '2026-01-01T00:00:00Z' }, pending_asks: [{ event_id: 300, text: '에이전트의 질문', ts: '2026-01-01T00:00:00Z' }] }));
         if (layout === 'channel' || layout === 'feed-channel') {
           const channel = { id: 'news', name: '테스트 채널', source: layout === 'feed-channel' ? 'feed' : 'push', enabled: true, read_through_id: 0, latest_entry_id: 1, unread_count: 1 };
           if (url.pathname === '/api/state') body.channels = [channel];
           if (url.pathname === '/api/channels') body = [channel];
           if (url.pathname === '/api/channels/news/entries') body = { entries: [], more: false, total: 0 };
         }
+        if (layout?.startsWith('async-') && request.method === 'POST' && url.pathname.endsWith('/async-answers'))
+          body = { task_id: url.pathname.split('/')[3], answered: true };
         if (route?.[2] === 'events') {
           const questions = layout === 'async-batch' ? [{ title: '방향?', options: ['왼쪽', '오른쪽'] }, { title: '이유?', options: [] }]
             : layout === 'async-open' ? [{ title: '의견은?', options: [] }] : undefined;
@@ -2555,7 +2560,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const reason = `${card} textarea[aria-label="이유?"]`;
       await page.waitForSelector(`${card} button.yes`);
       const sent = [];
-      page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/messages')) sent.push(JSON.parse(request.postData())); });
+      page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/async-answers')) sent.push(JSON.parse(request.postData())); });
       await page.evaluate(selector => [...document.querySelectorAll(`${selector} button`)].find(button => button.textContent.includes('기타')).click(), card);
       await page.waitForSelector(direction);
       assert.equal(await page.$eval(direction, element => element === document.activeElement), true);
@@ -2566,7 +2571,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.deepEqual(sent, []);
       await page.click(`${card} button.yes`);
       await page.waitForSelector(`${card}.resolved`);
-      assert.deepEqual(sent, [{ text: '1. 직진\n\n2. 빠른 경로' }]);
+      assert.deepEqual(sent, [{ event_id: 300, text: '1. 직진\n\n2. 빠른 경로' }]);
     }, false, 'emacs'));
 
     await t.test('a single async open question chooses the reply composer', () => withPage(async page => {
@@ -2575,7 +2580,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const card = '.thread .ask-card.async';
       await page.waitForSelector(`${card} button.link`);
       assert.equal(await page.$(`${card} textarea`), null);
-      await page.click(`${card} button.link`);
+      // The open question also lists in the queue panel, which covers the card in this small window.
+      await page.$eval(`${card} button.link`, button => button.click());
       await page.waitForFunction(() => document.querySelector('.thread .reply-note')?.textContent.includes('의견은?'));
       assert.equal(await page.$eval(textarea, element => element === document.activeElement), true);
     }, false, 'emacs'));

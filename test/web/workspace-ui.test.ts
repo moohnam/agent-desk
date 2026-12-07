@@ -1,3 +1,4 @@
+import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
 import assert from 'node:assert/strict';
 import * as federation from '../../web/src/federation.ts';
@@ -437,7 +438,7 @@ test('different workspaces neither claim each other’s questions nor suppress b
   const window: any = { addEventListener() {} };
   const globals = { localStorage, window, document: { hasFocus: () => false }, Date,
     Notification: class { constructor(_title: string, options: { tag: string }) { tags.push(options.tag); } } };
-  const make = (id: string) => load('notify.ts', { react: {}, './workspace.ts': workspace(id), '../../shared/protocol.ts': {} }, globals,
+  const make = (id: string) => load('notify.ts', { react: {}, './notifyTasks.ts': notifyTasks, './workspace.ts': workspace(id), '../../shared/protocol.ts': {} }, globals,
     '\nexport const review = { claim, deskInFront, deliver };').review;
   const local = make(''), shared = make('runner-a'), other = make('runner-b');
   assert.equal(local.claim('ask:42'), true);
@@ -1581,6 +1582,28 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
 });
 
 
+test('compose preview uses the final control tags including non-code quotes',()=>{
+ const jsx=(type:any,props:any)=>({type,props});
+ const module=load('Compose.tsx',{
+  react:hooks().react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
+  './api.ts':{},'./workspace.ts':{},'./drafts.ts':{},'./files.ts':{},'./projects.ts':{},'./skills.ts':{},'./settings.ts':{},'./Modal.tsx':{},'./queuedShortcut.ts':{},
+ },{},'\nexport {interpretNew};');
+ const input='@demo:/tmp/demo #codex #ask #opus #high #later 설명 #claude #auto #sonnet #low #now\n> #codex #ask #astra #high #later';
+ const settings={claude:{model:null,effort:null},codex:{model:null,effort:null},agy:{model:null,effort:null}};
+ const view=module.interpretNew(input,[],[],[],settings,[]);
+ const row=(label:string)=>view.rows.find((r:any)=>r.label===label)?.value??'';
+ assert.equal(view.ok,true);
+ assert.match(row('엔진'),/Codex/);
+ assert.match(row('모델'),/astra/i);assert.match(row('모델'),/high/);
+ assert.equal(row('요청할 승인 모드'),'#ask');
+ assert.match(row('전달'),/#later/);
+ assert.equal(row('할 일'),compose.parseCompose(input).body);
+ for(const invalid of ['@demo '+ 'a'.repeat(65537),'> '.repeat(33)+'#auto']) {
+ const rejected=module.interpretNew(invalid,[],[],[],settings,[]);
+ assert.equal(rejected.ok,false);assert.equal(rejected.rows[0].label,'입력 제한');
+ }
+
+});
 function taskProfileHarness() {
   const h=hooks(),requests:{resolve:(value:any)=>void;reject:(error:Error)=>void}[]=[],selected:(string|null|undefined)[]=[],streams:any[]=[],notices:string[]=[];
   const jsx=(type:any,props:any)=>({type,props});

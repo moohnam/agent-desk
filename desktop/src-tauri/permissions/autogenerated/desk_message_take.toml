@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desk-message-take"
+description = "Enables the desk_message_take command without any pre-configured scope."
+commands.allow = ["desk_message_take"]
+
+[[permission]]
+identifier = "deny-desk-message-take"
+description = "Denies the desk_message_take command without any pre-configured scope."
+commands.deny = ["desk_message_take"]

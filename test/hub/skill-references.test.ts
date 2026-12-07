@@ -18,6 +18,7 @@ for (const scenario of [
   { name: 'multiple skills without a message', source: '#parent #eli5', skills: ['parent', 'eli5'] },
   { name: 'plain message', source: '계속해 주세요.', skills: [] },
   { name: 'rejected steer falls back to a normal turn', source: '#parent 계속해 주세요.', skills: ['parent'], reject: true },
+  { name: 'an already completed turn starts a new turn', source: '다음 작업', skills: [], idle: true },
   { name: 'a hub-wrapped message is not wrapped twice', source: '#parent 이어서 진행', skills: ['parent'], wrapped: true },
 ]) test(`Codex steer: ${scenario.name}`, () => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-skill-steer-'));
@@ -54,6 +55,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       threadId: 'fixture-thread', item: { type: 'agentMessage', text: 'READY' },
     } }), 5);
     else setTimeout(completed, 5);
+    if (starts === 1 && ${!!scenario.idle}) setTimeout(completed, 15);
   } else if (request.method === 'turn/steer') setTimeout(completed, 5);
 }
 `, { mode: 0o755 });
@@ -62,14 +64,19 @@ for await (const line of createInterface({ input: process.stdin })) {
 import { startCodex } from ${JSON.stringify(adapter)};
 await new Promise((done, fail) => {
   let completed = 0;
+  const starts = [];
+  let sent = false;
   const timer = setTimeout(() => { engine.close(); fail(Error('adapter timeout')); }, 4000);
   const engine = startCodex({ sessionId: 'fixture', cwd: ${JSON.stringify(dir)}, prompt: '첫 메시지',
     skillsHome: ${JSON.stringify(home)}, permissionMode: 'default',
     emit(message) {
-      if (message.type === 'event' && message.event.kind === 'assistant' && message.event.text === 'READY') {
-        engine.send(${JSON.stringify(sentText)}, ${JSON.stringify(parsed.skills)}, true);
+      if (!sent && (${scenario.idle ? "message.type === 'busy' && !message.busy" : "message.type === 'event' && message.event.kind === 'assistant' && message.event.text === 'READY'"})) {
+        sent = true;
+        engine.send(${JSON.stringify(sentText)}, ${JSON.stringify(parsed.skills)}, true, undefined, undefined, 42);
+      } else if (message.type === 'busy' && message.inputEventId !== undefined) {
+        starts.push(message.inputEventId);
       } else if (message.type === 'event' && message.event.kind === 'status' && message.event.state === 'turn_done') {
-        if (++completed === ${scenario.reject ? 2 : 1}) { clearTimeout(timer); engine.close(); done(); }
+        if (++completed === ${scenario.reject || scenario.idle ? 2 : 1}) { clearTimeout(timer); engine.close(); if (JSON.stringify(starts) !== JSON.stringify(${scenario.reject || scenario.idle ? '[42]' : '[]'})) fail(Error('incorrect input turn boundaries: ' + JSON.stringify(starts))); else done(); }
       } else if (message.type === 'closed' && message.error) {
         clearTimeout(timer); fail(Error(message.error));
       }
@@ -83,6 +90,11 @@ await new Promise((done, fail) => {
     const requests = readFileSync(capture, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     const steer = requests.find((r) => r.method === 'turn/steer');
     const skills = scenario.skills.map((name) => ({ type: 'skill', name, path: join(home, 'skills', name, 'SKILL.md') }));
+    if (scenario.idle) {
+      assert.equal(steer, undefined);
+      assert.equal(requests.filter(r=>r.method==='turn/start').length,2);
+      return;
+    }
     assert.equal(steer.params.expectedTurnId, 'fixture-turn');
     assert.deepEqual(steer.params.input.filter((item: any) => item.type === 'skill'), skills);
     const text = steer.params.input.find((item: any) => item.type === 'text').text;
