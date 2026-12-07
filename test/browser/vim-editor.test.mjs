@@ -359,12 +359,24 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const pushApproval = (id, created_at, status = 'pending') => page.evaluate(async approval => {
         await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify({type:'approval', approval})});
       }, {id, task_id:'t0', session_id:'s0', tool_name:'Bash', status, input:{command:id}, created_at});
-      const scrollTop = await page.$eval('.queue-list', list => {
+      await page.$eval('.queue-list', list => {
         list.style.maxHeight = '32px';
         list.scrollTop = 12;
-        return list.scrollTop;
       });
-      assert.ok(scrollTop > 0);
+      await pushApproval('auto-follow','2026-01-04T00:00:00Z');
+      await page.waitForFunction(() => {
+        const list = document.querySelector('.queue-list');
+        const row = list.querySelector('[data-suggested]')?.getBoundingClientRect();
+        const box = list.getBoundingClientRect();
+        return row && row.top < box.bottom && row.bottom > box.top;
+      });
+      await pushApproval('auto-follow','2026-01-04T00:00:00Z','allowed');
+      await page.waitForSelector('.queue-row[data-suggested]', {hidden:true});
+      await page.$eval('.queue-list', list => { list.scrollTop = 0; });
+      await page.hover('.queue-list');
+      await page.mouse.wheel({deltaY:12});
+      await page.waitForFunction(() => document.querySelector('.queue-list').scrollTop > 0);
+      const scrollTop = await page.$eval('.queue-list', list => list.scrollTop);
       await pushApproval('later-local','2026-01-04T00:00:00Z');
       await page.waitForSelector('.queue-row[data-suggested]');
       assert.equal(await page.$eval('.queue-list', list => list.scrollTop), scrollTop);
@@ -2323,6 +2335,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===5);
       assert.deepEqual(await labels(),['cmd0','cmd1','cmd2','cmd4','cmd5']);
       assert.equal(await page.$('.queue.focused'), null, 'clicking the approval button must leave keyboard navigation on the deck');
+      await page.keyboard.press('a');
+      await page.keyboard.press('j');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Tab');
+      await page.waitForSelector('.queue-row.selected .yes:focus');
+      const approval = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/approvals/many1'));
+      await page.keyboard.press('y');
+      await approval;
     }));
 
     await t.test('an older connection request cannot redirect keyboard approval to another item', () => withPage(async page => {
