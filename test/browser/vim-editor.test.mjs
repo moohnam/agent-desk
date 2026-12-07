@@ -361,6 +361,9 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.querySelector('.queue-row.detail')?.textContent.includes('확인할까요?'));
       await push({type:'question',question:{id:'q2',task_id:'t2',status:'answered'}});
       await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='ap-local');
+      // The newly promoted approval accepts y after its 450 ms reading interval.
+      const promotedAt = await page.evaluate(() => performance.now());
+      await page.waitForFunction(start => performance.now() >= start + 450, {}, promotedAt);
       await Promise.all([
         page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')),
         page.keyboard.press('y'),
