@@ -230,3 +230,27 @@ test('large pasted text and explicit ask remain responsive through Hub.sendMessa
   assert.ok(ms<2000);assert.equal(hub.store.getSession(sid)!.permission_mode,'default');
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('literal syntax never escalates a real start and paragraph boundaries allow ask on an auto session',()=>{
+ let runner!:Runner;
+ const dir=mkdtempSync(join(tmpdir(),'tag-boundaries-'));
+ const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(dir,'skills')),runner:(on:any)=>(runner=new Runner(on))} as any);
+ try {
+  runner.say({type:'hello',runnerId:'fake',host:'test',capabilities:{engines:['codex'],close:true},sessions:[]});
+  for(const text of ['#ask\n\n- README\n\n  #auto 설명','#ask\n\n| A | B |\n|-|-|\n| x | #auto |',
+    '#ask\r```\r#auto\r','#ask\n\\``x #auto 확인`','#ask\n\n---\n    #auto']) {
+   hub.compose(`@w:${dir} #new #codex ${text}`);
+   assert.equal(runner.sent.filter(c=>c.type==='start').at(-1)?.permissionMode,'default',text);
+  }
+  const task=hub.compose(`@w:${dir} #codex #auto 시작`),sid=hub.store.latestSession(task.id)!.id;
+  for(const text of ['이 함수 고쳐 줘\n    #ask 확인 받고 진행','로그에 ` 하나\n\n#ask\n\n다음 ` 확인',
+    '[링크](x\n\n#ask 진행\n\n) 끝','a|b\n|---'+' '.repeat(80000)+'x #ask']) {
+   runner.say({type:'busy',sessionId:sid,busy:false});
+   hub.store.updateSession(sid,{permission_mode:'auto'});
+   const before=runner.sent.length;
+   hub.sendMessage(task.id,text);
+   assert.equal(hub.store.getSession(sid)!.permission_mode,'default');
+   assert.ok(runner.sent.slice(before).some(c=>c.type==='set_mode'&&c.permissionMode==='default'));
+  }
+ }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
+});

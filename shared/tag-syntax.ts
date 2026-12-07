@@ -1,4 +1,36 @@
 import { Tokenizer, TokenizerMode } from 'parse5';
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+
+// Reference definitions have nested-container and Unicode rules. Reuse that
+// grammar, but disable inline constructs (including the expensive HTML path).
+const definitionParser=unified().use(remarkParse).data('micromarkExtensions',[{disable:{null:[
+  'attention','autolink','codeText','htmlText','htmlFlow','labelStartLink','labelStartImage','labelEnd',
+]}}]);
+
+const linePattern = /[^\r\n]*(?:\r\n|\r|\n|$)/g;
+const paragraphPattern = /(?:\r\n|\r(?!\n)|(?<!\r)\n)[ \t]*(?:\r\n|\r(?!\n)|(?<!\r)\n)/g;
+function indentation(line: string) {
+  let width=0;
+  for(const c of line){if(c===' ')width++;else if(c==='\t')width+=4-width%4;else break;}
+  return width;
+}
+function tableCells(line: string) {
+  const value=line.trim(),cells:string[]=[];
+  let start=0;
+  for(let i=0;i<value.length;i++) {
+    if(value[i]==='\\'){i++;continue;}
+    if(value[i]==='|'){cells.push(value.slice(start,i).trim());start=i+1;}
+  }
+  cells.push(value.slice(start).trim());
+  if(value.startsWith('|'))cells.shift();
+  if(start===value.length && value.endsWith('|'))cells.pop();
+  return cells;
+}
+function tableHeader(line:string, next:string) {
+  const cells=tableCells(next);
+  return line.includes('|') && cells.length===tableCells(line).length && cells.every(cell=>/^:?-+:?$/.test(cell));
+}
 
 type Range = { start: number; end: number };
 export const tagPattern = /(^|\s)#([a-z0-9][a-z0-9-]*)(?=\s|$)/gi;
@@ -25,12 +57,15 @@ function maskRanges(text: string, ranges: Range[]) {
 /** Linear scans, independent of Markdown lazy continuation and inline emphasis parsing. */
 export function codeMask(text: string) {
   const ranges: Range[]=[];
+  let paragraph=false, inTable=false;
   let fence: {char:string;length:number;start:number;quotes:number;indent:number}|undefined;
   const stripQuotes=(line:string,count:number)=>{
     for(let i=0;i<count;i++){const q=/^ {0,3}> ?/.exec(line);if(!q)return undefined;line=line.slice(q[0].length);}
     return line;
   };
-  for (const m of text.matchAll(/[^\n]*(?:\n|$)/g)) {
+  const lines=[...text.matchAll(linePattern)].filter(m=>m[0]);
+  for (let lineIndex=0;lineIndex<lines.length;lineIndex++) {
+    const m=lines[lineIndex];
     const line=m[0]; if(!line)continue;
     if(fence) {
       let logical=stripQuotes(line,fence.quotes);
@@ -42,7 +77,7 @@ export function codeMask(text: string) {
       else {
         const f=/^ {0,3}(`{3,}|~{3,})(.*)/.exec(logical);
         if(f && f[1][0]===fence.char && f[1].length>=fence.length && !f[2].trim()) {
-          ranges.push({start:fence.start,end:m.index+line.length});fence=undefined;
+          ranges.push({start:fence.start,end:m.index+line.length});fence=undefined;paragraph=false;
         }
         continue;
       }
@@ -53,15 +88,38 @@ export function codeMask(text: string) {
     const indent=list?.[0].length??0;
     if(list)logical=logical.slice(indent);
     const f=/^ {0,3}(`{3,}|~{3,})(.*)/.exec(logical);
-    if(f)fence={char:f[1][0],length:f[1].length,start:m.index,quotes,indent};
-    else if(/^(?: {4}|\t)/.test(line))ranges.push({start:m.index,end:m.index+line.length});
+    if(f){fence={char:f[1][0],length:f[1].length,start:m.index,quotes,indent};paragraph=false;}
+    else if(indentation(line)>=4 && !paragraph)ranges.push({start:m.index,end:m.index+line.length});
+    else {
+      const table: boolean=indentation(line)<4 && line.includes('|') &&
+        (inTable || (lineIndex+1<lines.length && tableHeader(line,lines[lineIndex+1][0])));
+      inTable=table;
+      const compact=line.trim().replace(/[ \t]/g,'');
+      const thematic=/^(?:\*{3,}|-{3,}|_{3,})$/.test(compact);
+      paragraph=!!line.trim() && !table && !thematic && !/^ {0,3}(?:>|#{1,6}\s|[-+*]\s|1[.)]\s)/.test(line);
+    }
   }
   if(fence)ranges.push({start:fence.start,end:text.length});
   const masked=maskRanges(text,ranges);
-  const ticks=[...masked.matchAll(/`+/g)];
-  const next=new Map<number,number>(),pairs=new Map<number,number>();
-  for(let i=ticks.length-1;i>=0;i--) { const n=next.get(ticks[i][0].length); if(n!==undefined)pairs.set(i,n); next.set(ticks[i][0].length,i); }
-  for(let i=0;i<ticks.length;i++) { const j=pairs.get(i); if(j!==undefined) {ranges.push({start:ticks[i].index,end:ticks[j].index+ticks[j][0].length});i=j;} }
+  // Inline spans cannot consume another paragraph. Escapes affect opening ticks only;
+  // once inside code, backslashes are literal and a matching run closes it.
+  let start=0;
+  const ends=[...[...masked.matchAll(paragraphPattern)].map(m=>m.index),masked.length];
+  for(const end of ends) {
+    const part=masked.slice(start,end),ticks=[...part.matchAll(/`+/g)];
+    const escaped=new Set<number>();
+    for(let i=0;i<part.length;i++)if(part[i]==='\\')escaped.add(++i);
+    const next=new Map<number,number>(),pairs=new Map<number,number>();
+    for(let i=ticks.length-1;i>=0;i--) {
+      const length=ticks[i][0].length-(escaped.has(ticks[i].index)?1:0);
+      const n=next.get(length);if(length && n!==undefined)pairs.set(i,n);
+      next.set(ticks[i][0].length,i);
+    }
+    for(let i=0;i<ticks.length;i++) {const j=pairs.get(i);if(j!==undefined){
+      ranges.push({start:start+ticks[i].index+(escaped.has(ticks[i].index)?1:0),end:start+ticks[j].index+ticks[j][0].length});i=j;
+    }}
+    start=end;
+  }
   return maskRanges(text,ranges);
 }
 
@@ -96,7 +154,7 @@ export function controlMask(text: string, listDirectives: ReadonlySet<string> = 
   tokenizer.write(code,true);
   const html=maskRanges(code,ranges);
   // Pair each quote type independently, so an unmatched apostrophe cannot swallow a later quote.
-  const paragraphEnds=new Set([...html.matchAll(/\r?\n[ \t]*\r?\n/g)].map(m=>m.index));
+  const paragraphEnds=new Set([...html.matchAll(paragraphPattern)].map(m=>m.index));
   const quotePairs=new Map<number,number>(),nextQuote=new Map<string,number>();
   const escaped=new Set<number>();
   for(let i=0;i<html.length;i++)if(html[i]==='\\'){escaped.add(++i);}
@@ -110,33 +168,72 @@ export function controlMask(text: string, listDirectives: ReadonlySet<string> = 
     if(['"',"'",'”','’'].includes(c) && !(c==="'" && /\p{L}/u.test(html[i+1]??'')))nextQuote.set(c,i);
   }
   for(let i=0;i<html.length;i++) {const end=quotePairs.get(i);if(end!==undefined){ranges.push({start:i,end});i=end-1;}}
-  // Balanced bracketed examples, links and reference destinations.
-  const brackets:number[]=[]; let noClosingParen=false;
-  for(let i=0;i<html.length;i++) {
-    if(html[i]==='[')brackets.push(i);
-    else if(html[i]===']'&&brackets.length) {const start=brackets.pop()!;let end=i+1;
-      if(html[end]==='(' && !noClosingParen) {const close=html.indexOf(')',end+1);if(close!==-1){end=close+1;i=close;}else noClosingParen=true;}
-      ranges.push({start,end});
+  // Only actual links, not plain array/bracket notation, are literal.
+  const label=(value:string)=>value.trim().replace(/\s+/g,' ').toLowerCase().toUpperCase();
+  const definitions=new Set<string>();
+  if(text.includes(']:')) {
+    type DefinitionNode={type:string;identifier?:string;position?:{start:{offset?:number}};children?:DefinitionNode[]};
+    const collect=(node:DefinitionNode)=>{
+      const offset=node.position?.start.offset;
+      if(node.type==='definition' && node.identifier && offset!==undefined && html[offset]!=='\0')
+        definitions.add(label(node.identifier));
+      for(const child of node.children??[])collect(child);
+    };
+    collect(definitionParser.parse(text));
+  }
+  let paragraphStart=0;
+  for(const paragraphEnd of [...paragraphEnds,html.length]) {
+    const brackets:number[]=[];let noClosingParen=false;
+    const paragraphText=html.slice(paragraphStart,paragraphEnd);
+    for(let i=paragraphStart;i<paragraphEnd;i++) {
+      if(escaped.has(i))continue;
+      if(html[i]==='[')brackets.push(i);
+      else if(html[i]===']'&&brackets.length) {
+        const start=brackets.pop()!;
+        if(html[i+1]==='(' && !noClosingParen) {
+          const relativeClose=paragraphText.indexOf(')',i+2-paragraphStart);
+          const close=relativeClose===-1?-1:paragraphStart+relativeClose;
+          if(close!==-1){ranges.push({start,end:close+1});i=close;}
+          else noClosingParen=true;
+        } else if(definitions.size) {
+          // CommonMark reference labels are at most 999 characters. Keep nested
+          // unmatched brackets from repeatedly copying a growing paragraph.
+          let end=i+1,reference=i-start-1<=999?text.slice(start+1,i):'';
+          if(html[end]==='[') {
+            let close=-1;
+            for(let j=end+1;j<Math.min(paragraphEnd,end+1001);j++) {
+              if(html[j]==='\\'){j++;continue;}
+              if(html[j]===']'){close=j-end-1;break;}
+            }
+            if(close!==-1) {
+              const refEnd=end+1+close;
+              reference=text.slice(end+1,refEnd)||reference;end=refEnd+1;
+            }
+          }
+          if(definitions.has(label(reference))){ranges.push({start,end});i=end-1;}
+        }
+      }
     }
+    paragraphStart=paragraphEnd;
   }
   for(const m of html.matchAll(/~~[^\n]*?~~/g))ranges.push({start:m.index,end:m.index+m[0].length});
-  const lines=[...html.matchAll(/[^\n]*(?:\n|$)/g)].filter(m=>m[0]);
+  const lines=[...html.matchAll(linePattern)].filter(m=>m[0]);
   let continuationIndent: number | undefined;
-  let inTable=false;
+  let inTable=false, paragraph=false;
   for(let i=0;i<lines.length;i++) {
     const m=lines[i],line=m[0];
-    if(!line.trim())continuationIndent=undefined;
-    const indent=/^[ \t]*/.exec(line)![0].length;
+    if(!line.replace(/\0/g,'').trim()){paragraph=false;inTable=false;continue;}
+    const indent=indentation(text.slice(m.index,m.index+line.length));
     if(continuationIndent!==undefined && line.trim() && indent>continuationIndent) {
       ranges.push({start:m.index,end:m.index+line.length});continue;
     }
     continuationIndent=undefined;
-    const separator=(s:string)=>/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(s);
-    const table: boolean=line.includes('|') && (inTable || (i+1<lines.length && separator(lines[i+1][0])));
+    const table: boolean=line.includes('|') && (inTable || (i+1<lines.length && tableHeader(line,lines[i+1][0])));
     inTable=table;
-    const list=/^ {0,3}(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/.exec(line);
+    let list=/^ {0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/.exec(line);
+    if(list && paragraph && /^ {0,3}(?!1[.)]\s)\d+[.)]/.test(line))list=null;
     if(list) {
-      continuationIndent=indent;
+      continuationIndent=indent;paragraph=false;
       const first=/^#([a-z0-9][a-z0-9-]*)(?=\s|$)/i.exec(line.slice(list[0].length));
       const end=m.index+line.length;
       if(first && listDirectives.has(first[1].toLowerCase())) {
@@ -144,7 +241,8 @@ export function controlMask(text: string, listDirectives: ReadonlySet<string> = 
         ranges.push({start:m.index+list[0].length+first[0].length,end});
       } else ranges.push({start:m.index,end});
     } else if(/^ {0,3}>/.test(line)||/^ {0,3}#{1,6}\s/.test(line)||/^ {0,3}\[[^\]]+\]:/.test(line)||table||
-      (i+1<lines.length && /^\s*(?:={3,}|-{3,})\s*$/.test(lines[i+1][0]))) ranges.push({start:m.index,end:m.index+line.length});
+      (i+1<lines.length && /^\s*(?:={3,}|-{3,})\s*$/.test(lines[i+1][0])))  {ranges.push({start:m.index,end:m.index+line.length});paragraph=false;}
+    else paragraph=true;
   }
   return maskRanges(code,ranges);
 }
