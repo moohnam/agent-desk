@@ -85,6 +85,10 @@ test('response queue always sends shortcuts to its global first request and keep
     const push = (page,message) => page.evaluate(async message => {
       await fetch('/__fixture/push',{method:'POST',body:JSON.stringify(message)});
     },message);
+    const fillQueue = async page => {
+      for (let i = 0; i < 40; i++) await push(page, {type:'approval',approval:approval(`apLater${i}`,'t9',`echo later ${i}`,'2026-02-01T00:00:00Z')});
+      await page.waitForFunction(() => document.querySelectorAll('.queue-row').length === 42);
+    };
     const row = index => `.queue-row[data-queue-index="${index}"]`;
     const active = page => page.waitForSelector('.queue.focused');
     const leftQueue = page => page.waitForFunction(() => !document.querySelector('.queue.focused') && !document.activeElement?.closest('.queue-dock'));
@@ -290,8 +294,7 @@ test('response queue always sends shortcuts to its global first request and keep
     });
     await scenario('wheel scrolling later requests and an older SSE arrival keep the real first request visible', async page => {
       await page.keyboard.press('a');
-      for (let i = 0; i < 18; i++) await push(page, {type:'approval',approval:approval(`apLater${i}`,'t9',`echo later ${i}`,`2026-02-${String(i + 1).padStart(2,'0')}T00:00:00Z`)});
-      await page.waitForFunction(() => document.querySelectorAll('.queue-row').length === 20);
+      await fillQueue(page);
       const list = await page.$('.queue-list'), bounds = await list.boundingBox();
       await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       await page.mouse.wheel({deltaY:900});
@@ -361,6 +364,7 @@ test('response queue always sends shortcuts to its global first request and keep
       await resolved([allow('apA'),allow('apA')]);
     });
     for (const queueMode of [false,true]) await scenario(`the same mouse coordinates cannot approve the replacement first request with queue mode ${queueMode ? 'on' : 'off'}`, async page => {
+      await fillQueue(page);
       if (queueMode) await page.keyboard.press('a');
       assert.equal(await page.$('.queue.focused') !== null, queueMode);
       await freezeClock(page);
