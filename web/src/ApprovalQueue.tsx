@@ -41,14 +41,9 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
   const list = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLElement>(null);
   const manualScroll = useRef(false);
-  const scrollStart = useRef<number | null>(null);
-  const rememberScroll = () => {
-    if (focus === -1 && list.current && scrollStart.current === null) scrollStart.current = list.current.scrollTop;
-  };
-  const checkScroll = () => {
-    if (scrollStart.current !== null && list.current && list.current.scrollTop !== scrollStart.current) {
-      manualScroll.current = true;
-    }
+  const scrollPending = useRef(false);
+  const followSuggestion = () => {
+    if (!manualScroll.current && !scrollPending.current) list.current?.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
   };
   useLayoutEffect(() => {
     const active = document.activeElement;
@@ -74,25 +69,92 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
     if (focus !== -1) row.scrollIntoView({ block: 'nearest' });
   }, [focus]);
   useLayoutEffect(() => {
-    scrollStart.current = null;
     if (focus !== -1) manualScroll.current = false;
-    if (suggestedId && !manualScroll.current) list.current?.querySelector('[data-suggested]')?.scrollIntoView({ block: 'nearest' });
+    followSuggestion();
   }, [suggestedId, focus]);
+  // DOM removals can move scrollTop through anchoring or clamping. Rebase a pending input
+  // after layout so a press/tap without a scroll does not turn those moves into user input.
+  const rebaseScroll = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => { rebaseScroll.current?.(); }, [items]);
   useLayoutEffect(() => {
     const el = list.current;
     if (!el || focus !== -1) return;
-    let frame = 0;
-    const wheel = (e: WheelEvent) => {
-      if (!e.deltaY || (e.deltaY < 0 ? el.scrollTop <= 0 : el.scrollTop + el.clientHeight >= el.scrollHeight)) return;
-      // Read before the native scroll, even when the compositor can scroll independently.
-      scrollStart.current ??= el.scrollTop;
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => { checkScroll(); scrollStart.current = null; });
-      });
+    let start: number | null = null;
+    let pointer: number | null = null;
+    let touching = false;
+    let settleTimer = 0;
+    const check = () => {
+      if (start !== null && el.scrollTop !== start) manualScroll.current = true;
     };
+    const begin = () => {
+      clearTimeout(settleTimer);
+      start ??= el.scrollTop;
+      scrollPending.current = true;
+    };
+    const complete = () => {
+      check();
+      clearTimeout(settleTimer); start = null; scrollPending.current = false; followSuggestion();
+    };
+    const finish = () => {
+      check();
+      // Native track clicks can start scrolling after release, even beyond two frames
+      // on a busy renderer. scrollend finishes real movement; this bounded grace period
+      // also releases taps and canceled wheels, which produce no scrollend event.
+      clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(complete, 150);
+    };
+    const scrollEnd = () => {
+      check();
+      if (start !== null && pointer === null && !touching && manualScroll.current) complete();
+    };
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || !e.deltaY || (e.deltaY < 0 ? el.scrollTop <= 0 : el.scrollTop + el.clientHeight >= el.scrollHeight)) return;
+      // Defer suggestion tracking until native scrolling has settled. A canceled wheel
+      // (or a zoom gesture) must not be mistaken for an actual list movement.
+      begin(); finish();
+    };
+    const pointerDown = (e: PointerEvent) => {
+      const bounds = el.getBoundingClientRect();
+      if (e.button === 0 && (e.target === el || e.clientX >= bounds.right - 16 || e.clientX < bounds.left + 16)) {
+        pointer = e.pointerId; begin();
+      }
+    };
+    const pointerEnd = (e: PointerEvent) => {
+      if (pointer === e.pointerId) { pointer = null; finish(); }
+    };
+    const touchStart = () => { touching = true; begin(); };
+    const touchEnd = (e: TouchEvent) => {
+      if (touching && !e.touches.length) { touching = false; finish(); }
+    };
+    const blur = () => {
+      if (start !== null) { pointer = null; touching = false; finish(); }
+    };
+    rebaseScroll.current = () => { if (start !== null) start = el.scrollTop; };
+    el.addEventListener('scroll', check);
+    el.addEventListener('scrollend', scrollEnd);
+    // Read the baseline before compositor scrolling. A passive listener can run after
+    // the native movement, making the deferred suggestion incorrectly win the race.
     el.addEventListener('wheel', wheel, { passive: false });
-    return () => { cancelAnimationFrame(frame); el.removeEventListener('wheel', wheel); };
+    el.addEventListener('pointerdown', pointerDown);
+    el.addEventListener('touchstart', touchStart, { passive: true });
+    window.addEventListener('pointerup', pointerEnd, true);
+    window.addEventListener('pointercancel', pointerEnd, true);
+    window.addEventListener('touchend', touchEnd, true);
+    window.addEventListener('touchcancel', touchEnd, true);
+    window.addEventListener('blur', blur);
+    return () => {
+      clearTimeout(settleTimer); scrollPending.current = false; rebaseScroll.current = null;
+      el.removeEventListener('scroll', check);
+      el.removeEventListener('scrollend', scrollEnd);
+      el.removeEventListener('wheel', wheel);
+      el.removeEventListener('pointerdown', pointerDown);
+      el.removeEventListener('touchstart', touchStart);
+      window.removeEventListener('pointerup', pointerEnd, true);
+      window.removeEventListener('pointercancel', pointerEnd, true);
+      window.removeEventListener('touchend', touchEnd, true);
+      window.removeEventListener('touchcancel', touchEnd, true);
+      window.removeEventListener('blur', blur);
+    };
   }, [focus]);
   if (!items.length && focus === null) return null;
   const otherCount = items.length - visibleCount;
@@ -117,16 +179,6 @@ export function ApprovalQueue({ items, suggestedId, localTasks, visibleCount, ta
         <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(null); }}><ChevronDown /></button>
       </header>
       <div className="queue-list" ref={list}
-        onScroll={checkScroll}
-        onTouchStart={rememberScroll} onTouchMove={rememberScroll}
-        onTouchEnd={() => { checkScroll(); scrollStart.current = null; }}
-        onPointerDown={e => {
-          // Overlay scrollbars may not reserve a gutter. A press alone never counts as a scroll.
-          const el = e.currentTarget;
-          const bounds = el.getBoundingClientRect();
-          if (e.button === 0 && (e.target === el || e.clientX >= bounds.right - 16 || e.clientX < bounds.left + 16)) rememberScroll();
-        }}
-        onPointerUp={() => { checkScroll(); scrollStart.current = null; }}
         onMouseDown={e => {
           // A direct action runs on click. Keep the deck's focus, including on browsers
           // that would focus the containing row. Tab navigation uses the normal focus path.

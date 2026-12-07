@@ -1099,7 +1099,14 @@ export function App() {
   };
   const openQueueItem = (item: QueueItem) => {
     // A Codex async question: answered by a reply in its thread.
-    if (item.kind === 'workspace') { setQueueFocus(null); setWorkspaceApproval(item.request.linkId); }
+    if (item.kind === 'workspace') {
+      // Release the queue's DOM focus before Modal captures its opener. Otherwise
+      // closing it restores the row and silently starts queue keyboard mode again.
+      const opener = document.activeElement;
+      if (opener instanceof HTMLElement && opener.closest('.queue-dock')) opener.blur();
+      setQueueFocus(null);
+      setWorkspaceApproval(item.request.linkId);
+    }
     else if (item.kind === 'ask') { setQueueFocus(null); replyTo(item.task_id); }
     else if (item.kind === 'question' || isAsk(item.approval.tool_name)) answerQuestion(item.task_id, item.id);
     else { setQueueFocus(null); openThread(item.task_id); }
