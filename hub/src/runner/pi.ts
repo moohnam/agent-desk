@@ -74,7 +74,7 @@ export const startPi:StartEngine=(opts)=>{
   };
   const request=(msg:Json)=>new Promise<Json>((resolve,reject)=>{
     const id=randomUUID();
-    const timer=setTimeout(()=>{calls.delete(id);reject(new Error(`pi ${msg.type} 응답 시간 초과`));},30_000);
+    const timer=setTimeout(()=>{calls.delete(id);reject(new Error(`pi ${msg.type} 응답 시간 초과`));},300_000);
     calls.set(id,{resolve,reject,timer});
     try{write({...msg,id});}catch(e){clearTimeout(timer);calls.delete(id);reject(e);}
   });
@@ -214,7 +214,7 @@ export const startPi:StartEngine=(opts)=>{
     });
     proc.stderr!.on('data',(b:Buffer)=>stderr.push(b));proc.stdin!.on('error',e=>fail(e));proc.on('error',e=>fail(e));
     proc.on('exit',(code)=>{if(!closed)fail(`pi 종료 (${code}): ${stderr.last(3).join('\n')}`);});
-    handshake=setTimeout(()=>fail('pi 승인 확장이 준비되지 않아 실행하지 않았습니다'),30_000);
+    handshake=setTimeout(()=>fail('pi 승인 확장이 준비되지 않아 실행하지 않았습니다'),300_000);
   }catch(e){fail(e);}};
   send(opts.prompt,opts.skills,false,opts.skillSnapshotHome,opts.requestInputId);
   void start();
