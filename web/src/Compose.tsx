@@ -23,6 +23,7 @@ import { useSkills } from './skills.ts';
 import { Modal } from './Modal.tsx';
 import { NotePreview } from './NotePreview.tsx';
 import { inDraftCode, slackEmoji } from './slackEmoji.ts';
+import { toolSummary } from './format.ts';
 import { QueuedShortcut, type QueuedTarget } from './queuedShortcut.ts';
 import type { Approval, Project, Settings, Skill, TaskView } from './types.ts';
 
@@ -765,19 +766,27 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
 
 // ── 거절 사유 ──
 
-export function DenyDialog({ approval, onClose, onDone }: { approval: Approval; onClose: () => void; onDone: () => void }) {
+export function DenyDialog({ approval, onClose, onDone, onResolve }: {
+  approval: Approval; onClose: () => void; onDone: () => void;
+  onResolve: (approval: Approval, message: string) => Promise<void>;
+}) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { area.current?.focus(); }, []);
   const submit = async () => {
-    try { await api.resolve(approval.id, false, text.trim() || undefined); onDone(); }
+    try {
+      await onResolve(approval, text.trim());
+      onDone();
+    }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
   return (
     <Modal title="거절 사유" onClose={onClose}>
       <div className="form">
-        <blockquote className="quote"><b>{approval.tool_name}</b> 실행을 거절합니다.</blockquote>
+        <blockquote className="quote"><b>{approval.tool_name}</b> 실행을 거절합니다.
+          <pre className="deny-target">{toolSummary(approval.tool_name, approval.input)}</pre>
+        </blockquote>
         <textarea ref={area} className="input" rows={3} value={text} placeholder="에이전트에게 전달할 거절 사유 (비워도 됨)"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (!imeKey(e.nativeEvent) && !e.defaultPrevented && !e.repeat && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }} />

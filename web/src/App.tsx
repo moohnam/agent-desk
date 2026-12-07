@@ -118,6 +118,10 @@ export function App() {
   const { view, setView, byTask: viewByTask, setByTask: setViewByTask, order: viewOrder, setOrder: setViewOrder } = useView();
   const [widths, setWidth] = useColumnWidths();
   const [queueActive, setQueueActive] = useState(false);
+  // Keep successful submissions locked until the hub confirms their removal as well.
+  const resolvingApprovals = useRef(new Map<string, Promise<void>>());
+  const queueActionGuardUntil = useRef(0);
+  const previousQueueHead = useRef('');
   const [threadTask, setThreadTask] = useState<string | null>(null);
   const references = useThreadReferences(threadTask, hub.gone);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
@@ -542,6 +546,19 @@ export function App() {
   const visibleQueue = useMemo(() => locationFilter
     ? queue.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id))
     : queue, [queue, locationFilter, visibleTasks]);
+  const queueHead = queue[0];
+  const queueHeadKey = queueHead ? JSON.stringify([queueHead.kind, queueHead.task_id, queueHead.id]) : '';
+  useLayoutEffect(() => {
+    const previous = previousQueueHead.current;
+    if (!previous || !queueHeadKey) queueActionGuardUntil.current = 0;
+    else if (previous !== queueHeadKey) queueActionGuardUntil.current = performance.now() + 450;
+    previousQueueHead.current = queueHeadKey;
+  }, [queueHeadKey]);
+  useLayoutEffect(() => {
+    for (const id of resolvingApprovals.current.keys()) {
+      if (!hub.approvals.has(id)) resolvingApprovals.current.delete(id);
+    }
+  }, [hub.approvals]);
   // Mode owns the keys until explicitly left, even if a refresh temporarily empties the queue.
   const openResponseQueue = () => {
     if (queueActive) setQueueActive(false);
@@ -1096,10 +1113,35 @@ export function App() {
   };
 
   const fail = (err: unknown) => setToast(err instanceof Error ? err.message : String(err));
+  const approvalReady = (a: Approval) => {
+    if (!hub.approvals.has(a.id)) return false;
+    if (!resolvingApprovals.current.has(a.id)) return true;
+    setToast('요청을 처리하고 있습니다. 결과가 반영될 때까지 기다려 주세요.');
+    return false;
+  };
+  const resolveApproval = (a: Approval, allowed: boolean, message?: string): Promise<void> => {
+    const pending = resolvingApprovals.current.get(a.id);
+    if (pending) return pending;
+    if (!hub.approvals.has(a.id)) return Promise.resolve();
+    const operation = api.resolve(a.id, allowed, message).then(() => {}).catch(error => {
+      // A failed submission can be retried; a successful HTTP response still awaits hub state.
+      if (resolvingApprovals.current.get(a.id) === operation) resolvingApprovals.current.delete(a.id);
+      throw error;
+    });
+    resolvingApprovals.current.set(a.id, operation);
+    return operation;
+  };
+  const beginDeny = (a: Approval) => { if (approvalReady(a)) setDenying(a); };
+  const queueHeadReady = () => {
+    if (performance.now() >= queueActionGuardUntil.current) return true;
+    setToast('첫 요청이 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요.');
+    return false;
+  };
   // An agent's question can't be approved blindly: `y` takes the user to its options instead.
   const allow = (a: Approval) => {
+    if (!approvalReady(a)) return;
     if (isAsk(a.tool_name)) answerQuestion(a.task_id, a.id);
-    else api.resolve(a.id, true).catch(fail);
+    else void resolveApproval(a, true).catch(fail);
   };
   const openQueueItem = (item: QueueItem) => {
     // A Codex async question: answered by a reply in its thread.
@@ -1399,7 +1441,7 @@ export function App() {
   // Install the handler in the same commit as the rows it acts on.
   useLayoutEffect(() => {
     const keys: DeckKeyContext = {
-      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
+      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, queueHeadReady, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
       noteAction: (postId, action) => {
         const button = threadFeed()?.querySelector<HTMLButtonElement>(`[data-post="${postId}"] button[data-note-action="${action}"]:not(:disabled)`);
@@ -1411,7 +1453,7 @@ export function App() {
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
         button.click();
       },
-      switchView, setHelp, setQueueActive, openResponseQueue, allow, setDenying, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
+      switchView, setHelp, setQueueActive, openResponseQueue, allow, setDenying: beginDeny, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
       closeCode: codeVisible ? closeCode : subagentsVisible ? closeSubagents : undefined,
@@ -1451,7 +1493,7 @@ export function App() {
     select: p => { const k = deck.findIndex(c => c.id === THREAD); if (k >= 0) setActive(k); select(THREAD, p.id); },
     toggle: p => toggleExpanded(p.id),
     allow: p => { const a = approvalFor(p); if (a) allow(a); },
-    deny: p => { const a = approvalFor(p); if (a) setDenying(a); },
+    deny: p => { const a = approvalFor(p); if (a) beginDeny(a); },
     reference: togglePostReference,
     pick: p => togglePick(p.taskId, p.event.id),
     cutNote: (p, control) => { void cutNote(p, control); },
@@ -1497,7 +1539,7 @@ export function App() {
     select: (colId, postId) => { const k = deck.findIndex((c) => c.id === colId); if (k >= 0) setActive(k); select(colId, postId); },
     toggle: (postId) => toggleExpanded(postId),
     allow: (p) => { const a = approvalFor(p); if (a) allow(a); },
-    deny: (p) => { const a = approvalFor(p); if (a) setDenying(a); },
+    deny: (p) => { const a = approvalFor(p); if (a) beginDeny(a); },
     openThread: (taskId, from, post) => openThread(taskId, post == null ? { from } : { from, post }),
     renaming: (colId, on) => setRenaming(on && editable ? colId : null),
     rename: (colId, title) => setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, title } : c))),
@@ -1519,7 +1561,7 @@ export function App() {
       onPress={() => { setActive(i); setQueueActive(false); }} onResize={(px) => setWidth(col.id, px)} onManage={() => setChannelsOpen(true)}
       onClose={() => phone ? setPhoneChannel(null) : deleteColumn(col.id)} onError={setToast} onRead={() => {}}
       chat={{ projects: hub.projects.filter(p=>!splitId(p.id)[0]), tasks: hub.tasks, approvals: hub.approvals, questions: hub.questions, onEvent: hub.onEvent,
-        onOpenTask: (taskId) => openThread(taskId, { from: col.id }), onApproval: (approval, yes) => yes ? allow(approval) : setDenying(approval) }}
+        onOpenTask: (taskId) => openThread(taskId, { from: col.id }), onApproval: (approval, yes) => yes ? allow(approval) : beginDeny(approval) }}
       onEdge={edgeColumn} onRecent={goRecent} onBack={phone ? () => setPhoneChannel(null) : undefined} />;
     if (!isThread) {
       const f = feeds.get(col.id);
@@ -1670,7 +1712,9 @@ export function App() {
       )}
 
       <ApprovalQueue onError={setToast} items={queue} visibleCount={visibleQueue.length} tasks={hub.tasks} queueActive={queueActive} locationLabel={queueLocationLabel}
-        onAllow={allow} onDeny={setDenying} onOpen={openQueueItem} onFocus={setQueueActive} />
+        onAllow={(approval, detailed) => { if (!detailed || queueHeadReady()) allow(approval); }}
+        onDeny={(approval, detailed) => { if (!detailed || queueHeadReady()) beginDeny(approval); }}
+        onOpen={openQueueItem} onFocus={setQueueActive} />
 
       <div className={`workspace${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>
         {!hub.removalsReady && <p className="empty" role="status">삭제 처리 상태를 확인하고 있습니다…</p>}
@@ -1762,7 +1806,8 @@ export function App() {
       {renamingProject && hub.projects.some(p => p.id === renamingProject) && <ProjectRenameDialog
         key={renamingProject} project={hub.projects.find(p => p.id === renamingProject)!}
         onClose={() => setRenamingProject(null)} onRenamed={hub.updateProject} onNotice={setToast} />}
-      {denying && <DenyDialog approval={denying} onClose={() => setDenying(null)} onDone={() => setDenying(null)} />}
+      {denying && <DenyDialog approval={denying} onClose={() => setDenying(null)} onDone={() => setDenying(null)}
+        onResolve={(approval, message) => resolveApproval(approval, false, message || undefined)} />}
       {columnDialog && (
         <ColumnDialog column={columnDialog.column} projects={hub.projects} tasks={taskList} channels={[...hub.channels.values()]}
           onManageChannels={() => { setColumnDialog(null); setChannelsOpen(true); }}

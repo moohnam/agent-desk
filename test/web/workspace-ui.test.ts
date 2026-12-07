@@ -17,6 +17,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as compose from '../../shared/compose.ts';
 import * as modelCatalog from '../../shared/model-catalog.ts';
+import * as format from '../../web/src/format.ts';
 import * as scheduledReply from '../../shared/scheduled-reply.ts';
 import * as runnerUsage from '../../shared/runner-usage.ts';
 import * as questionInput from '../../shared/question-input.ts';
@@ -32,6 +33,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   const context = { window: { addEventListener() {}, removeEventListener() {} }, exports: {}, require: (name: string) => {
     if (name === './usageReader.ts' && !(name in imports)) return load('usageReader.ts', {}, globals);
     if (name === './ThreadUsage.tsx') return { ThreadUsage: () => null };
+    if (name === './format.ts' && !(name in imports)) return format;
     if (name === './keys.ts') return keys;
     if (name === './slackEmoji.ts') return slackEmoji;
     if (name === './EditorInput.tsx' && !(name in imports)) return { EditorInput: () => null, editorText: (text: string) => text, inputElement: (input: any) => input?.element ?? input };

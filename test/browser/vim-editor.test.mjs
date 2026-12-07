@@ -2289,11 +2289,16 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'cmd0');
       assert.equal(await page.$('.queue.focused'),null);
       await page.keyboard.press('a');
-      await page.waitForFunction(()=>document.querySelector('.queue-list').scrollTop<=4);
+      await page.waitForSelector('.queue-row.detail:focus', {visible:true});
       await page.keyboard.press('Escape');
       await page.$eval('.queue-list',list=>{list.scrollTop=list.scrollHeight;});
       await page.keyboard.press('a');
-      await page.waitForFunction(()=>document.querySelector('.queue-list').scrollTop<=4);
+      await page.waitForSelector('.queue-row.detail:focus', {visible:true});
+      assert.ok(await page.$eval('.queue-row.detail', row => {
+        const {left,top,width,height} = row.getBoundingClientRect();
+        return row.contains(document.elementFromPoint(left+width/2,top+height/2));
+      }));
+      assert.ok(await page.$eval('.queue-list',list=>list.scrollTop>0));
       for (const key of ['j','j','k','Tab']) await page.keyboard.press(key);
       const oldest=page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/many0'));
       await page.keyboard.press('y');

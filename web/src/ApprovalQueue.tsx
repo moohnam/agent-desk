@@ -1,6 +1,6 @@
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { ArrowUpRight, ChevronDown, KeyRound, MessageCircleQuestion } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { ENGINE_SHORT, REQUEST_TOOL, engineOf } from '../../shared/compose.ts';
 import { askSummary, isAsk } from './AskCard.tsx';
 import { relTime, toolSummary } from './format.ts';
@@ -34,7 +34,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
   onError?: (message: string) => void;
   items: QueueItem[]; visibleCount: number; tasks: Map<string, TaskView>; queueActive: boolean;
   locationLabel: (item: QueueItem) => string;
-  onAllow: (a: Approval) => void; onDeny: (a: Approval) => void;
+  onAllow: (a: Approval, detailed: boolean) => void; onDeny: (a: Approval, detailed: boolean) => void;
   onOpen: (item: QueueItem) => void; onFocus: (active: boolean) => void;
 }) {
   const panelId = useId();
@@ -74,6 +74,59 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
   const otherLabel = otherCount > 0 && <span className="muted small">다른 위치 {otherCount}개</span>;
   const first = items[0];
   const firstIsQuestion = first?.kind === 'question' || first?.kind === 'ask' || (first?.kind === 'approval' && isAsk(first.approval.tool_name));
+  const preserveQueueMouseFocus = (e: MouseEvent<HTMLDivElement>) => {
+    // Preserve primary text selection without moving keyboard focus for button clicks.
+    if (e.button !== 0 || (e.target as Element).closest('button')) e.preventDefault();
+  };
+  const renderRow = (item: QueueItem, i: number) => {
+    const detailed = i === 0;
+    const task = tasks.get(item.task_id);
+    const engine = task?.engine ?? 'claude';
+    const question = item.kind === 'question' || item.kind === 'ask' || (item.kind === 'approval' && isAsk(item.approval.tool_name));
+    const kindLabel = item.kind === 'workspace' ? '연결 요청' : question ? '질문' : '승인';
+    const title = item.kind === 'workspace' ? item.request.workspaceName : task?.title ?? '알 수 없는 작업';
+    const location = locationLabel(item);
+    const summary = item.kind === 'workspace' ? `${item.request.name} · ${item.request.ownerName}`
+      : item.kind === 'approval' ? isAsk(item.approval.tool_name) ? askSummary(item.approval.input)
+        : `${item.approval.tool_name} ${item.approval.tool_name === REQUEST_TOOL ? `${String(item.approval.input?.to ?? '')}에게 · ` : ''}${toolSummary(item.approval.tool_name, item.approval.input)}`.trim()
+      : item.kind === 'ask' ? item.text : item.question.text;
+    const summaryId = `${panelId}-summary-${i}`;
+    return (
+      <div key={item.id} ref={detailed ? firstRow : undefined} data-queue-index={i} tabIndex={detailed ? 0 : undefined}
+        className={`queue-row ${detailed ? 'detail' : 'compact'} ${item.kind}${detailed && queueActive ? ' selected' : ''}`}
+        onDoubleClick={detailed ? e => {
+          if (!(e.target as Element).closest('button, a')) onOpen(item);
+        } : undefined}
+        aria-describedby={detailed && queueActive ? panelId + '-hint' : undefined}>
+        {detailed && (item.kind === 'workspace'
+          ? <span className="av mini"><KeyRound size={13} aria-hidden="true" /></span>
+          : <span className={`av mini ${engine}`}>{ENGINE_SHORT[engineOf(engine)]}</span>)}
+        <span className="where" title={title}>
+          {detailed && item.kind !== 'workspace' && <><span className="pdot" style={{ background: projectColor(task?.project_id ?? '') }} /><b>{task?.project_name ?? '?'}</b><span className="ttl">› {title}</span></>}
+          {(!detailed || item.kind === 'workspace') && <b>{title}</b>}
+          {!detailed && <span id={summaryId} className="queue-summary" title={summary}>{summary}</span>}
+        </span>
+        <span className="queue-meta"><span className="qtag">{kindLabel}</span><span className="queue-location" title={location}>{location}</span></span>
+        {detailed && <>
+          {item.kind === 'workspace' ? <span className="tool">{item.request.name} · {item.request.ownerName}</span>
+            : item.kind === 'approval' && isAsk(item.approval.tool_name) ? <span className="tool" title={askSummary(item.approval.input)}>{askSummary(item.approval.input)}</span>
+            : item.kind === 'approval' ? item.approval.tool_name === REQUEST_TOOL
+              ? <div className="request-message"><span className="qtag">{String(item.approval.input?.to ?? '')}에게</span><RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
+              : <span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
+            : <span className="tool" title={item.kind === 'ask' ? item.text : item.question.text}>{(item.kind === 'ask' ? item.text : item.question.text).split('\n')[0]}</span>}
+          <time dateTime={item.created_at}>{relTime(item.created_at)}</time>
+        </>}
+        <span className="acts">
+          {item.kind === 'workspace' ? <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" onClick={() => onOpen(item)}>요청 확인</button>
+            : item.kind === 'approval' && !question ? <>
+              <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval, detailed)}>승인</button>
+              <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval, detailed)}>거절</button>
+            </> : <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '스레드에서 답하기 (Enter)' : '스레드에서 답하기'} onClick={() => onOpen(item)}>답하기</button>}
+          {item.kind !== 'workspace' && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="icon-btn" title={detailed ? '스레드 (Enter)' : '스레드'} onClick={() => onOpen(item)} aria-label="스레드 열기"><ArrowUpRight /></button>}
+        </span>
+      </div>
+    );
+  };
   return (
     <aside ref={dock} className="queue-dock" aria-label="응답 대기"
       onFocus={e => { if ((e.target as HTMLElement).closest('.queue-row')) onFocus(true); }}
@@ -96,54 +149,9 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
           <span className="spacer" />
           <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(false); }}><ChevronDown /></button>
         </header>
-        <div className="queue-list" onMouseDown={e => {
-          // Buttons handle direct clicks without changing keyboard mode. Preserve normal
-          // primary text selection, and keep secondary clicks from focusing a queue row.
-          if (e.button !== 0 || (e.target as Element).closest('button')) e.preventDefault();
-        }}>
-          {items.map((item, i) => {
-            const detailed = i === 0;
-            const task = tasks.get(item.task_id);
-            const engine = task?.engine ?? 'claude';
-            const question = item.kind === 'question' || item.kind === 'ask' || (item.kind === 'approval' && isAsk(item.approval.tool_name));
-            const kindLabel = item.kind === 'workspace' ? '연결 요청' : question ? '질문' : '승인';
-            const title = item.kind === 'workspace' ? item.request.workspaceName : task?.title ?? '알 수 없는 작업';
-            const location = locationLabel(item);
-            return (
-              <div key={item.id} ref={detailed ? firstRow : undefined} data-queue-index={i} tabIndex={detailed ? 0 : undefined}
-                className={`queue-row ${detailed ? 'detail' : 'compact'} ${item.kind}${detailed && queueActive ? ' selected' : ''}`}
-                onDoubleClick={detailed ? e => {
-                  if (!(e.target as Element).closest('button, a')) onOpen(item);
-                } : undefined}
-                aria-describedby={detailed && queueActive ? panelId + '-hint' : undefined}>
-                {detailed && (item.kind === 'workspace'
-                  ? <span className="av mini"><KeyRound size={13} aria-hidden="true" /></span>
-                  : <span className={`av mini ${engine}`}>{ENGINE_SHORT[engineOf(engine)]}</span>)}
-                <span className="where" title={title}>
-                  {detailed && item.kind !== 'workspace' && <><span className="pdot" style={{ background: projectColor(task?.project_id ?? '') }} /><b>{task?.project_name ?? '?'}</b><span className="ttl">› {title}</span></>}
-                  {(!detailed || item.kind === 'workspace') && <b>{title}</b>}
-                </span>
-                <span className="queue-meta"><span className="qtag">{kindLabel}</span><span className="queue-location" title={location}>{location}</span></span>
-                {detailed && <>
-                  {item.kind === 'workspace' ? <span className="tool">{item.request.name} · {item.request.ownerName}</span>
-                    : item.kind === 'approval' && isAsk(item.approval.tool_name) ? <span className="tool" title={askSummary(item.approval.input)}>{askSummary(item.approval.input)}</span>
-                    : item.kind === 'approval' ? item.approval.tool_name === REQUEST_TOOL
-                      ? <div className="request-message"><span className="qtag">{String(item.approval.input?.to ?? '')}에게</span><RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
-                      : <span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
-                    : <span className="tool" title={item.kind === 'ask' ? item.text : item.question.text}>{(item.kind === 'ask' ? item.text : item.question.text).split('\n')[0]}</span>}
-                  <time dateTime={item.created_at}>{relTime(item.created_at)}</time>
-                </>}
-                <span className="acts">
-                  {item.kind === 'workspace' ? <button tabIndex={detailed ? undefined : -1} className="yes" onClick={() => onOpen(item)}>요청 확인</button>
-                    : item.kind === 'approval' && !question ? <>
-                      <button tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval)}>승인</button>
-                      <button tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval)}>거절</button>
-                    </> : <button tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '스레드에서 답하기 (Enter)' : '스레드에서 답하기'} onClick={() => onOpen(item)}>답하기</button>}
-                  {item.kind !== 'workspace' && <button tabIndex={detailed ? undefined : -1} className="icon-btn" title={detailed ? '스레드 (Enter)' : '스레드'} onClick={() => onOpen(item)} aria-label="스레드 열기"><ArrowUpRight /></button>}
-                </span>
-              </div>
-            );
-          })}
+        {first && <div className="queue-first" onMouseDown={preserveQueueMouseFocus}>{renderRow(first, 0)}</div>}
+        <div className="queue-list" onMouseDown={preserveQueueMouseFocus}>
+          {items.slice(1).map((item, index) => renderRow(item, index + 1))}
         </div>
         <p className="queue-hint" aria-live={queueActive ? 'polite' : undefined} id={panelId + '-hint'}>{!queueActive ? 'a 키로 첫 요청 선택 · 다른 요청은 버튼으로 바로 처리'
           : !first ? '대기 중인 요청이 없습니다. a 또는 Esc로 목록 선택을 끝냅니다.'

@@ -94,6 +94,8 @@ export interface DeckKeyContext {
   queue: QueueItem[];
   /** Queue shortcuts always act on its first item, irrespective of pointer or Tab focus. */
   queueActive: boolean;
+  /** Briefly pause y/n when an already active queue replaces its first request. */
+  queueHeadReady?: () => boolean;
   activeCol: DeckColumn | undefined;
   activeIdx: number;
   selectedPost: Post | undefined;
@@ -200,6 +202,10 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     if (help && !mine) { if (e.key === '?' || e.key === 'q') setHelp(false); return; }
 
     if (queueActive) {
+      if ((key === 'y' || key === 'n') && c.queueHeadReady && !c.queueHeadReady()) {
+        e.preventDefault();
+        return;
+      }
       if (onResponseQueueKey(key, queue, { allow, deny: setDenying, open: openQueueItem, hint: setToast })) {
         e.preventDefault();
         return;
@@ -209,9 +215,12 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         case 'a': if (!ev.repeat) c.openResponseQueue(); break;
         case 'q': setQueueActive(false); break;
         case '?': setHelp(true); break;
-        default: used = false;
+        default:
+          used = e.key.length === 1 || e.key.startsWith('Arrow');
+          if (used) setToast('응답 대기열 모드입니다. a 또는 Esc로 나간 뒤 덱 단축키를 사용하세요.');
       }
-      if (used) { e.preventDefault(); return; }
+      if (used) e.preventDefault();
+      return;
     }
 
     if (activeCol?.def?.channelId && ['y', 'n', 's', 'X', 'x', 'p', 'v'].includes(e.key)) {
