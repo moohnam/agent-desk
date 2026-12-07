@@ -107,7 +107,7 @@ test('Claude validates before delivering the first prompt and queued follow-up, 
 import assert from 'node:assert/strict';
 import {mock} from 'node:test';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const captured=[], uuids=[], confirmed=[];let resolveModels,options,publish;
+const captured=[], uuids=[], confirmed=[], usageLimits=[];let resolveModels,options,publish;
 mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(input){
   if(input.options.model) options=input.options;
   let finishEvents;
@@ -120,7 +120,7 @@ mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(input){
   };
 }}});
 const {startClaude}=await import(${JSON.stringify(moduleUrl('hub/src/runner/claude.ts'))});
-const engine=startClaude({sessionId:'fixture',cwd:'/private/tmp',prompt:'first',permissionMode:'default',model:'model:claude:claude-fable-5-1',requestInputId:'first-id',onRequestStarted:id=>confirmed.push(id),emit(){}});
+const engine=startClaude({sessionId:'fixture',cwd:'/private/tmp',prompt:'first',permissionMode:'default',model:'model:claude:claude-fable-5-1',requestInputId:'first-id',onRequestStarted:id=>confirmed.push(id),onUsageLimit:until=>usageLimits.push(until),emit(){}});
 engine.send('follow-up',[],false,undefined,'second-id');await tick();assert.deepEqual(captured,[]);
 resolveModels([{value:'fable',resolvedModel:'claude-fable-5-1',displayName:'Fable',supportedEffortLevels:['high']}]);
 await tick();await tick();assert.deepEqual(captured,['first','follow-up']);assert.equal(options.model,'claude-fable-5-1');
@@ -128,6 +128,11 @@ assert.deepEqual(uuids,['first-id','second-id']);assert.deepEqual(confirmed,[]);
 publish({type:'assistant',parent_tool_use_id:'subtask',message:{content:[]},user_message_uuid:'unrelated'});await tick();
 publish({type:'assistant',parent_tool_use_id:null,message:{content:[]},user_message_uuid:'second-id'});await tick();
 assert.deepEqual(confirmed,['second-id']);
+const now=Math.floor(Date.now()/1000);
+for (const reset of [0, now-60, now]) {
+  publish({type:'rate_limit_event',rate_limit_info:{status:'rejected',rateLimitType:'five_hour',resetsAt:reset}});await tick();
+}
+assert.deepEqual(usageLimits,[]);
 engine.close();`;
   const result=spawnSync(process.execPath,['--experimental-test-module-mocks','--input-type=module','-e',driver],{cwd:resolve(import.meta.dirname,'../..'),env:{...process.env},encoding:'utf8',timeout:6000});
   assert.equal(result.status,0,result.stderr||String(result.error));

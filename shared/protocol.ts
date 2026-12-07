@@ -28,7 +28,7 @@ export interface SkillSnapshot { version: 1; selected: string[]; files: SkillTra
 export const PROTOCOL_VERSION = 1;
 
 /** What a runner can do: the engines it runs, and `close`: it understands the close command. */
-export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true }
+export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true }
 
 /** A Codex question asked in passing (delivery 'async'): the user's next message answers it. */
 export interface AsyncQuestion { title: string; options: string[] }

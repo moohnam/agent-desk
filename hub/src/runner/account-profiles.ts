@@ -15,7 +15,7 @@ const status=(env:NodeJS.ProcessEnv)=>new Promise<unknown>((resolve,reject)=>{
   reject(new Error(error?'로그인 상태를 확인하지 못했습니다. Claude CLI 설치와 실행 상태를 확인하세요.':'로그인 상태 응답이 올바르지 않습니다.'));
  });
 });
-interface Saved {profiles:AccountProfile[];defaultId:string|null;bindings:Record<string,string|null>}
+interface Saved {rankedDefault?:true;order?:string[]; automatic?:Record<string,true>; estimated?:Record<string,boolean>;autoSwitch?:boolean; exhausted?:Record<string,number>;profiles:AccountProfile[];defaultId:string|null;bindings:Record<string,string|null>}
 /** Stores only names and selection. Official CLI owns its credentials; we never read them. */
 export class AccountProfiles {
  private data:Saved;
@@ -23,30 +23,86 @@ export class AccountProfiles {
  private root:string; private original:string; private probe:typeof status;
  constructor(root:string,original:string,probe:typeof status=status){
   this.root=root;this.original=original;this.probe=probe;
-  this.data=existsSync(join(root,'profiles.json'))?JSON.parse(readFileSync(join(root,'profiles.json'),'utf8')):{profiles:[],defaultId:null,bindings:{}};
+  const file=join(root,'profiles.json'),saved=existsSync(file)?readFileSync(file,'utf8'):undefined;
+  this.data=saved?JSON.parse(saved):{rankedDefault:true,profiles:[],defaultId:null,bindings:{}};
   this.committed=JSON.stringify(this.data);
+  const ids=this.data.profiles.map(p=>p.id),order=[...new Set([...(this.data.order??[]),...ids])].filter(id=>ids.includes(id));
+  if(!this.data.rankedDefault&&this.data.defaultId&&ids.includes(this.data.defaultId)){
+   order.splice(order.indexOf(this.data.defaultId),1);order.unshift(this.data.defaultId);
+  }
+  this.data.order=order;this.data.defaultId=order[0]??null;this.data.rankedDefault=true;
+  const next=new Map<string,number>();
+  for(const p of this.data.profiles){
+   p.number??=next.get(p.name)??0;
+   next.set(p.name,Math.max(next.get(p.name)??0,p.number+1));
+  }
+  if(saved&&JSON.stringify(this.data)!==this.committed)this.save();
+  else this.committed=JSON.stringify(this.data);
  }
  private save(){
-  try{mkdirSync(this.root,{recursive:true,mode:0o700});const file=join(this.root,'profiles.json'),next=JSON.stringify(this.data);
+  try{this.data.defaultId=this.orderedIds()[0]??null;mkdirSync(this.root,{recursive:true,mode:0o700});const file=join(this.root,'profiles.json'),next=JSON.stringify(this.data);
    writeFileSync(file+'.tmp',next,{mode:0o600});renameSync(file+'.tmp',file);this.committed=next;
   }catch(error){this.data=JSON.parse(this.committed);throw error;}
  }
  private profile(id:string){const p=this.data.profiles.find(p=>p.id===id);if(!p)throw new Error('등록되지 않은 계정 프로필입니다');return p;}
  directory(id:string){this.profile(id);return join(this.root,id);}
- selected(session:string,existingSession=false){return Object.hasOwn(this.data.bindings,session)?this.data.bindings[session]:existingSession?null:this.data.defaultId;}
- view(session?:string,existingSession=false):AccountProfileView{return {profiles:this.data.profiles.map(p=>({...p})),defaultId:this.data.defaultId,...(session?{selectedId:this.selected(session,existingSession)}:{})};}
+ selected(session:string,existingSession=false){return Object.hasOwn(this.data.bindings,session)?this.data.bindings[session]:existingSession?null:this.nextProfile(null)??null;}
+ forStart(session:string,existingSession=false){
+  const id=this.selected(session,existingSession);
+  if(!Object.hasOwn(this.data.bindings,session)&&!existingSession&&id===null&&this.recovery('cli'))throw new Error('사용 가능한 로그인 계정이 없고 기존 CLI 계정도 사용 한도 회복을 기다리고 있습니다. 계정을 로그인하거나 회복 후 다시 시작하세요.');
+  return id;
+ }
+ private orderedIds(){return this.data.order??this.data.profiles.map(p=>p.id);}
+ setPriority(id:string,rank:number){
+  this.profile(id);
+  const ids=this.orderedIds().filter(value=>value!==id);
+  if(!Number.isInteger(rank)||rank<1||rank>ids.length+1)throw new Error('계정 순위를 다시 확인하세요');
+  ids.splice(rank-1,0,id);this.data.order=ids;this.save();
+ }
+ private recovery(id:string){
+  const until=this.data.exhausted?.[id];
+  if(until&&until>Date.now())return {until,estimated:this.data.estimated?.[id]};
+ }
+ view(session?:string,existingSession=false):AccountProfileView{
+  const order=this.orderedIds(),cliRecovery=this.recovery('cli');
+  return {rankedDefault:true,autoSwitch:this.autoSwitch,profiles:this.data.profiles.map(p=>({...p,priority:order.indexOf(p.id)+1,recovery:this.recovery(p.id)})),
+   ...(cliRecovery&&{cliRecovery}),defaultId:this.data.defaultId,...(session?{selectedId:this.selected(session,existingSession)}:{})};
+ }
+ setAutoSwitch(enabled:boolean){this.data.autoSwitch=enabled;if(!enabled)delete this.data.automatic;this.save();}
+ get autoSwitch(){return this.data.autoSwitch===true;}
+ markExhausted(id:string|null,until:number,estimated=false){
+  const blocked=this.data.exhausted??={};
+  const key=id??'cli';
+  if(until<(blocked[key]??0))return;
+  blocked[key]=until;(this.data.estimated??={})[key]=estimated;
+  this.save();
+ }
+ available(id:string){return this.profile(id).status==='ready' && (this.data.exhausted?.[id]??0)<=Date.now();}
+ nextProfile(current:string|null,attempted?:ReadonlySet<string>){
+  return this.orderedIds().find(id=>id!==current&&!attempted?.has(id)&&this.available(id));
+ }
+ preferred(session:string,attempted?:ReadonlySet<string>){
+  if(!this.autoSwitch||!this.data.automatic?.[session])return;
+  const current=this.selected(session),ids=this.orderedIds(),index=current?ids.indexOf(current):-1;
+  return ids.slice(0,Math.max(0,index)).find(id=>!attempted?.has(id)&&this.available(id));
+ }
  create(name:string){
   name=name.trim();if(!name||name.length>60)throw new Error('계정 이름은 1~60자로 입력하세요');
   if(this.data.profiles.length>=20)throw new Error('계정은 러너마다 최대 20개 등록할 수 있습니다');
-  const profile:AccountProfile={id:randomUUID(),name,status:'unknown'};
+  const profile:AccountProfile={id:randomUUID(),name,number:1+Math.max(-1,...this.data.profiles.filter(p=>p.name===name).map(p=>p.number??0)),status:'unknown'};
   const dir=join(this.root,profile.id),projects=join(this.original,'projects');
   mkdirSync(dir,{recursive:true,mode:0o700});mkdirSync(projects,{recursive:true,mode:0o700});symlinkSync(projects,join(dir,'projects'));
-  this.data.profiles.push(profile);this.save();return profile;
+  this.data.order?.push(profile.id);this.data.profiles.push(profile);this.save();return profile;
  }
- bind(session:string,id:string|null){if(id)this.profile(id);this.data.bindings[session]=id;this.save();}
- setDefault(id:string|null){if(id)this.profile(id);this.data.defaultId=id;this.save();}
- remove(id:string,retainedSessions?:ReadonlySet<string>){this.profile(id);if(this.data.defaultId===id||Object.entries(this.data.bindings).some(([session,profile])=>profile===id&&(!retainedSessions||retainedSessions.has(session))))throw new Error('기본 계정 또는 세션에서 사용 중인 프로필입니다. 먼저 선택을 변경하세요');
-  for(const [session,profile] of Object.entries(this.data.bindings))if(profile===id)delete this.data.bindings[session];
+ bind(session:string,id:string|null,source?:'manual'|'auto'){if(id)this.profile(id);this.data.bindings[session]=id;
+  if(source==='auto')(this.data.automatic??={})[session]=true;
+  if(source==='manual'&&this.data.automatic)delete this.data.automatic[session];
+  this.save();}
+ remove(id:string,retainedSessions?:ReadonlySet<string>){this.profile(id);if(Object.entries(this.data.bindings).some(([session,profile])=>profile===id&&(!retainedSessions||retainedSessions.has(session))))throw new Error('세션에서 사용 중인 프로필입니다. 먼저 선택을 변경하세요');
+  for(const [session,profile] of Object.entries(this.data.bindings))if(profile===id){delete this.data.bindings[session];if(this.data.automatic)delete this.data.automatic[session];}
+  if(this.data.order)this.data.order=this.data.order.filter(value=>value!==id);
+  if(this.data.estimated)delete this.data.estimated[id];
+  if(this.data.exhausted)delete this.data.exhausted[id];
   this.data.profiles=this.data.profiles.filter(p=>p.id!==id);this.save(); // Keep official CLI data; never silently log out or erase history.
  }
  async check(id:string){const p=this.profile(id);try{const value=await this.probe(profileEnvironment(this.directory(id))) as {loggedIn:boolean;authMethod?:string};p.status=value.loggedIn&&value.authMethod==='claude.ai'?'ready':value.loggedIn?'unknown':'login_required';p.checkedAt=new Date().toISOString();this.save();}catch(e){p.status='unknown';this.save();throw e;}}

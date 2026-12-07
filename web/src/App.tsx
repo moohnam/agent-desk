@@ -154,6 +154,7 @@ export function App() {
   const [denying, setDenying] = useState<Approval | null>(null);
   const denyingFromQueue = useRef(false);
   const [columnDialog, setColumnDialog] = useState<{ column?: ColumnDef } | null>(null);
+  const [accountMenuSlot,setAccountMenuSlot]=useState<HTMLDivElement|null>(null);
   const [menu, setMenu] = useState<{ colId: string; x: number; y: number } | null>(null);
   /** The column whose name is being edited in its header. */
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
@@ -1695,7 +1696,7 @@ export function App() {
       <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className="thread"
         focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && projectColor(threadTaskView.project_id)}
         onMouseDown={() => { press(); setActive(i); setQueueActive(false); }}>
-        <ThreadHead task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
+        <ThreadHead accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
           onMoved={() => { if (threadTaskView) void hub.refresh(true, splitId(threadTaskView.id)[0]).catch(e => setToast(String(e))); }}
           model={threadTask ? models.get(threadTask) : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
           onClose={closeThread} onPin={() => threadTask && pinTask(threadTask)}
@@ -1893,7 +1894,7 @@ export function App() {
       {hub.local && !accessOpen && hub.access && <AccessRequests requests={hub.access.requests} onError={setToast} />}
 
       {menu && menuCol >= 0 && (
-        <ColumnMenu x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
+        <ColumnMenu accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
           fixed={!editable} reorderable={reorderable}
           sort={editable || !reorderable ? undefined : typeof viewOrder[view] === 'string' ? viewOrder[view] as ViewSort : null}
           autoOrder={!editable && reorderable && AUTO_ORDER[view] ? { label: AUTO_ORDER[view]!, on: viewOrder[view] === undefined } : undefined}

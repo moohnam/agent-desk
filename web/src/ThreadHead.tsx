@@ -13,7 +13,8 @@ import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+  accountMenuSlot?:HTMLDivElement|null; onAccountChosen?:()=>void;
   task: TaskView | undefined; project: Project | undefined; model: string | undefined; events: HubEvent[];
   now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (r: DOMRect) => void;
   onNotice: (message: string) => void; onRenamed: (taskId: string, title: string, revision: number) => void;
@@ -138,7 +139,7 @@ export function ThreadHead({ task, project, projects = [], onMoved, model, event
               {task.model && !modelMatches(task.model,model) ? ` → ${modelLabel(task.model)} (다음 턴)` : ''}
               {task.effort ? ` · effort ${task.effort}` : ''}</span>
             {(task.engine!=='claude'||task.source==='external'||profileSelection&&profileSelection.key===profileKey&&profileSelection.id===null)&&<ThreadUsage task={task} model={model} />}
-            {task.source==='app'&&<TaskAccountProfile task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({key:profileKey!,id})} />}
+            {task.source==='app'&&<TaskAccountProfile slot={accountMenuSlot} onChosen={onAccountChosen} task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({key:profileKey!,id})} />}
             {turns > 0 && <span>턴 {turns}</span>}
             {task.permission_mode && task.source !== 'external' && <span>요청한 승인 모드 {MODE_LABEL[task.permission_mode]}</span>}
             {task.source === 'external' ? <span>외부 세션</span>

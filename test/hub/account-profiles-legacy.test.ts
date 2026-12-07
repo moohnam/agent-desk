@@ -12,10 +12,11 @@ import {SkillStore} from '../../hub/src/skills.ts';
 import {workspaceApi} from '../../hub/src/workspace-api.ts';
 import type {RunnerToHub} from '../../shared/protocol.ts';
 
-function fixture(t:TestContext){
+async function fixture(t:TestContext){
  const root=mkdtempSync(join(tmpdir(),'ad-profiles-legacy-'));
- const profiles=new AccountProfiles(join(root,'profiles'),join(root,'original'));
- const profile=profiles.create('새 대화 계정');profiles.setDefault(profile.id);
+ const profiles=new AccountProfiles(join(root,'profiles'),join(root,'original'),async()=>({loggedIn:true,authMethod:'claude.ai'}));
+ const profile=profiles.create('새 대화 계정');profiles.setPriority(profile.id,1);
+ await profiles.check(profile.id);
  const starts:StartOptions[]=[];const reports:RunnerToHub[]=[];
  const runner=new Runner('fixture',m=>reports.push(m),{profiles,receiptPath:join(root,'receipts.db'),start:o=>{
   starts.push(o);return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){o.emit({type:'closed',sessionId:o.sessionId});}};
@@ -25,15 +26,15 @@ function fixture(t:TestContext){
  return {root,profiles,profile,runner,starts,reports,start};
 }
 
-test('resuming an unbound pre-profile conversation preserves its CLI login and persists that choice',t=>{
- const f=fixture(t);
+test('resuming an unbound pre-profile conversation preserves its CLI login and persists that choice',async t=>{
+ const f=await fixture(t);
  f.runner.handle({...f.start,resume:'existing-cli-conversation'});
  assert.equal(f.starts[0].claudeConfigDir,undefined,'프로필 도입 전에 시작한 대화의 계정은 기본 계정 변경을 따라가지 않는다');
  assert.equal(new AccountProfiles(join(f.root,'profiles'),join(f.root,'original')).selected(f.start.sessionId),null);
 });
 
-test('new and forked conversations use the default while bound resumes preserve explicit selection',t=>{
- const f=fixture(t);const other=f.profiles.create('선택한 계정');
+test('new and forked conversations use the first available priority while bound resumes preserve explicit selection',async t=>{
+ const f=await fixture(t);const other=f.profiles.create('선택한 계정');
  f.profiles.bind('bound',other.id);f.profiles.bind('explicit-cli',null);
  f.runner.handle({...f.start,sessionId:'bound',resume:'bound-history'});
  f.runner.handle({...f.start,sessionId:'explicit-cli',resume:'cli-history'});
@@ -43,7 +44,7 @@ test('new and forked conversations use the default while bound resumes preserve 
 });
 
 test('task profile lookup displays the legacy CLI account before its first upgraded resume',async t=>{
- const f=fixture(t);const store=new Store(':memory:');
+ const f=await fixture(t);const store=new Store(':memory:');
  const hub=new Hub(store,{skills:new SkillStore(join(f.root,'skills')),runner:()=>({id:'fixture',connected:true,engines:new Set(['claude']),has:()=>false,handle:cmd=>{
   if(cmd.type==='account_profiles')f.runner.handle(cmd);
  }})});

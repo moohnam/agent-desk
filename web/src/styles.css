@@ -801,3 +801,11 @@ textarea.input { resize: none; }
 }
 
 .deck.phone .thread-head .code-view-toggle { display: inline-flex; }
+
+.account-menu { position:relative; }
+.account-menu .item span { color:var(--muted); }
+.account-choices { position:absolute; right:100%; top:0; width:200px; max-height:45vh; overflow:auto; background:var(--col); border:1px solid var(--border); border-radius:8px; padding:5px; box-shadow:var(--shadow); }
+.account-choices [aria-checked=true] { color:var(--accent); background:var(--accent-soft); opacity:1; }
+.account-choices .item { display:block; }
+.account-choices .item small { display:block; margin-top:3px; color:var(--muted); }
+@media(max-width:620px){.account-choices { position:static; width:100%; }}

@@ -856,3 +856,25 @@ for(const offered of [false,true])test(`losing profile support rejects ${offered
   assert.deepEqual(exchange(true).commands,[],'an upgrade cannot replay the discarded account operation');
  }finally{t.cleanup();}
 });
+
+test('an older profile-capable runner can take ordinary work after a pending auto-switch setting',()=>{
+ const t=setup();
+ try {
+  const id=t.registered.runner.id;
+  const exchange=(autoSwitch?:true)=>t.hub.atomic(()=>t.hub.remotes.exchange(id,{
+    ...t.request(),accountProfiles:true,accountAutoSwitch:autoSwitch,
+    modelCatalogs:{},instructions:true,connectorMcp:true,skillSnapshot:true
+  }));
+  exchange(true);
+  const {requestId}=t.hub.remotes.profileOperation(id,{action:'autoSwitch',enabled:true});
+  const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex unaffected`);
+  const reply=exchange();
+  assert(!reply.commands.some(c=>c.value.type==='account_profiles'),'older parser cannot consume autoSwitch');
+  assert(reply.commands.some(c=>c.value.type==='start' && c.value.sessionId===t.store.latestSession(task.id)?.id));
+  t.journal.receive(reply.commands);t.agent.pump();
+  assert.deepEqual(t.starts.map(start=>start.sessionId),[t.store.latestSession(task.id)?.id]);
+  const result=t.hub.remotes.profileResult(requestId);
+  assert('error' in result);assert.match(result.error??'',/자동 전환/);
+  assert.throws(()=>t.hub.remotes.profileOperation(id,{action:'autoSwitch',enabled:false}),/자동 전환/);
+ }finally{t.cleanup();}
+});
