@@ -224,7 +224,10 @@ test('offline gateway startup requires an existing link with the canonical ident
     update.run('different-workspace', 'local-authority');
     await assert.rejects(ensureGatewayLocalAuthority(input), /신원·주소·토큰/);
     update.run(authority.workspace.id, 'local-authority');
-    await assert.rejects(ensureGatewayLocalAuthority({...input, url: `http://127.0.0.1:${port + 1}/`, port: port + 1}), /신원·주소·토큰/);
+    const updateUrl = gateway.database.prepare('UPDATE workspace_link SET url=? WHERE id=?');
+    updateUrl.run(`http://localhost:${port}/`, 'local-authority');
+    await assert.rejects(ensureGatewayLocalAuthority(input), /신원·주소·토큰/);
+    updateUrl.run(url, 'local-authority');
     writeFileSync(tokenFile, 'z'.repeat(32), {mode: 0o600});
     await assert.rejects(ensureGatewayLocalAuthority(input), /신원·주소·토큰/);
   } finally {
