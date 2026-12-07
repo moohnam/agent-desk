@@ -1609,24 +1609,30 @@ function taskProfileHarness() {
   const jsx=(type:any,props:any)=>({type,props});
   const {TaskAccountProfile}=load('AccountProfiles.tsx',{
     react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'../../shared/compose.ts':compose,
-    './Modal.tsx':{Modal:'Modal'},'./settingsPanel.tsx':{useSettingsPanel:()=>({active:true})},
+    'react-dom':{createPortal:(tree:any)=>tree},'./settingsPanel.tsx':{useSettingsPanel:()=>({active:true})},
     './api.ts':{api:{taskAccountProfiles:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))}},
     './sourceStream.ts':{openSourceStream:()=>{const stream={onopen:null,onerror:null,onmessage:null,close(){}};streams.push(stream);return stream;}},
   });
-  const render=(session:string)=>h.render(()=>TaskAccountProfile({task:{id:'same-task',engine:'claude',reply_session_id:session},onNotice:(message:string)=>notices.push(message),onSelected:(id:string|null|undefined)=>selected.push(id)}));
+  const slot={getBoundingClientRect:()=>({left:500})};
+  const render=(session:string)=>h.render(()=>TaskAccountProfile({slot,task:{id:'same-task',engine:'claude',reply_session_id:session},onNotice:(message:string)=>notices.push(message),onSelected:(id:string|null|undefined)=>selected.push(id)}));
   const reply=(index:number,id:string|null)=>requests[index].resolve({view:{selectedId:id,defaultId:id,profiles:[{id:'work',name:'업무',status:'ready'},{id:'personal',name:'개인',status:'ready'}]}});
-  const label=(tree:any)=>tree.props.children[0].props.children.join('');
-  return {h,requests,selected,streams,notices,render,reply,label};
+  const label=(tree:any)=>tree.props.children[0].props.children[1].props.children[0];
+  function selectPersonal(session:string){
+    render(session).props.children[0].props.onClick();
+    const options=render(session).props.children[1].props.children[0];
+    options.find((b:any)=>b.props.children[0]==='개인').props.onClick();
+  }
+  return {h,requests,selected,streams,notices,render,reply,label,selectPersonal};
 }
 
 test('account label refreshes when context reset replaces the session of the same task',async()=>{
   const x=taskProfileHarness();x.render('old');x.reply(0,'work');await settleTitle();
-  assert.equal(x.label(x.render('old')),'계정 · 업무');
+  assert.equal(x.label(x.render('old')),'업무');
   x.render('new');
   assert.equal(x.requests.length,2,'the new session must query its own account');
-  assert.equal(x.label(x.render('new')),'계정','the former account is cleared while loading');
+  assert.equal(x.label(x.render('new')),'계정 확인 중','the former account is cleared while loading');
   x.reply(1,'personal');await settleTitle();
-  assert.equal(x.label(x.render('new')),'계정 · 개인');
+  assert.equal(x.label(x.render('new')),'개인');
   assert.equal(x.selected.at(-1),'personal');x.h.unmount();
 });
 
@@ -1634,7 +1640,7 @@ test('a delayed account response from before context reset cannot replace the ne
   const x=taskProfileHarness();x.render('old');x.render('new');
   assert.equal(x.requests.length,2);
   x.reply(1,'personal');await settleTitle();x.reply(0,'work');await settleTitle();
-  assert.equal(x.label(x.render('new')),'계정 · 개인');
+  assert.equal(x.label(x.render('new')),'개인');
   assert.deepEqual(x.selected,['personal']);x.h.unmount();
 });
 
@@ -1654,12 +1660,12 @@ test('CLI usage stays hidden after context reset until the new session account i
 
 test('another window account change refreshes the same session and invalidates its old usage',async()=>{
  const x=taskProfileHarness();x.render('same-session');x.reply(0,null);await settleTitle();
- assert.equal(x.label(x.render('same-session')),'계정 · 기존 CLI 로그인');
+ assert.equal(x.label(x.render('same-session')),'기존 CLI 로그인');
  assert.equal(x.streams.length,1,'account changes subscribe to the shared source stream');
  x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'same-session',kind:'status',payload:{state:'account_changed'}}})});
  assert.equal(x.selected.at(-1),undefined,'the previous CLI usage is no longer authoritative');
  assert.equal(x.requests.length,2);x.reply(1,'personal');await settleTitle();
- assert.equal(x.label(x.render('same-session')),'계정 · 개인');x.h.unmount();
+ assert.equal(x.label(x.render('same-session')),'개인');x.h.unmount();
 });
 
 test('reconnecting revalidates an account change missed while disconnected',async()=>{
@@ -1667,7 +1673,7 @@ test('reconnecting revalidates an account change missed while disconnected',asyn
  assert.equal(x.streams.length,1);x.streams[0].onerror();
  assert.equal(x.selected.at(-1),undefined);x.streams[0].onopen();
  assert.equal(x.requests.length,2);x.reply(1,'personal');await settleTitle();
- assert.equal(x.label(x.render('same-session')),'계정 · 개인');x.h.unmount();
+ assert.equal(x.label(x.render('same-session')),'개인');x.h.unmount();
 });
 
 
@@ -1680,37 +1686,32 @@ test('account stream ignores unrelated updates and does not duplicate the initia
 
 test('the selecting window retains its completion notice when its own change arrives over SSE',async()=>{
  const x=taskProfileHarness();x.render('session');x.reply(0,'work');await settleTitle();
- x.render('session').props.children[0].props.onClick();x.reply(1,'work');await settleTitle();
- const find=(node:any):any=>node?.type==='select'?node:[node?.props?.children].flat(Infinity).filter(Boolean).map(child=>typeof child==='object'?find(child):undefined).find(Boolean);
- find(x.render('session')).props.onChange({target:{value:'personal'}});
+ x.selectPersonal('session');
  x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}})});
- assert.equal(x.requests.length,3,'the in-flight selection is not replaced by a read');
- x.reply(2,'personal');await settleTitle();assert.equal(x.notices.length,1);assert.equal(x.requests.length,4);
- x.reply(3,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'계정 · 개인');x.h.unmount();
+ assert.equal(x.requests.length,2,'the in-flight selection is not replaced by a read');
+ x.reply(1,'personal');await settleTitle();assert.equal(x.notices.length,1);assert.equal(x.requests.length,3);
+ x.reply(2,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'개인');x.h.unmount();
 });
 
 
 test('an uncertain account selection hides the old account and retains an explicit read-only recovery',async()=>{
  const x=taskProfileHarness();x.render('session');x.reply(0,null);await settleTitle();
- x.render('session').props.children[0].props.onClick();x.reply(1,null);await settleTitle();
  const find=(node:any,match:(n:any)=>boolean):any=>match(node)?node:[node?.props?.children].flat(Infinity).filter(Boolean).map(child=>typeof child==='object'?find(child,match):undefined).find(Boolean);
- find(x.render('session'),n=>n?.type==='select').props.onChange({target:{value:'personal'}});
- x.requests[2].reject(new Error('처리 여부를 확인하지 못했습니다'));await settleTitle();
- const tree=x.render('session');assert.equal(x.label(tree),'계정');assert.equal(x.selected.at(-1),undefined);
+ x.selectPersonal('session');
+ x.requests[1].reject(new Error('처리 여부를 확인하지 못했습니다'));await settleTitle();
+ const tree=x.render('session');assert.equal(x.label(tree),'계정 확인 중');assert.equal(x.selected.at(-1),undefined);
  assert.match(find(tree,n=>n?.props?.role==='alert').props.children,/처리 여부를 확인하지 못했습니다/);
- assert.equal(x.requests.length,3,'the uncertain write is not repeated automatically');
+ assert.equal(x.requests.length,2,'the uncertain write is not repeated automatically');
  find(tree,n=>n?.type==='button'&&n.props.children==='계정 다시 조회').props.onClick();
- x.reply(3,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'계정 · 개인');x.h.unmount();
+ x.reply(2,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'개인');x.h.unmount();
 });
 
 test('closing a thread cancels the refresh queued behind its account selection',async()=>{
  const x=taskProfileHarness();x.render('session');x.reply(0,'work');await settleTitle();
- x.render('session').props.children[0].props.onClick();x.reply(1,'work');await settleTitle();
- const find=(node:any):any=>node?.type==='select'?node:[node?.props?.children].flat(Infinity).filter(Boolean).map(child=>typeof child==='object'?find(child):undefined).find(Boolean);
- find(x.render('session')).props.onChange({target:{value:'personal'}});
+ x.selectPersonal('session');
  x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}})});
  x.h.unmount();const callbacks=x.selected.length;
- x.reply(2,'personal');await settleTitle();
- assert.equal(x.requests.length,3,'a closed thread must not start another account query');
+ x.reply(1,'personal');await settleTitle();
+ assert.equal(x.requests.length,2,'a closed thread must not start another account query');
  assert.equal(x.selected.length,callbacks,'a closed thread must not update its parent');
 });

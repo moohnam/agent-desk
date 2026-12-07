@@ -16,6 +16,7 @@ export interface StartOptions {
   subagents?: boolean;
   subagentLinks?: { id: string; toolUseId: string; info?: SubagentInfo }[];
   requestInputId?:string;
+  onUsageLimit?(until:number,estimated?:boolean):void;
   onRequestStarted?(id:string):void;
   connectorMcp?: {url:string;token:string};
   mcp?: RunnerMcp;

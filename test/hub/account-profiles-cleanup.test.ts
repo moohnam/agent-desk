@@ -13,10 +13,11 @@ import type {RunnerToHub} from '../../shared/protocol.ts';
 import type {StartOptions} from '../../hub/src/runner/engine.ts';
 
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
-function fixture(t:TestContext) {
+async function fixture(t:TestContext) {
  const root=mkdtempSync(join(tmpdir(),'ad-profile-cleanup-'));
  const profiles=new AccountProfiles(join(root,'profiles'),join(root,'original'),async()=>({loggedIn:true,authMethod:'claude.ai'}));
- const profile=profiles.create('disposable');profiles.setDefault(profile.id);
+ const profile=profiles.create('disposable');profiles.setPriority(profile.id,1);
+ await profiles.check(profile.id);
  let runner!:Runner,receive!:(m:RunnerToHub)=>void;const starts:StartOptions[]=[];
  const hub=new Hub(new Store(':memory:'),{skills:new SkillStore(join(root,'skills')),runner:message=>{
   receive=message;
@@ -33,10 +34,10 @@ function fixture(t:TestContext) {
 }
 
 test('deleting a task permits removing its former profile without deleting CLI history',async t=>{
- const f=fixture(t);const task=f.hub.compose(`@fixture:${f.root} #claude hello`);
+ const f=await fixture(t);const task=f.hub.compose(`@fixture:${f.root} #claude hello`);
  const sid=f.hub.store.latestSession(task.id)!.id;const directory=f.profiles.directory(f.profile.id);
  assert.equal(f.profiles.selected(sid),f.profile.id);
- f.hub.deleteTask(task.id);f.profiles.setDefault(null);
+ f.hub.deleteTask(task.id);
  assert.equal(f.runner.snapshot().length,0);
  const report=await f.remove();assert.equal('error' in report?report.error:undefined,undefined);
  assert.equal(f.profiles.view().profiles.length,0);assert(existsSync(directory));
@@ -45,9 +46,9 @@ test('deleting a task permits removing its former profile without deleting CLI h
 });
 
 test('retained closed sessions protect their selected profile despite client cleanup hints',async t=>{
- const f=fixture(t);const task=f.hub.compose(`@fixture:${f.root} #claude hello`);
+ const f=await fixture(t);const task=f.hub.compose(`@fixture:${f.root} #claude hello`);
  const sid=f.hub.store.latestSession(task.id)!.id;
- f.starts[0].emit({type:'closed',sessionId:sid});f.profiles.setDefault(null);
+ f.starts[0].emit({type:'closed',sessionId:sid});
  const report=await f.remove();assert.match('error' in report?report.error??'':'',/사용/);
  assert.equal(f.profiles.selected(sid),f.profile.id);
 });
@@ -77,15 +78,16 @@ test('profile removal is blocked while selection awaits authentication',async t=
 });
 
 test('an orphan engine still alive on the runner protects its profile',async t=>{
- const f=fixture(t);f.hub.compose(`@fixture:${f.root} #claude hello`);f.profiles.setDefault(null);
+ const f=await fixture(t);f.hub.compose(`@fixture:${f.root} #claude hello`);
  f.runner.handle({type:'account_profiles',sessionId:'live-remove',request:{action:'remove',id:f.profile.id},retainedSessionIds:[]});await tick();
  assert.equal(f.profiles.view().profiles.length,1);
 });
 
 test('remote offline task deletion is cleaned up after reconnect through exchanges',async t=>{
- const f=fixture(t);const remote=f.hub.remotes.register('fixture@remote');
- const profiles=new AccountProfiles(join(f.root,'remote-profiles'),join(f.root,'remote-original'));
- const profile=profiles.create('remote');profiles.setDefault(profile.id);
+ const f=await fixture(t);const remote=f.hub.remotes.register('fixture@remote');
+ const profiles=new AccountProfiles(join(f.root,'remote-profiles'),join(f.root,'remote-original'),async()=>({loggedIn:true,authMethod:'claude.ai'}));
+ const profile=profiles.create('remote');profiles.setPriority(profile.id,1);
+ await profiles.check(profile.id);
  let seq=0,ack=0;const events:{seq:number;value:RunnerToHub}[]=[];
  const runner=new Runner(remote.runner.id,m=>events.push({seq:++seq,value:m}),{profiles,receiptPath:join(f.root,'remote-receipts.db'),start:o=>({send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){o.emit({type:'closed',sessionId:o.sessionId});}})});
  t.after(()=>runner.shutdown());
@@ -96,7 +98,7 @@ test('remote offline task deletion is cleaned up after reconnect through exchang
  };
  exchange();const task=f.hub.compose(`@remote:fixture@remote:${f.root} #claude hello`);exchange();exchange();
  assert.equal(runner.snapshot().length,1);
- profiles.setDefault(null);
+
  f.hub.store.database.prepare("UPDATE remote_runner SET last_seen='2000-01-01T00:00:00.000Z' WHERE id=?").run(remote.runner.id);
  f.hub.deleteTask(task.id);
  exchange();exchange();assert.equal(runner.snapshot().length,0);

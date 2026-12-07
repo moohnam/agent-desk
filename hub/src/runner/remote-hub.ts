@@ -25,8 +25,10 @@ const integer = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
 const ALIVE_MS = 15_000;
 const UPDATE_RUNNER = '러너를 업데이트한 뒤 스레드에서 필요한 요청을 다시 보내세요.';
 
-function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean }) {
+function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean; autoSwitch?:boolean; priority?:boolean }) {
   if(command.type==='account_profiles'&&!caps.accounts)return '계정 프로필';
+  if(command.type==='account_profiles' && command.request.action==='priority' && !caps.priority)return '계정 우선순위';
+  if(command.type==='account_profiles' && command.request.action==='autoSwitch' && !caps.autoSwitch)return '계정 자동 전환';
   if ((command.type === 'start' || command.type === 'set_model') && modelReference(command.model) && caps.models === false) return '실제 모델 ID 선택';
   if (command.type === 'start' && command.connectorMcp && !caps.connector) return '외부 연결 도구';
   if (command.type === 'start' && command.instructions !== undefined && command.instructions !== DEFAULT_INSTRUCTIONS && !caps.instructions) return '사용자 지침';
@@ -83,7 +85,13 @@ export class RemoteRunners implements RunnerPort {
 
   private profileSupport=new Set<string>();
   private profileResults=new Map<string,{runner:string;at:number;report?:ProfileReport}>();
-  profilesHello(id:string,supported:boolean){if(supported)this.profileSupport.add(id);else this.profileSupport.delete(id);}
+  private autoSwitchSupport=new Set<string>();
+  private prioritySupport=new Set<string>();
+  profilesHello(id:string,supported:boolean,autoSwitch=false,priority=false){
+    if(supported&&priority)this.prioritySupport.add(id);else this.prioritySupport.delete(id);
+    if(supported)this.profileSupport.add(id);else this.profileSupport.delete(id);
+    if(supported&&autoSwitch)this.autoSwitchSupport.add(id);else this.autoSwitchSupport.delete(id);
+  }
   acceptProfiles(report:ProfileReport,runner='local'){
     const pending=this.profileResults.get(report.requestId);
     if(pending?.runner===runner)pending.report=report;
@@ -95,6 +103,8 @@ export class RemoteRunners implements RunnerPort {
     if(runner!=='local'&&!peer)throw new HttpError(404,'등록되지 않은 러너입니다');
     if(!(peer?this.online(peer):this.local.connected))throw new HttpError(409,'러너가 연결된 뒤 다시 시도하세요');
     if(!this.profileSupport.has(runner))throw new HttpError(409,'계정 프로필을 사용하려면 러너를 업데이트하세요');
+    if(request.action==='priority'&&!this.prioritySupport.has(runner))throw new HttpError(409,'계정 우선순위를 사용하려면 러너를 업데이트하세요');
+    if(request.action==='autoSwitch'&&!this.autoSwitchSupport.has(runner))throw new HttpError(409,'계정 자동 전환을 사용하려면 러너를 업데이트하세요');
     for(const [key,value] of this.profileResults)if(Date.now()-value.at>120000)this.profileResults.delete(key);
     if(this.profileResults.size>=100)throw new HttpError(429,'계정 요청이 많습니다. 잠시 뒤 다시 시도하세요');
     const requestId='profiles-'+randomUUID();
@@ -323,8 +333,8 @@ export class RemoteRunners implements RunnerPort {
     let rejected = false;
     let uncertainThrough = 0;
     const live = new Map(input.sessions.map(session => [session.sessionId, session]));
-    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles };
-    if (caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts) return false;
+    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority };
+    if (caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts && caps.autoSwitch && caps.priority) return false;
     for (const row of this.commandBatch(peer.id)) {
       const command = JSON.parse(row.payload) as StoredCommand;
       const feature = unsupported(command, caps);
@@ -398,7 +408,7 @@ export class RemoteRunners implements RunnerPort {
         if(value.type==='account_profiles')this.acceptProfiles(value.report,id);
         else this.onMessage(value,item.created_at);
       }
-      this.profilesHello(id,input.accountProfiles===true);
+      this.profilesHello(id,input.accountProfiles===true,input.accountAutoSwitch===true,input.accountPriority===true);
       this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ? WHERE id = ?')
         .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, id);
       if (!input.more) {
@@ -414,7 +424,7 @@ export class RemoteRunners implements RunnerPort {
       if (!input.more) for (const row of this.commandBatch(id)) {
         const { previousModel: _, ...value } = JSON.parse(row.payload) as StoredCommand;
         // A batch may reveal more commands after pruning. Leave an incompatible sequence for the next exchange.
-        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles })) break;
+        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority })) break;
         bytes += Buffer.byteLength(row.payload);
         if (bytes > 8 * 1024 * 1024) break;
         commands.push({ seq: row.seq, value });

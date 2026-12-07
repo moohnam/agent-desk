@@ -30,6 +30,11 @@ interface Entry {
   snapshotHomes: Set<string>;
   modelChange?: Promise<void>;
   modelError?: string;
+  quotaUntil?: number;
+  quotaInputs?: (()=>void)[];
+  autoHandoff?: { closed?: ()=>void; awaitingContinuation?: boolean; cancelled?: boolean };
+  resumeCommand?: Extract<HubToRunner,{type:'start'}>;
+  resumeMcp?: RunnerMcp;
   profileClosed?:()=>void;
   engine?:Engine;
   deliveryVersion: number;
@@ -37,6 +42,7 @@ interface Entry {
 }
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const effectiveBusy = (e: Entry) => e.live.busy || e.pendingSends.size > 0;
+const quotaPending = (e?:Entry) => !!e && (!!e.autoHandoff || !!e.quotaInputs?.length || (e.quotaUntil??0)>Date.now());
 const idle = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length && !e.live.background?.length;
 
 /** Runs engine sessions on this machine. Talks to the hub only through protocol messages. */
@@ -74,33 +80,49 @@ export class Runner {
   private async profileCommand(requestId:string,request:ProfileAction,retainedSessionIds?:string[],existingSession=false){
     try{
       let loginCommand:string|undefined;
+      let createdProfileId:string|undefined;
       const session='session' in request?request.session:undefined;
       switch(request.action){
-        case 'create':this.profiles.create(request.name);break;
+        case 'priority':this.profiles.setPriority(request.id,request.priority);break;
+        case 'autoSwitch':
+          this.profiles.setAutoSwitch(request.enabled);
+          if (!request.enabled) for (const [sessionId,entry] of this.sessions) {
+            entry.quotaUntil=undefined;
+            if (entry.autoHandoff) entry.autoHandoff.cancelled=true;
+            else if (!this.switchingProfiles.has(sessionId)) this.releaseQuotaInputs(sessionId,entry);
+          }
+          break;
+        case 'create':
+          createdProfileId=this.profiles.create(request.name).id;
+          loginCommand=this.profiles.loginCommand(createdProfileId);
+          break;
         case 'check':await this.profiles.check(request.id);break;
         case 'login':loginCommand=this.profiles.loginCommand(request.id);break;
         case 'remove':
-          if(this.switchingProfiles.size)throw new Error('계정 변경 중입니다. 완료 후 다시 제거하세요');
+          if(this.switchingProfiles.size || [...this.sessions.values()].some(entry=>entry.autoHandoff))throw new Error('계정 변경 중입니다. 완료 후 다시 제거하세요');
           this.profiles.remove(request.id,retainedSessionIds===undefined?undefined:new Set([...retainedSessionIds,...this.sessions.keys()]));break;
-        case 'default':this.profiles.setDefault(request.id||null);break;
+        case 'default':throw new Error('기본 계정은 계정 순위의 1순위입니다. 계정 순위를 변경하세요.');
         case 'select':{
-          if(this.switchingProfiles.has(request.session))throw new Error('이미 계정을 변경하고 있습니다');
+          if(this.switchingProfiles.has(request.session)||quotaPending(this.sessions.get(request.session)))throw new Error('이미 계정을 변경하고 있습니다');
           const switching={rejectedInput:false};
           this.switchingProfiles.set(request.session,switching);
           const release=()=>{
             if(this.switchingProfiles.get(request.session)===switching)this.switchingProfiles.delete(request.session);
+            const current=this.sessions.get(request.session);
+            if (current && quotaPending(current)) this.schedule(request.session,current);
             if(!switching.rejectedInput)return;
             switching.rejectedInput=false;
-            const current=this.sessions.get(request.session);
-            this.emit({type:'busy',sessionId:request.session,busy:!!current&&(effectiveBusy(current)||!!current.modelChange)});
+            this.emit({type:'busy',sessionId:request.session,busy:!!current&&(effectiveBusy(current)||!!current.modelChange||!!current.autoHandoff)});
           };
           let awaitingClose=false;
           try{
             const id=request.id||null;
             if(id){await this.profiles.check(id);if(this.profiles.view().profiles.find(p=>p.id===id)?.status!=='ready')throw new Error('이 계정의 Claude 로그인을 먼저 완료하세요');}
             const entry=this.sessions.get(request.session);
+            // A quota rejection can arrive while a manual selection is checking the CLI login.
+            if(quotaPending(entry))throw new Error('사용 한도 전환과 대기 입력을 처리 중입니다. 완료 후 다시 선택하세요');
             if(entry && (entry.engine!=='claude'||!idle(entry)))throw new Error('현재 실행·승인·백그라운드 작업이 끝난 뒤 계정을 변경하세요');
-            if(entry){
+            if(entry?.adapter){
               awaitingClose=true;
               if(entry.idleTimer)clearTimeout(entry.idleTimer);entry.idleTimer=null;
               try{await new Promise<void>((resolve,reject)=>{
@@ -108,25 +130,25 @@ export class Runner {
                 const timer=setTimeout(()=>{expired=true;reject(new Error('세션 종료를 아직 확인하지 못했습니다. 종료 후 다시 선택하세요'));},15000);
                 entry.profileClosed=()=>{
                   clearTimeout(timer);
-                  try{if(!expired)this.profiles.bind(request.session,id);this.switchingProfiles.delete(request.session);if(expired)queueMicrotask(release);resolve();}
+                  try{if(!expired)this.profiles.bind(request.session,id,'manual');this.switchingProfiles.delete(request.session);if(expired)queueMicrotask(release);resolve();}
                   catch(error){reject(error);}
                 };
                 try{entry.adapter?.close();}catch(e){awaitingClose=false;entry.profileClosed=undefined;clearTimeout(timer);reject(e);}
               });}finally{if(!this.sessions.has(request.session))this.switchingProfiles.delete(request.session);}
             }
             awaitingClose=false;
-            if(!entry)this.profiles.bind(request.session,id);
+            if(!entry?.adapter)this.profiles.bind(request.session,id,'manual');
             this.emit({type:'event',sessionId:request.session,event:{kind:'status',state:'account_changed',detail:{message:'사용자가 계정을 변경했습니다',profileId:id,profileName:this.profiles.view().profiles.find(p=>p.id===id)?.name??'기존 CLI 로그인'}}});
           }finally{if(!awaitingClose||!this.sessions.has(request.session))release();}
           break;
         }
       }
-      this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view:this.profiles.view(session,existingSession),...(loginCommand&&{loginCommand})}});
+      this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view:this.profiles.view(session,existingSession),...(createdProfileId&&{createdProfileId}),...(loginCommand&&{loginCommand})}});
     }catch(error){this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,error:errorText(error)}});}
   }
 
   /** `close`: understands the close command (older runners ignore it). */
-  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, accountProfiles:true }; }
+  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
 
   usageReports() {
     return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []);
@@ -166,7 +188,7 @@ export class Runner {
 
   /** Sessions still running, so a reconnecting hub can learn what is busy and awaiting approval. */
   snapshot(): LiveSession[] {
-    return [...this.sessions.values()].map(entry => ({ ...entry.live, busy:effectiveBusy(entry) || !!entry.modelChange, approvals:[...entry.live.approvals] }));
+    return [...this.sessions.values()].map(entry => ({ ...entry.live, busy:effectiveBusy(entry) || !!entry.modelChange || !!entry.autoHandoff, approvals:[...entry.live.approvals] }));
   }
 
   /** Stops this process's engines without treating their queued input as user-cancelled. */
@@ -189,15 +211,87 @@ export class Runner {
   private schedule(sessionId: string, entry: Entry) {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
-    if (!idle(entry)) return;
+    if (!idle(entry) || (this.switchingProfiles.has(sessionId) && quotaPending(entry))) return;
+    this.switchAfterQuota(sessionId,entry);
+    if (entry.autoHandoff) return;
+    this.releaseQuotaInputs(sessionId,entry);
+    if (this.sessions.get(sessionId)!==entry || !idle(entry)) return;
     entry.idleTimer = setTimeout(() => this.closeIdle(sessionId, entry), this.idleMs);
     entry.idleTimer.unref?.();
   }
 
+  private switchAfterQuota(sessionId: string, entry: Entry, retryReturnWhenIdle?:()=>void) {
+    const returning = !!retryReturnWhenIdle;
+    const until = entry.quotaUntil ?? 0;
+    if (entry.autoHandoff || this.switchingProfiles.has(sessionId)) return;
+    entry.quotaUntil = undefined;
+    if ((!returning && until <= Date.now()) || !this.profiles.autoSwitch) return;
+    const switching: NonNullable<Entry['autoHandoff']> = {};
+    entry.autoHandoff = switching;
+    this.emit({type:'busy',sessionId,busy:true});
+    const active = () => this.sessions.get(sessionId) === entry && !switching.cancelled && this.profiles.autoSwitch && (returning || until > Date.now());
+    const change = async () => {
+      const current = this.profiles.selected(sessionId);
+      const attempted = new Set<string>();
+      const nextCandidate = () => returning ? this.profiles.preferred(sessionId,attempted) : this.profiles.nextProfile(current,attempted);
+      while (active()) {
+        const id = nextCandidate();
+        if (returning && !id) return;
+        if (!id) throw new Error('전환할 로그인 계정이 없습니다.');
+        try { await this.profiles.check(id); } catch { attempted.add(id); continue; }
+        if (!active()) return;
+        if (nextCandidate() !== id) continue;
+        // A background task or approval can appear while the CLI checks the candidate.
+        if (!idle(entry)) {
+          if (returning) retryReturnWhenIdle?.();
+          else entry.quotaUntil = until;
+          return;
+        }
+        if (entry.adapter) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',
+              detail:{message:'계정 자동 전환을 위해 이전 Claude 프로세스의 종료를 기다리고 있습니다.'}}}),15000);
+            timer.unref();
+            switching.closed = () => { clearTimeout(timer); resolve(); };
+            try { entry.adapter!.close(); } catch (error) { clearTimeout(timer); reject(error); }
+          });
+        }
+        if (!active()) return;
+        if (nextCandidate() !== id) continue;
+        this.profiles.bind(sessionId,id,'auto');
+        entry.quotaUntil = undefined;
+        const profile = this.profiles.view().profiles.find(p => p.id === id)!;
+        this.emit({type:'event',sessionId,event:{kind:'status',state:'account_changed',
+          detail:{message:returning?'우선순위가 높은 계정으로 복귀했습니다':'사용 한도에 도달해 계정을 자동 전환했습니다',profileId:id,profileName:profile.name}}});
+        return;
+      }
+    };
+    void change().catch(error => {
+      if (this.sessions.get(sessionId) === entry)
+        this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{message:'계정 자동 전환 실패: '+errorText(error)}}});
+    }).finally(() => {
+      entry.autoHandoff = undefined;
+      if (this.sessions.get(sessionId) !== entry) return;
+      this.schedule(sessionId,entry);
+      if (this.sessions.get(sessionId) === entry && !entry.autoHandoff)
+        this.emit({type:'busy',sessionId,busy:effectiveBusy(entry),awaitingContinuation:switching.awaitingContinuation});
+    });
+  }
+
+  private releaseQuotaInputs(sessionId:string,entry:Entry) {
+    const pending=entry.quotaInputs;
+    entry.quotaInputs=undefined;
+    for (const deliver of pending??[]) {
+      try { deliver(); } catch (error) {
+        this.emit({type:'event',sessionId,event:{kind:'status',state:'error',detail:{message:'대기 입력 전달 실패: '+errorText(error)}}});
+      }
+    }
+  }
+
   private reportBusy(sessionId: string, entry: Entry) {
     if (this.sessions.get(sessionId) !== entry) return;
-    this.emit({type:'busy',sessionId,busy:effectiveBusy(entry)});
     this.schedule(sessionId,entry);
+    this.emit({type:'busy',sessionId,busy:effectiveBusy(entry)||!!entry.autoHandoff});
   }
 
   private closeIdle(sessionId: string, entry: Entry) {
@@ -211,6 +305,7 @@ export class Runner {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
     if (this.sessions.get(sessionId) === entry) this.sessions.delete(sessionId);
+    entry.autoHandoff?.closed?.();
   }
 
   /** Applies an adapter's message to the session state; false when the message is stale and dropped. */
@@ -219,8 +314,18 @@ export class Runner {
     if (this.sessions.get(m.sessionId) !== entry) return false;
     const s = entry.live;
     switch (m.type) {
+      case 'engine_session':
+        if (entry.resumeCommand) {
+          entry.resumeCommand.resume = m.engineSessionId;
+          entry.resumeCommand.fork = false;
+        }
+        break;
       case 'busy':
-        s.busy = m.busy; m.busy = effectiveBusy(entry); this.schedule(m.sessionId, entry); break;
+        s.busy = m.busy;
+        this.schedule(m.sessionId,entry);
+        if (entry.autoHandoff && m.awaitingContinuation) entry.autoHandoff.awaitingContinuation = true;
+        m.busy = effectiveBusy(entry) || !!entry.autoHandoff;
+        break;
       case 'background': s.background = m.tasks; this.schedule(m.sessionId, entry); break;
       case 'approval_request':
         s.approvals.push({ approvalId: m.approvalId, toolName: m.toolName, input: m.input });
@@ -231,6 +336,18 @@ export class Runner {
         this.schedule(m.sessionId, entry);
         break;
       case 'closed':
+        if (!entry.profileClosed && quotaPending(entry)) {
+          // Keep the logical session addressable: the hub may already have dispatched a follow-up.
+          entry.adapter = null;
+          s.busy = false;
+          for (const approval of s.approvals) this.emit({type:'approval_cancelled',sessionId:m.sessionId,approvalId:approval.approvalId});
+          s.approvals = [];
+          if (s.background?.length) { s.background=[]; this.emit({type:'background',sessionId:m.sessionId,tasks:[]}); }
+          if (entry.autoHandoff) entry.autoHandoff.closed?.();
+          else this.schedule(m.sessionId,entry);
+          if (m.error) this.emit({type:'event',sessionId:m.sessionId,event:{kind:'status',state:'error',detail:{message:m.error}}});
+          return false;
+        }
         this.drop(m.sessionId, entry);
         entry.profileClosed?.();
         // Tell the hub whether the session ended mid-turn.
@@ -255,26 +372,71 @@ export class Runner {
 
   private receipts?: DatabaseSync;
   private receiptPath: string;
-  private receipt(sessionId:string,id:string,phase:'received'|'started'|'missing') {
-    this.emit({type:'event',sessionId,event:{kind:'status',state:'request_receipt',detail:{id,phase}}});
-  }
-
-  handle(cmd: HubToRunner, mcp = this.mcp) {
-    if (cmd.type === 'start' || cmd.type === 'send') requireAdmission();
-    if ((cmd.type === 'start' || cmd.type === 'send' || cmd.type === 'request_probe') && cmd.requestInputId) {
+  private receiptStore() {
       if (!this.receipts) {
         mkdirSync(dirname(this.receiptPath),{recursive:true});
         this.receipts = new DatabaseSync(this.receiptPath);
         this.receipts.exec('CREATE TABLE IF NOT EXISTS receipt(session TEXT,id TEXT,started INTEGER DEFAULT 0,PRIMARY KEY(session,id))');
       }
+      return this.receipts;
+  }
+  private receipt(sessionId:string,id:string,phase:'received'|'started'|'missing') {
+    this.emit({type:'event',sessionId,event:{kind:'status',state:'request_receipt',detail:{id,phase}}});
+  }
+
+  handle(cmd: HubToRunner, mcp = this.mcp) {
+    this.dispatch(cmd, mcp, false);
+  }
+  private dispatch(cmd:HubToRunner,mcp:RunnerMcp|undefined,checkedPriority:boolean) {
+    if (cmd.type === 'start' || cmd.type === 'send') requireAdmission();
+    if (cmd.type === 'start' || cmd.type === 'send' || cmd.type === 'set_mode' || cmd.type === 'set_model') {
+      const entry = this.sessions.get(cmd.sessionId);
+      if (entry && !entry.profileClosed && quotaPending(entry)) {
+        (entry.quotaInputs??=[]).push(() => this.handle(cmd,mcp));
+        this.schedule(cmd.sessionId,entry);
+        return;
+      }
+      const canReturn=cmd.type==='send' ? entry?.engine==='claude' : cmd.type==='start' && cmd.engine==='claude' && !cmd.fork;
+      if(!checkedPriority && canReturn && this.profilesEnabled && (!entry||idle(entry)) &&
+          !this.switchingProfiles.has(cmd.sessionId) && this.profiles.preferred(cmd.sessionId)){
+        if ((cmd.type==='start' || cmd.type==='send') && cmd.requestInputId) {
+          const row=this.receiptStore().prepare('SELECT started FROM receipt WHERE session=? AND id=?').get(cmd.sessionId,cmd.requestInputId);
+          if (row) {
+            this.receipt(cmd.sessionId,cmd.requestInputId,row.started?'started':'received');
+            return;
+          }
+        }
+        const owner:Entry=entry??{adapter:null,engine:'claude',live:{sessionId:cmd.sessionId,busy:false,approvals:[]},
+          idleTimer:null,snapshotHomes:new Set(),deliveryVersion:0,pendingSends:new Set()};
+        if(!entry && cmd.type==='start'){
+          // Interrupt can discard this input before an adapter exists. Retain its conversation
+          // settings so the next send can still resume, without replaying the cancelled content.
+          owner.resumeCommand={...cmd,prompt:'',requestInputId:undefined,skills:undefined,skillFiles:undefined,skillSnapshot:undefined};
+          owner.resumeMcp=mcp;
+          this.sessions.set(cmd.sessionId,owner);
+        }
+        let retryWhenIdle=false;
+        owner.quotaInputs=[()=>this.dispatch(cmd,mcp,!retryWhenIdle)];
+        this.switchAfterQuota(cmd.sessionId,owner,()=>{retryWhenIdle=true;});
+        return;
+      }
+      if (cmd.type === 'send' && entry?.resumeCommand && !entry.adapter) {
+        // Resume with exactly this new input, using the SDK conversation id reported by the old process.
+        this.dispatch({...entry.resumeCommand,prompt:cmd.text,skills:cmd.skills,skillSnapshot:cmd.skillSnapshot,
+          requestInputId:cmd.requestInputId},entry.resumeMcp,true);
+        return;
+      }
+    }
+    if ((cmd.type === 'start' || cmd.type === 'send' || cmd.type === 'request_probe') && cmd.requestInputId) {
+      const receipts = this.receiptStore();
       const id = cmd.requestInputId;
       if (cmd.type === 'request_probe') {
-        const row = this.receipts.prepare('SELECT started FROM receipt WHERE session=? AND id=?').get(cmd.sessionId,id);
+        const row = receipts.prepare('SELECT started FROM receipt WHERE session=? AND id=?').get(cmd.sessionId,id);
         this.receipt(cmd.sessionId,id,row ? (row.started ? 'started':'received') : 'missing');
         return;
       }
-      const inserted = this.receipts.prepare('INSERT OR IGNORE INTO receipt(session,id) VALUES (?,?)').run(cmd.sessionId,id);
-      const old = this.receipts.prepare('SELECT started FROM receipt WHERE session=? AND id=?').get(cmd.sessionId,id);
+      const inserted = receipts.prepare('INSERT OR IGNORE INTO receipt(session,id) VALUES (?,?)').run(cmd.sessionId,id);
+      const old = receipts.prepare('SELECT started FROM receipt WHERE session=? AND id=?').get(cmd.sessionId,id);
       this.receipt(cmd.sessionId,id,old?.started ? 'started':'received');
       if (!inserted.changes) return;
     }
@@ -307,11 +469,27 @@ export class Runner {
             ? materializeSkillSnapshot(cmd.skillsHome ?? config.skillsHome, cmd.skillSnapshot, this.protectedHomes()) : undefined;
           if (skillSnapshotHome) entry.snapshotHomes.add(skillSnapshotHome);
           const managedProfile=cmd.engine==='claude'&&this.profilesEnabled;
-          const profileId=managedProfile?this.profiles.selected(cmd.sessionId,!!cmd.resume&&!cmd.fork):null;
-          if(managedProfile)this.profiles.bind(cmd.sessionId,profileId);
+          const profileId=managedProfile?this.profiles.forStart(cmd.sessionId,!!cmd.resume&&!cmd.fork):null;
+          if(managedProfile) {
+            this.profiles.bind(cmd.sessionId,profileId);
+            // Follow-ups supply their own content and skill snapshot.
+            entry.resumeCommand={...cmd,prompt:'',requestInputId:undefined,skills:undefined,skillFiles:undefined,skillSnapshot:undefined};
+            entry.resumeMcp=mcp;
+          }
           entry.adapter = start({
             ...(profileId && {claudeConfigDir:this.profiles.directory(profileId)}),
             sessionId: cmd.sessionId, cwd: cmd.cwd, prompt: cmd.prompt, requestInputId: cmd.requestInputId,
+            onUsageLimit: (until,estimated)=>{
+              if(this.sessions.get(cmd.sessionId)!==entry || entry.profileClosed || !managedProfile || until<=Date.now())return;
+              try { this.profiles.markExhausted(profileId,until,estimated); }
+              catch (error) {
+                this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'warning',detail:{message:'계정 사용 한도 저장 실패: '+errorText(error)}}});
+                return;
+              }
+              if(!this.profiles.autoSwitch)return;
+              entry.quotaUntil=Math.max(entry.quotaUntil??0,until);
+              this.schedule(cmd.sessionId,entry);
+            },
             onRequestStarted: id => {
               if (this.sessions.get(cmd.sessionId) !== entry) return;
               const changed = this.receipts?.prepare('UPDATE receipt SET started=1 WHERE session=? AND id=? AND started=0').run(cmd.sessionId,id).changes;
@@ -363,11 +541,18 @@ export class Runner {
         if (skillSnapshotHome) this.prune(entry.skillsHome ?? config.skillsHome);
         break;
       }
-      case 'set_mode':
+      case 'set_mode': {
+        const entry=this.sessions.get(cmd.sessionId);
+        if (entry?.resumeCommand) entry.resumeCommand.permissionMode=cmd.permissionMode;
         this.attempt(cmd.sessionId, '모드 변경 실패', (a) => a.setMode(cmd.permissionMode));
         break;
+      }
       case 'set_model': {
         const entry = this.sessions.get(cmd.sessionId);
+        if (entry?.resumeCommand) {
+          if (cmd.model) entry.resumeCommand.model=cmd.model;
+          if (cmd.effort) entry.resumeCommand.effort=cmd.effort;
+        }
         if (!entry?.adapter) break;
         const adapter = entry.adapter;
         const changing = (entry.modelChange ?? Promise.resolve()).then(async () => {
@@ -390,8 +575,9 @@ export class Runner {
       case 'interrupt': {
         const entry = this.sessions.get(cmd.sessionId);
         if (entry) {
+          const pending = entry.pendingSends.size > 0 || !!entry.quotaInputs?.length;
+          entry.quotaInputs=undefined;
           entry.deliveryVersion++;
-          const pending = entry.pendingSends.size > 0;
           entry.pendingSends.clear();
           if (pending && !entry.live.busy) this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'interrupted',detail:{subtype:'interrupted'}}});
           if (pending) this.reportBusy(cmd.sessionId,entry);

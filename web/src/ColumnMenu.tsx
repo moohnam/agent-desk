@@ -8,7 +8,8 @@ import { SORT_LABEL, type View, type ViewSort } from './views.ts';
 export const AUTO_ORDER: Partial<Record<View, string>> = { project: '최근 만든 작업순' };
 
 /** The ⋯ menu: width presets plus column actions, anchored under its button. */
-export function ColumnMenu({ x, y, width, thread, floating, onFloat, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+export function ColumnMenu({ accountMenuRef, x, y, width, thread, floating, onFloat, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+  accountMenuRef?:(el:HTMLDivElement|null)=>void;
   x: number; y: number; width: number; thread: boolean; canLeft: boolean;
   /** Thread: whether it takes the right half beside the deck; `onFloat` toggles that (not on a phone). */
   floating?: boolean; onFloat?: () => void;
@@ -55,6 +56,7 @@ export function ColumnMenu({ x, y, width, thread, floating, onFloat, fixed, reor
       <hr />
       {thread ? (
         <>
+          <div ref={accountMenuRef} />
           {onFloat && <button className="item" role="menuitemcheckbox" aria-checked={floating} onClick={onFloat}>
             {floating ? '✓ ' : ''}오른쪽 절반에 보기</button>}
           <button className="item" onClick={onPin}>새 컬럼으로 고정 <kbd>p</kbd></button>

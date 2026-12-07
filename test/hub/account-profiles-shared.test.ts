@@ -44,10 +44,12 @@ printf '%s' '{"loggedIn":true,"authMethod":"claude.ai"}'
    await delay(5,undefined,{signal:t.signal});
   }
  };
- assert.deepEqual((await operation({action:'list'})).view,{profiles:[],defaultId:null});
+ assert.deepEqual((await operation({action:'list'})).view,{rankedDefault:true,autoSwitch:false,profiles:[],defaultId:null});
+ assert.equal((await operation({action:'autoSwitch',enabled:true})).view?.autoSwitch,true);
  const created=await operation({action:'create',name:'공유 계정'});
  const profile=created.view!.profiles[0];assert.equal(profile.name,'공유 계정');assert.equal(profile.status,'unknown');
  assert.deepEqual((await operation({action:'list'})).view,created.view);
+ assert.equal((await operation({action:'priority',id:profile.id,priority:1})).view!.profiles[0].priority,1);
  const checked=await operation({action:'check',id:profile.id});
  assert.equal(checked.view!.profiles[0].status,'ready');
  assert.equal(typeof checked.view!.profiles[0].checkedAt,'string');
@@ -62,7 +64,9 @@ test('ordinary hub keeps local profile management on the local runner',t=>{
  })});
  t.after(()=>{hub.dispose();store.database.close();rmSync(root,{recursive:true,force:true});});
  assert.equal(hub.connectorRuntimeId,undefined);
- hub.remotes.profilesHello('local',true);
+ hub.remotes.profilesHello('local',true,true);
+ assert.throws(()=>hub.remotes.profileOperation('local',{action:'priority',id:randomUUID(),priority:1}),/러너를 업데이트/);
+ assert.equal(sent.length,0);
  const result=workspaceApi(hub,'POST',new URL('http://fixture/account-profiles'),{runner:'local',request:{action:'list'}});
  assert.equal(result.status,202);assert.equal(sent.length,1);
  assert.equal(sent[0].type,'account_profiles');
@@ -97,7 +101,7 @@ for(const primary of [true,false])test(`profile API crosses the HTTP gateway to 
  for(let n=0;n<100;n++){
   const result=await fetch(`${base}${path}/${accepted.requestId}`);assert.equal(result.status,200);
   const report=await result.json() as ProfileReport & {pending?:boolean};
-  if(!report.pending){assert.equal(report.error,undefined);assert.deepEqual(report.view,{profiles:[],defaultId:null});return;}
+  if(!report.pending){assert.equal(report.error,undefined);assert.deepEqual(report.view,{rankedDefault:true,autoSwitch:false,profiles:[],defaultId:null});return;}
   await delay(20);
  }
  assert.fail('계정 조회가 HTTP 게이트웨이를 통과하지 못했습니다');
