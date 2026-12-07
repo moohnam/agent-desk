@@ -43,6 +43,22 @@ test('message links reveal old cards, preserve drafts, reject stale navigation, 
     assert.ok(!requests.some(query=>new URLSearchParams(query).has('since')));
     await page.waitForSelector('.reply-box textarea');
     await page.type('.reply-box textarea','보존할 초안');
+    const oversize='가'.repeat(21846);
+    const editReply=async value=>page.$eval('.reply-box textarea',(el,text)=>{
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,text);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    },value);
+    for(const input of [oversize,'> '.repeat(33)+'#auto']) {
+      await editReply(input);
+      await page.waitForSelector('.reply-box .reply-note.warn');
+      assert.ok(await page.$eval('.reply-box button.primary',el=>el.disabled));
+      await page.focus('.reply-box textarea');
+      await page.keyboard.down('Control');await page.keyboard.press('Enter');await page.keyboard.up('Control');
+      assert.equal(await page.$eval('.reply-box textarea',el=>el.value),input);
+      assert.match(await page.$eval('.reply-box .reply-note.warn',el=>el.textContent),/64KiB|32단계/);
+    }
+    await editReply('보존할 초안');
+
     const external=await page.$eval('.thread-content a[href="https://example.com/path"]',el=>({target:el.target,href:el.href}));
     assert.equal(external.target,'_blank');
     assert.ok(await page.$('.thread-content .local-link, .thread-content .document-link'));

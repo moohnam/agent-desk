@@ -142,7 +142,7 @@ test('large text has bounded control parsing cost with and without real tags',()
   const start=performance.now(), c=parseCompose(text), ms=performance.now()-start;
   console.log(`tag scan ${text.length} chars: ${ms.toFixed(1)}ms`);
   assert.ok(ms<2000,`tag scan took ${ms}ms`);
-  if(text.endsWith('#ask'))assert.equal(c.mode,'default');
+  assert.ok(c.problem);assert.equal(c.mode,undefined);assert.equal(c.body,text);
  }
 });
 

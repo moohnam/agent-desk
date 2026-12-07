@@ -179,6 +179,11 @@ function initializeDocument(effects) {
 
   /** @type {State} */
   function containerContinue(code) {
+    // Bound actual containers, not punctuation in code or ordinary text.
+    if (self.parser._maxContainerDepth !== undefined && stack.length >= self.parser._maxContainerDepth) {
+      if (self.parser._onDepthExceeded) self.parser._onDepthExceeded();
+      throw new RangeError('Markdown container depth exceeded');
+    }
     continued++;
     stack.push([self.currentConstruct, self.containerState]);
     // Try another.

@@ -40,9 +40,6 @@
 import { markdownLineEnding } from 'micromark-util-character';
 import { push, splice } from 'micromark-util-chunked';
 import { resolveAll } from 'micromark-util-resolve-all';
-// Rendering-only quote prefixes are not read by subsequent grammar constructs.
-// Retain their tokens/stack and positions, but do not keep their event pairs.
-const omittedEvents = new Set(['blockQuotePrefix', 'blockQuoteMarker', 'blockQuotePrefixWhitespace']);
 /**
  * Create a tokenizer.
  * Tokenizers deal with one type of data (e.g., containers, flow, text).
@@ -282,7 +279,7 @@ export function createTokenizer(parser, initialize, from) {
     const token = fields || {};
     token.type = type;
     token.start = now();
-    if (!omittedEvents.has(type)) context.events.push(['enter', token, context]);
+    context.events.push(['enter', token, context]);
     stack = { token, previous: stack };
     return token;
   }
@@ -292,7 +289,7 @@ export function createTokenizer(parser, initialize, from) {
     const token = stack.token;
     stack = stack.previous;
     token.end = now();
-    if (!omittedEvents.has(type)) context.events.push(['exit', token, context]);
+    context.events.push(['exit', token, context]);
     return token;
   }
 

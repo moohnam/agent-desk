@@ -1,3 +1,4 @@
+import { checkInputSize, InputLimitError } from './input-limits.ts';
 import { normalizeTagInput, splitComposeTarget } from './tag-syntax.ts';
 import { CONNECTOR_SCOPES, maskCodeBlocks, maskControlTags } from './connector-tags.ts';
 // Parses the compose box syntax shared by the hub and the web UI (no Node imports here).
@@ -162,6 +163,7 @@ export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export interface ComposeMention { name: string; no?: number; path?: string }
 
 export interface Composed {
+  problem?: string;
   /** `no`: the task number after `#`. */
   mention?: ComposeMention;
   mode?: PermissionMode;
@@ -202,7 +204,15 @@ export function parseNoteCompose(text: string): { mention?: ComposeMention; titl
 
 /** Every `@name` or `@name#N` in `text`, in order (paths dropped). */
 export function mentionsIn(text: string): { name: string; no?: number }[] {
-  return [...(text.includes('@')?maskCodeBlocks(text):text).matchAll(new RegExp(MENTION.source, 'g'))].map((m) => ({ name: m[2], no: m[3] ? Number(m[3]) : undefined }));
+  try {
+    return [...(text.includes('@')?maskCodeBlocks(text):text).matchAll(new RegExp(MENTION.source, 'g'))].map((m) => ({ name: m[2], no: m[3] ? Number(m[3]) : undefined }));
+  } catch (error) {
+    // Historical events may predate admission limits. Do not crash request
+    // authorization or grant unverified mentions from an unbounded document.
+    // New submissions are rejected explicitly by parseCompose/admission.
+    if (error instanceof InputLimitError) return [];
+    throw error;
+  }
 }
 
 /**
@@ -211,6 +221,13 @@ export function mentionsIn(text: string): { name: string; no?: number }[] {
  * out; elsewhere, and in replies, mentions stay in the text the agent gets.
  */
 export function parseCompose(text: string, skills: Iterable<string> = [], route = true, modelTags: Readonly<Record<string, ModelName>> = {}): Composed {
+  try { checkInputSize(text); return parseComposeChecked(text,skills,route,modelTags); }
+  catch (error) {
+    if (!(error instanceof InputLimitError)) throw error;
+    return {body:text,skills:[],problem:error.message};
+  }
+}
+function parseComposeChecked(text: string, skills: Iterable<string>, route: boolean, modelTags: Readonly<Record<string, ModelName>>): Composed {
   text = normalizeTagInput(text);
   const known = new Set([...skills].filter(name => !(CONNECTOR_SCOPES as readonly string[]).includes(name)));
   const target = route ? parseComposeTarget(text) : { text };
@@ -221,9 +238,8 @@ export function parseCompose(text: string, skills: Iterable<string> = [], route 
   let effort: Effort | undefined;
   let delivery: Delivery | undefined;
   const used: string[] = [];
-  const candidates = new Set([...RESERVED_TAGS,...known,...Object.keys(modelTags)]);
-  const hasControl = [...body.matchAll(new RegExp(TAG.source,'gi'))].some(m=>candidates.has(m[2].toLowerCase()));
-  const literalMask=hasControl ? maskControlTags(body) : body;
+  const originalMask=maskControlTags(text);
+  const literalMask=route ? splitComposeTarget(text,originalMask).text : originalMask;
   body = body.replace(TAG, (all, pre: string, tag: string, offset: number) => {
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();

@@ -174,13 +174,13 @@ test('launch failure revokes only the approval token created by that request', a
   } finally { service.close(); f.close(); }
 });
 
-test('local Git discovery and summary distinguish new remote SHA from prepared candidate', async () => {
+for(const changedFile of ['shared/api.ts','vendor/micromark-code/lib/parse.js']) test(`local Git discovery includes ${changedFile} in both runtimes`, async () => {
   const f = fixture(), source = join(f.dir, 'source'); mkdirSync(source);
   const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   try {
     git('-C', source, 'init', '-b', 'main'); git('-C', source, 'config', 'user.name', 'Fixture'); git('-C', source, 'config', 'user.email', 'fixture@example.invalid');
-    mkdirSync(join(source, 'shared')); writeFileSync(join(source, 'shared/api.ts'), 'old'); git('-C', source, 'add', '.'); git('-C', source, 'commit', '-m', 'old'); const first = git('-C', source, 'rev-parse', 'HEAD');
-    writeFileSync(join(source, 'shared/api.ts'), 'new'); git('-C', source, 'add', '.'); git('-C', source, 'commit', '-m', 'shared change'); const second = git('-C', source, 'rev-parse', 'HEAD');
+    mkdirSync(join(source, changedFile, '..'),{recursive:true}); writeFileSync(join(source, changedFile), 'old'); git('-C', source, 'add', '.'); git('-C', source, 'commit', '-m', 'old'); const first = git('-C', source, 'rev-parse', 'HEAD');
+    writeFileSync(join(source, changedFile), 'new'); git('-C', source, 'add', '.'); git('-C', source, 'commit', '-m', 'shared change'); const second = git('-C', source, 'rev-parse', 'HEAD');
     mkdirSync(f.config.deploymentDir); git('clone', '--mirror', source, join(f.config.deploymentDir, 'repository.git'));
     writePrivateJson(f.configPath, { ...f.config, source }); f.state.candidate = second;
     const service = new UpdateService({ ...f.options, current: first, discover: undefined });

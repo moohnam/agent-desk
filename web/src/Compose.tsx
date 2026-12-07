@@ -354,6 +354,7 @@ function interpretNew(text: string, projects: Project[], tasks: TaskView[], skil
   if (hasScheduledReply(route.text)) return { ok: false, rows: [{ label: '예약', value: scheduledReplyHint, tone: 'bad' }] };
   const modelTags = catalogModelTags(catalogsForTarget(runners,{rootPath:mention?.path ?? project?.root_path}),skillNames(skills));
   const c = parseCompose(text, skillNames(skills),true,modelTags);
+  if(c.problem)return {ok:false,rows:[{label:'입력 제한',value:c.problem,tone:'bad'}]};
   const rows: Row[] = [];
   let ok = true;
   let continuing: TaskView | undefined;
@@ -600,7 +601,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const taskEngine = (task.engine ?? DEFAULT_ENGINE) as EngineName;
   const otherEngine = !fresh && !!c.engine && c.engine !== taskEngine;
   const modelTag = !!(c.model || c.effort);
-  const problem = modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
+  const problem = c.problem ?? modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
   const content = !!(c.body || c.skills.length);
   const auto = task.permission_mode === 'auto';
   const running = isRunning(task);
@@ -627,7 +628,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const answerBusy = useRef(false);
   const submit = async (fromShortcut = false) => {
     if (answerTarget) {
-      if (busy || answerBusy.current || !text.trim() || schedule) return;
+      if (busy || answerBusy.current || !text.trim() || schedule || c.problem) return;
       answerBusy.current = true; setBusy(true); shortcut.current.reset();
       const unchanged = revision.current, submitted = getDraft(draftKey);
       try {
@@ -693,7 +694,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   // A #new or #fork reply carries its tags into the new task instead of switching this task.
   const switches = branch ? '' : [c.mode && MODE_LABEL[c.mode], c.model && modelLabel(c.model), c.effort && `effort ${c.effort}`]
     .filter(Boolean).join(' · ');
-  const note = scheduleError ? { warn: true, text: scheduleError }
+  const note = c.problem ? {warn:true,text:c.problem}
+    : scheduleError ? { warn: true, text: scheduleError }
     : scheduled ? { warn: false, text: scheduled.relativeMinutes
       ? `보낸 시각에서 ${scheduled.relativeMinutes}분 뒤에 전송을 예약합니다.`
       : `${scheduledTime.format(new Date(scheduled.at))}에 전송을 예약합니다.` }
@@ -757,7 +759,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         </>}
         <span className="spacer" />
         <span><kbd>⌘</kbd><kbd>↵</kbd></span>
-        <button className="btn primary" disabled={busy || (answerTarget ? !text.trim() || !!schedule : task.source === 'external' || !ok)} onClick={() => void submit()}>{answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}</button>
+        <button className="btn primary" disabled={busy || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)} onClick={() => void submit()}>{answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}</button>
       </div>
     </div>
   );

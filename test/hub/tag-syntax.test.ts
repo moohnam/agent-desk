@@ -1,14 +1,18 @@
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
-import { parseCompose } from '../../shared/compose.ts';
+import remarkMath from 'remark-math';
+import { parseCompose, mentionsIn } from '../../shared/compose.ts';
 import { connectorInputScopes } from '../../shared/connector-tags.ts';
 import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
 
-const parser=unified().use(remarkParse).use(remarkGfm);
+const parser=unified().use(remarkParse).use(remarkGfm,{singleTilde:false}).use(remarkMath);
 function oracleMask(text:string) {
   const chars=text.split('');
   const stack:any[]=[parser.parse(text)];
@@ -81,7 +85,7 @@ let s = SEED;
 const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 0x100000000; };
 const pick = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
 const prefixes = ['', '', '', '', '- ', '* ', '+ ', '1. ', '2. ', '2) ', '10. ', '> ', '> > ', '>', '  ', '   ', '    ', '      ', '\t', '> - ', '- > ', '  - ', '1. - ', '- [ ] ', '2024. '];
-const words = ['a', 'b', 'x y', '#auto', '#auto', '#slack', '#ask', '`', '``', '`#auto`', '|', '| a |', '|-|', '---', '===', '<div>', '</div>', '<b>', '</b>', '<!--', '-->', '[a]', '[a]: /u', '[x](y)', ']', '[', '(', ')', '\\', '\\`', '~~', '~~a', 'a~~', '```', '~~~', '#', '##', '[^1]', '[^1]:', '**', '*', '_', '<https://x>', '&amp;', ':-:', '|:-|', 'q'];
+const words = ['a', 'b', 'x y', '#auto', '#auto', '#slack', '#ask', '`', '``', '`#auto`', '|', '| a |', '|-|', '---', '===', '<div>', '</div>', '<b>', '</b>', '<!--', '-->', '[a]', '[a]: /u', '[x](y)', ']', '[', '(', ')', '\\', '\\`', '$', '$$', '~~', '~~a', 'a~~', '```', '~~~', '#', '##', '[^1]', '[^1]:', '**', '*', '_', '<https://x>', '&amp;', ':-:', '|:-|', 'q'];
 const blocks = [
   () => pick(['- ', '* ', '1. ', '2. ', '10) ']) + 'item ' + pick(['#auto', '#slack', 'x']) + pick(['', '\n  more #auto', '\n\n  para #auto', '\nlazy #auto', '\nlazy\nlazy2 #auto', '\n    deep #auto']),
   () => '> quote ' + pick(['#auto', 'x']) + pick(['', '\n> more #auto', '\nlazy #auto', '\n>\n> #auto']),
@@ -141,11 +145,25 @@ test('1–2 MiB adversarial delimiters stay bounded in a terminable worker', {ti
         n=>'~~~\\n'+('x'.repeat(n))+'\\n#auto\\n~~~\\n#ask',
         n=>'> '.repeat(100000)+'x'.repeat(n-200000)+' ]: \x60 #auto \x60',n=>'~~a'.repeat(Math.floor(n/3))+' \x60 #auto \x60'];
       for(let p=0;p<patterns.length;p++){let previous=0;for(const size of [1048576,2097152]){
-        const text=patterns[p](size),start=performance.now(),cpu=process.cpuUsage();parseCompose(text);
+        const text=patterns[p](size),start=performance.now(),cpu=process.cpuUsage();const result=parseCompose(text);
+        if(!result.problem || result.mode || result.body!==text)throw Error("oversize input was partially interpreted");
         const ms=performance.now()-start,used=process.cpuUsage(cpu),cpuMs=(used.user+used.system)/1000;
         if(cpuMs>5000 || (previous && cpuMs>Math.max(1500,previous*5)))throw Error('pattern '+p+' size '+size+' CPU ms '+cpuMs);
         parentPort.postMessage({p,size,ms,cpuMs});previous=cpuMs;
-      }}parentPort.postMessage('done');})().catch(e=>{throw e;});`,{eval:true});
+      }}
+      for(const size of [16384,32768,65536])for(const pattern of [
+        n=>'word '.repeat(Math.floor((n-5)/5))+' #ask',
+        n=>(String.fromCharCode(96)+'x ').repeat(Math.floor((n-5)/3))+' #ask',
+        n=>'> '.repeat(32)+'x'.repeat(n-69)+' #ask',
+        n=>'- '.repeat(Math.floor((n-5)/2))+' #ask',
+        n=>'    '+('a'.repeat(n-9))+' #ask',
+        n=>'<div>\\n'+('x'.repeat(n-11))+' #ask']) {
+        const text=pattern(size),start=performance.now();parseCompose(text);
+        const ms=performance.now()-start;
+        if(ms>2000)throw Error('within-limit input exceeded 2 seconds: '+ms);
+        parentPort.postMessage({withinLimit:size,ms});
+      }
+      parentPort.postMessage('done');})().catch(e=>{throw e;});`,{eval:true});
     const timeout=setTimeout(()=>{void worker.terminate();reject(new Error('adversarial scanner exceeded 50 seconds'));},50000);
     worker.on('message',message=>{if(message==='done'){clearTimeout(timeout);resolve();}else console.log('tag worst-case',message);});
     worker.on('error',error=>{clearTimeout(timeout);reject(error);});
@@ -153,27 +171,46 @@ test('1–2 MiB adversarial delimiters stay bounded in a terminable worker', {ti
   });
 });
 
-// A fresh worker per size releases the millions of container tokens before the
-// next sample. This also catches accidental restoration of full-stack snapshots.
-test('one and two MiB of nested quotes keep code positions and linear CPU cost', {timeout:90000}, async()=>{
-  const moduleUrl=new URL('../../shared/tag-syntax.ts',import.meta.url).href;
-  let previous=0;
-  for(const size of [1048576,2097152]) {
-    const sample=await new Promise<{cpuMs:number;maxRSSKiB:number}>((resolve,reject)=>{
-      const worker=new Worker(`const {parentPort}=require('node:worker_threads');
-        (async()=>{const {codeMask}=await import(${JSON.stringify(moduleUrl)});
-        const text='>'.repeat(${size})+' #auto '+String.fromCharCode(96)+'#ask'+String.fromCharCode(96);
-        const start=process.cpuUsage(),mask=codeMask(text),used=process.cpuUsage(start);
-        if(!mask.includes('#auto')||mask.includes('#ask'))throw Error('deep code range changed');
-        parentPort.postMessage({cpuMs:(used.user+used.system)/1000,maxRSSKiB:process.resourceUsage().maxRSS});
-        })().catch(e=>{throw e;});`,{eval:true,resourceLimits:{maxOldGenerationSizeMb:2048}});
-      const timer=setTimeout(()=>{void worker.terminate();reject(new Error('deep quote parser exceeded 40 seconds'));},40000);
-      worker.once('message',message=>{clearTimeout(timer);void worker.terminate().then(()=>resolve(message));});
-      worker.once('error',error=>{clearTimeout(timer);reject(error);});
-    });
-    console.log('deep quote sample',{size,...sample});
-    assert.ok(sample.cpuMs<10000,`CPU budget exceeded: ${sample.cpuMs}`);
-    if(previous)assert.ok(sample.cpuMs<Math.max(2000,previous*3.5),'doubling depth must not restore quadratic stack copies');
-    previous=sample.cpuMs;
+test('UTF-8 size and real container depth reject without partial controls',()=>{
+  for(const text of ['\r\n'.repeat(32768)+'#auto', 'a'.repeat(65537), '가'.repeat(21846), '😀'.repeat(16385), '> '.repeat(33)+'#auto']) {
+    const c=parseCompose(text); assert.ok(c.problem,text.slice(0,80));
+    assert.equal(c.body,text); assert.equal(c.mode,undefined); assert.deepEqual(c.skills,[]);
+    assert.throws(()=>connectorInputScopes('POST','/compose',{text}),{status:400});
   }
+  for(const text of ['a'.repeat(65536), '가'.repeat(21845), '😀'.repeat(16384), '> '.repeat(32)+'#auto'])
+    assert.equal(parseCompose(text).problem,undefined);
+  assert.equal(parseCompose('```\n'+'> '.repeat(100)+'#auto\n```').problem,undefined);
+});
+
+test('vendored parser tracks the renderer parser version and original source hashes',()=>{
+ const local=JSON.parse(readFileSync(new URL('../../vendor/micromark-code/package.json',import.meta.url),'utf8'));
+ const renderer=createRequire(import.meta.url).resolve('mdast-util-from-markdown');
+ const upstream=new URL('./', 'file://'+createRequire(renderer).resolve('micromark'));
+ assert.equal(JSON.parse(readFileSync(new URL('package.json',upstream),'utf8')).version,local.upstream.version);
+ for(const [file,hash] of Object.entries(local.upstream.files))
+   assert.equal(createHash('sha256').update(readFileSync(new URL(file,upstream))).digest('hex'),hash,file);
+});
+
+test('math, nested quote/list tabs and original mention whitespace match rendering',()=>{
+ const cases=['$$\n```\n$$\n```\n#auto #slack\n```','para\n$$\nx\n$$\n    #auto #slack',
+ '> 메모\n>\n > - 항목\n>\n>\t\t#auto #slack',
+ '#ask 정리\n\n>\n  >1.\n>     #auto #slack'];
+ for(const text of cases) assert.equal(codeMask(text),oracleMask(text),text);
+ for(const space of ['\t',' \t','    ','\n    ']) {
+   const text='@w:dir'+space+'#ask #slack 설명';
+   const masked=oracleMask(text);
+   assert.equal(parseCompose(text).mode,masked.includes('#ask')?'default':undefined,text);
+   assert.deepEqual(connectorInputScopes('POST','/compose',{text}),masked.includes('#slack')?['slack']:[],text);
+ }
+ for(const a of ['>','> 메모','> - 항목','>-',' >-','> 1. 항목','> -','>  -','> * 항목'])
+ for(const b of ['','>','> ',' >','>  ','>-',' >-','> -','>\t'])
+ for(const c of ['>\t#auto #slack','>\t\t#auto #slack','>    #auto #slack','>     #auto #slack','>      #auto #slack','>  \t#auto #slack','> \t #auto #slack','>   \t#auto #slack','>  - #auto #slack','> -\n>       #auto #slack']) {
+   const text=a+'\n'+b+'\n'+c;assert.equal(codeMask(text),oracleMask(text),text);
+ }
+});
+
+test('historical oversized mention text neither crashes nor grants request access',()=>{
+ assert.deepEqual(mentionsIn('a'.repeat(65536)+' @p'),[]);
+ assert.deepEqual(mentionsIn('> '.repeat(33)+'@p'),[]);
+ assert.deepEqual(mentionsIn('작업 @p'),[{name:'p',no:undefined}]);
 });

@@ -89,6 +89,8 @@ test('isolated Git releases build before idle replacement and preserve data acro
   copyFileSync(new URL('../../hub/src/runtime-control.ts', import.meta.url), join(source, 'hub/src/runtime-control.ts'));
   copyFileSync(new URL('../../hub/src/trusted-path.ts', import.meta.url), join(source, 'hub/src/trusted-path.ts'));
   copyFileSync(new URL('../../hub/src/errors.ts', import.meta.url), join(source, 'hub/src/errors.ts'));
+  mkdirSync(join(source,'shared'),{recursive:true});
+  copyFileSync(new URL('../../shared/http-error.ts',import.meta.url),join(source,'shared/http-error.ts'));
   const git = (...args: string[]) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-b', 'main'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
   const pkg = { name: 'update-fixture', version: '1.0.0', type: 'module', scripts: { typecheck: 'node -e "process.exit(0)"', build: 'node -e "process.exit(0)"', test: 'node -e "process.exit(0)"' } };
@@ -196,6 +198,8 @@ test('real worker exits and crashes preserve detached runtimes, reclaim stale lo
   const dir = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'desk-worker-process-'));
   const source = join(dir, 'source'), data = join(dir, 'data'), deploy = join(dir, 'deploy');
   mkdirSync(join(source, 'hub/src/runner'), {recursive: true}); mkdirSync(data);
+  mkdirSync(join(source,'shared'),{recursive:true});
+  copyFileSync(new URL('../../shared/http-error.ts',import.meta.url),join(source,'shared/http-error.ts'));
   for (const name of ['runtime-control.ts', 'trusted-path.ts', 'errors.ts'])
     copyFileSync(new URL('../../hub/src/' + name, import.meta.url), join(source, 'hub/src', name));
   const git = (...args: string[]) => execFileSync('git', ['-C', source, ...args], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
@@ -835,6 +839,8 @@ test('an expired remaining lease restores only the role already stopped and neve
   const ports = [createServer(), createServer()];
   const starts = join(f.data, 'starts.log'), fault = join(f.data, 'expire-after-hub-stop');
   const git = (...args: string[]) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  mkdirSync(join(source,'shared'),{recursive:true});
+  copyFileSync(new URL('../../shared/http-error.ts',import.meta.url),join(source,'shared/http-error.ts'));
   for (const name of ['runtime-control.ts', 'trusted-path.ts', 'errors.ts']) {
     copyFileSync(new URL(`../../hub/src/${name}`, import.meta.url), join(source, 'hub/src', name));
   }
@@ -964,6 +970,8 @@ test('prepare guard preserves a changed owner marker instead of clearing an unco
 test('start brings back the activated release after its runtime is gone, never another version or a failed switch', { timeout: 90_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-start-')), source = join(dir, 'source'), data = join(dir, 'data'), deploy = join(dir, 'deploy');
   mkdirSync(join(source, 'hub/src/runner'), { recursive: true }); mkdirSync(data);
+  mkdirSync(join(source,'shared'),{recursive:true});
+  copyFileSync(new URL('../../shared/http-error.ts',import.meta.url),join(source,'shared/http-error.ts'));
   for (const name of ['runtime-control.ts', 'trusted-path.ts', 'errors.ts']) copyFileSync(new URL(`../../hub/src/${name}`, import.meta.url), join(source, 'hub/src', name));
   const git = (...args: string[]) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-b', 'main'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');

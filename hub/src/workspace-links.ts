@@ -1,3 +1,4 @@
+import { InputLimitError } from '../../shared/input-limits.ts';
 import { signRequest, toolFields } from './request-proof.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
 import { enrollmentCall, requestEnrollment, sshLogin } from './ssh-client.ts';
@@ -17,7 +18,7 @@ import type { Store } from './db.ts';
 import { HttpError, retryableStatus } from './errors.ts';
 import { canonical, digest, json, operation, connectorUserInput } from './shared-workspace.ts';
 import { executeConnectorJob, type ConnectorAuthority, type ConnectorPolicy } from './connector-authority.ts';
-import { connectorInputScopes, type ConnectorScope } from '../../shared/connector-tags.ts';
+import { validatePromptInput, connectorInputScopes, type ConnectorScope } from '../../shared/connector-tags.ts';
 import type { ConnectorJob } from './connector-broker.ts';
 import { readBody } from './body.ts';
 import { DocumentPermissionError, TemporaryFiles } from './shared-files.ts';
@@ -707,6 +708,7 @@ export class WorkspaceLinks {
       if (this.startingEnrollment.has(link.workspace_id)||enrollment)
         throw new HttpError(409,'SSH 연결 요청을 처리 중입니다. 연결이 갱신된 뒤 다시 보내세요');
       const literalNote = isNoteInput(op.method, op.path, op.body);
+      if(!literalNote)validatePromptInput(op.method,op.path,op.body);
       const text=typeof op.body.text==='string'?op.body.text:typeof op.body.prompt==='string'?op.body.prompt:undefined;
       const path = op.path.split('?')[0];
       if (!literalNote && text && op.method === 'POST' && (path === '/compose' || path === '/tasks' || /^\/tasks\/[^/]+\/async-answers$/.test(path) || /^\/(?:tasks|channels)\/[^/]+\/messages$/.test(path))
@@ -806,6 +808,15 @@ export class WorkspaceLinks {
             }
           }
           const literalNote = isNoteInput(op.method, op.path, op.body);
+          try { if(!literalNote)validatePromptInput(op.method,op.path,op.body); }
+          catch(error) {
+            if(!(error instanceof InputLimitError))throw error;
+            // Legacy queued input may predate limits, or already have executed.
+            const state=await receipt();
+            if(state==='unavailable')break;
+            if(state==='missing')await complete(400,{error:error.message});
+            continue;
+          }
           const codeReview = workspaceRoute(op.method, op.path) === 'POST /tasks/:id/messages' && op.body.code_review === true;
           if (literalNote || op.body.note_context !== undefined || codeReview) {
             const identity = await this.request(this.link(id), '/v1/identity');

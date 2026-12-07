@@ -20,5 +20,20 @@
     "micromark-util-resolve-all": "2.0.1",
     "micromark-util-subtokenize": "2.1.0",
     "micromark-util-types": "2.0.3"
+  },
+  "upstream": {
+    "name": "micromark",
+    "version": "4.0.3",
+    "files": {
+      "lib/create-tokenizer.js": "4d563d31e0f48eb0460072c869c6e38d92da7179768a671c66fa9db9fbe4fadf",
+      "lib/postprocess.js": "0faf397c79cefaa71f92b00aa11c5b2e954aa7560ceb1c93d85d21853136b5d6",
+      "lib/preprocess.js": "7b537d897bec551f515477d1033e1fafaa84519ee296cad0c5331ecd2e86d188",
+      "lib/parse.js": "a8e110b17213a26a212332b2c8c39d31c302735c810bb0078e00b752f00552d9",
+      "lib/constructs.js": "afecd299e4b5e7edb3ecba007000c311ed2b7c86e4e28729f9783da9021da2cf",
+      "lib/initialize/flow.js": "36a507211b00526d6ec1e9d9cca7547d26a5b01db61bb6d0d94d625d2babe66f",
+      "lib/initialize/content.js": "a1e1ad9cb372cc3ad2caa172de2f0658a9d38cde01a3f1109041a8b1ea83345e",
+      "lib/initialize/text.js": "1c5682291dbb6cea7f95edeb6d50421238b91752c9e0fb9485bdde44628ce090",
+      "lib/initialize/document.js": "81ba0ecd6105c92a3b1f40490c67bf9b02e765894430ece35257b2f4a80f2dc3"
+    }
   }
 }

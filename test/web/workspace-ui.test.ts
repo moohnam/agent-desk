@@ -1596,6 +1596,10 @@ test('compose preview uses the final control tags including non-code quotes',()=
  assert.equal(row('요청할 승인 모드'),'#ask');
  assert.match(row('전달'),/#later/);
  assert.equal(row('할 일'),compose.parseCompose(input).body);
+ for(const invalid of ['@demo '+ 'a'.repeat(65537),'> '.repeat(33)+'#auto']) {
+ const rejected=module.interpretNew(invalid,[],[],[],settings,[]);
+ assert.equal(rejected.ok,false);assert.equal(rejected.rows[0].label,'입력 제한');
+ }
 
 });
 function taskProfileHarness() {

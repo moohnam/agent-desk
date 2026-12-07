@@ -225,9 +225,11 @@ test('large pasted text and explicit ask remain responsive through Hub.sendMessa
   const task=hub.compose(`@w:${dir} #codex #auto 시작`),sid=hub.store.latestSession(task.id)!.id;
   runner.say({type:'busy',sessionId:sid,busy:false});
   const text='<b>#1</b> '.repeat(50000)+' #ask';
-  const begin=performance.now();hub.sendMessage(task.id,text);const ms=performance.now()-begin;
+  const before=hub.store.lastEvent(task.id)?.id;
+  const begin=performance.now();assert.throws(()=>hub.sendMessage(task.id,text),{status:400});const ms=performance.now()-begin;
+  assert.equal(hub.store.lastEvent(task.id)?.id,before);
   console.log(`Hub.sendMessage 500KB plus #ask: ${ms.toFixed(1)}ms`);
-  assert.ok(ms<2000);assert.equal(hub.store.getSession(sid)!.permission_mode,'default');
+  assert.ok(ms<2000);assert.equal(hub.store.getSession(sid)!.permission_mode,'auto');
  }finally{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -244,7 +246,7 @@ test('non-code tags apply at real start while code stays literal and explicit as
   }
   const task=hub.compose(`@w:${dir} #codex #auto 시작`),sid=hub.store.latestSession(task.id)!.id;
   for(const text of ['이 함수 고쳐 줘\n    #ask 확인 받고 진행','로그에 ` 하나\n\n#ask\n\n다음 ` 확인',
-    '[링크](x\n\n#ask 진행\n\n) 끝','a|b\n|---'+' '.repeat(80000)+'x #ask']) {
+    '[링크](x\n\n#ask 진행\n\n) 끝','a|b\n|---'+' '.repeat(60000)+'x #ask']) {
    runner.say({type:'busy',sessionId:sid,busy:false});
    hub.store.updateSession(sid,{permission_mode:'auto'});
    const before=runner.sent.length;

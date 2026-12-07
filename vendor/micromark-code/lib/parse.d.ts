@@ -4,6 +4,6 @@
  * @returns {ParseContext}
  *   Parser.
  */
-export function parse(options?: ParseOptions | null | undefined): ParseContext;
+export function parse(options?: (ParseOptions & { maxContainerDepth?: number; onDepthExceeded?: () => never }) | null | undefined): ParseContext;
 import type { ParseOptions } from 'micromark-util-types';
 import type { ParseContext } from 'micromark-util-types';

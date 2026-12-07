@@ -1,38 +1,39 @@
+import { checkInputSize, MAX_INPUT_DEPTH, inputDepthExceeded } from './input-limits.ts';
 import { parse, postprocess, preprocess } from '@agent-desk/micromark-code';
 import { gfm } from 'micromark-extension-gfm';
+import { math } from 'micromark-extension-math';
 
 export const tagPattern = /(^|\s)#([a-z0-9][a-z0-9-]*)(?=\s|$)/gi;
 export const normalizeTagInput = (text: string) => text.replace(/\r\n?/g, '\n');
 
 /** Routing syntax is shared with permission admission, before either interprets tags. */
-export function splitComposeTarget(text: string) {
+export function splitComposeTarget(text: string, source = text) {
   const m = /(^|\s)@([^\s:@#]+)(?:#(\d+))?(?::(\S+))?/.exec(text);
-  if (!m || !/^(\s*#[^\s#@]+)*\s*$/.test(text.slice(0, m.index))) return { text };
+  if (!m || !/^(\s*#[^\s#@]+)*\s*$/.test(text.slice(0, m.index))) return { text: source };
   return { mention: { name: m[2], no: m[3] ? Number(m[3]) : undefined, path: m[4] },
-    text: text.slice(0, m.index) + m[1] + text.slice(m.index + m[0].length) };
+    text: source.slice(0, m.index) + source.slice(m.index, m.index + m[1].length) + source.slice(m.index + m[0].length) };
 }
 
-// Same code grammar as remark-parse + remark-gfm, without building or recursively
+// Same code grammar as remark-parse + remark-gfm + remark-math, without building or recursively
 // walking an AST. The local subset optimizes event compaction and stack snapshots,
-// and omits rendering-only quote-prefix events; see its public entry point.
+// while retaining all grammar events; see its public entry point.
 // Strikethrough only wraps already-tokenized inline events; it cannot create code.
 // Its backwards delimiter matching is quadratic on repeated unmatched ~~ runs.
-const extensions = [gfm(), { disable: { null: ['strikethrough'] } }];
+const extensions = [gfm({singleTilde:false}), math(), { disable: { null: ['strikethrough'] } }];
 const codeTypes = new Set(['codeFenced', 'codeIndented', 'codeText']);
 const masks = new Map<string, string>();
 const cacheLimit = 16 * 1024 * 1024;
 let cacheBytes = 0;
 
 export function codeMask(text: string): string {
-  // There is no code syntax without ticks, a tilde fence, or indentation.
-  if (!text.includes('`') && !text.includes('~~~') && !text.includes('    ') && !text.includes('\t')) return text;
+  checkInputSize(text);
   const cached = masks.get(text);
   if (cached !== undefined) {
     masks.delete(text);
     masks.set(text, cached);
     return cached;
   }
-  const events = postprocess(parse({ extensions }).document().write(preprocess()(text, undefined, true)));
+  const events = postprocess(parse({ extensions, maxContainerDepth: MAX_INPUT_DEPTH, onDepthExceeded: inputDepthExceeded }).document().write(preprocess()(text, undefined, true)));
   const parts: string[] = [];
   let offset = 0;
   for (const [action, token] of events) {

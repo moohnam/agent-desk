@@ -22,7 +22,7 @@ import { handleWorkspaceBroker } from './request-broker.ts';
 import { ConnectorBroker, type ConnectorExecutionContext, type ConnectorCompletion } from './connector-broker.ts';
 import { handleConnectorMcp } from './connector-mcp.ts';
 import type { ConnectorGrant, ConnectorIdentity } from './connector-authority.ts';
-import { connectorInputScopes } from '../../shared/connector-tags.ts';
+import { validatePromptInput, connectorInputScopes } from '../../shared/connector-tags.ts';
 import { connectorTagTools } from './connectors.ts';
 import { usageQuery, workspaceUsage } from './runner/usage-probe.ts';
 
@@ -151,6 +151,7 @@ export class SharedWorkspace {
       if (!retryableStatus(result.status)) return result;
     }
     const literalNote = isNoteInput(op.method, op.path, op.body, this.hub);
+    if (!literalNote) validatePromptInput(op.method, op.path, op.body);
     if(!literalNote && op.body.__desk_skill_bundle!==undefined)
       applySkillBundle(this.db,this.hub.skills,peer,op.id,op.body.__desk_skill_bundle as SkillBundle);
     const snapshot=literalNote ? undefined : op.body.__desk_skill_ref

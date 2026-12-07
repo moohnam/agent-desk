@@ -881,11 +881,12 @@ test('pending delivery limit counts UTF-8 bytes for Korean input',async()=>{
  const store=new Store(join(f.dir,'gateway.db')),links=new WorkspaceLinks(store);
  try{
   const peer=f.runtime.workspace.grant('limit'),link=await links.attach({name:'runner',url,token:peer.token});
-  const make=()=>({id:randomUUID(),method:'POST',path:'/compose',body:{text:'가'.repeat(600000)}});
-  for(let i=0;i<18;i++)links.enqueue(link.id,make());
+  const make=()=>({id:randomUUID(),method:'POST',path:'/compose',body:{text:'가'.repeat(21000)}});
+  let accepted=0;
+  while(accepted<1000) {try{links.enqueue(link.id,make());accepted++;}catch(e:any){assert.equal(e.status,429);break;}}
   const rejected=make();assert.throws(()=>links.enqueue(link.id,rejected),(e:any)=>e.status===429);
   const row=store.database.prepare('SELECT count(*) n,sum(length(CAST(payload AS BLOB))) bytes FROM workspace_delivery').get() as {n:number;bytes:number};
-  assert.equal(row.n,18);assert.ok(row.bytes<=32*1024*1024);
+  assert.equal(row.n,accepted);assert.ok(accepted>500&&accepted<1000);assert.ok(row.bytes<=32*1024*1024);
   assert.ok(row.bytes+Buffer.byteLength(JSON.stringify(rejected))>32*1024*1024);
  }finally{await links.close();store.database.close();await stop(server);f.close();}
 });
@@ -1069,4 +1070,42 @@ test('transient legacy receipts never become a completed gateway operation', asy
       assert.equal(JSON.parse(result.result).code,'unsupported_feature');
     } finally {await links.close();store.database.close();}
   }
+});
+
+test('gateway and authority reject oversized or overnested new input before queueing',async()=>{
+ const store=new Store(':memory:'),links=new WorkspaceLinks(store),f=fixture();
+ try {
+  store.database.prepare('INSERT INTO workspace_link VALUES(?,?,?,?,?)').run('origin','origin','http://localhost/','workspace','hidden');
+  const peer=f.runtime.workspace.grant('limits');
+  for(const path of ['/compose','/tasks','/tasks/x/messages','/tasks/x/async-answers','/tasks/x/scheduled-replies','/channels/x/messages'])
+  for(const text of ['a'.repeat(65537),'\r\n'.repeat(32768)+'#auto','> '.repeat(33)+'#auto']) {
+   const op={id:randomUUID(),method:'POST',path,body:{text,prompt:text,scheduled_at:Date.now()+60000}};
+   assert.throws(()=>links.enqueue('origin',op),{status:400},path);
+   assert.throws(()=>f.runtime.workspace.execute(peer.id,op),{status:400},path);
+  }
+  assert.equal((store.database.prepare('SELECT count(*) n FROM workspace_delivery').get() as any).n,0);
+  assert.equal(f.starts.length,0);
+ }finally{await links.close();store.database.close();f.close();}
+});
+
+test('legacy oversized delivery settles without blocking following work or replacing an existing receipt',async()=>{
+ const f=fixture(),server=f.runtime.workspace.server(),url=await listen(server);
+ const store=new Store(':memory:'),links=new WorkspaceLinks(store);
+ try {
+  const peer=f.runtime.workspace.grant('legacy-limit'),link=await links.attach({name:'runner',url,token:peer.token});
+  for(const alreadyAccepted of [false,true]) {
+   const op={id:randomUUID(),method:'POST',path:'/compose',body:{text:`@legacy:shared@worker:${f.project} #claude hello`}};
+   const prior=alreadyAccepted?f.runtime.workspace.execute(peer.id,op):undefined;
+   links.enqueue(link.id,op);
+   const payload=JSON.parse((store.database.prepare('SELECT payload FROM workspace_delivery WHERE id=?').get(op.id) as any).payload);
+   payload.body.text='a'.repeat(65537);
+   store.database.prepare('UPDATE workspace_delivery SET payload=? WHERE id=?').run(JSON.stringify(payload),op.id);
+   const following={id:randomUUID(),method:'POST',path:'/projects',body:{name:'after-'+op.id,root_path:f.project}};
+   links.enqueue(link.id,following);await links.flush(link.id);
+   const result=(id:string)=>store.database.prepare('SELECT status,result FROM workspace_delivery WHERE id=?').get(id) as {status:number;result:string};
+   assert.equal(result(op.id).status,prior?.status??400);
+   if(prior)assert.deepEqual(JSON.parse(result(op.id).result),prior.body);
+   assert.equal(result(following.id).status,201);
+  }
+ }finally{await links.close();store.database.close();await stop(server);f.close();}
 });

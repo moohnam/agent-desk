@@ -38,6 +38,7 @@ export function parse(options) {
     string: create(string),
     text: create(text)
   };
+  Object.assign(parser, { _maxContainerDepth: settings.maxContainerDepth, _onDepthExceeded: settings.onDepthExceeded });
   return parser;
 
   /**

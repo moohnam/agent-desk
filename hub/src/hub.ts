@@ -1,3 +1,4 @@
+import { checkInputSize } from '../../shared/input-limits.ts';
 import {catalogModelTags, catalogProblem, catalogModel, catalogsForTarget, type ModelCatalogs, type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import type { ConnectorBroker, ConnectorExecutionContext } from './connector-broker.ts';
 import type { ConnectorIdentity } from './connector-authority.ts';
@@ -251,7 +252,9 @@ export class Hub extends DeskCore {
   /** Compose syntax with the desk's skills as known #tags; `route`: the compose box's leading @mention. */
   parse(text: string, route = false, target?: {rootPath?: string; runnerId?: string}) {
     const skills = this.inboundSkillSnapshot?.selected ?? this.skills.names();
-    return parseCompose(text ?? '', skills, route, catalogModelTags(catalogsForTarget(this.modelCatalogs(),target),skills));
+    const parsed = parseCompose(text ?? '', skills, route, catalogModelTags(catalogsForTarget(this.modelCatalogs(),target),skills));
+    if (parsed.problem) throw new HttpError(400, parsed.problem);
+    return parsed;
   }
 
   /** Same workspace/authority scope as the new-task defaults. */
@@ -824,6 +827,7 @@ export class Hub extends DeskCore {
     if (session?.source !== 'app') throw new HttpError(409, '예약할 에이전트 스레드를 선택해 주세요');
     if (expectedSession !== undefined && expectedSession !== session.id)
       throw new HttpError(409, '스레드의 세션이 바뀌었습니다. 현재 대화를 확인한 뒤 새로 예약해 주세요');
+    checkInputSize(text);
     const body = text.trim();
     if (!body || hasScheduledReply(body) || this.parse(body, false, { runnerId: session.runner_id }).body !== body)
       throw new HttpError(400, scheduledReplyPlainText);

@@ -172,7 +172,7 @@ export class UpdateService {
         exec('git', [...git, 'diff', '--name-only', '-z', this.current, candidate, '--'], options),
       ]);
       const files = diff.stdout.split('\0').filter(Boolean);
-      const shared = files.some(file => file.startsWith('shared/'));
+      const shared = files.some(file => file.startsWith('shared/') || file.startsWith('vendor/'));
       value = { commits: log.stdout.trim().split('\n').filter(Boolean).flatMap(line => {
         const [commit, subject = ''] = line.split('\0');
         return sha(commit) ? [{ sha: commit, subject: subject.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300) }] : [];
