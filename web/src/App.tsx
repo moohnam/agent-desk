@@ -20,7 +20,7 @@ import { SettingsDialog } from './SettingsDialog.tsx';
 import { useUpdates } from './useUpdates.ts';
 import { UpdateSettingsButton } from './Updates.tsx';
 import { RunnersDialog } from './Runners.tsx';
-import { SshPeers, useWorkspaceRequests, WorkspaceDialog, initialLocation, inLocation } from './Workspaces.tsx';
+import { SshPeers, useWorkspaceRequests, WorkspaceDialog, initialLocation, inLocation, useSources } from './Workspaces.tsx';
 import { SharedPending, workspaceId } from './workspace.ts';
 import { writeClipboardText } from './clipboard.ts';
 import { noteRevision } from './noteEvents.ts';
@@ -69,7 +69,6 @@ const SEARCH_DEBOUNCE_MS = 250;
 const VIEW_ICON = { custom: Columns3, project: Folder, task: ListTodo, status: LayoutDashboard };
 /** "작업별 컬럼으로 나누기" makes at most this many columns at once. */
 const SPLIT_MAX = 6;
-const QUEUE_HEADER = Symbol('queue header');
 /** On a phone there are no columns: one feed of everything, with the thread laid over it. */
 const PHONE_FEED: ColumnDef = { id: 'phone', title: '전체', filter: {} };
 const THREAD_WIDTH = 460;
@@ -112,13 +111,13 @@ export function App() {
   const updateVersion = updates.view?.latest ?? updates.view?.available;
   const newVersion = !!updates.view?.current && !!updateVersion && updateVersion !== updates.view.current;
   const [locationFilter,setLocationFilter]=useState(initialLocation);
-  const changeLocation=(value:string)=>{jumpIndex.current={};setQueueFocusId(null);setLocationFilter(value);try{localStorage.setItem('agent-desk.location',value);}catch{/* optional preference */}};
+  const changeLocation=(value:string)=>{jumpIndex.current={};setQueueActive(false);setLocationFilter(value);try{localStorage.setItem('agent-desk.location',value);}catch{/* optional preference */}};
   const visibleTasks=useMemo(()=>new Map([...hub.tasks].filter(([,t])=>inLocation(t,locationFilter))),[hub.tasks,locationFilter]);
   const visibleProjects=useMemo(()=>{if(!locationFilter)return hub.projects;const ids=new Set([...visibleTasks.values()].map(t=>t.project_id));return hub.projects.filter(p=>ids.has(p.id));},[hub.projects,visibleTasks,locationFilter]);
   const [custom, setCustom] = useColumns();
   const { view, setView, byTask: viewByTask, setByTask: setViewByTask, order: viewOrder, setOrder: setViewOrder } = useView();
   const [widths, setWidth] = useColumnWidths();
-  const [queueFocusId, setQueueFocusId] = useState<string | typeof QUEUE_HEADER | null>(null);
+  const [queueActive, setQueueActive] = useState(false);
   const [threadTask, setThreadTask] = useState<string | null>(null);
   const references = useThreadReferences(threadTask, hub.gone);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
@@ -543,17 +542,22 @@ export function App() {
   const visibleQueue = useMemo(() => locationFilter
     ? queue.filter(item => item.kind === 'workspace' || visibleTasks.has(item.task_id))
     : queue, [queue, locationFilter, visibleTasks]);
-  // Network updates can reorder the queue between focusing a row and pressing a key.
-  // A vanished row returns to the header (-1). Only an explicit exit returns keys to the deck.
-  const queueFocus = queueFocusId === null ? null : queue.findIndex(item => item.id === queueFocusId);
+  // Mode owns the keys until explicitly left, even if a refresh temporarily empties the queue.
   const openResponseQueue = () => {
-    if (queue.length) setQueueFocusId(visibleQueue[0]?.id ?? QUEUE_HEADER);
+    if (queueActive) setQueueActive(false);
+    else if (queue.length) setQueueActive(true);
     else setToast('응답 대기가 없습니다.');
   };
-  const setQueueFocus = (index:number|null) => setQueueFocusId(index===null ? null : queue[index]?.id ?? QUEUE_HEADER);
-  useLayoutEffect(() => {
-    if (typeof queueFocusId === 'string' && queueFocus === -1) setQueueFocusId(QUEUE_HEADER);
-  }, [queueFocusId, queueFocus]);
+  const sources = useSources();
+  const queueLocationLabel = (item: QueueItem) => {
+    if (item.kind === 'workspace') return `${item.request.workspaceName} · ${item.request.name} · ${item.request.ownerName}`;
+    const task = hub.tasks.get(item.task_id);
+    const source = splitId(item.task_id)[0];
+    const workspace = source ? sources.find(s => s.id === source)?.name ?? source : undefined;
+    const runnerId = task?.runner_id ? splitId(task.runner_id)[1] : undefined;
+    const runner = task?.runner_label ?? (runnerId?.startsWith('remote-') ? runnerId : undefined);
+    return [workspace, runner ?? (source ? '공유 러너' : '이 기기')].filter(Boolean).join(' · ');
+  };
   const counts = useMemo(() => {
     const c = { running: 0, error: 0, stalled: 0 };
     for (const t of visibleTasks.values()) {
@@ -901,7 +905,7 @@ export function App() {
       return;
     }
     setActive(threadSlot(threadAfter));
-    setQueueFocus(null);
+    setQueueActive(false);
     const selected = selection[THREAD];
     // The thread-opening effect resolves a requested post once its history arrives.
     if (threadLoaded && threadFocus == null && !threadPosts.some(post => post.id === selected)) {
@@ -1063,7 +1067,7 @@ export function App() {
   }, [threadPosts]);
   /** Opens the task's thread with the cursor in that question's answer box (or first option). */
   const answerQuestion = (taskId: string, questionId: string) => {
-    setQueueFocus(null);
+    setQueueActive(false);
     openThread(taskId);
     questionFocus.current = { taskId, questionId };
     requestAnimationFrame(() => requestAnimationFrame(tryFocusQuestion));
@@ -1104,12 +1108,12 @@ export function App() {
       // closing it restores the row and silently starts queue keyboard mode again.
       const opener = document.activeElement;
       if (opener instanceof HTMLElement && opener.closest('.queue-dock')) opener.blur();
-      setQueueFocus(null);
+      setQueueActive(false);
       setWorkspaceApproval(item.request.linkId);
     }
-    else if (item.kind === 'ask') { setQueueFocus(null); replyTo(item.task_id); }
+    else if (item.kind === 'ask') { setQueueActive(false); replyTo(item.task_id); }
     else if (item.kind === 'question' || isAsk(item.approval.tool_name)) answerQuestion(item.task_id, item.id);
-    else { setQueueFocus(null); openThread(item.task_id); }
+    else { setQueueActive(false); openThread(item.task_id); }
   };
   /** The approval a post refers to: its own if it is a request, else its task's oldest pending one. */
   const approvalFor = (post: Post | undefined) => {
@@ -1395,7 +1399,7 @@ export function App() {
   // Install the handler in the same commit as the rows it acts on.
   useLayoutEffect(() => {
     const keys: DeckKeyContext = {
-      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueFocus, hasQueueSuggestion: visibleQueue.length > 0, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
+      help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
       noteAction: (postId, action) => {
         const button = threadFeed()?.querySelector<HTMLButtonElement>(`[data-post="${postId}"] button[data-note-action="${action}"]:not(:disabled)`);
@@ -1407,7 +1411,7 @@ export function App() {
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
         button.click();
       },
-      switchView, setHelp, setQueueFocus, openResponseQueue, allow, setDenying, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
+      switchView, setHelp, setQueueActive, openResponseQueue, allow, setDenying, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
       closeCode: codeVisible ? closeCode : subagentsVisible ? closeSubagents : undefined,
@@ -1489,7 +1493,7 @@ export function App() {
   // Column handlers go through the latest state, like the posts' (a memoized column keeps old closures).
   const columnActions = useRef<ColumnActions>(null!);
   columnActions.current = {
-    press: (colId) => { press(); setActive(deck.findIndex((c) => c.id === colId)); setQueueFocus(null); },
+    press: (colId) => { press(); setActive(deck.findIndex((c) => c.id === colId)); setQueueActive(false); },
     select: (colId, postId) => { const k = deck.findIndex((c) => c.id === colId); if (k >= 0) setActive(k); select(colId, postId); },
     toggle: (postId) => toggleExpanded(postId),
     allow: (p) => { const a = approvalFor(p); if (a) allow(a); },
@@ -1511,8 +1515,8 @@ export function App() {
   const renderColumn = (col: DeckColumn, i: number) => {
     const isThread = col.id === THREAD;
     if (col.def?.channelId) return <ChannelColumn key={col.id} def={col.def} channel={hub.channels.get(col.def.channelId)}
-      active={i === activeIdx} keyboardEnabled={queueFocus == null && !menu && !help && !drawerOverlays} width={widthOf(col.id)} synced={hub.synced + (hub.sourceSynced.get('') ?? 0)} onEntry={hub.onChannelEntry}
-      onPress={() => { setActive(i); setQueueFocus(null); }} onResize={(px) => setWidth(col.id, px)} onManage={() => setChannelsOpen(true)}
+      active={i === activeIdx} keyboardEnabled={!queueActive && !menu && !help && !drawerOverlays} width={widthOf(col.id)} synced={hub.synced + (hub.sourceSynced.get('') ?? 0)} onEntry={hub.onChannelEntry}
+      onPress={() => { setActive(i); setQueueActive(false); }} onResize={(px) => setWidth(col.id, px)} onManage={() => setChannelsOpen(true)}
       onClose={() => phone ? setPhoneChannel(null) : deleteColumn(col.id)} onError={setToast} onRead={() => {}}
       chat={{ projects: hub.projects.filter(p=>!splitId(p.id)[0]), tasks: hub.tasks, approvals: hub.approvals, questions: hub.questions, onEvent: hub.onEvent,
         onOpenTask: (taskId) => openThread(taskId, { from: col.id }), onApproval: (approval, yes) => yes ? allow(approval) : setDenying(approval) }}
@@ -1541,7 +1545,7 @@ export function App() {
     return (
       <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className="thread"
         focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && projectColor(threadTaskView.project_id)}
-        onMouseDown={() => { press(); setActive(i); setQueueFocus(null); }}>
+        onMouseDown={() => { press(); setActive(i); setQueueActive(false); }}>
         <ThreadHead task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
           onMoved={() => { if (threadTaskView) void hub.refresh(true, splitId(threadTaskView.id)[0]).catch(e => setToast(String(e))); }}
           model={threadTask ? models.get(threadTask) : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
@@ -1625,9 +1629,9 @@ export function App() {
           </nav>
         )}
         <nav className="attn" aria-label="주의가 필요한 작업">
-          <Chip kind="wait" n={visibleQueue.length} disabled={!queue.length}
+          <Chip kind="wait" n={visibleQueue.length} disabled={!queue.length && !queueActive}
             detail={queue.length > visibleQueue.length ? `다른 위치 ${queue.length - visibleQueue.length}개` : undefined} label="응답 대기" hint="a"
-            title="응답 대기열로 이동: 승인 요청과 에이전트 질문 (a)" onClick={openResponseQueue} />
+            title="응답 대기열 키보드 모드 켜기 / 끄기 (a)" onMouseDown={e => { if (queueActive) e.preventDefault(); }} onClick={openResponseQueue} />
           <Chip kind="run" n={counts.running} label="실행 중" title="실행 중인 작업을 차례로 보기" onClick={() => jumpTo('running')} />
           <Chip kind="stall" n={counts.stalled} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
           <Chip kind="draft" n={visibleDrafts.length} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />
@@ -1665,8 +1669,8 @@ export function App() {
         <div className="runner-warn" role="alert">러너 연결이 끊겼습니다. 실행 중인 세션 상태를 확인할 수 없습니다.</div>
       )}
 
-      <ApprovalQueue onError={setToast} items={queue} suggestedId={queueFocus === -1 ? visibleQueue[0]?.id : undefined} localTasks={locationFilter ? visibleTasks : undefined} visibleCount={visibleQueue.length} tasks={hub.tasks} focus={queueFocus}
-        onAllow={allow} onDeny={setDenying} onOpen={openQueueItem} onFocus={setQueueFocus} />
+      <ApprovalQueue onError={setToast} items={queue} visibleCount={visibleQueue.length} tasks={hub.tasks} queueActive={queueActive} locationLabel={queueLocationLabel}
+        onAllow={allow} onDeny={setDenying} onOpen={openQueueItem} onFocus={setQueueActive} />
 
       <div className={`workspace${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>
         {!hub.removalsReady && <p className="empty" role="status">삭제 처리 상태를 확인하고 있습니다…</p>}

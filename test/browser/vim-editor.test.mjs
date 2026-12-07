@@ -83,9 +83,9 @@ function fixtureServer() {
           ...(request.headers['x-desk-settings-update'] && { current: 'old', latest: 'new' }),
         };
         if (layout === 'queue-many') {
-          if (url.pathname==='/api/state') body.approvals=Array.from({length:6},(_,i)=>({
+          if (url.pathname==='/api/state') body.approvals=Array.from({length:24},(_,i)=>({
             id:'many'+i,task_id:'t0',session_id:'s0',tool_name:'Bash',input:{command:'cmd'+i},
-            status:'pending',created_at:'2026-01-02T00:00:0'+i+'Z',
+            status:'pending',created_at:'2026-01-02T00:00:'+String(i).padStart(2,'0')+'Z',
           })).filter(a=>!settledApprovals.has(a.id));
           if (request.method==='POST' && url.pathname.startsWith('/api/approvals/')) {
             const id=url.pathname.split('/').at(-1);
@@ -264,12 +264,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$eval('.queue-head .count', el => el.textContent), '1');
       await page.click('.attn .wait');
       const row = '.queue-row.selected';
-      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t2'),{},row);
+      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t0'),{},row);
       await page.keyboard.press('Escape');
       await page.keyboard.press('a');
-      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t2'),{},row);
-      await Promise.all([page.waitForResponse(res=>res.url().endsWith('/api/approvals/t2') && res.ok()), page.keyboard.press('y')]);
-      assert.deepEqual(decisions,['/api/approvals/t2']);
+      await page.waitForFunction(selector=>document.querySelector(selector+' .mono')?.textContent.includes('t0'),{},row);
+      await Promise.all([page.waitForResponse(res=>res.url().endsWith('/api/approvals/t0') && res.ok()), page.keyboard.press('y')]);
+      assert.deepEqual(decisions,['/api/approvals/t0']);
       await page.keyboard.press('Escape');
       // Only t2 and the background-only t4 are running here.
       for (const id of ['t2', 't4']) {
@@ -323,22 +323,16 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('.attn .wait:not(.zero):enabled[aria-label="응답 대기 0개 · 다른 위치 2개"]');
       await page.waitForSelector('.queue-dock');
       await page.keyboard.press('a');
-      await page.waitForFunction(()=>document.activeElement?.classList.contains('queue-head'));
-      await page.keyboard.press('y');
-      assert.equal(await page.$('.queue-row.selected'),null);
-      assert.equal(await page.$$eval('.queue-row .where small', labels => labels.filter(el=>el.textContent==='다른 위치').length),2);
+      await page.waitForSelector('.queue.focused .queue-row.detail.selected');
+      assert.equal(await page.$$eval('.queue-row .queue-location', labels => labels.filter(el=>el.textContent==='remote-1').length),2);
       assert.equal(await page.$eval('.queue-head .count',el=>el.textContent),'0');
-      for (const key of ['j','k','ArrowDown','ArrowUp','y','n','Enter']) {
-        await page.keyboard.press(key);
-        assert.equal(await page.$('.queue-row.selected'), null);
-      }
-      assert.equal(approvals, 0);
-      assert.match(await page.$eval('.queue-hint', el=>el.textContent), /Tab/);
-      assert.equal(await page.$eval('.attn .wait b', el=>el.textContent), '0');
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      await page.waitForSelector('.queue.focused .queue-row.selected');
-      assert.equal(await page.$$eval('.queue-row', rows => rows.length), 2);
+      assert.equal(await page.$eval('.attn .wait b',el=>el.textContent),'0');
+      for (const key of ['j','k','ArrowDown','ArrowUp']) await page.keyboard.press(key);
+      assert.equal(await page.$eval('.queue-row.selected', el=>el.dataset.queueIndex),'0');
+      await page.keyboard.press('n');
+      await page.waitForSelector('[role="dialog"][aria-label="거절 사유"]');
+      await page.keyboard.press('Escape');
+      assert.equal(approvals,0);
       await page.keyboard.press('Enter');
       const post = '.thread[data-task="t2"] [data-post="501"]';
       await page.waitForSelector(post);
@@ -350,80 +344,33 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('[role="dialog"][aria-label="거절 사유"]');
       await page.keyboard.press('Escape');
       await page.click(post);
-      const approval = page.waitForRequest(req => req.url().endsWith('/api/approvals/ap2') && req.method() === 'POST');
-      await page.keyboard.press('y');
-      await approval;
+      await Promise.all([
+        page.waitForRequest(req => req.url().endsWith('/api/approvals/ap2') && req.method() === 'POST'),
+        page.keyboard.press('y'),
+      ]);
       assert.equal(approvals,1);
       await page.keyboard.press('a');
-      await page.waitForFunction(()=>document.activeElement?.classList.contains('queue-head'));
-      const pushApproval = (id, created_at, status = 'pending') => page.evaluate(async approval => {
-        await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify({type:'approval', approval})});
-      }, {id, task_id:'t0', session_id:'s0', tool_name:'Bash', status, input:{command:id}, created_at});
-      await page.$eval('.queue-list', list => {
-        list.style.maxHeight = '32px';
-        list.scrollTop = 12;
-      });
-      await page.hover('.queue-list');
-      await page.mouse.wheel({deltaX:40});
-      await pushApproval('auto-follow','2026-01-04T00:00:00Z');
-      await page.waitForFunction(() => {
-        const list = document.querySelector('.queue-list');
-        const row = list.querySelector('[data-suggested]')?.getBoundingClientRect();
-        const box = list.getBoundingClientRect();
-        return row && row.top < box.bottom && row.bottom > box.top;
-      });
-      await pushApproval('auto-follow','2026-01-04T00:00:00Z','allowed');
-      await page.waitForSelector('.queue-row[data-suggested]', {hidden:true});
-      await page.$eval('.queue-list', list => { list.scrollTop = 0; });
-      await page.hover('.queue-list');
-      await page.mouse.wheel({deltaY:12});
-      await page.waitForFunction(() => document.querySelector('.queue-list').scrollTop > 0);
-      const scrollTop = await page.$eval('.queue-list', list => list.scrollTop);
-      await pushApproval('later-local','2026-01-04T00:00:00Z');
-      await page.waitForSelector('.queue-row[data-suggested]');
-      assert.equal(await page.$eval('.queue-list', list => list.scrollTop), scrollTop);
-      await pushApproval('later-local','2026-01-04T00:00:00Z','allowed');
-      await page.waitForSelector('.queue-row[data-suggested]', {hidden:true});
-      assert.ok(await page.$('.queue-head:focus'));
-      await pushApproval('later-local-2','2026-01-04T00:00:00Z');
-      await page.waitForSelector('.queue-row[data-suggested]');
-      const localDecisions = [];
-      page.on('request', req => {
-        if (req.method() === 'POST' && req.url().endsWith('/api/approvals/ap-local')) localDecisions.push(req.url());
-      });
-      for (const key of ['y', 'n', 'Enter']) await page.keyboard.press(key);
-      assert.ok(await page.$('.queue-head:focus'));
-      assert.equal(await page.$('.queue-row.selected'), null);
-      assert.equal(await page.$('[role="dialog"]'), null);
-      // Press j at the first DOM commit showing the newly first request.
-      await page.evaluate(() => {
-        const observer = new MutationObserver(() => {
-          if (document.querySelector('.queue-row[data-suggested] .mono')?.textContent !== 'ap-local') return;
-          observer.disconnect();
-          document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'j', code:'KeyJ', bubbles:true}));
-        });
-        observer.observe(document.querySelector('.queue-list'), {childList:true, attributes:true, subtree:true});
-      });
-      await pushApproval('ap-local','2026-01-03T00:00:00Z');
-      await page.waitForFunction(()=>document.activeElement?.closest('.queue-row.selected')?.textContent.includes('ap-local'));
-      await Promise.all([page.waitForRequest(req => req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')), page.keyboard.press('y')]);
-      assert.equal(localDecisions.length, 1);
-      await pushApproval('ap-local','2026-01-03T00:00:00Z','allowed');
-      await page.waitForSelector('.queue-head:focus');
+      const push = message => page.evaluate(async message => {
+        await fetch('/__fixture/subagent-message', {method:'POST',body:JSON.stringify(message)});
+      }, message);
+      await push({type:'approval',approval:{id:'ap-local',task_id:'t0',session_id:'s0',tool_name:'Bash',status:'pending',input:{command:'ap-local'},created_at:'2026-01-03T00:00:00Z'}});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===3);
+      assert.match(await page.$eval('.queue-row.detail .tool', el=>el.textContent),/echo test/);
+      assert.equal(await page.$('.queue-row[data-queue-index="2"] .tool'),null);
+      await push({type:'approval',approval:{id:'ap2',task_id:'t2',status:'allowed'}});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail')?.textContent.includes('확인할까요?'));
+      await push({type:'question',question:{id:'q2',task_id:'t2',status:'answered'}});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='ap-local');
+      await Promise.all([
+        page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')),
+        page.keyboard.press('y'),
+      ]);
+      await push({type:'approval',approval:{id:'ap-local',task_id:'t0',status:'allowed'}});
+      await page.waitForSelector('.queue-row',{hidden:true});
       await page.keyboard.press('y');
-      assert.equal(approvals, 1, 'removing the selected row must not send y to the underlying thread');
-      await pushApproval('later-local-2','2026-01-04T00:00:00Z','allowed');
-      await page.waitForSelector('.queue-row[data-suggested]', {hidden:true});
-      await page.evaluate(async () => {
-        for (const message of [
-          {type:'approval', approval:{id:'ap2', task_id:'t2', status:'allowed'}},
-          {type:'question', question:{id:'q2', task_id:'t2', status:'answered'}},
-        ]) await fetch('/__fixture/subagent-message', {method:'POST', body:JSON.stringify(message)});
-      });
-      await page.waitForSelector('.queue-row', {hidden:true});
-      assert.ok(await page.$('.queue-head:focus'));
+      assert.equal(approvals,1,'an empty active queue must not send y to the underlying thread');
       await page.keyboard.press('a');
-      await page.waitForSelector('.queue.focused', {hidden:true});
+      await page.waitForSelector('.queue.focused',{hidden:true});
     }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {
@@ -2273,7 +2220,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('[aria-label="응답 대기 접기"]');
       await page.evaluate(() => {
         const send = message => window.deskTestStream.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({source:'',message})}));
-        const common = {task_id:'t0',session_id:'s0',created_at:new Date().toISOString()};
+        const common = {task_id:'t0',session_id:'s0',created_at:'2026-01-01T12:00:00Z'};
         send({type:'approval',approval:{...common,id:'first',tool_name:'Bash',input:{},status:'allowed'}});
         send({type:'approval',approval:{...common,id:'next',tool_name:'desk_request',input:{to:'@target#1',description:'후속 문의\n둘째 줄\n\n- **확인할 항목**'},status:'pending'}});
         for (const [i,kind] of ['tool_result','assistant','status'].entries())
@@ -2321,48 +2268,58 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.deepEqual(JSON.parse(denied.postData()), {allow: false, message: '다시 확인'});
     }));
 
-    await t.test('each pending approval has a card until that approval is settled', () => withPage(async page => {
+    await t.test('the first approval has details and settling it promotes the next request', () => withPage(async page => {
       await page.setViewport({width:390,height:480});
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-many'});
       await page.goto(origin,{waitUntil:'domcontentloaded'});
-      const labels = () => page.$$eval('.queue-row .mono',els=>els.map(el=>el.textContent));
-      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===6);
-      assert.deepEqual(await labels(),['cmd0','cmd1','cmd2','cmd3','cmd4','cmd5']);
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===24);
+      assert.equal(await page.$$eval('.queue-row.detail',rows=>rows.length),1);
+      assert.equal(await page.$$eval('.queue-row.compact',rows=>rows.length),23);
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'cmd0');
+      assert.equal(await page.$$eval('.queue-row.compact .tool',rows=>rows.length),0);
       await page.$eval('.queue-list',list=>{list.scrollTop=list.scrollHeight;});
       assert.ok(await page.$eval('.queue-list',list=>{
         const bottom=list.lastElementChild.getBoundingClientRect().bottom;
         return list.scrollTop>0 && bottom<=list.getBoundingClientRect().bottom+1 && bottom<=innerHeight;
       }));
+      const direct = page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/many3'));
       await page.click('.queue-row[data-queue-index="3"] .yes');
-      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===5);
-      assert.deepEqual(await labels(),['cmd0','cmd1','cmd2','cmd4','cmd5']);
-      assert.equal(await page.$('.queue.focused'), null, 'clicking the approval button must leave keyboard navigation on the deck');
+      assert.deepEqual(JSON.parse((await direct).postData()),{allow:true});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===23);
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'cmd0');
+      assert.equal(await page.$('.queue.focused'),null);
       await page.keyboard.press('a');
-      await page.keyboard.press('j');
+      await page.waitForFunction(()=>document.querySelector('.queue-list').scrollTop<=4);
       await page.keyboard.press('Escape');
-      await page.keyboard.press('Tab');
-      await page.waitForSelector('.queue-row.selected .yes:focus');
-      await page.keyboard.press('Escape');
-      assert.equal(await page.$('.queue-dock :focus'), null);
+      await page.$eval('.queue-list',list=>{list.scrollTop=list.scrollHeight;});
       await page.keyboard.press('a');
-      await page.keyboard.press('j');
-      await page.keyboard.press('Tab');
-      await page.waitForSelector('.queue-row.selected .yes:focus');
-      const approval = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/approvals/many1'));
+      await page.waitForFunction(()=>document.querySelector('.queue-list').scrollTop<=4);
+      for (const key of ['j','j','k','Tab']) await page.keyboard.press(key);
+      const oldest=page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/many0'));
       await page.keyboard.press('y');
-      await approval;
+      assert.deepEqual(JSON.parse((await oldest).postData()),{allow:true});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='cmd1');
+      assert.equal(await page.$$eval('.queue-row',rows=>rows.length),22);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$('.queue-dock :focus'),null);
     }));
 
-    await t.test('an older connection request cannot redirect keyboard approval to another item', () => withPage(async page => {
+    await t.test('an older connection arrival becomes the queue shortcut target despite a previously clicked lower row', () => withPage(async page => {
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-reorder'});
       await page.goto(origin,{waitUntil:'domcontentloaded'});
       await page.waitForSelector('.queue-row[data-queue-index="1"] .yes');
-      await page.click('.queue-row[data-queue-index="1"] .where');
+      await page.keyboard.press('a');
+      await page.click('.queue-row[data-queue-index="1"]');
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-reorder','x-desk-request-ready':'1'});
       await page.waitForFunction(()=>document.querySelector('.queue-row[data-queue-index="0"]')?.textContent.includes('oh-mac'),{timeout:10000});
-      const sent=page.waitForRequest(request=>request.method()==='POST' && new URL(request.url()).pathname.includes('/approvals/'));
+      const approvals=[];
+      page.on('request',request=>{if(request.method()==='POST' && new URL(request.url()).pathname.includes('/approvals/'))approvals.push(request.url());});
       await page.keyboard.press('y');
-      assert.match(new URL((await sent).url()).pathname,/\/approvals\/second(?:\/|$)/);
+      assert.deepEqual(approvals,[]);
+      assert.equal(await page.$('[role="dialog"][aria-label="공유 러너 허브 승인"]'),null);
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('[role="dialog"][aria-label="공유 러너 허브 승인"]');
+      assert.deepEqual(approvals,[]);
     }));
 
     for (const editorMode of ['vim', 'emacs']) {

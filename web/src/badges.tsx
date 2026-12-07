@@ -1,3 +1,4 @@
+import type { MouseEventHandler } from 'react';
 import { CircleAlert, LoaderCircle, MessageCircleQuestion, Pause, PenLine } from 'lucide-react';
 import { inBackground, stalledMinutes, statusLabel } from './format.ts';
 import type { TaskView } from './types.ts';
@@ -9,14 +10,18 @@ export function DraftBadge() {
 
 const STATUS_ICON = { wait: MessageCircleQuestion, run: LoaderCircle, stall: Pause, draft: PenLine, err: CircleAlert };
 
-export function Chip({ kind, n, label, detail, hint, title, onClick, disabled = !n }: {
-  kind: keyof typeof STATUS_ICON; n: number; disabled?: boolean; detail?: string; label: string; hint?: string; title: string; onClick: () => void;
+export function Chip({ kind, n, label, detail, hint, title, onClick, onMouseDown, disabled = !n }: {
+  kind: keyof typeof STATUS_ICON; n: number; disabled?: boolean; detail?: string; label: string; hint?: string; title: string; onClick: () => void; onMouseDown?: MouseEventHandler<HTMLButtonElement>;
 }) {
   const Icon = STATUS_ICON[kind];
   const description = [`${label} ${n}개`, detail].filter(Boolean).join(' · ');
   return (
     <button className={`chip ${kind}${disabled ? ' zero' : ''}`} disabled={disabled} title={`${description} · ${title}`}
-      aria-label={description} aria-keyshortcuts={hint} onClick={onClick}>
+      aria-label={description} aria-keyshortcuts={hint} onMouseDown={onMouseDown} onClick={onClick}
+      onKeyDown={event => {
+        // Let the focused button activate before the deck handles Enter or Space.
+        if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+      }}>
       <Icon aria-hidden="true" />{!disabled && <b aria-hidden="true">{n}</b>}
     </button>
   );

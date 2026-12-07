@@ -6,7 +6,7 @@ import { api } from './api.ts';
 import type { DeckColumn } from './FeedColumn.tsx';
 import { pickable, toggleHandoff, togglePick, type HandoffState } from './Handoff.tsx';
 import type { QueueItem } from './ApprovalQueue.tsx';
-import { imeKey, latinKey, nextMineIndex, nextTaskIndex, nextUserIndex, replyTaskId } from './keys.ts';
+import { imeKey, latinKey, nextMineIndex, nextTaskIndex, nextUserIndex, onResponseQueueKey, replyTaskId } from './keys.ts';
 import { SEARCH, THREAD } from './layout.ts';
 import { modalOpen } from './Modal.tsx';
 import { isNarrow } from './media.ts';
@@ -48,7 +48,7 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['y / n', '선택한 글의 작업 승인 / 거절', '질문형 승인 요청에서 y는 답변 화면을 엽니다.'],
     ['s', '선택한 글·스레드의 작업 중단'],
     ['c / dd', '선택한 메모 글 편집 / 잘라내기', '메모 스레드에서 사용합니다. dd는 원문을 클립보드에 복사한 뒤 삭제합니다.'],
-    ['a', '좌측 하단 응답 패널 열기 / 접기', 'j/k로 이동, y/n으로 승인·거절, Enter로 스레드·답변 열기, Esc로 접기.'],
+    ['a', '응답 대기열 키보드 모드 켜기 / 끄기', '실행 위치 필터와 관계없이 전체 맨 위 요청에 y/n으로 승인·거절하고 Enter로 스레드·답변을 엽니다. Esc·q로도 모드를 끕니다. 개별 요청은 마우스 버튼으로 처리합니다.'],
     ['X', '컨텍스트 재구성 패널 열기 / 닫기', '고른 글을 정리해 새 세션으로 넘깁니다. 데스크가 실행한 작업에서 사용합니다.'],
     ['x', '정리본에 담을 글 선택 / 해제', '재구성 패널을 연 뒤 스레드의 글을 선택합니다.'],
   ] },
@@ -92,9 +92,8 @@ export interface DeckKeyContext {
   /** Whether the view's columns can be changed (F1). */
   editable: boolean;
   queue: QueueItem[];
-  /** The focused row of the response queue, when the queue has the keys. */
-  queueFocus: number | null;
-  hasQueueSuggestion: boolean;
+  /** Queue shortcuts always act on its first item, irrespective of pointer or Tab focus. */
+  queueActive: boolean;
   activeCol: DeckColumn | undefined;
   activeIdx: number;
   selectedPost: Post | undefined;
@@ -110,7 +109,7 @@ export interface DeckKeyContext {
   switchView: (v: View) => void;
   setHelp: (open: boolean) => void;
   openResponseQueue: () => void;
-  setQueueFocus: (row: number | null) => void;
+  setQueueActive: (active: boolean) => void;
   allow: (a: Approval) => void;
   setDenying: (a: Approval) => void;
   setToast: (text: string) => void;
@@ -154,9 +153,9 @@ export interface DeckKeyContext {
 export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     if (ev.defaultPrevented || imeKey(ev)) return;
     const {
-      help, menu, phone, drawer, editable, queue, queueFocus, activeCol,
+      help, menu, phone, drawer, editable, queue, queueActive, activeCol,
       activeIdx, selectedPost, threadTask, tasks, handoff, pendingG, pendingDelete, pendingNoteDelete, noteAction, switchView,
-      setHelp, setQueueFocus, allow, setDenying, setToast, fail, openQueueItem, select,
+      setHelp, setQueueActive, allow, setDenying, setToast, fail, openQueueItem, select,
       goRecent, stepColumn, edgeColumn, moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus,
       openSearch, closeSearch, setDrawer, openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog,
       pinTask, toggleByTask, setFinder, deleteColumn, setWidth, widthOf,
@@ -166,7 +165,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     // Ctrl+Shift+J / K: only the user's own instructions; every other Ctrl/Alt/Cmd chord is left alone.
     const mine = ev.ctrlKey && ev.shiftKey && !ev.metaKey && !ev.altKey && (ev.code === 'KeyJ' || ev.code === 'KeyK');
     const noteKey = !ev.ctrlKey && !ev.metaKey && !ev.altKey && key === 'd';
-    const canDeleteNote = noteKey && !help && !menu && queueFocus == null && !dialogOpen
+    const canDeleteNote = noteKey && !help && !menu && !queueActive && !dialogOpen
       && !(ev.target instanceof Element && ev.target.closest('input, textarea, select, [data-desk-input]'));
     if (!canDeleteNote) pendingNoteDelete.current = null;
     const references = ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !ev.altKey && ev.code === 'Semicolon';
@@ -177,10 +176,10 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       const target = ev.target instanceof Element ? ev.target : null;
       const drawerHasKeys = drawer && (isNarrow() || !!target?.closest('.compose'));
       // The foreground composer owns Escape before the code pane behind it.
-      if (!help && !drawerHasKeys && c.closeCode) { ev.preventDefault(); c.closeCode(); return; }
+      if (!help && !drawerHasKeys && !queueActive && c.closeCode) { ev.preventDefault(); c.closeCode(); return; }
       if (target?.closest('select')) return;
       const close = help ? () => setHelp(false) : drawerHasKeys ? () => setDrawer(false)
-        : queueFocus != null ? () => setQueueFocus(null) : activeCol?.id === SEARCH ? closeSearch
+        : queueActive ? () => setQueueActive(false) : activeCol?.id === SEARCH ? closeSearch
         : threadTask ? closeThread : c.searchOpen ? closeSearch : drawer ? () => setDrawer(false) : undefined;
       if (close) { ev.preventDefault(); close(); }
       return;
@@ -200,30 +199,15 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     const e = { key, preventDefault: () => ev.preventDefault() };
     if (help && !mine) { if (e.key === '?' || e.key === 'q') setHelp(false); return; }
 
-    if (queueFocus != null) {
-      const item = queue[queueFocus];
-      const a = item?.kind === 'approval' ? item.approval : undefined;
-      let used = true;
-      if (!item && ['j', 'ArrowDown', 'k', 'ArrowUp', 'y', 'n', 'Enter'].includes(key)) {
+    if (queueActive) {
+      if (onResponseQueueKey(key, queue, { allow, deny: setDenying, open: openQueueItem, hint: setToast })) {
         e.preventDefault();
-        if (key === 'j' || key === 'ArrowDown') c.openResponseQueue();
         return;
       }
+      let used = true;
       switch (e.key) {
-        case 'j': case 'ArrowDown': setQueueFocus(Math.min(queueFocus + 1, queue.length - 1)); break;
-        case 'k': case 'ArrowUp': setQueueFocus(Math.max(queueFocus - 1, 0)); break;
-        case 'y': case 'n':
-          if (a) { if (e.key === 'y') allow(a); else setDenying(a); }
-          else if (item?.kind==='workspace') setToast('연결 요청은 Enter로 승인 관리에서 확인합니다.');
-          else if (item) setToast('질문은 Enter로 스레드를 열어 답합니다.');
-          break;
-        case 'Enter': if (item) openQueueItem(item); break;
-        case 'a':
-          if (ev.repeat) break;
-          if (!item && c.hasQueueSuggestion) c.openResponseQueue();
-          else setQueueFocus(null);
-          break;
-        case 'q': setQueueFocus(null); break;
+        case 'a': if (!ev.repeat) c.openResponseQueue(); break;
+        case 'q': setQueueActive(false); break;
         case '?': setHelp(true); break;
         default: used = false;
       }
@@ -254,13 +238,13 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       else setToast(dir > 0 ? '아래에 지시한 글이 더 없습니다.' : '위에 지시한 글이 더 없습니다.');
     };
     if (mine) {
-      if (help || queueFocus != null) return;
+      if (help || queueActive) return;
       nextMine(ev.code === 'KeyJ' ? 1 : -1);
       e.preventDefault();
       return;
     }
     const now = Date.now();
-    const note = queueFocus == null && activeCol?.id === THREAD && selectedPost?.kind === 'user' && selectedPost.taskId === threadTask
+    const note = !queueActive && activeCol?.id === THREAD && selectedPost?.kind === 'user' && selectedPost.taskId === threadTask
       && tasks.get(threadTask)?.kind === 'note' ? selectedPost : undefined;
     let handled = true;
     // `gr`: back to the column showing everything, at its newest post.
@@ -313,7 +297,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       }
       // Like J / K / X, the capital letter itself: Shift or Caps Lock.
       case 'R':
-        if (ev.repeat || (drawer && (isNarrow() || (ev.target instanceof Element && !!ev.target.closest('.compose')))) || queueFocus != null
+        if (ev.repeat || (drawer && (isNarrow() || (ev.target instanceof Element && !!ev.target.closest('.compose')))) || queueActive
           || pane?.focused() || (ev.target instanceof Element && ev.target.closest('.code-panel, .subagent-panel'))) { handled = false; break; }
         if (!threadTask || !c.renameThread) setToast('열린 스레드가 없습니다.');
         else if (activeCol?.id !== THREAD) handled = false;
@@ -347,7 +331,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         break;
       }
       case 'f':
-        if (queueFocus != null || activeCol?.id !== THREAD || !selectedPost || !c.togglePostReference) { handled = false; break; }
+        if (queueActive || activeCol?.id !== THREAD || !selectedPost || !c.togglePostReference) { handled = false; break; }
         if (!ev.repeat) c.togglePostReference(selectedPost);
         break;
       case 't': toggleThreadFocus(); break;
@@ -375,7 +359,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         if (now - pendingDelete.current < 1500) { deleteColumn(activeCol.def.id); pendingDelete.current = 0; }
         else { pendingDelete.current = now; setToast(`D를 한 번 더 누르면 “${activeCol.def.title}” 컬럼을 삭제합니다.`); }
         break;
-      case 'a': c.openResponseQueue(); break;
+      case 'a': if (!ev.repeat) c.openResponseQueue(); break;
       case '<': case '>':
         if (activeCol) setWidth(activeCol.id, widthOf(activeCol.id) + (e.key === '>' ? WIDTH_STEP : -WIDTH_STEP));
         break;
