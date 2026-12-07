@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 mod message_links;
+#[cfg(target_os = "macos")]
+mod navigation;
 
 use tauri::{DragDropEvent, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
@@ -52,8 +54,9 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 /// Runs on every page load, including the local connection page.
 fn init_script(hub: &Url) -> String {
     let hub_json = serde_json::to_string(hub.as_str()).unwrap();
+    let navigation = include_str!("navigation.js");
     format!(
-        "window.__AGENT_DESK_APP__ = true;\n\
+        "{navigation}\nwindow.__AGENT_DESK_APP__ = true;\n\
          window.__AGENT_DESK_HUB_URL__ = {hub_json};\n\
          window.dispatchEvent(new Event('desk-app'));\n\
          document.addEventListener('DOMContentLoaded', function () {{ window.dispatchEvent(new Event('desk-app')); }});"
@@ -213,7 +216,23 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![desk_notify, desk_notify_permission, desk_message_take, hub_startup::desk_startup])
         .setup(|app| {
             #[cfg(target_os = "macos")]
-            notify::init(app.handle());
+            {
+                notify::init(app.handle());
+                navigation::init();
+            }
+            let menu = tauri::menu::Menu::default(app.handle())?;
+            let reload = tauri::menu::MenuItem::with_id(app, "desk-reload", "새로 고침", true, Some("CmdOrCtrl+R"))?;
+            menu.append(&tauri::menu::Submenu::with_items(app, "보기", true, &[&reload])?)?;
+            app.set_menu(menu)?;
+            app.on_menu_event(|app, event| {
+                if event.id().as_ref() == "desk-reload" {
+                    if let Some(window) = app.get_webview_window("main") {
+                        if let Err(error) = window.reload() {
+                            eprintln!("[agent-desk] reload failed: {error}");
+                        }
+                    }
+                }
+            });
             let startup = Arc::new(DesktopHub::new());
             let hub = startup.url.clone();
             app.manage(startup.clone());
