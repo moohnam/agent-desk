@@ -58,7 +58,7 @@ function fixtureServer() {
         const note = layout === 'note' || layout === 'note-order' || layout === 'note-emoji';
         if (layout === 'workspace-request' || layout === 'queue-reorder') {
           const connection={ id:'request-key',linkId:'shared-link',workspaceName:'srv19 공유',name:'oh-mac',
-            ownerName:'오 사용자',fingerprint:'SHA256:fixture',created_at:'2026-01-01T00:00:00Z' };
+            ownerName:'오 사용자',fingerprint:'SHA256:fixture',created_at:'2026-01-01T00:00:00Z',queue_order:layout==='queue-reorder'?3:1 };
           if (url.pathname==='/api/workspaces/ssh-requests' || url.pathname==='/api/workspaces/shared-link/ssh-peers' ||
               url.pathname==='/api/workspaces/shared-link/ssh-requests/request-key') {
             response.writeHead(200,{'content-type':'application/json'});
@@ -85,7 +85,7 @@ function fixtureServer() {
         if (layout === 'queue-many') {
           if (url.pathname==='/api/state') body.approvals=Array.from({length:24},(_,i)=>({
             id:'many'+i,task_id:'t0',session_id:'s0',tool_name:'Bash',input:{command:'cmd'+i},
-            status:'pending',created_at:'2026-01-02T00:00:'+String(i).padStart(2,'0')+'Z',
+            status:'pending',created_at:'2026-01-02T00:00:'+String(i).padStart(2,'0')+'Z',queue_order:i+1,
           })).filter(a=>!settledApprovals.has(a.id));
           if (request.method==='POST' && url.pathname.startsWith('/api/approvals/')) {
             const id=url.pathname.split('/').at(-1);
@@ -97,7 +97,7 @@ function fixtureServer() {
         }
         if (layout === 'queue-reorder' && url.pathname==='/api/state') {
           body.approvals=['first','second'].map((id,index)=>({id,task_id:'t'+index,session_id:'s'+index,
-            tool_name:'Bash',input:{command:id},status:'pending',created_at:`2026-01-02T00:00:0${index}Z`}));
+            tool_name:'Bash',input:{command:id},status:'pending',created_at:`2026-01-02T00:00:0${index}Z`,queue_order:index+1}));
         }
         if (layout === 'request-markdown' && url.pathname === '/api/preview' && request.method === 'POST')
           body = {name: 'readme.md', kind: 'markdown', url: '/_preview/request/readme.md', text: '승인 링크 미리보기'};
@@ -305,8 +305,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           const state = interactionData(24)(url);
           Object.assign(state.tasks[2], {source:'external', runner_id:'remote-1'});
           const common = {task_id:'t2', session_id:'s2', status:'pending', created_at:state.tasks[2].created_at};
-          state.approvals = [{...common, id:'ap2', tool_name:'Bash', input:{command:'echo test'}}];
-          state.questions = [{...common, id:'q2', text:'확인할까요?'}];
+          state.approvals = [{...common, id:'ap2', queue_order:1, tool_name:'Bash', input:{command:'echo test'}}];
+          state.questions = [{...common, id:'q2', queue_order:2, text:'확인할까요?'}];
           return void respond(state);
         }
         if (url.pathname === '/api/tasks/t2/events') {
@@ -344,6 +344,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('[role="dialog"][aria-label="거절 사유"]');
       await page.keyboard.press('Escape');
       await page.click(post);
+      await page.evaluate(() => {window.__approvalResponseAt=performance.now();});
       await Promise.all([
         page.waitForRequest(req => req.url().endsWith('/api/approvals/ap2') && req.method() === 'POST'),
         page.keyboard.press('y'),
@@ -353,7 +354,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const push = message => page.evaluate(async message => {
         await fetch('/__fixture/subagent-message', {method:'POST',body:JSON.stringify(message)});
       }, message);
-      await push({type:'approval',approval:{id:'ap-local',task_id:'t0',session_id:'s0',tool_name:'Bash',status:'pending',input:{command:'ap-local'},created_at:'2026-01-03T00:00:00Z'}});
+      await push({type:'approval',approval:{id:'ap-local',task_id:'t0',session_id:'s0',tool_name:'Bash',status:'pending',input:{command:'ap-local'},created_at:'2026-01-03T00:00:00Z',queue_order:3}});
       await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===3);
       assert.match(await page.$eval('.queue-row.detail .tool', el=>el.textContent),/echo test/);
       assert.equal(await page.$('.queue-row[data-queue-index="2"] .tool'),null);
@@ -361,9 +362,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.querySelector('.queue-row.detail')?.textContent.includes('확인할까요?'));
       await push({type:'question',question:{id:'q2',task_id:'t2',status:'answered'}});
       await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='ap-local');
-      // The newly promoted approval accepts y after its 450 ms reading interval.
-      const promotedAt = await page.evaluate(() => performance.now());
-      await page.waitForFunction(start => performance.now() >= start + 450, {}, promotedAt);
+      // A later promotion adds no new delay after the original response interval.
+      await page.waitForFunction(() => performance.now() >= window.__approvalResponseAt + 450);
       await Promise.all([
         page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/ap-local')),
         page.keyboard.press('y'),
@@ -2285,6 +2285,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         const bottom=list.lastElementChild.getBoundingClientRect().bottom;
         return list.scrollTop>0 && bottom<=list.getBoundingClientRect().bottom+1 && bottom<=innerHeight;
       }));
+      await page.evaluate(() => {
+        window.__queueTestNow=performance.now();
+        Object.defineProperty(performance,'now',{configurable:true,value:()=>window.__queueTestNow});
+      });
       const direct = page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/many3'));
       await page.click('.queue-row[data-queue-index="3"] .yes');
       assert.deepEqual(JSON.parse((await direct).postData()),{allow:true});
@@ -2303,6 +2307,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       }));
       assert.ok(await page.$eval('.queue-list',list=>list.scrollTop>0));
       for (const key of ['j','j','k','Tab']) await page.keyboard.press(key);
+      await page.evaluate(()=>{window.__queueTestNow+=450;});
       const oldest=page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/approvals/many0'));
       await page.keyboard.press('y');
       assert.deepEqual(JSON.parse((await oldest).postData()),{allow:true});
@@ -2312,22 +2317,21 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$('.queue-dock :focus'),null);
     }));
 
-    await t.test('an older connection arrival becomes the queue shortcut target despite a previously clicked lower row', () => withPage(async page => {
+    await t.test('a late connection with an older creation time stays after the existing approval shortcut target', () => withPage(async page => {
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-reorder'});
       await page.goto(origin,{waitUntil:'domcontentloaded'});
       await page.waitForSelector('.queue-row[data-queue-index="1"] .yes');
       await page.keyboard.press('a');
       await page.click('.queue-row[data-queue-index="1"]');
       await page.setExtraHTTPHeaders({'x-desk-fixture':'queue-reorder','x-desk-request-ready':'1'});
-      await page.waitForFunction(()=>document.querySelector('.queue-row[data-queue-index="0"]')?.textContent.includes('oh-mac'),{timeout:10000});
-      const approvals=[];
-      page.on('request',request=>{if(request.method()==='POST' && new URL(request.url()).pathname.includes('/approvals/'))approvals.push(request.url());});
+      await page.waitForFunction(()=>document.querySelector('.queue-row[data-queue-index="2"]')?.textContent.includes('oh-mac'),{timeout:10000});
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'first');
+      const submitted=page.waitForRequest(request=>request.method()==='POST' && new URL(request.url()).pathname==='/api/approvals/first');
       await page.keyboard.press('y');
-      assert.deepEqual(approvals,[]);
+      assert.deepEqual(JSON.parse((await submitted).postData()),{allow:true});
       assert.equal(await page.$('[role="dialog"][aria-label="공유 러너 허브 승인"]'),null);
-      await page.keyboard.press('Enter');
+      await page.click('.queue-row[data-queue-index="2"] .yes');
       await page.waitForSelector('[role="dialog"][aria-label="공유 러너 허브 승인"]');
-      assert.deepEqual(approvals,[]);
     }));
 
     for (const editorMode of ['vim', 'emacs']) {

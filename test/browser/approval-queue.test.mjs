@@ -14,9 +14,12 @@ test('response queue always sends shortcuts to its global first request and keep
   const mutations = [];
   const streams = new Set();
   let failNextApproval = null;
-  const approval = (id, task_id, command, created_at) => ({ id, task_id, session_id: `s${task_id}`, tool_name: 'Bash', input: { command }, status: 'pending', created_at });
+  let acceptNextApproval = null;
+  let nextQueueOrder = 2;
+  const approval = (id, task_id, command, created_at) => ({ id, task_id, session_id: `s${task_id}`, tool_name: 'Bash', input: { command }, status: 'pending', created_at, queue_order: nextQueueOrder++ });
   const approvals = [approval('apA', 't2', 'echo A', '2026-01-02T00:00:00Z'), approval('apB', 't9', 'echo B', '2026-01-03T00:00:00Z')];
-  const request = { id: 'r1', linkId: 'w1', workspaceName: '공유 러너', name: 'hub-x', ownerName: 'kim', fingerprint: 'SHA256:x', created_at: '2026-01-01T00:00:00Z' };
+  const request = { id: 'r1', linkId: 'w1', workspaceName: '공유 러너', name: 'hub-x', ownerName: 'kim', fingerprint: 'SHA256:x', created_at: '2026-01-01T00:00:00Z', queue_order: 1 };
+  let snapshotApprovals = approvals;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost'), path = url.pathname;
     if (path === '/api/streams') {
@@ -24,6 +27,12 @@ test('response queue always sends shortcuts to its global first request and keep
       res.write('data: {"source":"","connected":true}\n\n');
       streams.add(res); req.on('close', () => streams.delete(res));
       return;
+    }
+    if (path === '/__fixture/snapshot' && req.method === 'POST') {
+      let raw=''; for await (const chunk of req) raw+=chunk;
+      snapshotApprovals = JSON.parse(raw);
+      for (const stream of streams) stream.write('data: {"source":"","connected":true}\n\n');
+      res.writeHead(204).end(); return;
     }
     if (path === '/__fixture/push' && req.method === 'POST') {
       let raw=''; for await (const chunk of req) raw+=chunk;
@@ -37,6 +46,11 @@ test('response queue always sends shortcuts to its global first request and keep
         // Opening a thread can also read its account list via POST.
         const readsProfiles = /^\/api\/tasks\/[^/]+\/account-profiles$/.test(path) && body?.action === 'list';
         if (!readsProfiles) mutations.push({path, body});
+        if (path === acceptNextApproval) {
+          acceptNextApproval = null;
+          res.writeHead(202, {'content-type':'application/json'}).end(JSON.stringify({shared_pending:true,operation_id:'fixture-pending'}));
+          return;
+        }
         if (path === failNextApproval) {
           failNextApproval = null;
           res.writeHead(503, {'content-type':'application/json'}).end(JSON.stringify({error:'fixture approval failure'}));
@@ -44,7 +58,7 @@ test('response queue always sends shortcuts to its global first request and keep
         }
       }
       let body = data(url) ?? [];
-      if (path === '/api/state') body = { ...body, tasks: body.tasks.map(task => ({ ...task, source: 'app', ...(task.id === 't2' ? {runner_id:'remote-1'} : {}) })), approvals };
+      if (path === '/api/state') body = { ...body, tasks: body.tasks.map(task => ({ ...task, source: 'app', ...(task.id === 't2' ? {runner_id:'remote-1'} : {}) })), approvals: snapshotApprovals };
       if (path === '/api/workspaces/ssh-requests') body = req.headers['x-desk-workspace'] ? [request] : [];
       if (path === '/api/workspaces/w1/ssh-peers') body = [];
       if (path === '/api/runners') body = [{id:'remote-1',address:'runner-1'}];
@@ -69,6 +83,8 @@ test('response queue always sends shortcuts to its global first request and keep
     browser = await puppeteer.launch({ executablePath: process.env.CHROME_BIN ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome'), headless: true, pipe: true, args: ['--disable-background-networking'] });
     const scenario = async (name, exercise, workspace = false) => t.test(name, async () => {
       mutations.length = 0;
+      nextQueueOrder = 4;
+      snapshotApprovals = approvals;
       const context = await browser.createBrowserContext();
       try {
         const page = await context.newPage();
@@ -80,7 +96,7 @@ test('response queue always sends shortcuts to its global first request and keep
         await page.keyboard.press('k');
         await page.waitForFunction(() => Number(document.querySelector('.post.selected')?.getAttribute('data-post')) >= 217);
         await exercise(page);
-      } finally { failNextApproval = null; await context.close(); }
+      } finally { failNextApproval = null; acceptNextApproval = null; await context.close(); }
     });
     const push = (page,message) => page.evaluate(async message => {
       await fetch('/__fixture/push',{method:'POST',body:JSON.stringify(message)});
@@ -106,7 +122,10 @@ test('response queue always sends shortcuts to its global first request and keep
       Object.defineProperty(performance, 'now', {configurable:true,value:() => window.__queueTestNow});
     });
     const advanceClock = (page, ms) => page.evaluate(ms => { window.__queueTestNow += ms; }, ms);
-    const afterFirstChange = page => advanceClock(page, 450);
+    const afterResponse = page => advanceClock(page, 450);
+    const snapshot = (page, items) => page.evaluate(async items => {
+      await fetch('/__fixture/snapshot',{method:'POST',body:JSON.stringify(items)});
+    },items);
     const firstVisible = page => page.evaluate(() => {
       const first = document.querySelector('.queue-row.detail');
       const panel = document.querySelector('.queue');
@@ -261,61 +280,62 @@ test('response queue always sends shortcuts to its global first request and keep
       await page.keyboard.press('y');
       await resolved([allow('apA')]);
     });
-    for (const key of ['y','n','Enter']) await scenario(`an older SSE arrival takes real focus from a row button before ${key}`, async page => {
+    for (const key of ['y','n','Enter']) await scenario(`a late older request stays behind A without delaying ${key}`, async page => {
       await page.keyboard.press('a'); await page.keyboard.press('Tab');
       await page.waitForSelector(`${row(0)} .yes:focus`);
       await freezeClock(page);
       await push(page,{type:'approval',approval:approval('apOlder','t0','echo oldest','2026-01-01T00:00:00Z')});
-      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='echo oldest');
-      await page.waitForSelector('.queue-row.detail:focus');
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length === 3);
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'echo A');
+      assert.match(await page.$eval(`${row(2)} .queue-summary`,el=>el.textContent),/echo oldest/);
       assert.equal(await firstVisible(page), true);
+      if (key === 'Enter') await page.focus(row(0));
       await page.keyboard.press(key);
       if (key === 'n') {
-        assert.equal(await page.$(denyDialog), null);
-        await resolved([]);
-        await afterFirstChange(page);
-        await page.keyboard.press(key);
         await page.waitForSelector(denyDialog);
         await page.click(`${denyDialog} .danger`);
-        await resolved([deny('apOlder')]);
-      } else {
-        if (key === 'Enter') {
-          await page.waitForSelector('.thread[data-task="t0"] [data-post]');
-          await resolved([]);
-          await page.click('.thread[data-task="t0"] [data-post]');
-          await page.keyboard.press('y');
-        } else {
-          await resolved([]);
-          await afterFirstChange(page);
-          await page.keyboard.press(key);
-        }
-        await resolved([allow('apOlder')]);
-      }
+        await resolved([deny('apA')]);
+      } else if (key === 'Enter') {
+        await page.waitForSelector('.thread[data-task="t2"] [data-post]');
+        await resolved([]);
+      } else await resolved([allow('apA')]);
     });
-    await scenario('wheel scrolling later requests and an older SSE arrival keep the real first request visible', async page => {
+    await scenario('wheel scrolling and late older arrivals keep the original first request visible', async page => {
       await page.keyboard.press('a');
       await fillQueue(page);
       const list = await page.$('.queue-list'), bounds = await list.boundingBox();
       await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       await page.mouse.wheel({deltaY:900});
       await page.waitForFunction(() => document.querySelector('.queue-list').scrollTop > 0);
-      assert.equal(await firstVisible(page), true, 'the first request must remain inside the visible panel after a real wheel event');
+      assert.equal(await firstVisible(page), true);
       await freezeClock(page);
       await push(page, {type:'approval',approval:approval('apOlder','t0','echo oldest','2026-01-01T00:00:00Z')});
-      await page.waitForFunction(() => document.querySelector('.queue-row.detail .mono')?.textContent === 'echo oldest');
-      assert.equal(await firstVisible(page), true, 'the replacement first request must be visible without another click');
+      await page.waitForFunction(() => document.querySelectorAll('.queue-row').length === 43);
+      assert.equal(await page.$eval('.queue-row.detail .mono',el=>el.textContent),'echo A');
+      assert.equal(await firstVisible(page), true);
       await page.keyboard.press('y');
-      await resolved([]);
-      await afterFirstChange(page);
+      await resolved([allow('apA')]);
+    });
+    await scenario('a reordered snapshot preserves authoritative receipt order and actual shortcut target', async page => {
+      await page.keyboard.press('a');
+      const late = approval('apOlder','t0','echo oldest','2026-01-01T00:00:00Z');
+      await push(page,{type:'approval',approval:late});
+      await page.waitForFunction(() => document.querySelectorAll('.queue-row').length === 3);
+      const stateRead = page.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
+      await snapshot(page,[late,approvals[1],approvals[0]]);
+      await stateRead;
+      await page.waitForFunction(() => document.querySelectorAll('.queue-row').length === 3);
+      assert.deepEqual(await page.$$eval('.queue-row',rows=>rows.map(row=>(row.querySelector('.mono') ?? row.querySelector('.queue-summary')).textContent)),['echo A','Bash echo B','Bash echo oldest']);
       await page.keyboard.press('y');
-      await resolved([allow('apOlder')]);
+      await resolved([allow('apA')]);
     });
     await scenario('a long request on a short viewport keeps its title, actions and later requests visible', async page => {
       await page.setViewport({width:1100,height:500,hasTouch:true});
       await page.keyboard.press('a');
+      for (const approval of approvals) await push(page,{type:'approval',approval:{...approval,status:'allowed'}});
       await push(page, {type:'approval',approval:{...approval('apLong','t0','','2026-01-01T00:00:00Z'),tool_name:'desk_request',input:{to:'테스트 동료',description:Array.from({length:30}, (_, i) => `${i + 1}. 확인할 요청 본문입니다. 충분히 긴 설명을 읽고 처리합니다.`).join('\n\n')}}});
       for (let i = 0; i < 12; i++) await push(page, {type:'approval',approval:approval(`apShortViewport${i}`,'t9',`echo later ${i}`,`2026-03-${String(i + 1).padStart(2,'0')}T00:00:00Z`)});
-      await page.waitForFunction(() => document.querySelectorAll('.queue-row').length === 15);
+      await page.waitForFunction(() => document.querySelectorAll('.queue-row').length === 13);
       await page.waitForSelector('.queue-row.detail .request-message');
       assert.equal(await firstVisible(page), true);
       assert.equal(await page.$eval('.queue-list', el => el.clientHeight > 0 && el.scrollHeight > el.clientHeight), true);
@@ -327,68 +347,169 @@ test('response queue always sends shortcuts to its global first request and keep
       }
       await resolved([]);
     });
-    await scenario('rapid approvals cannot submit the same id twice or spill into a newly first request', async page => {
+    await scenario('rapid approvals stay locked and the 450ms guard starts at the response, before head replacement', async page => {
       await page.keyboard.press('a');
+      await freezeClock(page);
       const twice = () => page.evaluate(() => {
         for (let i = 0; i < 2; i++) window.dispatchEvent(new KeyboardEvent('keydown', {key:'y',bubbles:true,cancelable:true}));
       });
       await twice();
       await resolved([allow('apA')]);
-      // A successful HTTP response is not the authoritative removal event. Its id
-      // stays locked while the server still exposes the pending request.
+      await afterResponse(page);
       await twice();
       await resolved([allow('apA')]);
-      await freezeClock(page);
       await push(page, {type:'approval',approval:{...approvals[0],status:'allowed'}});
       await page.waitForFunction(() => document.querySelector('.queue-row.detail .mono')?.textContent === 'echo B');
       await twice();
-      await page.keyboard.press('n');
-      assert.equal(await page.$(denyDialog), null);
-      await resolved([allow('apA')]);
-      await advanceClock(page, 449);
-      await twice();
-      await resolved([allow('apA')]);
-      await advanceClock(page, 1);
-      await twice();
       await resolved([allow('apA'),allow('apB')]);
     });
-    await scenario('a failed approval unlocks its id for an explicit retry while success stays locked', async page => {
+    for (const key of ['y','n']) await scenario(`a response blocks ${key} on the new first request until exactly 450ms`, async page => {
+      await page.keyboard.press('a');
+      await freezeClock(page);
+      await page.keyboard.press('y');
+      await resolved([allow('apA')]);
+      await advanceClock(page,200);
+      await push(page,{type:'approval',approval:{...approvals[0],status:'allowed'}});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='echo B');
+      for (const elapsed of [0,249]) {
+        await advanceClock(page,elapsed);
+        await page.keyboard.press(key);
+        assert.equal(await page.$(denyDialog),null);
+        await resolved([allow('apA')]);
+      }
+      await advanceClock(page,1);
+      await page.keyboard.press(key);
+      if (key==='n') { await page.waitForSelector(denyDialog); await page.click(`${denyDialog} .danger`); }
+      await resolved([allow('apA'),key==='y'?allow('apB'):deny('apB')]);
+    });
+    await scenario('a failed approval allows an explicit retry only after its post-action interval', async page => {
       failNextApproval = '/api/approvals/apA';
       await page.keyboard.press('a');
+      await freezeClock(page);
       await page.keyboard.press('y');
       await page.waitForFunction(() => document.querySelector('.toast')?.textContent === 'fixture approval failure');
       await resolved([allow('apA')]);
       await page.keyboard.press('y');
+      await advanceClock(page,449);
+      await page.keyboard.press('y');
+      await resolved([allow('apA')]);
+      await advanceClock(page,1);
+      await page.keyboard.press('y');
       await resolved([allow('apA'),allow('apA')]);
+      await afterResponse(page);
       await page.keyboard.press('y');
       await resolved([allow('apA'),allow('apA')]);
     });
-    for (const queueMode of [false,true]) await scenario(`the same mouse coordinates cannot approve the replacement first request with queue mode ${queueMode ? 'on' : 'off'}`, async page => {
+    await scenario('a shared approval accepted with HTTP 202 stays locked beyond the response guard', async page => {
+      acceptNextApproval = '/api/approvals/apA';
+      await page.keyboard.press('a');
+      await freezeClock(page);
+      const accepted=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/approvals/apA');
+      await page.keyboard.press('y');
+      assert.equal((await accepted).status(),202);
+      await resolved([allow('apA')]);
+      await afterResponse(page);
+      for (const key of ['y','n']) await page.keyboard.press(key);
+      assert.equal(await page.$(denyDialog),null);
+      await page.click(`${row(0)} .yes`);
+      await advanceClock(page,1000);
+      await page.keyboard.press('y');
+      await resolved([allow('apA')]);
+    });
+    for (const queueMode of [false,true]) for (const button of ['yes','no']) await scenario(`the first-row ${button} button shares the response guard with queue mode ${queueMode ? 'on' : 'off'}`, async page => {
       await fillQueue(page);
       if (queueMode) await page.keyboard.press('a');
-      assert.equal(await page.$('.queue.focused') !== null, queueMode);
       await freezeClock(page);
-      const button = await page.$(`${row(0)} .yes`), bounds = await button.boundingBox();
+      const first = await page.$(`${row(0)} .yes`), bounds = await first.boundingBox();
       const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
       await page.mouse.click(x,y);
       await resolved([allow('apA')]);
+      await advanceClock(page,200);
       await push(page, {type:'approval',approval:{...approvals[0],status:'allowed'}});
       await page.waitForFunction(() => document.querySelector('.queue-row.detail .mono')?.textContent === 'echo B');
       assert.equal(await page.$('.queue.focused') !== null, queueMode);
-      assert.equal(await page.evaluate(({x,y}) => !!document.elementFromPoint(x,y)?.closest('.queue-row.detail .yes'), {x,y}), true);
-      await advanceClock(page,200);
-      await page.mouse.click(x,y);
+      if (button === 'yes') {
+        assert.equal(await page.evaluate(({x,y}) => !!document.elementFromPoint(x,y)?.closest('.queue-row.detail .yes'), {x,y}), true);
+        await page.mouse.click(x,y);
+      } else await page.click(`${row(0)} .no`);
+      assert.equal(await page.$(denyDialog),null);
       await resolved([allow('apA')]);
-      await advanceClock(page,250);
-      await page.mouse.click(x,y);
-      await resolved([allow('apA'),allow('apB')]);
+      await advanceClock(page,249);
+      await page.click(`${row(0)} .${button}`);
+      assert.equal(await page.$(denyDialog),null);
+      await resolved([allow('apA')]);
+      await advanceClock(page,1);
+      await page.click(`${row(0)} .${button}`);
+      if (button === 'no') { await page.waitForSelector(denyDialog); await page.click(`${denyDialog} .danger`); }
+      await resolved([allow('apA'),button==='yes'?allow('apB'):deny('apB')]);
     });
-    await scenario('a first-row replacement guard leaves explicit compact-row actions available', async page => {
-      await page.keyboard.press('a');
+    await scenario('double clicking a compact approval button submits exactly one explicit request', async page => {
       await freezeClock(page);
-      await push(page, {type:'approval',approval:approval('apOlder','t0','echo oldest','2026-01-01T00:00:00Z')});
-      await page.waitForFunction(() => document.querySelector('.queue-row.detail .mono')?.textContent === 'echo oldest');
-      await page.click(`${row(2)} .yes`);
+      await page.click(`${row(1)} .yes`,{count:2});
+      await resolved([allow('apB')]);
+      assert.equal(await page.$('.thread'),null);
+      assert.equal(await page.$('.queue.focused'),null);
+    });
+    for (const button of ['yes','no']) await scenario(`a compact-row ${button} action cannot spill to the row replacing its coordinates`, async page => {
+      await freezeClock(page);
+      const third=approval('apC','t0','echo C','2026-01-04T00:00:00Z');
+      await push(page,{type:'approval',approval:third});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===3);
+      const bounds=await (await page.$(`${row(1)} .${button}`)).boundingBox();
+      const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
+      await page.mouse.click(x,y);
+      if(button==='no') { await page.waitForSelector(denyDialog); await page.click(`${denyDialog} .danger`); }
+      const expected=[button==='yes'?allow('apB'):deny('apB')];
+      await resolved(expected);
+      await push(page,{type:'approval',approval:{...approvals[1],status:button==='yes'?'allowed':'denied'}});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===2);
+      // The second physical click of a double-click may land on the next row.
+      await page.mouse.move(x,y);
+      await page.mouse.down({clickCount:2});
+      await page.mouse.up({clickCount:2});
+      assert.equal(await page.$(denyDialog),null);
+      assert.equal(await page.$('.thread'),null);
+      await resolved(expected);
+      await advanceClock(page,449);
+      await page.click(`${row(1)} .${button}`);
+      assert.equal(await page.$(denyDialog),null);
+      await resolved(expected);
+      await advanceClock(page,1);
+      await page.click(`${row(1)} .${button}`);
+      if(button==='no') { await page.waitForSelector(denyDialog); await page.click(`${denyDialog} .danger`); }
+      await resolved([...expected,button==='yes'?allow('apC'):deny('apC')]);
+    });
+    for (const button of ['yes','no']) await scenario(`the guard survives an empty queue before B arrives and blocks its ${button} action`, async page => {
+      await page.keyboard.press('a');
+      await push(page,{type:'approval',approval:{...approvals[1],status:'allowed'}});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===1);
+      await freezeClock(page);
+      await page.keyboard.press('y');
+      await resolved([allow('apA')]);
+      await push(page,{type:'approval',approval:{...approvals[0],status:'allowed'}});
+      await page.waitForSelector('.queue-row',{hidden:true});
+      const fresh=approval('apFreshB','t9','echo fresh B','2025-01-01T00:00:00Z');
+      await push(page,{type:'approval',approval:fresh});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='echo fresh B');
+      await page.click(`${row(0)} .${button}`);
+      assert.equal(await page.$(denyDialog),null);
+      await resolved([allow('apA')]);
+      await afterResponse(page);
+      await page.click(`${row(0)} .${button}`);
+      if(button==='no') { await page.waitForSelector(denyDialog); await page.click(`${denyDialog} .danger`); }
+      await resolved([allow('apA'),button==='yes'?allow('apFreshB'):deny('apFreshB')]);
+    });
+    await scenario('a stale denial dialog never submits for a settled request or its replacement', async page => {
+      await page.keyboard.press('a');
+      await page.keyboard.press('n');
+      await page.waitForSelector(denyDialog);
+      await page.type(`${denyDialog} textarea`,'지나간 요청');
+      await push(page,{type:'approval',approval:{...approvals[0],status:'allowed'}});
+      await page.waitForFunction(()=>document.querySelector('.queue-row.detail .mono')?.textContent==='echo B');
+      if(await page.$(denyDialog)) await page.click(`${denyDialog} .danger`);
+      await resolved([]);
+      if(await page.$(denyDialog)) await closeDialog(page,denyDialog,'Escape');
+      await page.click(`${row(0)} .yes`);
       await resolved([allow('apB')]);
     });
     for (const key of ['s','r','o','Space']) await scenario(`queue mode consumes ${key} without changing or commanding the selected deck post`, async page => {
