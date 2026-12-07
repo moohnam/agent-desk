@@ -1447,10 +1447,12 @@ export class Hub extends DeskCore {
       this.localModelCatalogs = structuredClone(m.capabilities.modelCatalogs ?? {});
       this.localModelLabel = m.host;
       this.localModelsSupported = m.capabilities.modelCatalogs !== undefined;
+      this.remotes.profilesHello('local',m.capabilities.accountProfiles===true);
       this.remotes.localUsageHello(m.runnerId, m.capabilities.usage === true);
       this.reconcile(m.sessions);
       return;
     }
+    if(m.type==='account_profiles'){this.remotes.acceptProfiles(m.report);return;}
     if (m.type === 'usage') { this.remotes.acceptLocalUsage(m.report); return; }
     const session = this.store.getSession(m.sessionId);
     if (!session) return;

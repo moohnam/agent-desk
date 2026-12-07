@@ -11,6 +11,7 @@ export interface StartOptions {
   sessionId: string; cwd: string; prompt: string; resume?: string; fork?: boolean; permissionMode: PermissionMode;
   model?: ModelName; effort?: Effort; skills?: string[]; skillsHome?: string; skillSnapshotHome?: string;
   instructions?: string;
+  claudeConfigDir?:string;
   /** The hub records subagents (`start.subagents`): report them with `subagent` and `subagent_event`. */
   subagents?: boolean;
   subagentLinks?: { id: string; toolUseId: string; info?: SubagentInfo }[];

@@ -17,7 +17,10 @@ test('skill saves preserve newer files and separate pending drafts across window
   const source=resolve(import.meta.dirname,'../../web/src');
   await writeFile(resolve(root,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="/main.jsx"></script>');
   await writeFile(resolve(root,'main.jsx'),`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {SkillsDialog} from '${source}/Skills.tsx';import '${source}/styles.css';
-const schedule=window.setTimeout;window.setTimeout=(fn,ms,...args)=>schedule(fn,ms===15000?150:ms,...args);
+const schedule=window.setTimeout,cancel=window.clearTimeout,deadlines=new Map();
+window.setTimeout=(fn,ms,...args)=>{const finish=()=>{deadlines.delete(id);fn(...args);},id=schedule(finish,ms);if(ms===15000)deadlines.set(id,()=>{cancel(id);finish();});return id;};
+window.clearTimeout=id=>{deadlines.delete(id);cancel(id);};
+window.expireRequest=()=>{if(deadlines.size!==1)throw new Error('Expected one pending request deadline');deadlines.values().next().value();};
 function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onClose={()=>setOpen(false)}/>:<button onClick={()=>setOpen(true)}>열기</button>}createRoot(document.getElementById('root')).render(<App/>);`);
   await build({root,configFile:false,plugins:[react()],logLevel:'error',resolve:{dedupe:['react','react-dom'],alias:{react:resolve(source,'../../node_modules/react'),'react-dom':resolve(source,'../../node_modules/react-dom')}},build:{outDir:resolve(root,'dist'),minify:false}});
   const dist=resolve(root,'dist');let active;
@@ -36,7 +39,7 @@ function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onC
       };
       if(req.method!=='GET'){
         state.requests.push({method:req.method,path:url.pathname,body});
-        if(state.hold){state.held.push(dispatch);return;}
+        if(state.hold){state.held.push(dispatch);state.heldCount++;state.onHeld?.();state.onHeld=undefined;return;}
       }
       dispatch();return;
     }
@@ -49,12 +52,18 @@ function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onC
   let browser;
   const click=async(page,text)=>{await page.bringToFront();const handle=await page.waitForFunction(text=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text&&!b.disabled),{},text);await handle.asElement().click();};
   const edit=async(page,text)=>{await page.waitForSelector('textarea:not(:disabled)');await page.$eval('textarea',(el,value)=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));},text);};
-  const expired=page=>page.waitForFunction(()=>!!document.querySelector('.error')?.textContent.includes('시간이 초과'));
+  const expired=async page=>{
+    const state=active;
+    if(state.heldCount===state.expiredCount)await new Promise(resolve=>{state.onHeld=resolve;});
+    state.expiredCount++;
+    await page.evaluate(()=>window.expireRequest());
+    await page.waitForFunction(()=>!!document.querySelector('.error')?.textContent.includes('시간이 초과'));
+  };
   const flush=page=>page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
   const withCase=async run=>{
     const context=await browser.createBrowserContext();
     const skills=new SkillStore(await mkdtemp(resolve(root,'store-')));skills.createFromContent(doc('original'));skills.writeFile('example','notes.txt','original auxiliary');
-    active={skills,requests:[],held:[],hold:false};const state=active;
+    active={skills,requests:[],held:[],hold:false,heldCount:0,expiredCount:0};const state=active;
     const page=async()=>{const p=await context.newPage();p.setDefaultTimeout(5000);await p.goto(origin,{waitUntil:'domcontentloaded'});await p.waitForSelector('textarea:not(:disabled)');return p;};
     try{await run({page,state,context});}finally{await context.close();}
   };

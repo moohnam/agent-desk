@@ -810,5 +810,49 @@ test('mode coalescing preserves a mode needed by an intervening execution comman
   mode('auto');mode('default');
   const commands=t.store.database.prepare('SELECT payload FROM remote_command WHERE session_id=? ORDER BY seq').all(sid).map(r=>JSON.parse(r.payload as string));
   assert.deepEqual(commands.slice(1).map(c=>c.type==='set_mode'?c.permissionMode:c.type),['auto','send','default']);
+
+ }finally{t.cleanup();}
+});
+test('profile metadata commands reach remote runners without an engine session and cannot cross runners',async()=>{
+ const t=setup();
+ try{
+  const id=t.registered.runner.id;
+  const exchange=()=>{
+   const input={...t.request(),accountProfiles:true as const};
+   const reply=t.hub.atomic(()=>t.hub.remotes.exchange(id,input));
+   t.journal.acknowledge(reply.eventAck,input.events.at(-1)?.seq??t.journal.eventAck);
+   t.journal.receive(reply.commands);t.agent.pump();
+  };
+  assert.throws(()=>t.hub.remotes.profileOperation(id,{action:'list'}));
+  exchange();
+  const {requestId}=t.hub.remotes.profileOperation(id,{action:'list'});
+  t.hub.remotes.acceptProfiles({requestId,error:'wrong runner'},'other');
+  assert.equal('pending' in t.hub.remotes.profileResult(requestId),true);
+  exchange();await new Promise(r=>setTimeout(r,5));exchange();
+  const report=t.hub.remotes.profileResult(requestId);
+  assert('view' in report && Array.isArray(report.view?.profiles));assert.equal(t.starts.length,0);
+ }finally{t.cleanup();}
+});
+
+for(const offered of [false,true])test(`losing profile support rejects ${offered?'offered':'unoffered'} metadata without blocking ordinary work`,()=>{
+ const t=setup();try{
+  const id=t.registered.runner.id;
+  const exchange=(accountProfiles?:true)=>t.hub.atomic(()=>t.hub.remotes.exchange(id,{...t.request(),modelCatalogs:{},connectorMcp:true,instructions:true,accountProfiles}));
+  exchange(true);
+  const {requestId}=t.hub.remotes.profileOperation(id,{action:'list'});
+  const previous=offered?exchange(true).commands[0]:undefined;
+  const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex unaffected`);
+  const reply=exchange();
+  assert.equal(reply.commands.some(c=>c.value.type==='account_profiles'),false,'an old runner must never receive the unknown command');
+  const report=t.hub.remotes.profileResult(requestId);
+  assert('error' in report);assert.match(report.error??'',/지원하지/);
+  if(offered){
+   assert.match(report.error??'',/실행 여부/);
+   assert.ok(reply.commands.some(c=>c.value.type==='close'&&c.seq>previous!.seq));
+  }else assert.doesNotMatch(report.error??'',/실행 여부/);
+  t.journal.receive(reply.commands);t.agent.pump();
+  assert.equal(t.starts.length,1);assert.equal(t.starts[0].sessionId,t.store.latestSession(task.id)!.id);
+  assert.equal(t.journal.commandAck,reply.commands.at(-1)!.seq);
+  assert.deepEqual(exchange(true).commands,[],'an upgrade cannot replay the discarded account operation');
  }finally{t.cleanup();}
 });
