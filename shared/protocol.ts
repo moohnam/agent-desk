@@ -1,3 +1,4 @@
+import {validProfileAction,type ProfileAction,type ProfileReport} from './account-profiles.ts';
 // Messages between the hub and a runner. The runner is a separate daemon (daemon.ts) so that
 // restarting the hub does not kill running sessions; the two exchange these shapes as
 // newline-delimited JSON over a loopback TCP socket.
@@ -27,7 +28,7 @@ export interface SkillSnapshot { version: 1; selected: string[]; files: SkillTra
 export const PROTOCOL_VERSION = 1;
 
 /** What a runner can do: the engines it runs, and `close`: it understands the close command. */
-export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true }
+export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true }
 
 /** A Codex question asked in passing (delivery 'async'): the user's next message answers it. */
 export interface AsyncQuestion { title: string; options: string[] }
@@ -56,6 +57,7 @@ export type HubToRunner =
   /** Changes what is given; takes effect from the next turn. */
   /** Metadata only; sessionId is a control-channel identifier, never an engine session. */
   | { type: 'refresh_models'; sessionId: string; force?: boolean }
+  | { type:'account_profiles'; sessionId:string; request:ProfileAction; expiresAt?:number; retainedSessionIds?:string[]; existingSession?:boolean }
   | { type: 'refresh_usage'; sessionId: string; request: UsageRequest }
   | { type: 'set_model'; sessionId: string; model?: ModelName; effort?: Effort }
   | { type: 'interrupt'; sessionId: string }
@@ -116,6 +118,7 @@ export interface LiveSession {
 export type RunnerToHub =
   /** `protocolVersion`: absent from runners before it. */
   | { type: 'hello'; runnerId: string; host: string; capabilities: Capabilities; sessions: LiveSession[]; protocolVersion?: number; outputStream?: string }
+  | { type:'account_profiles'; sessionId:string; report:ProfileReport }
   | { type: 'usage'; sessionId: string; report: UsageReport }
   | { type: 'engine_session'; sessionId: string; engineSessionId: string }
   | { type: 'event'; sessionId: string; event: RunnerEvent }
@@ -206,6 +209,7 @@ export function checkHubToRunner(m: unknown): HubToRunner | string {
     case 'set_mode': return MODES.includes(m.permissionMode as string) ? m as HubToRunner : 'set_mode: bad mode';
     case 'set_model': return optStr(m.model) && optStr(m.effort) ? m as HubToRunner : 'set_model: bad fields';
     case 'refresh_models': return m.force === undefined || typeof m.force === 'boolean' ? m as HubToRunner : 'refresh_models: bad force';
+    case 'account_profiles': return validProfileAction(m.request) && (m.existingSession===undefined || typeof m.existingSession==='boolean') && (m.retainedSessionIds===undefined || Array.isArray(m.retainedSessionIds)&&m.retainedSessionIds.every(id=>typeof id==='string')) && (m.expiresAt===undefined || typeof m.expiresAt==='number'&&Number.isFinite(m.expiresAt)) ? m as HubToRunner : 'bad account profile request';
     case 'refresh_usage': return checkUsageRequest(m.request) ? m as HubToRunner : 'refresh_usage: bad request';
     case 'interrupt': case 'close': return m as HubToRunner;
     case 'approval_result':
@@ -225,6 +229,7 @@ export function checkRunnerToHub(m: unknown): RunnerToHub | string {
   }
   if (!str(m.sessionId)) return `${m.type}: no sessionId`;
   switch (m.type) {
+    case 'account_profiles': return isObj(m.report) && m.report.requestId === m.sessionId && (m.report.error === undefined || typeof m.report.error === 'string') ? m as RunnerToHub : 'bad account profile report';
     case 'usage': return checkUsageReport(m.report) ? m as RunnerToHub : 'usage: bad report';
     case 'engine_session': return str(m.engineSessionId) ? m as RunnerToHub : 'engine_session: no id';
     case 'event': return isObj(m.event) && str(m.event.kind) ? m as RunnerToHub : 'event: no kind';

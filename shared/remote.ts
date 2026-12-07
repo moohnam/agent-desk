@@ -20,6 +20,7 @@ export interface RemoteExchange {
   engines: string[];
   modelCatalogs?: import('./model-catalog.ts').ModelCatalogs;
   /** An empty array also advertises support. Results wait for a successful exchange. */
+  accountProfiles?:true;
   usageReports?: import('./runner-usage.ts').UsageReport[];
   /** Absent from old agents; only true means frozen desk skill commands are safe to deliver. */
   skillSnapshot?: boolean;

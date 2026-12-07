@@ -371,7 +371,7 @@ function QuestionCard({ post, question, full, onToggle, onError }: {
   );
 }
 
-const STATE_LABEL: Record<string, string> = { context_reset: '컨텍스트 재구성: 이 세션을 닫고 새 세션으로', started: '세션 시작', model_changed: '모델 적용', turn_done: '턴 완료', finished: '작업 종료', handoff: '터미널 세션 넘겨받음' };
+const STATE_LABEL: Record<string, string> = { account_changed:'계정 변경', context_reset: '컨텍스트 재구성: 이 세션을 닫고 새 세션으로', started: '세션 시작', model_changed: '모델 적용', turn_done: '턴 완료', finished: '작업 종료', handoff: '터미널 세션 넘겨받음' };
 
 /** A model/effort switch (status 'model'): "모델 → Opus · effort high". */
 const modelSwitch = (d: { model?: ModelName | null; effort?: string | null }) =>
@@ -382,10 +382,11 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
   const results = new Map(events.filter((e) => e.kind === 'tool_result').map((e) => [e.payload.toolUseId, e]));
   const done = events.find((e) => e.kind === 'status' && e.payload.state === 'turn_done');
   const modes = events.filter((e) => e.kind === 'status' && (e.payload.state === 'mode' || e.payload.state === 'model'));
+  const accounts=events.filter(e=>e.kind==='status'&&e.payload.state==='account_changed');
   const finished = events.some((e) => e.kind === 'status' && e.payload.state === 'finished');
   const forks = events.filter((e) => e.kind === 'status' && e.payload.state === 'forked').length;
   const reset = events.some((e) => e.kind === 'status' && e.payload.state === 'context_reset');
-  if (!tools.length && !results.size && !done && !modes.length && !finished && !forks && !reset) return null;
+  if (!tools.length && !results.size && !done && !modes.length && !finished && !forks && !reset && !accounts.length) return null;
 
   const toolIds = new Set(tools.map(t => t.payload.toolUseId));
   const errors = [...results.values()].filter(r => r.payload.isError).length;
@@ -395,6 +396,7 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
     tools.length ? `도구 ${tools.length}회 · ${names.slice(0, 4).join(', ')}${names.length > 4 ? ' …' : ''}` : '세부',
     ...modes.map((m) => m.payload.state === 'model' ? modelSwitch(m.payload.detail) : modeSummary(m.payload.detail)),
     done ? `턴 완료${cost != null ? ` · 누적 $${Number(cost).toFixed(2)}` : ''}` : null,
+    ...accounts.map(e=>`계정 → ${e.payload.detail?.profileName??'변경됨'}`),
     finished ? '작업 종료' : null,
     forks ? `포크 ${forks}개` : null,
     reset ? '컨텍스트 재구성' : null,
