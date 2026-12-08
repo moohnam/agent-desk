@@ -77,32 +77,53 @@ export function startGithubLogin() {
 }
 
 // Reuse content only after GitHub confirms access and the same representation.
-const recentDiffs = new Map<string,{etag:string;diff:string}>();
+const recentReads = new Map<string,{etag:string;body:string}>();
 
-export async function githubPrDiff(url: unknown, user: unknown) {
-  const pr = typeof url === 'string' && /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(url);
-  if (!pr || [pr[1],pr[2]].some(x=>x==='.' || x==='..')) throw new HttpError(400,'github.com의 PR 주소를 입력해 주세요.');
+async function githubReadIdentity(expected?:unknown) {
   const {accounts} = await githubAccounts();
-  if (typeof user !== 'string' || !accounts.some(a=>a.login===user && a.active && a.valid))
+  const user=accounts.find(a=>a.active && a.valid)?.login;
+  if (!user || (expected!==undefined && expected!==user))
     throw new HttpError(409,'현재 GitHub 계정이 바뀌었거나 인증을 확인할 수 없습니다. 계정을 다시 확인해 주세요.');
   // Pin this read to the verified identity even if another terminal switches accounts mid-request.
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || (await run(['auth','token',...hostArgs,'--user',user],'계정 인증을 확인해 주세요.')).trim();
   if (!token) throw new HttpError(409,'GitHub 인증을 확인해 주세요.');
-  const key = JSON.stringify([host,user,pr[1],pr[2],pr[3]]);
-  const cached = recentDiffs.get(key);
-  const args = ['api',...hostArgs,'--include','-H','Accept: application/vnd.github.diff'];
-  if (cached) args.push('-H','If-None-Match: '+cached.etag);
-  args.push(`repos/${pr[1]}/${pr[2]}/pulls/${pr[3]}`);
-  const raw = await run(args,'PR을 읽지 못했습니다. 주소와 현재 계정의 저장소 접근 권한을 확인해 주세요.',{...environment(),GH_TOKEN:token});
-  const headers = /^HTTP\/[^ ]+ (\d{3})[^\n]*\n([\s\S]*?)\r?\n\r?\n/.exec(raw);
-  if (headers?.[1]==='304' && cached) return {login:user,diff:cached.diff};
-  if (headers?.[1]!=='200') throw new HttpError(502,'GitHub의 PR 응답을 확인할 수 없습니다.');
-  const diff = raw.slice(headers[0].length);
-  const etag = /^etag:\s*(.+)$/im.exec(headers[2])?.[1].trim();
-  recentDiffs.delete(key);
-  if (etag) {
-    recentDiffs.set(key,{etag,diff});
-    if (recentDiffs.size>3) recentDiffs.delete(recentDiffs.keys().next().value!);
-  }
+  return {user,env:{...environment(),GH_TOKEN:token}};
+}
+
+export async function listGithubPrs(repo:unknown) {
+  if(typeof repo!=='string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split('/').some(x=>x==='.'||x==='..')) throw new HttpError(400,'GitHub 저장소를 확인해 주세요.');
+  const identity=await githubReadIdentity();
+  const raw=await conditionalRead(identity,`repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100`,'application/vnd.github+json','열린 PR 목록을 읽지 못했습니다.');
+  const items=(JSON.parse(raw) as {number:number;title:string}[]).map(({number,title})=>({number,title}));
+  return {login:identity.user,items};
+
+}
+
+export async function githubPrDiff(url: unknown, user: unknown) {
+  const pr = typeof url === 'string' && /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(url);
+  if (!pr || [pr[1],pr[2]].some(x=>x==='.' || x==='..')) throw new HttpError(400,'github.com의 PR 주소를 입력해 주세요.');
+  if(typeof user!=='string')throw new HttpError(400,'GitHub 계정을 확인해 주세요.');
+  const identity=await githubReadIdentity(user);
+  const diff=await conditionalRead(identity,`repos/${pr[1]}/${pr[2]}/pulls/${pr[3]}`,'application/vnd.github.diff','PR을 읽지 못했습니다. 주소와 현재 계정의 저장소 접근 권한을 확인해 주세요.');
   return {login:user,diff};
+}
+
+async function conditionalRead({user,env}:Awaited<ReturnType<typeof githubReadIdentity>>,endpoint:string,accept:string,failure:string) {
+  const key=JSON.stringify([host,user,endpoint,accept]);
+  const cached = recentReads.get(key);
+  const args = ['api',...hostArgs,'--include','-H','Accept: '+accept];
+  if (cached) args.push('-H','If-None-Match: '+cached.etag);
+  args.push(endpoint);
+  const raw = await run(args,failure,env);
+  const headers = /^HTTP\/[^ ]+ (\d{3})[^\n]*\n([\s\S]*?)\r?\n\r?\n/.exec(raw);
+  if (headers?.[1]==='304' && cached) return cached.body;
+  if (headers?.[1]!=='200') throw new HttpError(502,'GitHub의 PR 응답을 확인할 수 없습니다.');
+  const body = raw.slice(headers[0].length);
+  const etag = /^etag:\s*(.+)$/im.exec(headers[2])?.[1].trim();
+  recentReads.delete(key);
+  if (etag) {
+    recentReads.set(key,{etag,body});
+    if (recentReads.size>3) recentReads.delete(recentReads.keys().next().value!);
+  }
+  return body;
 }

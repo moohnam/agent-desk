@@ -1244,6 +1244,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.querySelector('[aria-label="서브 에이전트 창"] span')?.textContent==='2');
     }));
 
+    async function pickCodeSource(page,kind,value){
+      await page.click('[aria-label="변경 기준"]');
+      await page.locator(`[data-source="${kind}"][data-value="${value}"]`).click();
+    }
     for (const width of [1440,390]) await t.test(`code Escape closes only the panel after focus changes (${width})`, () => withPage(async page => {
       await page.setViewport({width,height:900});
       await page.setRequestInterception(true);
@@ -1263,7 +1267,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('[aria-label="코드 변경 보기"]');await closed(); // No data/bundle readiness wait.
       for(const focus of ['opener','commit','file','body','line']){
         await open();
-        if(focus==='commit'){await page.select('[aria-label="변경 기준"]','b'.repeat(40));await page.focus('[aria-label="변경 기준"]');}
+        if(focus==='commit'){await pickCodeSource(page,'commit','b'.repeat(40));await page.focus('[aria-label="변경 기준"]');}
         if(focus==='file'){const file=`.code-file[data-file-key='${JSON.stringify(['tracked','b.ts'])}']`;await page.click(file);await page.focus(file);}
         if(focus==='body')await page.click('.code-diff');
         if(focus==='line'){
@@ -1274,41 +1278,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await closed();
       }
       await open();
-      await page.click('.code-branches summary');await page.keyboard.press('Escape');
-      assert.ok(await page.$('.code-panel'),'first Escape closes internal disclosure only');
-      assert.equal(await page.$eval('.code-branches',e=>e.open),false);await closed();
-      await open();
-      const picker='select[aria-label="변경 기준"]';
-      await page.focus(picker);
-      if(process.platform==='darwin'){
-        // Headless macOS dismisses the system menu independently of CDP keyboard input.
-        // Open the default picker at the target, before the same trusted Escape reaches React.
-        await page.$eval(picker,select=>{
-          const probe=window.pickerEscape={reachedDesk:false};
-          probe.deskKey=()=>{probe.reachedDesk=true;};
-          document.addEventListener('keydown',probe.deskKey);
-          select.addEventListener('keydown',event=>{
-            select.showPicker();
-            probe.open=select.matches(':open');
-            probe.event=event;
-          },{once:true});
-        });
-        await page.keyboard.press('Escape');
-        const result=await page.evaluate(()=>{
-          const {event,open,reachedDesk,deskKey}=window.pickerEscape;
-          document.removeEventListener('keydown',deskKey);
-          delete window.pickerEscape;
-          return {trusted:event.isTrusted,open,reachedDesk,canceled:event.defaultPrevented};
-        });
-        assert.deepEqual(result,{trusted:true,open:true,reachedDesk:false,canceled:false});
-      }else{
-        await page.keyboard.down('Alt');await page.keyboard.press('ArrowDown');await page.keyboard.up('Alt');
-        await page.waitForFunction(selector=>document.querySelector(selector).matches(':open'),{},picker);
-        await page.keyboard.press('Escape');
-      }
-      assert.ok(await page.$('.code-panel'),'the open picker keeps Escape within the panel');
-      await page.waitForFunction(selector=>!document.querySelector(selector).matches(':open'),{},picker);
-      await page.focus(picker);await closed();
+      await page.click('[aria-label="변경 기준"]');
+      await page.waitForSelector('[aria-label="비교 대상 검색"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[aria-label="비교 대상 선택"]',{hidden:true});
+      assert.ok(await page.$('.code-panel'),'first Escape closes the comparison picker only');
+      await closed();
       await open();await page.click('.code-line.add');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[role="dialog"]');await page.keyboard.press('Escape');
       await page.waitForSelector('[role="dialog"]',{hidden:true});assert.ok(await page.$('.code-panel'),'dialog closes before the panel');
@@ -1397,7 +1372,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(await page.$eval('.code-diff',e=>e===document.activeElement),'switching files from a line keeps keyboard focus in the diff');
       await page.keyboard.press(']');
       await page.waitForFunction(()=>document.querySelector('.code-file[aria-pressed=true]')?.title==='src/even4.ts');
-      await page.select('[aria-label="변경 기준"]','b'.repeat(40));
+      await pickCodeSource(page,'commit','b'.repeat(40));
       await page.waitForFunction(()=>document.querySelectorAll('.code-file').length===2);
       assert.deepEqual(await page.$$eval('.code-files .code-dir-name, .code-files .code-file',n=>n.map(e=>e.title||e.textContent)),['z.ts','src','src/y.ts'],'root files come before folders');
       // A drag held below the diff scrolls it and keeps extending the pick.
@@ -1605,7 +1580,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForFunction(()=>document.querySelector('.code-panel')?.textContent.includes('미커밋 변경이 없습니다.'));
       assert.equal(reads,7,'an empty refreshed list needs no detail');
       removed=false;
-      await page.select('select[aria-label="변경 기준"]',commit);
+      await pickCodeSource(page,'commit',commit);
       await page.waitForSelector('.code-panel .code-line.add');
       assert.deepEqual(requests.slice(7).map(body=>[body.commit,body.path]),[[commit,undefined],[commit,'src/example.ts']]);
       await toggleWrap();
@@ -1795,16 +1770,15 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         const summary=await page.$eval('[aria-label="비교 범위 변경량"]',node=>node.textContent);
         assert.ok(summary.includes('바이너리 1개'));assert.ok(summary.includes('미집계 1개 (합계 제외)'));
       };
-      await expect(1);await page.select('[aria-label="변경 기준"]','a'.repeat(40));await expect(3);
+      await expect(1);await pickCodeSource(page,'commit','a'.repeat(40));await expect(3);
       await page.waitForSelector('[aria-label="코드 새로고침"]:enabled');await page.click('[aria-label="코드 새로고침"]');
-      await page.waitForSelector('[aria-label="변경 기준"] option[value="'+ 'c'.repeat(40)+'"]');
-      await page.click('.code-branches summary');await page.select('[aria-label="기준 브랜치"]','refs/heads/main');
-      await page.waitForFunction(()=>!document.querySelector('.code-panel [role="status"]'));
-      await page.select('[aria-label="대상 브랜치"]','refs/heads/feature');await expect(7);
+      await page.click('[aria-label="변경 기준"]');
+      await page.waitForSelector('[data-source="commit"][data-value="'+ 'c'.repeat(40)+'"]');
+      await page.click('[data-source="branch"][data-value="refs/heads/feature"]');await expect(7);
       removedBranch=true;
       await page.waitForSelector('[aria-label="코드 새로고침"]:enabled');await page.click('[aria-label="코드 새로고침"]');
       await page.waitForSelector('.code-panel [role="alert"]');
-      await page.waitForFunction(()=>!document.querySelector('[aria-label="대상 브랜치"] option[value="refs/heads/feature"]'));
+      await page.waitForFunction(()=>!document.querySelector('[aria-label="기준 브랜치"] option[value="refs/heads/feature"]'));
     }));
 
     await t.test('branch and worktree comparisons carry the selected source into quoted code',()=>withPage(async page=>{
@@ -1825,10 +1799,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('.code-line.add');
       await page.select('[aria-label="코드 worktree"]','/repo-feature');
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='dirty worktree');
-      await page.click('.code-branches summary');
-      await page.select('[aria-label="기준 브랜치"]','refs/heads/main');
-      await page.waitForFunction(()=>!document.querySelector('.code-panel [role="status"]'));
-      await page.select('[aria-label="대상 브랜치"]','refs/heads/feature');
+      await pickCodeSource(page,'branch','refs/heads/feature');
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='committed');
       await page.click('.code-line.add');await page.click('.quote-code');
       const text=await page.$eval('.reply-box textarea',node=>node.value);

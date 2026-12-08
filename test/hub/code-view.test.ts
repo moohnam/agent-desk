@@ -358,3 +358,12 @@ test('source links retain registered-worktree and canonical-path permissions',as
  await symlink(outside,join(root,'escape.json'));await assert.rejects(readCodeLink(root,'escape.json'),/코드 파일만/);
  await mkdir(join(root,'.git','data'));await writeFile(join(root,'.git','data','hidden.ts'),'secret');await assert.rejects(readCodeLink(root,'.git/data/hidden.ts'),/코드 파일만/);
 }));
+
+test('PR 목록은 GitHub origin의 저장소 이름만 사용한다',()=>repo(async(root,git)=>{
+  git('remote','add','origin','git@github.com:owner/repo.git');
+  assert.equal((await readCodeView(root)).githubRepo,'owner/repo');
+  git('remote','set-url','origin','https://github.com/owner/new.git');
+  assert.equal((await readCodeView(root,undefined,undefined,undefined,{metadataOnly:true})).githubRepo,'owner/new');
+  git('remote','set-url','origin','https://github.com.example.org/owner/repo.git');
+  assert.equal((await readCodeView(root)).githubRepo,undefined);
+}));

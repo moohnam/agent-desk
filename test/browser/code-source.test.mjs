@@ -19,7 +19,7 @@ async function fixture(deleted=false){
  const source=Array.from({length:400},(_,index)=>`const value${index+1} = ${index+1};`).join('\n')+'\n';
  await writeFile(join(project,'a.ts'),source);await writeFile(join(project,'settings.json'),'{"enabled":true}\n');
  const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'p'}),getProject:()=>({root_path:project}),setting:()=>null}};
- const base={root:project,head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[],worktrees:[],commits:[]};
+ const base={root:project,githubRepo:'example/repo',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[{ref:'refs/heads/feat/account-menu',id:'b'.repeat(40)}],worktrees:[],commits:[{id:'e765797'.padEnd(40,'0'),subject:'GitHub 계정 메뉴'}]};
  const diff='@@ -1,2 +1,2 @@\n-const value1 = 0;\n+const value1 = 1;\n const value2 = 2;\n';
  const calls=[],downloads=[],opens=[];let origin;
  const server=createServer(async(req,res)=>{
@@ -81,7 +81,7 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.click('[aria-label="코드 창 닫기"]');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='설정 열기').click());
   await page.waitForSelector('[aria-label="파일 원문"]');assert.match(await page.$eval('[aria-label="파일 원문"]',node=>node.textContent),/enabled/);
-  assert.equal(await page.$eval('[aria-label="변경 기준"]',node=>node.disabled),true);
+  assert.match(await page.$eval('[aria-label="변경 기준"]',node=>node.textContent),/PR 열기/);
   await page.click('[aria-label="코드 창 닫기"]');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100})));
   await page.waitForFunction(()=>[...document.querySelectorAll('[role=menuitem]')].filter(node=>!node.disabled).length===2);
@@ -153,6 +153,7 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
       if(path.endsWith('/switch'))active=input.login;
       const state={accounts:['personal','work'].map(login=>({login,active:login===active,valid:true})),environmentToken:false};
       let body=state;
+      if(path.endsWith('/prs'))body={items:[{number:2,title:'GitHub 계정 메뉴'}]};
       if(path.endsWith('/login')) body={pending:false};
       if(path.endsWith('/diff')) {
         reads.push(input.login);
@@ -163,13 +164,19 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
     await page.waitForSelector('a.local-link');
     await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
-    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
-    await page.locator('[aria-label="GitHub PR 주소"]').fill('https://github.com/example/repo/pull/2');
-    await page.waitForFunction(()=>!document.querySelector('.code-github form button')?.disabled);
+    await page.locator('[aria-label="변경 기준"]').click();
+    const search=page.locator('[aria-label="비교 대상 검색"]');
+    await page.waitForSelector('[data-source="pr"]');
+    assert.deepEqual(await page.$$eval('.code-source-results small',nodes=>nodes.map(n=>n.textContent)),['PR','브랜치','커밋','작업 폴더']);
+    for(const [query,kind] of [['branch:acmn','branch'],['commit:e79','commit'],['PR: 계메','pr']]){
+      await search.fill(query);
+      await page.waitForFunction(k=>{const options=[...document.querySelectorAll('[data-source]')].filter(n=>n.closest('.code-source-results'));return options.length===1&&options[0].dataset.source===k;},{},kind);
+    }
     await page.keyboard.press('Enter');
     const shows=user=>page.waitForFunction(u=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+'+u,{},user);
     await shows('personal');
-    await page.evaluate(()=>[...document.querySelectorAll('.code-github button')].find(b=>b.textContent==='@work').click());
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('.code-github button::-p-text(@work)').click();
     await shows('work');
     active='personal';
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));

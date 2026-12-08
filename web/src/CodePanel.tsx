@@ -1,3 +1,4 @@
+import {CodeSourcePicker,type SourceChoice} from './CodeSourcePicker.tsx';
 import { GithubCodeMenu } from './GithubCodeMenu.tsx';
 import { imeKey, latinKey } from './keys.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
@@ -6,7 +7,7 @@ import type { startCodeOpening } from './codeOpening.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { CodeActions } from './CodeActions.tsx';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, GitCompare, Quote } from 'lucide-react';
+import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, Quote } from 'lucide-react';
 import hljs from 'highlight.js/lib/common';
 import { api } from './api.ts';
 import type { CodeSendResult } from './codeSend.ts';
@@ -28,6 +29,10 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   const [target,setTarget]=useState('');
   const [branches,setBranches]=useState<NonNullable<CodeViewResult['branches']>>([]);
   const [worktrees,setWorktrees]=useState<NonNullable<CodeViewResult['worktrees']>>([]);
+  const [picker,setPicker]=useState(false);
+  const [pr,setPr]=useState<SourceChoice>();
+  const [prRefresh,setPrRefresh]=useState(0);
+  const [outlet,setOutlet]=useState<HTMLElement|null>(null);
   const comparison={...(base&&target?{base,target}:{}),...(worktree===''?{}:{worktree})};
   const [history,setHistory]=useState<NonNullable<CodeViewResult['commits']>>([]);
   const [selected,setSelected]=useState<string>();
@@ -141,7 +146,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     return fence+(content?.source!==undefined?(language(path)??'text'):'diff')+'\n'+body+'\n'+fence;
   };
   const lang=path&&language(path);
-  const changeWorktree=(path:string|null)=>{setWorktree(path);setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);};
+  const changeWorktree=(path:string|null)=>{setPr(undefined);setWorktree(path);setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);};
   const stats=snapshot?.data.files.reduce((sum,file)=>({
     added:sum.added+(file.additions??0),deleted:sum.deleted+(file.deletions??0),
     binary:sum.binary+(file.binary?1:0),unknown:sum.unknown+(file.status!=='unchanged'&&!file.binary&&(file.additions===undefined||file.deletions===undefined)?1:0),
@@ -289,6 +294,23 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(!highlighted.has(index)){const row=rows[index];highlighted.set(index,row.kind!=='header'&&lang&&hljs.getLanguage(lang)&&row.text.length<8000?hljs.highlight(row.text,{language:lang,ignoreIllegals:true}).value:undefined);}
     return highlighted.get(index);
   };
+  const choices=useMemo<SourceChoice[]>(()=>[
+    ...branches.map(b=>({kind:'branch' as const,value:b.ref,label:branchLabel(b.ref)})),
+    ...history.map(c=>({kind:'commit' as const,value:c.id,label:c.id.slice(0,8)+' · '+c.subject})),
+    {kind:'working',value:'',label:'미커밋 변경'},
+  ],[branches,history]);
+  function selectLocal(nextCommit:string,nextBase:string,nextTarget:string) {
+    setPr(undefined);setCommit(nextCommit);setBase(nextBase);setTarget(nextTarget);
+    setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);
+  }
+  function pickSource(choice:SourceChoice) {
+    if(choice.kind==='pr'){setRange(undefined);setPr(choice);return;}
+    if(choice.kind==='branch'){
+      const defaultBase=base || branches.find(b=>b.ref==='refs/heads/main')?.ref
+        || branches.find(b=>b.ref!==choice.value)?.ref || choice.value;
+      selectLocal('',defaultBase,choice.value);
+    }else selectLocal(choice.value,'','');
+  }
   // tabIndex -1: a click on plain text in the panel keeps focus here, so its keys and Escape order still apply.
   return <aside className="code-panel" aria-label="코드 변경 보기" tabIndex={-1} onKeyDown={e=>{
     // Portalled dialogs retain their own Escape handler on document.
@@ -296,7 +318,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     const typing=(e.target as Element).closest('input, textarea, select, [data-desk-input]')||(e.target as HTMLElement).isContentEditable;
     // By key position like the desk's own shortcuts, so ㅜ (n) and ㅔ (p) work with a Korean input source.
     const key=latinKey(e.nativeEvent);
-    if(!typing&&!imeKey(e.nativeEvent)&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&['[',']','n','p'].includes(key)){
+    if(!pr&&!typing&&!imeKey(e.nativeEvent)&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&['[',']','n','p'].includes(key)){
       e.preventDefault();e.stopPropagation();
       if(key==='['||key===']'){
         const next=ordered[position+(key===']'?1:-1)];
@@ -331,25 +353,22 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>{content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu/><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={loading} onClick={()=>{refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>{pr?'PR 변경':content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu key={pr?.value} pr={pr?.value??''} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={!pr&&loading} onClick={()=>{if(pr){setPrRefresh(n=>n+1);return;}refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     <div className="code-scope-bar">
-      <select aria-label="변경 기준" disabled={snapshot?.data.git===false} value={base&&target?'__branches':commit} onChange={e=>{
-        setCommit(e.target.value);setBase('');setTarget('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);
-      }}>
-        <option value="">미커밋 변경</option>{base&&target&&<option value="__branches">브랜치 비교 중</option>}
-        {commit&&!history.some(item=>item.id===commit)&&<option value={commit}>{commit.slice(0,12)}</option>}
-        {history.map(item=><option key={item.id} value={item.id}>{item.id.slice(0,8)} · {item.subject}</option>)}
-      </select>
-      {!!branches.length&&<details className="code-branches"><summary><GitCompare size={14}/>브랜치 비교</summary><div className="code-branch-pick">
-        <select aria-label="기준 브랜치" value={base} onChange={e=>{setBase(e.target.value);setCommit('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);}}><option value="">기준 선택</option>{branches.map(item=><option key={item.ref} value={item.ref}>{branchLabel(item.ref)}</option>)}</select>
-        <span>→</span>
-        <select aria-label="대상 브랜치" value={target} onChange={e=>{setTarget(e.target.value);setCommit('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);}}><option value="">대상 선택</option>{branches.map(item=><option key={item.ref} value={item.ref}>{branchLabel(item.ref)}</option>)}</select>
-      </div><small>기준 → 대상의 파일 차이입니다. 원격 브랜치는 마지막으로 받아온 상태이며 자동 fetch하지 않습니다.</small></details>}
-      {stats&&snapshot?.data.files.some(file=>file.status!=='unchanged')&&<span className="code-stats" aria-label="비교 범위 변경량">{snapshot!.data.files.filter(file=>file.status!=='unchanged').length}개 변경 파일 <b className="add">+{stats.added}</b> <b className="del">−{stats.deleted}</b>{stats.binary>0&&` · 바이너리 ${stats.binary}개`}{stats.unknown>0&&` · 미집계 ${stats.unknown}개 (합계 제외)`}</span>}
+      <button className="code-source-trigger" aria-label="변경 기준" aria-haspopup="dialog" onClick={()=>setPicker(true)}>
+        {pr?.label??(snapshot?.data.git===false?'PR 열기':target?branchLabel(target):commit?history.find(c=>c.id===commit)?.subject??commit.slice(0,8):'미커밋 변경')} ▾
+      </button>
+      {!pr && target && <label>기준 <select aria-label="기준 브랜치" value={base} onChange={e=>selectLocal('',e.target.value,target)}>
+        {branches.map(b=><option key={b.ref} value={b.ref}>{branchLabel(b.ref)}</option>)}
+      </select></label>}
+      {picker && <CodeSourcePicker repo={snapshot?.data.githubRepo} local={snapshot?.data.git===false?[]:choices} onPick={pickSource} onClose={()=>setPicker(false)}/>}
+      {!!worktrees.length&&<select aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path}>{item.path} {item.branch?'· '+item.branch.replace('refs/heads/',''):''}</option>)}</select>}
+      {!pr&&stats&&snapshot?.data.files.some(file=>file.status!=='unchanged')&&<span className="code-stats" aria-label="비교 범위 변경량">{snapshot!.data.files.filter(file=>file.status!=='unchanged').length}개 변경 파일 <b className="add">+{stats.added}</b> <b className="del">−{stats.deleted}</b>{stats.binary>0&&` · 바이너리 ${stats.binary}개`}{stats.unknown>0&&` · 미집계 ${stats.unknown}개 (합계 제외)`}</span>}
     </div>
     <div className="code-scope"><span className="code-root" title={snapshot?.data.root}>{snapshot?.data.root??'작업 폴더 확인 중…'}</span>
-      {!!worktrees.length&&<select aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path}>{item.path} {item.branch?'· '+item.branch.replace('refs/heads/',''):''}</option>)}</select>}
-      <small>{snapshot?.data.git===false?'Git 없는 작업 폴더':base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`} · 읽기 전용</small></div>
+
+      <small>{pr?pr.value.replace('https://github.com/',''):snapshot?.data.git===false?'Git 없는 작업 폴더':base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`} · 읽기 전용</small></div>
+    {pr?<section className={wrap?"code-pr-pane wrap":"code-pr-pane"} ref={setOutlet}/>:<>
     {pickerError&&<p role="alert">커밋·브랜치 목록 갱신 실패: {pickerError}</p>}
     {listError&&<p role="alert">목록 갱신 실패: {listError}{snapshot?' · 마지막으로 읽은 목록입니다.':''}</p>}
     {listError===REGISTERED_WORKTREE_UNAVAILABLE&&<button onClick={()=>changeWorktree(null)}>세션 작업 폴더 보기</button>}
@@ -430,5 +449,6 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
         {onQuote&&onSend&&!active&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 답글에 인용하거나 바로 보낼 수 있습니다</p>}
       </section>
     </div>
+    </>}
   </aside>;
 });

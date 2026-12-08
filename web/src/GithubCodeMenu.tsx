@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
 
 interface Accounts { accounts:{login:string;active:boolean;valid:boolean}[]; environmentToken:boolean }
 interface Login { pending:boolean; code?:string; failed?:boolean }
 
-async function github<T>(path:string, body?:object, signal?:AbortSignal):Promise<T> {
+export async function github<T>(path:string, body?:object, signal?:AbortSignal):Promise<T> {
   const response = await fetch('/api/github/'+path,{
     method:body?'POST':'GET',cache:'no-store',signal,
     ...(body && {headers:{'content-type':'application/json'},body:JSON.stringify(body)}),
@@ -14,12 +15,10 @@ async function github<T>(path:string, body?:object, signal?:AbortSignal):Promise
   return data;
 }
 
-export function GithubCodeMenu() {
+export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:number;outlet:HTMLElement|null}) {
   const [open,setOpen] = useState(false);
   const [accounts,setAccounts] = useState<Accounts>();
   const [login,setLogin] = useState<Login>();
-  const [address,setAddress] = useState('');
-  const [pr,setPr] = useState('');
   const [diff,setDiff] = useState<string>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
@@ -44,13 +43,14 @@ export function GithubCodeMenu() {
       if (!controller.signal.aborted) setError((e as Error).message);
     } finally { if (!controller.signal.aborted) setBusy(false); }
   },[]);
+  const following=open || !!pr;
   useEffect(()=>{
-    if (!open) return;
+    if (!following) return;
     const update = () => { if (!pendingAction.current && !document.hidden) void refresh(pr); };
     update();
     window.addEventListener('focus',update);
     return ()=>{window.removeEventListener('focus',update);current.current?.abort();};
-  },[open,pr,refresh]);
+  },[following,pr,refreshKey,refresh]);
 
   useEffect(()=>{
     if (!open) return;
@@ -85,8 +85,8 @@ export function GithubCodeMenu() {
     finally {pendingAction.current=false;setBusy(false);}
   }
 
-  return <details className="code-github" onToggle={e=>{
-    if (!e.currentTarget.open) { current.current?.abort(); setDiff(undefined); setAccounts(undefined); }
+  return <><details className="code-github" onToggle={e=>{
+    if (!e.currentTarget.open && !pr) { current.current?.abort(); setDiff(undefined); setAccounts(undefined); }
     setOpen(e.currentTarget.open);
   }}>
     <summary aria-label="코드 뷰 더 보기" title="GitHub 계정 및 PR"><MoreHorizontal size={16}/></summary>
@@ -99,13 +99,12 @@ export function GithubCodeMenu() {
       <small>{accounts?.environmentToken?'허브 환경 변수로 인증 중입니다.':'계정을 전환하면 이 허브의 터미널에도 적용됩니다.'}</small>
       <button disabled={busy||login?.pending||accounts?.environmentToken} onClick={()=>void change()}>계정 추가…</button>
       {login?.pending && <p role="status">GitHub 인증 대기 중 {login.code && <>· <b>{login.code}</b> · <a href="https://github.com/login/device" target="_blank" rel="noreferrer">브라우저에서 인증</a></>}</p>}
-      <form onSubmit={e=>{e.preventDefault();const url=address.trim();if(url===pr)void refresh(url);else setPr(url);}}>
-        <input aria-label="GitHub PR 주소" placeholder="https://github.com/소유자/저장소/pull/번호" value={address} onChange={e=>setAddress(e.target.value)}/>
-        <button disabled={busy||!address.trim()}>PR 열기</button>
-      </form>
       {error && <p role="alert">{error}</p>}
       {busy && <small role="status">GitHub 확인 중…</small>}
-      {diff!==undefined && <pre aria-label="PR 변경 내용">{diff||'표시할 변경이 없습니다.'}</pre>}
+
     </section>}
-  </details>;
+  </details>{pr && outlet && createPortal(<>
+    {busy && <p role="status">PR 변경 내용 확인 중…</p>}{error && <p role="alert">{error}</p>}
+    {diff!==undefined && <pre aria-label="PR 변경 내용" className="code-pr-diff">{diff||'표시할 변경이 없습니다.'}</pre>}
+  </>,outlet)}</>;
 }

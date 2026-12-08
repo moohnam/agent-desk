@@ -1,4 +1,4 @@
-import { githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff } from './github-cli.ts';
+import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff } from './github-cli.ts';
 import { pipeline } from 'node:stream/promises';
 import { messageReceipt } from './message-receipt.ts';
 import { taskCodeView } from './code-view.ts';
@@ -311,6 +311,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           const input = await readJson(req);
           if (url.pathname === '/api/github/switch') return send(res,200,await switchGithubAccount(input.login));
           if (url.pathname === '/api/github/login') return send(res,202,startGithubLogin());
+          if (url.pathname === '/api/github/prs') return send(res,200,await listGithubPrs(input.repo));
           if (url.pathname === '/api/github/diff') return send(res,200,await githubPrDiff(input.url,input.login));
         }
         throw new HttpError(404,'GitHub 요청을 찾을 수 없습니다.');

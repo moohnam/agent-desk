@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { githubAccounts, githubPrDiff, switchGithubAccount, startGithubLogin, githubLoginState } from '../../hub/src/github-cli.ts';
+import { listGithubPrs, githubAccounts, githubPrDiff, switchGithubAccount, startGithubLogin, githubLoginState } from '../../hub/src/github-cli.ts';
 
 test('GitHub reads are account-bound, revalidate cached diffs, and use one login flow',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'desk-test-gh-'));
@@ -22,6 +22,7 @@ else if(args[1]==='token')process.stdout.write(args.at(-1));
 else if(args[0]==='api'){
   if(process.env.GH_TOKEN!==user)process.exit(1);
   if(args.includes('If-None-Match: "v1"')){process.exitCode=1;process.stdout.write('HTTP/2.0 304 Not Modified\\r\\nETag: "v1"\\r\\n\\r\\n');}
+  else if(args.at(-1).includes('pulls?'))process.stdout.write('HTTP/2.0 200 OK\\r\\nETag: "v1"\\r\\n\\r\\n'+JSON.stringify([{number:7,title:user,body:'private'}]));
   else process.stdout.write('HTTP/2.0 200 OK\\r\\nETag: "v1"\\r\\n\\r\\n+'+user);
 }else process.exit(1);
 `,{mode:0o700});
@@ -29,7 +30,10 @@ else if(args[0]==='api'){
     assert.equal((await githubAccounts()).accounts[0].active,true);
     assert.equal((await githubPrDiff(url,'one')).diff,'+one');
     assert.equal((await githubPrDiff(url,'one')).diff,'+one');
+    for(let i=0;i<2;i++)assert.deepEqual(await listGithubPrs('example/repo'),{login:'one',items:[{number:7,title:'one'}]});
+    await assert.rejects(listGithubPrs('../repo'),/저장소/);
     await switchGithubAccount('two');
+    assert.deepEqual(await listGithubPrs('example/repo'),{login:'two',items:[{number:7,title:'two'}]});
     await assert.rejects(githubPrDiff(url,'one'),/계정/);
     assert.equal((await githubPrDiff(url,'two')).diff,'+two');
     await assert.rejects(githubPrDiff('https://example.com/x/y/pull/2','two'),/주소/);
