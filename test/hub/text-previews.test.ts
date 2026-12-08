@@ -80,3 +80,17 @@ test('text previews enforce UTF-8, reject binary bytes, and keep separate 5 MB t
   const cache=new DocumentPreviews(async(_s,_t,_h,_b,receive)=>receive(new Response('x',{headers:{'x-desk-filename':'huge.log','content-length':String(50*1024*1024+1)}})));
   try{await assert.rejects(cache.prepare('','t','huge.log',false,()=>true),{status:413});}finally{await cache.close();}
 });
+
+test('tables preserve UTF-8 data and refuse unsupported encodings before rendering',async()=>{
+  const source='이름\t수량\r\n사과\t10';
+  for (const name of ['table.tsv','table.csv']) {
+    for (const invalid of [Buffer.from('\uFEFF'+source,'utf16le'),Buffer.from([0xc3,0x28]),Buffer.from([0x61,0,0x62])]) {
+      const f=fixture(name,invalid);
+      try { await assert.rejects(f.open(),{status:415,message:/UTF-8/}); }
+      finally { await f.cache.close(); }
+    }
+    const f=fixture(name,'\uFEFF'+source);
+    try { assert.equal((await f.open()).text,source); }
+    finally { await f.cache.close(); }
+  }
+});

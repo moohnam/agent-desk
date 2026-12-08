@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, RotateCw, Shield, ShieldCheck, X } from 'lucide-react';
 import { api } from './api.ts';
+import { TablePreview } from './TablePreview.tsx';
 import { Markdown } from './Markdown.tsx';
 import { previewLink, previewCodeLink } from './documentLinks.ts';
 import { DocumentLink } from './DocumentLink.tsx';
@@ -167,6 +168,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
           onChanged={changed} onFailure={setScriptError}/>
       : <iframe title={preview.name} src={preview.url} sandbox="" referrerPolicy="no-referrer" className="document-frame"/>)}
     {preview?.kind==='html'&&!frameReady&&<div className="document-frame"/>}
+    {preview?.kind==='table'&&<TablePreview key={preview.url} text={preview.text??''} separator={/\.tsv$/i.test(preview.name)?'\t':','}/>}
     {preview?.kind==='text'&&preview.page&&<TextFilePreview key={preview.url} preview={preview}/>}
     {preview?.kind==='markdown'&&<div className="body md"><Markdown text={preview.text??''} resourceBase={preview.url} taskId={taskId} linkBase={href}
       onLocalLink={openLink} onNotice={onError}/></div>}
