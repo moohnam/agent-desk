@@ -304,15 +304,22 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   mask-image: linear-gradient(to bottom, #000 70%, transparent); -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); }
 .post.alert .body { color: var(--bad); }
 .mention { color: var(--accent); }
-/* Hex color codes in prose are shown in their own color. When that color would vanish into the
-   theme background (bright on light, dark on dark) it becomes a chip of its own color instead;
-   --text is already the readable ink for each theme. */
-.hex-color { color: var(--hex); }
+.hex-color { color: var(--hex); white-space: nowrap; }
+.hex-color::after {
+  content: "";
+  display: inline-block;
+  width: .75em;
+  height: .75em;
+  margin-inline-start: .25em;
+  background-color: var(--hex);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
 @media (prefers-color-scheme: light) {
-  .hex-color[data-bright] { background: var(--hex); color: var(--text); border-radius: 4px; padding: 0 3px; box-shadow: inset 0 0 0 1px var(--line); }
+  .hex-color[data-bright] { background-color: #000; border-radius: 4px; padding: 0 3px; }
 }
 @media (prefers-color-scheme: dark) {
-  .hex-color[data-dark] { background: var(--hex); color: var(--text); border-radius: 4px; padding: 0 3px; box-shadow: inset 0 0 0 1px var(--line); }
+  .hex-color[data-dark] { background-color: #fff; border-radius: 4px; padding: 0 3px; }
 }
 .link.more { display: block; margin-top: 2px; }
 

@@ -19,24 +19,21 @@ test('hex color codes render in their own color; low-contrast ones get a chip pe
     const page = await browser.newPage();
     // The written text is kept as-is, including its case.
     assert.equal(html('배경 #FFFFFF 글자'), '<p>배경 <span class="hex-color" style="--hex:#FFFFFF" data-bright="">#FFFFFF</span> 글자</p>');
-    // Codes glued to a word character (Korean included) stay plain; spaced ones are rendered.
+    // Verify the actual text, background and trailing swatch under both themes.
     await page.setContent(`<div>${html('#FFFFFF 와 #4f46e5 와 #0b0d11')}</div>`);
     await page.addStyleTag({ content: await readFile(new URL('../../web/src/styles.css', import.meta.url), 'utf8') });
     const read = () => page.$$eval('.hex-color', els => els.map(el => {
       const style = getComputedStyle(el);
-      return { color: style.color, background: style.backgroundColor };
+      const swatch = getComputedStyle(el, '::after');
+      return { color: style.color, background: style.backgroundColor, swatch: swatch.backgroundColor,
+        visible: swatch.content==='""' && parseFloat(swatch.width)>0 && parseFloat(swatch.height)>0 };
     }));
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
-    let spans = await read();
-    // White becomes a chip with dark readable ink; mid tone and near-black stay plain text.
-    assert.deepEqual(spans[0], { color: 'rgb(21, 23, 28)', background: 'rgb(255, 255, 255)' });
-    assert.deepEqual(spans[1], { color: 'rgb(79, 70, 229)', background: 'rgba(0, 0, 0, 0)' });
-    assert.deepEqual(spans[2], { color: 'rgb(11, 13, 17)', background: 'rgba(0, 0, 0, 0)' });
+    const white='rgb(255, 255, 255)', black='rgb(0, 0, 0)', blue='rgb(79, 70, 229)', dark='rgb(11, 13, 17)', clear='rgba(0, 0, 0, 0)';
+    const expected=(color,background)=>({color,background,swatch:color,visible:true});
+    assert.deepEqual(await read(), [expected(white,black),expected(blue,clear),expected(dark,clear)]);
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
-    spans = await read();
-    // Near-black becomes a chip with light readable ink; white and mid tone stay plain text.
-    assert.deepEqual(spans[2], { color: 'rgb(230, 232, 236)', background: 'rgb(11, 13, 17)' });
-    assert.deepEqual(spans[0], { color: 'rgb(255, 255, 255)', background: 'rgba(0, 0, 0, 0)' });
-    assert.deepEqual(spans[1], { color: 'rgb(79, 70, 229)', background: 'rgba(0, 0, 0, 0)' });
+    assert.deepEqual(await read(), [expected(white,clear),expected(blue,clear),expected(dark,white)]);
+    assert.equal(await page.$eval('p', el=>el.textContent),'#FFFFFF 와 #4f46e5 와 #0b0d11');
   } finally { await browser.close(); }
 });
