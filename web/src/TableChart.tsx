@@ -53,6 +53,7 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
   const defaultX = soleNumeric===0 ? 1 : 0;
   const x = selectedX!==undefined && selectedX<heads.length && selectedX!==soleNumeric ? selectedX : defaultX;
   const ys = (chosen ?? [numeric.find(i=>i!==x) ?? numeric[0]]).filter(i=>numeric.includes(i) && i!==x);
+  const seriesColor = (col:number)=>SERIES_COLORS[numeric.indexOf(col)%SERIES_COLORS.length];
   const name = (i:number)=>heads[i] || (i+1)+'열';
   const data = show ? rows.slice(0,500) : [];
   const points = horizontalAxis(data, x, type);
@@ -72,7 +73,7 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
       {ys.length===0 ? <p>Y축에 표시할 숫자 열을 선택하세요.</p> : <svg viewBox="0 0 640 185" role="img" aria-label={ys.map(name).join(', ')+' 그래프'} style={{width:'100%'}}>
         <path d={'M40 '+py(0)+'H620'} stroke="currentColor"/>
         {ys.map((col,k)=>{
-          const color=SERIES_COLORS[k%SERIES_COLORS.length], w=step/(ys.length+1);
+          const color=seriesColor(col), w=step/(ys.length+1);
           let line='', move=true;
           const marks=points.map(({row,cx:p},j)=>{
             const v=number(row[col]); if(v===undefined){ move=true;return null; }
@@ -85,7 +86,7 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
         })}
         {points.map(({cx,label},i)=>label!==undefined&&<text key={i} x={cx} y={175} textAnchor="middle" fill="currentColor" fontSize={10}>{label}</text>)}
       </svg>}
-      {ys.length>0&&points.length>0&&<p>{ys.map((col,k)=><span key={col} style={{marginInlineEnd:8}}><span style={{color:SERIES_COLORS[k%SERIES_COLORS.length]}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high}</p>}
+      {ys.length>0&&points.length>0&&<p>{ys.map(col=><span key={col} style={{marginInlineEnd:8}}><span style={{color:seriesColor(col)}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high}</p>}
       {ys.length>0&&missingX>0&&<p>숫자 X축 값이 비어 있는 {missingX}개 행을 제외했습니다.</p>}
       {rows.length>500&&<small>처음 500행을 표시합니다.</small>}
     </div>}
