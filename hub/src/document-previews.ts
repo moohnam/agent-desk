@@ -31,6 +31,7 @@ const MIME: Record<string,string> = {
   '.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8',
   '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon',
   '.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf',
+  '.pdf':'application/pdf',
 };
 const HTML_TAGS=new Set('html head body title style link a abbr address article aside b bdi bdo blockquote br caption cite code col colgroup data dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup hr i img ins kbd li main mark menu nav ol p picture pre q rp rt ruby s samp section small source span strong sub summary sup table tbody td th thead time tr u ul var wbr'.split(' '));
 const SVG_TAGS=new Set('svg a style g defs symbol use path rect circle ellipse line polyline polygon text tspan textpath title desc clippath mask pattern marker lineargradient radialgradient stop image filter feblend fecolormatrix fecomponenttransfer fecomposite feconvolvematrix fediffuselighting fedisplacementmap fedistantlight fedropshadow feflood fefunca fefuncb fefuncg fefuncr fegaussianblur femerge femergenode femorphology feoffset fepointlight fespecularlighting fespotlight fetile feturbulence'.split(' '));
@@ -180,7 +181,8 @@ export class DocumentPreviews {
       if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
       const href=path===entry.name?entry.href:posix.join(posix.dirname(entry.href),path);
       return this.read(entry.source,entry.task,href,path===entry.name?undefined:entry.href,async response=>{
-        const limit=previewFormat(entry.name)?.format==='log'?SHARED_FILE_LIMIT:5*1024*1024;
+        const type=previewFormat(entry.name);
+        const limit=type?.format==='log'||type?.kind==='pdf'||type?.kind==='image'?SHARED_FILE_LIMIT:5*1024*1024;
         if(path===entry.name&&Number(response.headers.get('content-length'))>limit)
           throw new HttpError(413,limit===SHARED_FILE_LIMIT?'로그는 50 MB까지 미리 볼 수 있습니다':'문서 본문은 5 MB까지 미리 볼 수 있습니다');
         const result=await this.files.receive(response,size=>this.collect(size));

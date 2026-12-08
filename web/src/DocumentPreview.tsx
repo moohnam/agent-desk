@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, RotateCw, Shield, ShieldCheck, X } from 'lucide-react';
 import { api } from './api.ts';
 import { TablePreview } from './TablePreview.tsx';
@@ -11,6 +11,8 @@ import { CopyButton } from './CopyButton.tsx';
 import { InteractiveDocument } from './InteractiveDocument.tsx';
 import { TextFilePreview } from './TextFilePreview.tsx';
 import type { PreviewResult } from '../../shared/file-preview.ts';
+import { ImagePreview } from './ImagePreview.tsx';
+const PdfPreview=lazy(()=>import('./PdfPreview.tsx'));
 
 const releasePreview=(url:string)=>fetch('/api/preview',{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({id:url.split('/')[2]}),keepalive:true}).catch(()=>{});
 class PermissionRequired extends Error { constructor(readonly path:string) { super('문서 접근 확인이 필요합니다'); } }
@@ -172,5 +174,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     {preview?.kind==='text'&&preview.page&&<TextFilePreview key={preview.url} preview={preview}/>}
     {preview?.kind==='markdown'&&<div className="body md"><Markdown text={preview.text??''} resourceBase={preview.url} taskId={taskId} linkBase={href}
       onLocalLink={openLink} onNotice={onError}/></div>}
+    {preview?.kind==='pdf'&&frameReady&&<Suspense fallback={<p className="muted" role="status">PDF 뷰어를 불러오는 중…</p>}><PdfPreview key={preview.url} url={preview.url} onNotice={onError}/></Suspense>}
+    {preview?.kind==='image'&&frameReady&&<ImagePreview key={preview.url} url={preview.url} name={preview.name}/>}
   </section>;
 });

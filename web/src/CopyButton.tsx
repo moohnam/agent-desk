@@ -1,10 +1,10 @@
 import { Copy } from 'lucide-react';
 import { writeClipboardText } from './clipboard.ts';
 
-export function CopyButton({ text, label, onNotice, className = '', onFailure }: {
-  text: string | (() => string); label: string; onNotice?: (message: string) => void; className?: string; onFailure?: (text: string) => void;
+export function CopyButton({ text, label, onNotice, className = '', disabled, onFailure }: {
+  text: string | (() => string); label: string; onNotice?: (message: string) => void; className?: string; disabled?: boolean; onFailure?: (text: string) => void;
 }) {
-  return <button type="button" className={`icon-btn ${className}`} title={label} aria-label={label}
+  return <button type="button" disabled={disabled} className={`icon-btn ${className}`} title={label} aria-label={label}
     onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
     onClick={event => {
       event.stopPropagation();

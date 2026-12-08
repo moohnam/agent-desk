@@ -47,7 +47,7 @@ test('metadata resolves the source real path within existing document permission
   assert.equal(await workspaceDocumentPath(hub,'remote-task',external,external), external);
   await assert.rejects(workspaceDocumentPath(hub,'remote-task',source,external), DocumentPermissionError);
   await assert.rejects(workspaceDocumentPath(hub,'remote-task','directory.md'), /일반 파일/);
-  for (const href of ['missing.pdf','image.png','https://example.com/report.md'])
+  for (const href of ['missing.zip','image.bmp','https://example.com/report.md'])
     await assert.rejects(workspaceDocumentPath(hub,'remote-task',href), {status:400});
 });
 
@@ -79,7 +79,8 @@ test('idle non-Git tasks resolve and download code within the project while reje
  const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'project'}),getProject:()=>({root_path:project}),setting:()=>null}} as unknown as Hub;
  assert.equal(await workspaceDocumentPath(hub,'idle','source.ts#L1'),join(project,'source.ts'));
  const read=await workspaceFile(hub,'idle','source.ts');try{assert.equal(await read.file.readFile('utf8'),'export const value = 1;\n');}finally{await read.file.close();}
- for(const href of ['image.png','escape.ts','.git/secret.ts',external])await assert.rejects(workspaceDocumentPath(hub,'idle',href));
+ assert.equal(await workspaceDocumentPath(hub,'idle','image.png'),join(project,'image.png'));
+ for(const href of ['image.bmp','escape.ts','.git/secret.ts',external])await assert.rejects(workspaceDocumentPath(hub,'idle',href));
  for(const href of ['escape.ts','.git/secret.ts',external])await assert.rejects(workspaceFile(hub,'idle',href),{status:403});
  const remote={...hub,store:{...hub.store,getProject:()=>({root_path:'user@runner:'+project})}} as unknown as Hub;
  await assert.rejects(workspaceDocumentPath(remote,'idle','source.ts'),{status:409});

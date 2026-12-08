@@ -243,9 +243,9 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
    const codeDownload=await fetch(url+'/api/file-download?'+query,{headers:{cookie}});
    assert.equal(codeDownload.status,200);assert.match(codeDownload.headers.get('content-disposition')??'',/source.ts/);
    assert.equal(await codeDownload.text(),'export const source = true;\n');
-   for(const href of ['image.png','escape.ts']) {
+   for(const href of ['image.png','unsupported.bmp','escape.ts']) {
     const rejected=await fetch(url+`/api/workspaces/${source.id}/file-path?`+new URLSearchParams({task_id:taskId,href}),{headers:{cookie}});
-    assert.equal(rejected.status,href==='image.png'?400:403);
+    assert.equal(rejected.status,href==='image.png'?200:href==='unsupported.bmp'?400:403);
    }
   }
   assert.equal((await fetch(url+remote.body.url,{headers:{origin:'null'}})).status,200);
