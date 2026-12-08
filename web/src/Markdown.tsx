@@ -19,7 +19,7 @@ const APP_LINK = /^(akb|lectern|file):/i;
 const transformUrl = (url: string) => {
   if (APP_LINK.test(url) || /^agent-desk:/i.test(url)) return url;
   // A bare filename with a line suffix looks like a URL scheme to Markdown.
-  if (/^[a-z][a-z\d+.-]*:\d+(?::\d+)?(?:-\d+)?$/i.test(url)) {
+  if (/^[^/:?#]+:\d+(?::\d+)?(?:-\d+)?$/.test(url)) {
     const relative = './' + url;
     if (isCodeLink(relative) || isDocumentLink(relative)) return relative;
   }
