@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useMemo,useState} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Modal} from './Modal.tsx';
 import {fuzzy} from './ColumnFinder.tsx';
@@ -11,6 +11,12 @@ const groups=['pr','branch','commit','working'] as const;
 type Props={repo?:string;local:SourceChoice[];onPick:(choice:SourceChoice)=>void;onClose:()=>void};
 
 export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
+  const search=useRef<HTMLInputElement>(null);
+  const trackPrButton=useCallback((button:HTMLButtonElement|null)=>{
+    if(button)return ()=>{
+      if(document.activeElement===button)search.current?.focus({preventScroll:true});
+    };
+  },[]);
   const [query,setQuery]=useState('');
   const [prs,setPrs]=useState<SourceChoice[]>();
   const [hint,setHint]=useState('');
@@ -54,7 +60,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
   const choose=(item:SourceChoice)=>{onPick(item);onClose();};
   useEffect(()=>{document.getElementById('code-source-option-'+at)?.scrollIntoView({block:'nearest'});},[at]);
   return createPortal(<Modal title="비교 대상 선택" onClose={onClose}><div className="finder">
-    <input autoFocus className="input" aria-label="비교 대상 검색" placeholder="이름·번호·PR 주소 검색 · pr: / branch: / commit:" value={query}
+    <input ref={search} autoFocus className="input" aria-label="비교 대상 검색" placeholder="이름·번호·PR 주소 검색 · pr: / branch: / commit:" value={query}
       onChange={e=>{setQuery(e.target.value);setSelected(undefined);}} onKeyDown={e=>{
         if(imeKey(e.nativeEvent))return;
         if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const next=Math.max(0,Math.min(results.length-1,at+(e.key==='ArrowDown'?1:-1)));if(results[next])setSelected(results[next]);}
@@ -63,7 +69,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
     <div className="finder-list code-source-results">
       {results.map((item,i)=><div key={item.kind+item.value}>
         {results[i-1]?.kind!==item.kind&&<small>{groupNames[item.kind]}</small>}
-        <button id={'code-source-option-'+i} className={i===at?'on':''} data-source={item.kind} data-value={item.value} onClick={()=>choose(item)}>{item.label}</button>
+        <button ref={item.kind==='pr'?trackPrButton:undefined} onFocus={()=>setSelected(item)} id={'code-source-option-'+i} className={i===at?'on':''} data-source={item.kind} data-value={item.value} onClick={()=>choose(item)}>{item.label}</button>
       </div>)}
       {!results.length&&<p>검색 결과가 없습니다.</p>}
     </div>

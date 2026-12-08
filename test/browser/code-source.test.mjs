@@ -416,29 +416,37 @@ test('환경 토큰 인증은 다시 로그인 대신 허브 환경 변수 갱�
   } finally {await browser?.close();await f.close();}
 });
 
-test('목록에서 선택한 PR이 사라지면 새 대상을 직접 고를 때까지 Enter가 열지 않는다',async()=>{
+for(const focus of ['검색창','PR 버튼']) test(`목록에서 선택한 PR이 사라지면 다시 고를 때까지 Enter가 열지 않는다 (${focus})`,async()=>{
   const f=await fixture();let browser;
   try {
     browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
     const page=await browser.newPage();page.setDefaultTimeout(6000);
-    let number=17;
+    let numbers=[17,18];
     await page.setRequestInterception(true);
     page.on('request',req=>{
       if(!new URL(req.url()).pathname.endsWith('/github/prs'))return void req.continue();
-      void req.respond({status:200,contentType:'application/json',body:JSON.stringify({items:[{number,title:'비교'}]})});
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify({items:numbers.map(number=>({number,title:'비교'}))})});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
     await page.locator('a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="변경 기준"]').click();
     await page.locator('[aria-label="비교 대상 검색"]').fill('pr:');
     await page.waitForSelector('.on[data-value$="/17"]');
-    number=19;
+    if(focus==='PR 버튼'){
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      assert.match(await page.evaluate(()=>document.activeElement.dataset.value),/\/18$/);
+    }
+    numbers=focus==='PR 버튼'?[17,19]:[18,19];
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await page.waitForSelector('.code-source-results [data-value$="/19"]');
     await page.waitForFunction(()=>document.querySelector('.finder [role="status"]')?.textContent.includes('다시 선택'));
+    assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'비교 대상 검색');
     await page.keyboard.press('Enter');
     assert.equal(await page.$('.code-source-results .on'),null);
     assert.ok(await page.$('[aria-label="비교 대상 검색"]'));
+    await page.keyboard.press('ArrowDown');
+    await page.waitForSelector('.on[data-value$="/'+numbers[0]+'"]');
     await page.keyboard.press('ArrowDown');
     await page.waitForSelector('.on[data-value$="/19"]');
     assert.equal(await page.$('.finder [role="status"]'),null);
