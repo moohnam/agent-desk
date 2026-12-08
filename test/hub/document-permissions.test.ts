@@ -24,7 +24,7 @@ test('outside document approval matches one canonical file and never grants its 
   await Promise.all([mkdir(project), mkdir(temporary), mkdir(outside)]);
   process.env.TMPDIR = temporary;
   const hub = {store:{getTask:()=>undefined},cwdOf: (task: string) => task === 'task' ? project : undefined} as unknown as Hub;
-  const first = join(outside, 'first.html'), second = join(outside, 'second.md'), secret = join(outside, 'secret.txt');
+  const first = join(outside, 'first.html'), second = join(outside, 'second.md'), secret = join(outside, 'secret.bin');
   await Promise.all([writeFile(first, '<h1>first</h1>'), writeFile(second, '# second'), writeFile(secret, 'fixture only')]);
   const alias = join(project, 'link.html'); await symlink(first, alias);
   const permission = (path: string) => (error: unknown) => error instanceof DocumentPermissionError && error.status === 403 && error.code === 'document_permission_required' && error.path === path;
@@ -138,6 +138,18 @@ test('local and remote HTTP previews require explicit canonical approval and kee
       const changed = await post({...input, approved_path: first}); assert.equal(changed.status, 403); assert.equal(changed.body.path, second);
       const replacement = await post({...input, approved_path: second}); assert.equal(replacement.status, 200);
       assert.match(await fetch(url + replacement.body.url).then(r => r.text()), /<body><h1>second fixture<\/h1><\/body>/);
+      for(const extension of ['txt','log','json','jsonl','yaml','yml','toml']) {
+        const path=join(outside,`source.${extension}`),text=`원문 ${extension}\n{invalid source}\n`;
+        await writeFile(path,text);
+        const textInput={source:owner,task_id:task,href:path};
+        assert.equal((await post(textInput)).status,403,`${owner||'local'} ${extension} requires the same outside-file approval`);
+        const textPreview=await post({...textInput,approved_path:path});
+        assert.equal(textPreview.status,200);assert.equal(textPreview.body.kind,'text');assert.equal(textPreview.body.page.text,text);
+        assert.equal(textPreview.body.page.firstLine,1);assert.equal(textPreview.body.page.totalLines,2);
+        const continued=await fetch(url+'/api/preview/text',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:textPreview.body.url.split('/')[2],before:0})});
+        assert.equal(continued.status,200);
+      }
+
     }
     for(const name of ['report.pdf','image.png','photo.jpg','photo.jpeg','scan.webp']) {
       const path=join(outside,name),bytes=Buffer.from([0,255,1,128,10]);await writeFile(path,bytes);

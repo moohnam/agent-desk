@@ -29,12 +29,12 @@ function tinyPdf() {
 }
 
 async function fixture(){
- const state={html,activations:0,forbidden:0,released:[],sources:[]};const data=interactionData(24);
+ const state={html,texts:{},activations:0,forbidden:0,released:[],sources:[]};const data=interactionData(24);
  const cache=new DocumentPreviews(async(_s,_t,href,_b,receive)=>{
   state.sources.push(_s);
-  const body=href.endsWith('.pdf')?tinyPdf():href.endsWith('.png')?Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGNkAAAAASUVORK5CYII=','base64'):
+  const body=state.texts[href]??(href.endsWith('.pdf')?tinyPdf():href.endsWith('.png')?Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGNkAAAAASUVORK5CYII=','base64'):
    href.endsWith('.css')?'#card{color:rgb(1,2,3)}@media(max-width:400px){#card{color:rgb(4,5,6)}}'
-   :href.endsWith('.js')?'window.externalRan=true':state.html;
+   :href.endsWith('.js')?'window.externalRan=true':state.html);
   return receive(new Response(body,{headers:{'x-desk-filename':href.split('/').at(-1),'content-length':String(Buffer.byteLength(body))}}));
  });let origin;
  const server=createServer(async(req,res)=>{
@@ -52,6 +52,7 @@ async function fixture(){
      if(req.method==='PUT'){cache.renew(input.id);body={ok:true}}
      if(req.method==='DELETE'){state.released.push(input.id);await cache.release(input.id);body={ok:true}}
     }
+    if(url.pathname==='/api/preview/text')body=await cache.textPage(input.id,input.before,'fixture');
     if(url.pathname==='/api/preview/interactive'){state.activations++;body=await cache.interactive(input.id,input.version,'fixture')}
     if(url.pathname==='/api/removals')body=[];
     if(url.pathname==='/api/prompt-templates')body={revision:'initial',items:[]};
@@ -198,5 +199,44 @@ test('PDF renders selectable pages, zooms, searches and copies text; shared imag
   assert.equal(await page.$('.image-preview-scroll.fit'),null);
   await page.click('.image-preview button:nth-child(1)');
   assert.ok(await page.$('.image-preview-scroll.fit'));
+ }finally{await browser?.close();await f.close()}
+});
+
+test('text viewers retain invalid source, highlight JSON and format without changing numeric values', {timeout:45_000},async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['data.json']='{"large":9007199254740993123,"x":"<script>unsafe</script>","arr":[1,2]}';
+ f.state.texts['broken.json']='{"broken": nope}';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  const open=async href=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+  await open('data.json');await page.waitForSelector('.text-file-preview .hljs-number');
+  assert.match(await page.$eval('.text-file-scroll',el=>el.textContent),/9007199254740993123/);
+  await page.evaluate(()=>[...document.querySelectorAll('.text-file-tools button')].find(el=>el.textContent==='정돈 보기').click());
+  await page.waitForFunction(()=>document.querySelectorAll('.text-file-line').length>1);
+  assert.match(await page.$eval('.text-file-scroll',el=>el.textContent),/9007199254740993123/);
+  assert.equal(await page.$('.text-file-scroll script'),null);
+  await open('broken.json');await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].some(el=>el.textContent.includes('문법 오류:')));
+  const broken=await page.$$eval('.document-card',els=>els.find(el=>el.textContent.includes('문법 오류:')).textContent);assert.match(broken,/"broken": nope/);
+  assert.equal(f.state.activations,0);
+ }finally{await browser?.close();await f.close()}
+});
+
+test('large log previews show original tail line numbers and prepend earlier pages in a bounded DOM', {timeout:45_000},async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['runtime.log']=Array.from({length:30_000},(_,i)=>`${i+1}: 한글 로그 ${'x'.repeat(30)}\n`).join('');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'runtime.log'}})));
+  await page.waitForSelector('.text-file-line[data-line="30000"]');
+  const first=await page.$eval('.text-file-tools .small',el=>el.textContent);
+  await page.evaluate(()=>[...document.querySelectorAll('.text-file-tools button')].find(el=>el.textContent==='앞부분 더 읽기').click());
+  await page.waitForFunction(first=>document.querySelector('.text-file-tools .small')?.textContent!==first,{},first);
+  await page.waitForSelector('.text-file-line[data-line="30000"]');
+  assert.ok(await page.$$eval('.text-file-line',els=>els.length)<100);
+  assert.equal(f.state.activations,0);
  }finally{await browser?.close();await f.close()}
 });

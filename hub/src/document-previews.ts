@@ -6,7 +6,9 @@ import { pipeline } from 'node:stream/promises';
 import type { ServerResponse } from 'node:http';
 import { parse, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import { HttpError } from './errors.ts';
-import { TemporaryFiles } from './shared-files.ts';
+import { TemporaryFiles, SHARED_FILE_LIMIT } from './shared-files.ts';
+import { previewFormat, type PreviewResult } from '../../shared/file-preview.ts';
+import { TextSnapshot } from './text-preview.ts';
 
 const TTL = 24 * 60 * 60 * 1000;
 const LEASE = 90_000;
@@ -81,7 +83,7 @@ export function documentPath(href:string) {
   if(!path || /[\x00-\x1f\\?#]/.test(path) || /^[a-z][a-z\d+.-]*:/i.test(path))throw new HttpError(400,'파일 경로가 필요합니다');
   return posix.normalize(path);
 }
-type Entry = { approvedPath?:string; identity?:string; source:string; task:string; href:string; name:string; at:number; busy:number; files:Map<string,Promise<string>> };
+type Entry = { approvedPath?:string; identity?:string; source:string; task:string; href:string; name:string; at:number; busy:number; files:Map<string,Promise<string>>; textSnapshot?:Promise<TextSnapshot> };
 type Grant = { entry:Entry; until:number; allowed:()=>boolean; owner?:string; scripts?:string };
 export type PreviewReader = (source:string,task:string,href:string,base:string|undefined,receive:(r:Response)=>Promise<string>,approvedPath?:string)=>Promise<string>;
 
@@ -158,7 +160,7 @@ export class DocumentPreviews {
         if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
         // Another hub may reap crash-age copies while this process is suspended.
         await this.files.discard(file);
-        if(entry.files.get(path)===prior)entry.files.delete(path);
+        if(entry.files.get(path)===prior){entry.files.delete(path);entry.textSnapshot=undefined;}
         return this.file(entry,path);
       }
     });
@@ -170,8 +172,10 @@ export class DocumentPreviews {
       if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
       const href=path===entry.name?entry.href:posix.join(posix.dirname(entry.href),path);
       return this.read(entry.source,entry.task,href,path===entry.name?undefined:entry.href,async response=>{
-        if(path===entry.name&&/\.(?:html?|md|markdown)$/i.test(entry.name)&&Number(response.headers.get('content-length'))>5*1024*1024)
-          throw new HttpError(413,'문서 본문은 5 MB까지 미리 볼 수 있습니다');
+        const type=previewFormat(entry.name);
+        const limit=type?.format==='log'||type?.kind==='pdf'||type?.kind==='image'?SHARED_FILE_LIMIT:5*1024*1024;
+        if(path===entry.name&&Number(response.headers.get('content-length'))>limit)
+          throw new HttpError(413,limit===SHARED_FILE_LIMIT?'로그는 50 MB까지 미리 볼 수 있습니다':'문서 본문은 5 MB까지 미리 볼 수 있습니다');
         const result=await this.files.receive(response,size=>this.collect(size));
         if(result.kind!=='file')throw new HttpError(502,'파일 응답이 필요합니다');
         if(path===entry.name) {
@@ -188,11 +192,11 @@ export class DocumentPreviews {
     this.transfers.add(work);
     return work;
   }
-  async prepare(source:string,task:string,href:string,refresh:boolean,allowed:()=>boolean,approvedPath?:string,owner?:string) {
+  async prepare(source:string,task:string,href:string,refresh:boolean,allowed:()=>boolean,approvedPath?:string,owner?:string):Promise<PreviewResult> {
     href=documentPath(href);
     if(approvedPath!==undefined&&(typeof approvedPath!=='string'||!posix.isAbsolute(approvedPath)||approvedPath.length>4096||/[\x00-\x1f]/.test(approvedPath)))throw new HttpError(400,'확인한 문서의 절대 경로가 필요합니다');
-    const ext=posix.extname(href).toLowerCase();
-    if(!['.md','.markdown','.html','.htm','.pdf','.png','.jpg','.jpeg','.webp'].includes(ext))throw new HttpError(400,'HTML, Markdown, PDF 또는 PNG·JPG·WEBP 파일만 미리 볼 수 있습니다');
+    const format=previewFormat(href);
+    if(!format)throw new HttpError(400,'미리보기를 지원하지 않는 파일 형식입니다');
     if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
     await this.collect(undefined,true);
     const key=JSON.stringify([source,task,href,approvedPath??null]);
@@ -207,19 +211,33 @@ export class DocumentPreviews {
     entry.busy++;entry.at=Date.now();
     try {
       const path=await this.file(entry,entry.name);
-      const kind=ext==='.md'||ext==='.markdown'?'markdown':ext==='.html'||ext==='.htm'?'html':ext==='.pdf'?'pdf':'image';
-      const text=kind==='markdown'?await readFile(path,'utf8'):undefined;
+      const {kind}=format;
+      const text=kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
+      if(kind==='text')entry.textSnapshot??=TextSnapshot.inspect(path);
+      const snapshot=kind==='text'?await entry.textSnapshot:undefined;
+      const page=snapshot?(format.format==='log'?await snapshot.page():{text:text??'',firstLine:1,totalLines:snapshot.totalLines,before:0,partialFirstLine:false}):undefined;
       const scriptVersion=kind==='html'?versionOf(entry.identity,await readFile(path)):undefined;
       if(!allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
       if(this.grants.size>=256)throw new HttpError(429,'열어 둔 문서가 너무 많습니다');
       const id=randomBytes(24).toString('base64url');
       this.grants.set(id,{entry,allowed,until:Date.now()+LEASE,owner});
       const url=`/_preview/${id}/${encodeURIComponent(entry.name)}`;
-      return {url,name:entry.name,kind,...(entry.identity&&{identity:entry.identity}),...(text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
+      return {url,name:entry.name,...format,...(page&&{page}),...(entry.identity&&{identity:entry.identity}),...(kind==='markdown'&&text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
     } catch(error) {
       if(this.entries.get(key)===entry)this.entries.delete(key);
       throw error;
     } finally {entry.busy--;void this.collect().catch(()=>{});}
+  }
+  async textPage(id:string,before:number,owner?:string) {
+    this.expireGrants();const grant=this.grants.get(id);
+    if(!grant||grant.owner!==owner||!grant.allowed()||!grant.entry.textSnapshot)
+      throw new HttpError(404,'텍스트 미리보기가 만료됐습니다. 다시 열어 주세요');
+    const entry=grant.entry;entry.busy++;
+    try {
+      const page=await (await entry.textSnapshot!).page(before);
+      if(this.grants.get(id)!==grant||grant.until<=Date.now()||!grant.allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
+      return page;
+    }finally{entry.busy--;}
   }
   async interactive(id: string, version: string, owner: string) {
     this.expireGrants();

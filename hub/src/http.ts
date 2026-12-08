@@ -1,3 +1,4 @@
+import { pipeline } from 'node:stream/promises';
 import { messageReceipt } from './message-receipt.ts';
 import { taskCodeView } from './code-view.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
@@ -13,11 +14,11 @@ import { ConnectorAuthority, executeConnectorJob } from './connector-authority.t
 import { connectorInputScopes } from '../../shared/connector-tags.ts';
 import { SharedWorkspace, connectorUserInput } from './shared-workspace.ts';
 import { handleConnectorMcp } from './connector-mcp.ts';
-import { DocumentPreviews } from './document-previews.ts';
+import { DocumentPreviews, type PreviewReader } from './document-previews.ts';
 import { DiagramBrowser } from './diagram-browser.ts';
 import { loadMarkdownImage } from './markdown-images.ts';
 import { DiagramCache } from './diagram-cache.ts';
-import { DocumentPermissionError, workspaceFile, workspaceDocumentPath } from './shared-files.ts';
+import { DocumentPermissionError, SHARED_FILE_LIMIT, workspaceFile, workspaceDocumentPath } from './shared-files.ts';
 import { deviceName, ipOf, type Access } from './access.ts';
 import { readBody, sameOrigin } from './body.ts';
 import type { HubMessage } from '../../shared/api.ts';
@@ -152,12 +153,13 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   const diagramBrowser=new DiagramBrowser(WEB_DIST,config.diagramBrowser);
   let fetchingImages = 0;
   const diagrams=new DiagramCache((source,signal)=>diagramBrowser.render(source,signal));
-  const previews = new DocumentPreviews(async(source,task,href,base,receive,approvedPath)=>{
+  const readPreview: PreviewReader = async(source,task,href,base,receive,approvedPath)=>{
     if(source || localAuthorityId)return workspaces.previewFile(source||localAuthorityId!,task,href,base,receive,approvedPath);
     const {file,stat,target,identity}=await workspaceFile(hub,task,href,base,approvedPath);
     try {return await receive(new Response(await file.readFile(),{headers:{'content-length':String(stat.size),'x-desk-filename':encodeURIComponent(target.path.split('/').at(-1)!),...(identity&&{'x-desk-document-identity':identity})}}));}
     finally {await file.close();}
-  });
+  };
+  const previews = new DocumentPreviews(readPreview);
   access.onChange = () => hub.bus.emit('message', { type: 'access', ...access.view() } satisfies HubMessage);
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -403,6 +405,11 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if(source){const result=await workspaces.trustedCall(source,'/v1/code-view',b);return send(res,result.status,result.body);}
         return send(res,200,await taskCodeView(hub,b));
       }
+      if(req.method==='POST'&&url.pathname==='/api/preview/text') {
+        const b=await readJson(req);
+        if(typeof b.id!=='string'||typeof b.before!=='number')throw new HttpError(400,'텍스트 미리보기와 위치가 필요합니다');
+        return send(res,200,await previews.textPage(b.id,b.before,previewOwner));
+      }
       if (req.method === 'POST' && url.pathname === '/api/preview') {
         const b=await readJson(req);
         if(typeof b.task_id!=='string'||!b.task_id||typeof b.href!=='string'||b.href.length>4096||typeof b.source!=='string')throw new HttpError(400,'작업과 파일 링크가 필요합니다');
@@ -415,6 +422,39 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const document=await previews.prepare(source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,previewOwner);
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         return send(res,200,document);
+      }
+      if (req.method === 'GET' && url.pathname === '/api/file-download') {
+        const task = url.searchParams.get('task_id'), href = url.searchParams.get('href');
+        if (!task || !href || href.length > 4096) throw new HttpError(400, '작업과 파일 링크가 필요합니다');
+        const source = url.searchParams.get('source') || workspaces.legacyOwner('task', task) || '';
+        if (!source && !localAuthorityId && remoteLocation(hub.taskCwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
+        const approved = previews.approvedPath(url.searchParams.get('preview_id'), source, task, href);
+        await readPreview(source, task, href, undefined, async response => {
+          const name = response.headers.get('x-desk-filename') ?? 'document';
+          const length = response.headers.get('content-length');
+          if (length === null || !/^\d+$/.test(length) || Number(length) > SHARED_FILE_LIMIT || !response.body)
+            throw new HttpError(502, '원본 파일 크기를 확인하지 못했습니다.');
+          let received = 0;
+          const reader=response.body.getReader();
+          async function* chunks() {
+            try {
+              while (true) {
+                const part=await reader.read();
+                if (part.done) break;
+                received += part.value.length;
+                if (received>Number(length)) throw new Error('파일 크기가 변경되었습니다.');
+                yield part.value;
+              }
+              if (received!==Number(length)) throw new Error('파일 전송이 중단되었습니다.');
+            } finally { await reader.cancel().catch(()=>{}); reader.releaseLock(); }
+          }
+          res.writeHead(200, {'content-type':'application/octet-stream','cache-control':'no-store',
+            'content-disposition':"attachment; filename*=UTF-8''" + encodeURIComponent(decodeURIComponent(name)).replace(/'/g,'%27'),
+            'x-content-type-options':'nosniff','content-length':length});
+          await pipeline(chunks(), res);
+          return '';
+        }, approved);
+        return;
       }
       const reveal = req.method === 'POST' && (url.pathname === '/api/file-reveal' || /^\/api\/workspaces\/[^/]+\/file-reveal$/.test(url.pathname));
       if (reveal || req.method === 'GET' && (url.pathname === '/api/file-path' || /^\/api\/workspaces\/[^/]+\/file-path$/.test(url.pathname))) {

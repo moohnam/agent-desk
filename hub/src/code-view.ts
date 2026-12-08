@@ -3,10 +3,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants } from 'node:fs';
 import { access, lstat, open, realpath } from 'node:fs/promises';
-import { resolve, relative, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { filePath } from './open.ts';
+import { basename, dirname, isAbsolute, resolve, relative, sep } from 'node:path';
 import type { Hub } from './hub.ts';
 import { HttpError } from './errors.ts';
-import { firstCodeFile, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
+import { firstCodeFile, diffLines, isCodeFile, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
 const exec = promisify(execFile);
 const MAX = 512 * 1024;
 const INLINE_BYTES = 32 * 1024;
@@ -209,13 +211,63 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     return {diff,binary:/^Binary files .* differ$/m.test(diff)};
   }
 }
+/** Read a linked source file within the runner's existing task/temporary-file boundary. */
+export async function readCodeLink(cwd: string, href: string, options: {worktree?:string;source?:boolean} = {}): Promise<CodeViewResult> {
+  const originalRoot = await realpath(cwd);
+  if(options.worktree!==undefined&&!(await registeredWorktrees(originalRoot)).some(item=>item.path===options.worktree))
+    throw new HttpError(403,'이 저장소에 등록된 worktree만 선택할 수 있습니다');
+  const root = options.worktree === undefined ? originalRoot : await resolveRegisteredWorktree(originalRoot, options.worktree);
+  const lexical = filePath(href, root);
+  if(lexical.includes('\0'))throw new HttpError(400,'올바른 파일 경로가 필요합니다');
+  const path = await realpath(lexical).catch(async error=>{
+    if(error.code!=='ENOENT')throw error;
+    return resolve(await realpath(dirname(lexical)),basename(lexical));
+  });
+  const inside = (base:string, target:string) => { const rel=relative(base,target); return rel!=='' && !isAbsolute(rel) && rel!=='..' && !rel.startsWith(`..${sep}`); };
+  if (!isCodeFile(lexical) || !isCodeFile(path)) throw new HttpError(400,'지원하는 소스·설정 파일만 코드로 볼 수 있습니다');
+  if ((!inside(root,path) && !inside(await realpath(tmpdir()),path)) || path.split(sep).includes('.git'))
+    throw new HttpError(403,'작업 폴더 또는 임시 폴더 안의 코드 파일만 볼 수 있습니다');
+  // No Git hooks or filters run while reading source. The bounded reader also verifies file identity.
+  const decoded = decodeURIComponent(href);
+  const match = /(?:#L|:)(\d+)(?::\d+)?(?:-L?\d+)?$/.exec(decoded);
+  const line = match ? Number(match[1]) : undefined;
+  if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) throw new HttpError(400,'올바른 줄 번호가 필요합니다');
+  let listing: CodeViewResult;
+  try { listing = await readCodeView(root,undefined,undefined,undefined,{metadataOnly:options.source}); }
+  catch (error) {
+    if (!(error instanceof HttpError) || error.status!==409 || error.message!=='이 작업 폴더는 Git 저장소가 아닙니다') throw error;
+    listing = {root,head:null,files:[],git:false};
+  }
+  const rel = inside(root,path) ? relative(root,path) : path;
+  const changed = listing.files.find(file=>file.path===rel);
+  if (!options.source && changed) {
+    const detail = await readCodeView(root,rel,changed.status==='untracked'?'untracked':'tracked');
+    if (detail.head!==listing.head) throw new HttpError(409,'코드 비교 기준이 바뀌었습니다. 다시 열어 주세요');
+    if (line===undefined || diffLines(detail.diff??'').some(row=>row.next===line || changed.status==='deleted'&&row.old===line)) return {...listing,...detail,files:listing.files,line};
+  }
+  const bytes = await readUntracked(path);
+  const files = listing.files.some(file=>file.path===rel) ? listing.files : [...listing.files,{path:rel,status:'unchanged' as const}];
+  return {...listing,files,path:rel,line,source:bytes.includes(0)?'':bytes.toString('utf8'),...(bytes.includes(0)?{binary:true}:{})};
+}
 export async function taskCodeView(hub: Hub, input: Record<string,unknown>, shared = false) {
   if(!input||typeof input!=='object'||typeof input.task_id!=='string'||!input.task_id||input.path!==undefined&&(typeof input.path!=='string'||input.path.length>4096))
     throw new HttpError(400,'작업 ID와 올바른 파일 경로가 필요합니다');
+  if(input.href!==undefined&&(typeof input.href!=='string'||input.href.length>4096))throw new HttpError(400,'올바른 파일 링크가 필요합니다');
+  if(input.sourceView!==undefined&&typeof input.sourceView!=='boolean')throw new HttpError(400,'올바른 원문 보기 옵션이 필요합니다');
   if(input.kind!==undefined&&input.kind!=='tracked'&&input.kind!=='untracked')throw new HttpError(400,'잘못된 변경 종류입니다');
   const cwd=taskCodeRoot(hub,input.task_id,shared);
   const context=storedCodeContext(hub,input.task_id);
   const chosen=input.worktree===undefined?context.worktree:input.worktree;
+  if(chosen!==undefined&&chosen!==null&&typeof chosen!=='string')throw new HttpError(400,'올바른 worktree 경로가 필요합니다');
+  if(input.href!==undefined || input.sourceView===true) {
+    if(input.commit!==undefined||input.base!==undefined||input.target!==undefined)throw new HttpError(400,'원문은 현재 작업 폴더에서 읽습니다');
+    const href=input.href??input.path;if(typeof href!=='string')throw new HttpError(400,'파일 경로가 필요합니다');
+    const result=await readCodeLink(cwd,href,{source:input.sourceView===true,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error=>{
+      if(input.worktree===undefined&&context.worktree&&error instanceof HttpError&&error.status===403&&error.message.includes('등록된 worktree'))throw new HttpError(403,REGISTERED_WORKTREE_UNAVAILABLE);
+      throw error;
+    });
+    return {...result,registeredWorktree:context.worktree};
+  }
   const result=await readCodeView(cwd,input.path as string|undefined,input.kind as 'tracked'|'untracked'|undefined,input.commit as string|undefined,{firstPreview:input.firstPreview===true,metadataOnly:input.metadataOnly===true,refreshMetadata:input.refreshMetadata===true,base:input.base as string|undefined,target:input.target as string|undefined,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error => {
     if (input.worktree === undefined && context.worktree && error instanceof HttpError && error.status === 403)
       throw new HttpError(403,REGISTERED_WORKTREE_UNAVAILABLE);
