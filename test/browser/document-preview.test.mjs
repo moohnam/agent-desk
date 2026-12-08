@@ -16,10 +16,24 @@ try{parent.document.body.dataset.previewEscape='yes'}catch{document.querySelecto
 fetch('/api/forbidden').catch(()=>{});
 </script>`;
 
+function tinyPdf() {
+ const streams=['BT /F1 24 Tf 40 100 Td (First PDF page) Tj ET','BT /F1 24 Tf 40 100 Td (Needle second page) Tj ET'];
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+  ...[5,6].map(content=>`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 7 0 R >> >> /Contents ${content} 0 R >>`),
+  ...streams.map(stream=>`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`),'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+ let body='%PDF-1.4\n';const offsets=[0];
+ objects.forEach((object,index)=>{offsets.push(Buffer.byteLength(body));body+=`${index+1} 0 obj\n${object}\nendobj\n`});
+ const xref=Buffer.byteLength(body);body+=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
+ for(const offset of offsets.slice(1))body+=`${String(offset).padStart(10,'0')} 00000 n \n`;
+ return body+`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+}
+
 async function fixture(){
- const state={html,activations:0,forbidden:0,released:[]};const data=interactionData(24);
+ const state={html,activations:0,forbidden:0,released:[],sources:[]};const data=interactionData(24);
  const cache=new DocumentPreviews(async(_s,_t,href,_b,receive)=>{
-  const body=href.endsWith('.css')?'#card{color:rgb(1,2,3)}@media(max-width:400px){#card{color:rgb(4,5,6)}}'
+  state.sources.push(_s);
+  const body=href.endsWith('.pdf')?tinyPdf():href.endsWith('.png')?Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGNkAAAAASUVORK5CYII=','base64'):
+   href.endsWith('.css')?'#card{color:rgb(1,2,3)}@media(max-width:400px){#card{color:rgb(4,5,6)}}'
    :href.endsWith('.js')?'window.externalRan=true':state.html;
   return receive(new Response(body,{headers:{'x-desk-filename':href.split('/').at(-1),'content-length':String(Buffer.byteLength(body))}}));
  });let origin;
@@ -31,9 +45,10 @@ async function fixture(){
    if(parts[0]==='api'){
     let input={};if(req.method!=='GET'){let body='';for await(const c of req)body+=c;input=body?JSON.parse(body):{}}
     let body=data(url);
+    if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks,{...body.tasks[0],id:'w:shared-runner:t0',title:'공유 미리보기'}]};
     if(url.pathname==='/api/forbidden'){state.forbidden++;body={}}
     if(url.pathname==='/api/preview'){
-     if(req.method==='POST')body=await cache.prepare('',input.task_id,input.href,input.refresh===true,()=>true,undefined,'fixture');
+     if(req.method==='POST')body=await cache.prepare(input.source??'',input.task_id,input.href,input.refresh===true,()=>true,undefined,'fixture');
      if(req.method==='PUT'){cache.renew(input.id);body={ok:true}}
      if(req.method==='DELETE'){state.released.push(input.id);await cache.release(input.id);body={ok:true}}
     }
@@ -44,7 +59,7 @@ async function fixture(){
    }
    const file=resolve(dist,'.'+(url.pathname==='/'?'/index.html':url.pathname));
    if(!file.startsWith(dist+sep))throw Error('path');
-   res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.css':'text/css'})[extname(file)]??'application/octet-stream'});
+   res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.css':'text/css'})[extname(file)]??'application/octet-stream'});
    res.end(await readFile(file));
   }catch(e){if(!res.headersSent)res.writeHead(e.status??500,{'content-type':'application/json'});res.end(JSON.stringify({error:e.message}))}
  });
@@ -146,5 +161,42 @@ test('HTML execution stops displaying offscreen and requires renewed consent aft
   frame=await frameOf(page);await frame.waitForSelector('#card');
   assert.equal(await frame.$eval('#card',el=>el.textContent),'새 문서 버전');
   assert.equal(await frame.evaluate(()=>typeof window.inlineRan),'undefined');
+ }finally{await browser?.close();await f.close()}
+});
+
+test('PDF renders selectable pages, zooms, searches and copies text; shared images retain fit and original modes', {timeout:45_000},async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(8000);await page.setViewport({width:1440,height:1000});
+  const requests=[];page.on('request',request=>requests.push(request.url()));
+  await browser.defaultBrowserContext().overridePermissions(f.origin,['clipboard-read','clipboard-write']);
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.pdf'}})));
+  await page.waitForFunction(()=>document.querySelector('.pdf-preview .textLayer')?.textContent.includes('First PDF page'));
+  assert.equal(await page.$eval('.pdf-preview canvas',canvas=>canvas.width),400);
+  assert.equal(await page.$eval('.pdf-preview .textLayer span',span=>getComputedStyle(span).userSelect),'text');
+  await page.waitForFunction(()=>{const canvas=document.querySelector('.pdf-preview canvas');const data=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;return data.some((value,index)=>index%4!==3&&value<200)});
+  await page.select('[aria-label="PDF 확대"]','1.5');
+  await page.waitForFunction(()=>document.querySelector('.pdf-preview canvas')?.width===600);
+  await page.click('[aria-label="PDF 다음 페이지"]');
+  await page.waitForFunction(()=>document.querySelector('.pdf-preview .textLayer')?.textContent.includes('Needle second page'));
+  await page.click('[aria-label="PDF 이전 페이지"]');
+  await page.waitForFunction(()=>document.querySelector('.pdf-preview .textLayer')?.textContent.includes('First PDF page'));
+  await page.type('[aria-label="PDF 검색어"]','Needle');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="PDF 페이지"]').value==='2'&&document.querySelector('.pdf-search-match')?.textContent.includes('Needle'));
+  await page.click('[aria-label="PDF 현재 페이지 텍스트 복사"]');
+  assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/Needle second page/);
+  assert.ok(requests.some(url=>url.endsWith('.mjs')),'the matching PDF worker is loaded locally');
+  assert.ok(requests.every(url=>url.startsWith(f.origin)),'PDF never fetches an external CDN or document URL');
+  await page.click('[aria-label="문서 닫기"]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'w:shared-runner:t0',href:'shared.png'}})));
+  await page.waitForFunction(()=>document.querySelector('.image-preview img')?.naturalWidth===1);
+  assert.ok(f.state.sources.includes('shared-runner'),'shared image request retains its source workspace');
+  assert.ok(await page.$('.image-preview-scroll.fit'));
+  await page.click('.image-preview button:nth-child(2)');
+  assert.equal(await page.$('.image-preview-scroll.fit'),null);
+  await page.click('.image-preview button:nth-child(1)');
+  assert.ok(await page.$('.image-preview-scroll.fit'));
  }finally{await browser?.close();await f.close()}
 });

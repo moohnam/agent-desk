@@ -387,3 +387,25 @@ test('SVG asset responses are static even when opened directly',async()=>{
  assert.doesNotMatch(body,/capture\.invalid|onload|<script|<set/);
  assert.match(String(headers['content-security-policy']),/^sandbox;.*script-src 'none'/);
 });
+
+test('PDF and raster image previews preserve bytes, scope and capability revocation',async()=>{
+ const calls:{source:string;task:string;href:string;approved?:string}[]=[];let allowed=true;
+ const cache=new DocumentPreviews(async(source,task,href,_base,receive,approved)=>{
+  calls.push({source,task,href,approved});
+  return receive(new Response('binary-content',{headers:{'content-length':'14','x-desk-filename':href.split('/').at(-1)!}}));
+ });
+ try {
+  for(const [name,kind,mime] of [['report.pdf','pdf','application/pdf'],['image.png','image','image/png'],['photo.JPG','image','image/jpeg'],['photo.jpeg','image','image/jpeg'],['scan.webp','image','image/webp']]){
+   const ready=await cache.prepare('remote-runner','task',name,false,()=>allowed,'/approved/'+name);
+   assert.equal(ready.kind,kind);assert.equal(ready.scriptVersion,undefined);assert.equal(ready.text,undefined);
+   const response=await capturePreview(cache,ready.url);assert.equal(response.body,'binary-content');assert.equal(response.headers['content-type'],mime);
+   assert.match(String(response.headers['content-security-policy']),/^sandbox; default-src 'none';/);
+   await assert.rejects(cache.interactive(ready.url.split('/')[2],'not-an-html-version','owner'),{status:404});
+   await assert.rejects(capturePreview(cache,ready.url,'neighbor.png'),{status:403});
+  }
+  assert.equal(calls.length,5);assert.ok(calls.every(call=>call.source==='remote-runner'&&call.task==='task'&&call.approved==='/approved/'+call.href));
+  const ready=await cache.prepare('','task','image.png',false,()=>allowed);allowed=false;
+  await assert.rejects(capturePreview(cache,ready.url),{status:404});
+  await assert.rejects(cache.prepare('','task','image.svg',false,()=>true),{status:400});
+ }finally{await cache.close();}
+});

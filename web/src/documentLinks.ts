@@ -12,7 +12,7 @@ export function documentPath(href:string,base?:string) {
 }
 export function isDocumentLink(href:string) {
   if (/^[a-z][a-z\d+.-]*:/i.test(href) && !/^file:/i.test(href)) return false;
-  try {return /\.(md|markdown|html?)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i.test(decodeURIComponent(href));}
+  try {return /\.(md|markdown|html?|pdf|png|jpe?g|webp)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i.test(decodeURIComponent(href));}
   catch{return false;}
 }
 

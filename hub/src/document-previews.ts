@@ -20,6 +20,7 @@ const MIME: Record<string,string> = {
   '.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8',
   '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon',
   '.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf',
+  '.pdf':'application/pdf',
 };
 const HTML_TAGS=new Set('html head body title style link a abbr address article aside b bdi bdo blockquote br caption cite code col colgroup data dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup hr i img ins kbd li main mark menu nav ol p picture pre q rp rt ruby s samp section small source span strong sub summary sup table tbody td th thead time tr u ul var wbr'.split(' '));
 const SVG_TAGS=new Set('svg a style g defs symbol use path rect circle ellipse line polyline polygon text tspan textpath title desc clippath mask pattern marker lineargradient radialgradient stop image filter feblend fecolormatrix fecomponenttransfer fecomposite feconvolvematrix fediffuselighting fedisplacementmap fedistantlight fedropshadow feflood fefunca fefuncb fefuncg fefuncr fegaussianblur femerge femergenode femorphology feoffset fepointlight fespecularlighting fespotlight fetile feturbulence'.split(' '));
@@ -169,7 +170,7 @@ export class DocumentPreviews {
       if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
       const href=path===entry.name?entry.href:posix.join(posix.dirname(entry.href),path);
       return this.read(entry.source,entry.task,href,path===entry.name?undefined:entry.href,async response=>{
-        if(path===entry.name&&Number(response.headers.get('content-length'))>5*1024*1024)
+        if(path===entry.name&&/\.(?:html?|md|markdown)$/i.test(entry.name)&&Number(response.headers.get('content-length'))>5*1024*1024)
           throw new HttpError(413,'문서 본문은 5 MB까지 미리 볼 수 있습니다');
         const result=await this.files.receive(response,size=>this.collect(size));
         if(result.kind!=='file')throw new HttpError(502,'파일 응답이 필요합니다');
@@ -191,7 +192,7 @@ export class DocumentPreviews {
     href=documentPath(href);
     if(approvedPath!==undefined&&(typeof approvedPath!=='string'||!posix.isAbsolute(approvedPath)||approvedPath.length>4096||/[\x00-\x1f]/.test(approvedPath)))throw new HttpError(400,'확인한 문서의 절대 경로가 필요합니다');
     const ext=posix.extname(href).toLowerCase();
-    if(!['.md','.markdown','.html','.htm'].includes(ext))throw new HttpError(400,'HTML 또는 Markdown 파일만 미리 볼 수 있습니다');
+    if(!['.md','.markdown','.html','.htm','.pdf','.png','.jpg','.jpeg','.webp'].includes(ext))throw new HttpError(400,'HTML, Markdown, PDF 또는 PNG·JPG·WEBP 파일만 미리 볼 수 있습니다');
     if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
     await this.collect(undefined,true);
     const key=JSON.stringify([source,task,href,approvedPath??null]);
@@ -206,7 +207,7 @@ export class DocumentPreviews {
     entry.busy++;entry.at=Date.now();
     try {
       const path=await this.file(entry,entry.name);
-      const kind=ext==='.md'||ext==='.markdown'?'markdown':'html';
+      const kind=ext==='.md'||ext==='.markdown'?'markdown':ext==='.html'||ext==='.htm'?'html':ext==='.pdf'?'pdf':'image';
       const text=kind==='markdown'?await readFile(path,'utf8'):undefined;
       const scriptVersion=kind==='html'?versionOf(entry.identity,await readFile(path)):undefined;
       if(!allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');

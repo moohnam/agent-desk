@@ -139,6 +139,18 @@ test('local and remote HTTP previews require explicit canonical approval and kee
       const replacement = await post({...input, approved_path: second}); assert.equal(replacement.status, 200);
       assert.match(await fetch(url + replacement.body.url).then(r => r.text()), /<body><h1>second fixture<\/h1><\/body>/);
     }
+    for(const name of ['report.pdf','image.png','photo.jpg','photo.jpeg','scan.webp']) {
+      const path=join(outside,name),bytes=Buffer.from([0,255,1,128,10]);await writeFile(path,bytes);
+      for(const [owner,task] of [['',local.task.id],[source.id,remote.task.id]]) {
+        const input={source:owner,task_id:task,href:path};
+        const denied=await post(input);assert.equal(denied.status,403);assert.equal(denied.body.path,path);
+        const ready=await post({...input,approved_path:path});assert.equal(ready.status,200,JSON.stringify(ready.body));
+        assert.equal(ready.body.kind,name.endsWith('.pdf')?'pdf':'image');assert.equal(ready.body.scriptVersion,undefined);
+        const received=await (await fetch(url+ready.body.url)).arrayBuffer();
+        assert.deepEqual(Buffer.from(new Uint8Array(received)),bytes);
+        assert.equal((await fetch(url+ready.body.url.replace(/[^/]*$/,'neighbor.png'))).status,403);
+      }
+    }
     access.isLocal = () => false;
     access.hostAllowed = () => true;
     const cookie = access.addDevice('phone','test')[0].split(';')[0];
