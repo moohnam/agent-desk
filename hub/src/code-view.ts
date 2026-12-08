@@ -211,6 +211,16 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     return {diff,binary:/^Binary files .* differ$/m.test(diff)};
   }
 }
+/** A deleted Git path may have several missing parents. Its existing ancestor still sets the canonical location. */
+async function resolveCodeLinkPath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === path) throw error;
+    return resolve(await resolveCodeLinkPath(parent), basename(path));
+  }
+}
 /** Read a linked source file within the runner's existing task/temporary-file boundary. */
 export async function readCodeLink(cwd: string, href: string, options: {worktree?:string;source?:boolean} = {}): Promise<CodeViewResult> {
   const originalRoot = await realpath(cwd);
@@ -219,10 +229,7 @@ export async function readCodeLink(cwd: string, href: string, options: {worktree
   const root = options.worktree === undefined ? originalRoot : await resolveRegisteredWorktree(originalRoot, options.worktree);
   const lexical = filePath(href, root);
   if(lexical.includes('\0'))throw new HttpError(400,'올바른 파일 경로가 필요합니다');
-  const path = await realpath(lexical).catch(async error=>{
-    if(error.code!=='ENOENT')throw error;
-    return resolve(await realpath(dirname(lexical)),basename(lexical));
-  });
+  const path = await resolveCodeLinkPath(lexical);
   const inside = (base:string, target:string) => { const rel=relative(base,target); return rel!=='' && !isAbsolute(rel) && rel!=='..' && !rel.startsWith(`..${sep}`); };
   if (!isCodeFile(lexical) || !isCodeFile(path)) throw new HttpError(400,'지원하는 소스·설정 파일만 코드로 볼 수 있습니다');
   if ((!inside(root,path) && !inside(await realpath(tmpdir()),path)) || path.split(sep).includes('.git'))

@@ -324,6 +324,19 @@ test('source links prefer diff and fall back to the complete file for lines outs
  await rm(join(root,'config.json'));assert.match((await readCodeLink(root,'config.json')).diff!,/-\{\}/);
 }));
 
+test('source links reveal deleted lines after their parent directories are removed',async()=>repo(async(root,git)=>{
+  const path='obsolete/nested/feature.ts';
+  await mkdir(join(root,'obsolete','nested'),{recursive:true});
+  await writeFile(join(root,path),'first line\nsecond line\n');
+  git('add',path);git('commit','-m','add feature');
+  await rm(join(root,'obsolete'),{recursive:true});
+  const linked=await readCodeLink(root,path+'#L2');
+  assert.equal(linked.path,path);
+  assert.equal(linked.line,2);
+  assert.equal(linked.files.find(file=>file.path===path)?.status,'deleted');
+  assert.match(linked.diff!,/-second line/);
+}));
+
 test('non-Git workspaces read supported source files with bounded binary-safe reads',async()=>{
  const root=await mkdtemp(join(tmpdir(),'desk-source-test-'));
  try {
