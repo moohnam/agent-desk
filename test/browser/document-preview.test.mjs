@@ -206,6 +206,7 @@ test('text viewers retain invalid source, highlight JSON and format without chan
  const f=await fixture();let browser;
  f.state.texts['data.json']='{"large":9007199254740993123,"x":"<script>unsafe</script>","arr":[1,2]}';
  f.state.texts['broken.json']='{"broken": nope}';
+ f.state.texts['deep.json']='['.repeat(257)+'0'+']'.repeat(257);
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
@@ -219,7 +220,40 @@ test('text viewers retain invalid source, highlight JSON and format without chan
   assert.equal(await page.$('.text-file-scroll script'),null);
   await open('broken.json');await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].some(el=>el.textContent.includes('문법 오류:')));
   const broken=await page.$$eval('.document-card',els=>els.find(el=>el.textContent.includes('문법 오류:')).textContent);assert.match(broken,/"broken": nope/);
+  await open('deep.json');
+  await page.waitForFunction(()=>[...document.querySelectorAll('[role="status"]')].some(el=>el.textContent.includes('중첩이 너무 깊어')));
+  const limited=await page.$$eval('.document-card',cards=>{
+   const card=cards.find(el=>el.querySelector('strong')?.textContent==='deep.json');
+   return {message:card.querySelector('[role="status"]').textContent,source:card.querySelector('.text-file-line code').textContent,
+    disabled:[...card.querySelectorAll('button')].find(el=>el.textContent==='정돈 보기').disabled};
+  });
+  assert.doesNotMatch(limited.message,/문법 오류/);assert.equal(limited.source,f.state.texts['deep.json']);assert.equal(limited.disabled,true);
   assert.equal(f.state.activations,0);
+ }finally{await browser?.close();await f.close()}
+});
+
+test('the entire row range is reachable for a multi-million-line text and empty files have no row range', {timeout:45_000},async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['many.txt']='x\n'.repeat(1_699_999)+'END';
+ f.state.texts['empty.txt']='';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  const open=href=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+  await open('many.txt');await page.waitForSelector('.text-file-line[data-line="1"]');
+  await page.$eval('.text-file-scroll',el=>el.scrollTop=(el.scrollHeight-el.clientHeight)/2);
+  await page.waitForSelector('.text-file-line[data-line="850000"]');
+  await page.$eval('.text-file-scroll',el=>el.scrollTop=el.scrollHeight);
+  await page.waitForFunction(()=>{
+   const row=document.querySelector('.text-file-line[data-line="1700000"]');
+   if(!row)return false;
+   const viewport=row.closest('.text-file-scroll').getBoundingClientRect(),rect=row.getBoundingClientRect();
+   return rect.top>=viewport.top&&rect.bottom<=viewport.bottom+1&&row.querySelector('code').textContent==='END';
+  });
+  assert.ok(await page.$$eval('.text-file-line',els=>els.length)<100);
+  await open('empty.txt');
+  await page.waitForFunction(()=>[...document.querySelectorAll('.text-file-tools .small')].some(el=>el.textContent==='전체 0행'));
  }finally{await browser?.close();await f.close()}
 });
 

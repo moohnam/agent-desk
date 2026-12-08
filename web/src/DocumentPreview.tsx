@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, 
 import { FileText, RotateCw, Shield, ShieldCheck, X } from 'lucide-react';
 import { api } from './api.ts';
 import { Markdown } from './Markdown.tsx';
-import { previewLink } from './documentLinks.ts';
+import { previewLink, previewCodeLink } from './documentLinks.ts';
 import { DocumentLink } from './DocumentLink.tsx';
 import { splitId } from './federation.ts';
 import { ReferenceMoveButtons } from './ReferenceMoveButtons.tsx';
@@ -30,7 +30,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   onMove:(href:string,direction:-1|1)=>void; onResolve:(href:string,identity:string|undefined)=>void;
   onRemove:(href:string)=>void; onError:(message:string)=>void;
 }) {
-  const openLink=useCallback((path:string)=>{if(!previewLink(taskId,path))void api.open(path,taskId).catch((e:Error)=>onError(e.message));},[taskId,onError]);
+  const openLink=useCallback((path:string)=>{if(!previewLink(taskId,path)&&!previewCodeLink(taskId,path))void api.open(path,taskId).catch((e:Error)=>onError(e.message));},[taskId,onError]);
   const remove=useCallback(()=>onRemove(href),[href,onRemove]);
   const scope=JSON.stringify([taskId,href]);
   const [script,setScript]=useState<{scope:string;version:string}|null>(null);
