@@ -304,7 +304,9 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   mask-image: linear-gradient(to bottom, #000 70%, transparent); -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); }
 .post.alert .body { color: var(--bad); }
 .mention { color: var(--accent); }
-.hex-color { color: var(--hex); white-space: nowrap; }
+/* Keep the tested column surface behind the code when the surrounding card changes color. */
+.post:is(:hover, .selected, .picked) { --hex-surface: var(--col); }
+.hex-color { color: var(--hex); background-color: var(--hex-surface, transparent); white-space: nowrap; }
 .hex-color::after {
   content: "";
   display: inline-block;
@@ -320,6 +322,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 }
 @media (prefers-color-scheme: dark) {
   .hex-color[data-dark] { background-color: #fff; border-radius: 4px; padding: 0 3px; }
+  .hex-color[data-dark="black"] { background-color: #000; }
 }
 .link.more { display: block; margin-top: 2px; }
 

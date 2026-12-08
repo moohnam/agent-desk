@@ -20,7 +20,7 @@ test('hex color codes render in their own color; low-contrast ones get a chip pe
     // The written text is kept as-is, including its case.
     assert.equal(html('배경 #FFFFFF 글자'), '<p>배경 <span class="hex-color" style="--hex:#FFFFFF" data-bright="">#FFFFFF</span> 글자</p>');
     // Verify the actual text, background and trailing swatch under both themes.
-    await page.setContent(`<div>${html('#FFFFFF 와 #4f46e5 와 #0b0d11')}</div>`);
+    await page.setContent(`<div>${html('#FFFFFF 와 #4f46e5 와 #0b0d11 #AAAAAA #555555 #767676 #777777')}</div>`);
     await page.addStyleTag({ content: await readFile(new URL('../../web/src/styles.css', import.meta.url), 'utf8') });
     const read = () => page.$$eval('.hex-color', els => els.map(el => {
       const style = getComputedStyle(el);
@@ -30,10 +30,17 @@ test('hex color codes render in their own color; low-contrast ones get a chip pe
     }));
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
     const white='rgb(255, 255, 255)', black='rgb(0, 0, 0)', blue='rgb(79, 70, 229)', dark='rgb(11, 13, 17)', clear='rgba(0, 0, 0, 0)';
+    const gray=(v)=>`rgb(${v}, ${v}, ${v})`;
     const expected=(color,background)=>({color,background,swatch:color,visible:true});
-    assert.deepEqual(await read(), [expected(white,black),expected(blue,clear),expected(dark,clear)]);
+    assert.deepEqual(await read(), [expected(white,black),expected(blue,clear),expected(dark,clear),expected(gray(170),black),expected(gray(85),clear),expected(gray(118),clear),expected(gray(119),black)]);
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
-    assert.deepEqual(await read(), [expected(white,clear),expected(blue,clear),expected(dark,white)]);
-    assert.equal(await page.$eval('p', el=>el.textContent),'#FFFFFF 와 #4f46e5 와 #0b0d11');
+    assert.deepEqual(await read(), [expected(white,clear),expected(blue,white),expected(dark,white),expected(gray(170),clear),expected(gray(85),white),expected(gray(118),white),expected(gray(119),black)]);
+    const card = await page.$('div');
+    await card.evaluate(el=>el.classList.add('post'));
+    await card.hover();
+    assert.equal((await read())[3].background,'rgb(20, 23, 29)');
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
+    assert.equal((await read())[5].background,white);
+    assert.equal(await page.$eval('p', el=>el.textContent),'#FFFFFF 와 #4f46e5 와 #0b0d11 #AAAAAA #555555 #767676 #777777');
   } finally { await browser.close(); }
 });
