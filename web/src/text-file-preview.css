@@ -1,6 +1,6 @@
 .text-file-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0}
 .text-file-tools .btn[aria-pressed=true]{background:var(--hover);font-weight:600}
-.text-file-scroll{height:min(60vh,600px);min-height:180px;overflow:auto;border:1px solid var(--border);border-radius:6px;overscroll-behavior:contain}
+.text-file-scroll{height:min(60vh,600px);min-height:180px;overflow:auto;border:1px solid var(--border);border-radius:6px;overscroll-behavior:contain;overflow-anchor:none}
 .text-file-lines{position:relative;font:12px/21px ui-monospace,SFMono-Regular,Menlo,monospace;min-width:100%;width:max-content}
 .text-file-line{display:flex;height:21px;white-space:pre}
 .text-file-line code{font:inherit;padding:0 16px 0 10px}

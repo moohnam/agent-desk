@@ -9,13 +9,13 @@ import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, GitCompare, Quote } fro
 import hljs from 'highlight.js/lib/common';
 import { api } from './api.ts';
 import type { CodeSendResult } from './codeSend.ts';
-import { firstCodeFile, diffLines, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
+import { firstCodeFile, diffLines, isCodeFile, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
 const languages: Record<string,string> = {ts:'typescript',tsx:'typescript',js:'javascript',jsx:'javascript',py:'python',rb:'ruby',rs:'rust',go:'go',sh:'bash',yml:'yaml',yaml:'yaml',json:'json',css:'css',html:'xml',md:'markdown',sql:'sql',c:'c',h:'c',cpp:'cpp',java:'java'};
 function language(path: string) {
   const extension = path.split('.').at(-1) ?? '';
   return Object.hasOwn(languages, extension) ? languages[extension] : undefined;
 }
-const STATUS: Record<CodeViewResult['files'][number]['status'], [string, string]> = { modified: ['M', '수정'], added: ['A', '추가'], deleted: ['D', '삭제'], untracked: ['U', '새 파일'] };
+const STATUS: Record<CodeViewResult['files'][number]['status'], [string, string]> = { modified: ['M', '수정'], added: ['A', '추가'], deleted: ['D', '삭제'], untracked: ['U', '새 파일'], unchanged: ['=', '원문'] };
 const branchLabel = (ref:string) => ref.startsWith('refs/remotes/')
   ? `${ref.slice('refs/remotes/'.length)} (원격 추적)`
   : `${ref.slice('refs/heads/'.length)} (로컬)`;
@@ -31,6 +31,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   const [history,setHistory]=useState<NonNullable<CodeViewResult['commits']>>([]);
   const [selected,setSelected]=useState<string>();
   const [content,setContent]=useState<CodeViewResult>();
+  const [viewMode,setViewMode]=useState<'auto'|'source'|'diff'>('auto');
   const [error,setError]=useState('');
   const [listError,setListError]=useState('');
   const [pickerError,setPickerError]=useState('');
@@ -62,7 +63,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     const picker=refreshPicker ? updatePicker().catch(e=>{if(!controller.signal.aborted)setPickerError(e.message);}) : undefined;
     const prefetched=revision===0 ? opening.takeList(panel) : undefined;
     const list=prefetched ?? api.codeView(taskId,undefined,controller.signal,undefined,commit||undefined,{
-      ...comparison,refreshMetadata:refresh,
+      ...comparison,refreshMetadata:refresh,...(opening.href&&!commit&&!base&&!target?{href:opening.href}:{}),
     });
     void Promise.all([list,picker]).then(([data])=>{
       if(controller.signal.aborted)return;
@@ -77,7 +78,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
       setReading(data.files.length>0);
       setSnapshot({data,revision,prefetched:!!prefetched});
       // The tree lists root files first, so open on the first of those.
-      const first=firstCodeFile(data.files);
+      const first=data.files.find(file=>file.path===data.path)??firstCodeFile(data.files);
       setSelected(previous=>data.files.some(file=>keyOf(file)===previous)?previous:first?keyOf(first):undefined);
     }).catch(e=>{if(!controller.signal.aborted){
       if(refresh && base && target)void updatePicker().catch(()=>{}); // A selected branch may have disappeared.
@@ -96,10 +97,13 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     setReading(true);setError('');setContent(undefined);
     const listing = snapshot.data;
     const selectedWorktree = worktree || (worktree === '' && listing.registeredWorktree ? listing.root : null);
-    const first=snapshot.prefetched ? opening.takeFirst(path,kind) : undefined;
-    const read=first ?? api.codeView(taskId,path,controller.signal,kind,commit||undefined,{...comparison,worktree:selectedWorktree});
+    const inline=viewMode==='auto'&&listing.path===path&&(listing.source!==undefined||listing.diff!==undefined||listing.binary!==undefined)?Promise.resolve(listing):undefined;
+    const first=(snapshot.prefetched && viewMode==='auto' ? opening.takeFirst(path,kind) : undefined)??inline;
+    const source=viewMode==='source'||file?.status==='unchanged'||(viewMode==='auto'&&listing.path===path&&listing.source!==undefined);
+    const read=first ?? api.codeView(taskId,path,controller.signal,kind,commit||undefined,{...comparison,worktree:selectedWorktree,...(source?{sourceView:true}:{}),...(source&&listing.path===path&&listing.line?{href:opening.href}:{} )});
     void read.then(result=>{
       if(controller.signal.aborted)return;
+      if(source&&result.source===undefined&&!result.binary)throw new Error('파일 원문을 보려면 허브와 러너를 업데이트해 주세요');
       const uncommitted = !listing.commit && !listing.baseId;
       if(result.root!==listing.root || result.commit!==listing.commit || result.baseId!==listing.baseId || result.targetId!==listing.targetId
         || (uncommitted && result.head!==listing.head))
@@ -108,10 +112,11 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     }).catch(e=>{if(!controller.signal.aborted)setError(e.message);})
       .finally(()=>{if(!controller.signal.aborted)setReading(false);});
     return()=>{controller.abort();if(first)opening.controller.abort();};
-  },[taskId,path,kind,snapshot,revision,commit,base,target,worktree,opening]);
+  },[taskId,path,kind,snapshot,revision,commit,base,target,worktree,opening,viewMode]);
   useEffect(()=>{setLimit(200);setContent(undefined);if(scroll.current)scroll.current.scrollTop=0;},[selected]);
   // The diff --git, index and ---/+++ lines before a hunk repeat what the file head shows; mode and rename lines stay.
   const rows=useMemo(()=>{
+    if(content?.source!==undefined){const lines=content.source.split('\n');if(lines.at(-1)==='')lines.pop();return lines.map((text,index)=>({kind:'context' as const,text,next:index+1,old:undefined}));}
     const all=diffLines(content?.diff??'');
     const first=all.findIndex(row=>row.kind==='header'&&row.text.startsWith('@@'));
     return all.filter((row,index)=>(first>=0&&index>=first)||!/^(diff --git |index |--- |\+\+\+ )/.test(row.text));
@@ -127,18 +132,18 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
       const numbers=picked.flatMap(row=>row[side]===undefined?[]:[row[side]!]);
       return numbers.length ? numbers[0]===numbers.at(-1)?String(numbers[0]):numbers[0]+'–'+numbers.at(-1) : '없음';
     };
-    const snippet=picked.map(row=>(row.kind==='add'?'+':row.kind==='delete'?'-':row.kind==='context'?' ':'')+row.text).join('\n');
-    const metadata=JSON.stringify(content?.root)+' / '+JSON.stringify(path)+' · '+(content?.baseId?content.base+' ('+content.baseId+') → '+content.target+' ('+content.targetId+')':commit||'미커밋 (HEAD '+(content?.head??'없음')+')')+
+    const snippet=picked.map(row=>(content?.source!==undefined?'':row.kind==='add'?'+':row.kind==='delete'?'-':row.kind==='context'?' ':'')+row.text).join('\n');
+    const metadata=JSON.stringify(content?.root)+' / '+JSON.stringify(path)+' · '+(content?.source!==undefined?'현재 파일 원문':content?.baseId?content.base+' ('+content.baseId+') → '+content.target+' ('+content.targetId+')':commit||'미커밋 (HEAD '+(content?.head??'없음')+')')+
       ' · 이전 '+positions('old')+' / 이후 '+positions('next');
     const body=metadata+'\n'+snippet;
     const fence='`'.repeat(Array.from(body.matchAll(/`+/g)).reduce((n,m)=>Math.max(n,m[0].length+1),3));
-    return fence+'diff\n'+body+'\n'+fence;
+    return fence+(content?.source!==undefined?(language(path)??'text'):'diff')+'\n'+body+'\n'+fence;
   };
   const lang=path&&language(path);
-  const changeWorktree=(path:string|null)=>{setWorktree(path);setSnapshot(undefined);setContent(undefined);setSelected(undefined);setRevision(n=>n+1);};
+  const changeWorktree=(path:string|null)=>{setWorktree(path);setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);};
   const stats=snapshot?.data.files.reduce((sum,file)=>({
     added:sum.added+(file.additions??0),deleted:sum.deleted+(file.deletions??0),
-    binary:sum.binary+(file.binary?1:0),unknown:sum.unknown+(!file.binary&&(file.additions===undefined||file.deletions===undefined)?1:0),
+    binary:sum.binary+(file.binary?1:0),unknown:sum.unknown+(file.status!=='unchanged'&&!file.binary&&(file.additions===undefined||file.deletions===undefined)?1:0),
   }),{added:0,deleted:0,binary:0,unknown:0});
   const sessionWorktree = 'session-worktree';
   // Files grouped by folder in the order they first appear; the tree and [ ] follow this order.
@@ -157,7 +162,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   const shown=query?groups.map(([folder,items])=>[folder,items.filter(item=>item.path.toLowerCase().includes(query))] as const).filter(([,items])=>items.length):groups;
   const ordered=shown.flatMap(([,items])=>items);
   const position=ordered.findIndex(item=>keyOf(item)===selected);
-  const choose=(item:CodeViewResult['files'][number]|undefined)=>{if(item&&keyOf(item)!==selected){setContent(undefined);setSelected(keyOf(item));}};
+  const choose=(item:CodeViewResult['files'][number]|undefined)=>{if(item&&keyOf(item)!==selected){setContent(undefined);setViewMode('auto');setSelected(keyOf(item));}};
   const nav=useRef<HTMLElement>(null);
   useEffect(()=>{if(selected)nav.current?.querySelector(`[data-file-key="${CSS.escape(selected)}"]`)?.scrollIntoView({block:'nearest'});},[selected]);
   // Hunks: the @@ rows; the current one follows the scroll position.
@@ -170,6 +175,11 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(index>=limit)setLimit(Math.ceil((index+1)/200)*200);
     requestAnimationFrame(()=>{scroll.current?.querySelector(`[data-diff-row="${index}"]`)?.scrollIntoView({block:'start'});if(hold)jumped.current=scroll.current?.scrollTop;});
   };
+  useEffect(()=>{
+    if(!content?.line)return;
+    const index=rows.findIndex(row=>row.next===content.line);
+    if(index>=0)reveal(index,true);
+  },[content,rows]);
   const goHunk=(dir:1|-1)=>{const next=Math.max(0,Math.min(hunks.length-1,hunk+dir));if(hunks[next]===undefined)return;setHunk(next);reveal(hunks[next],true);};
   const followHunk=()=>{
     const pane=scroll.current;if(!pane||!hunks.length)return;
@@ -245,7 +255,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     return numbers.length?numbers[0]===numbers.at(-1)?String(numbers[0]):`${numbers[0]}–${numbers.at(-1)}`:'';
   };
   const fileName=(item:CodeViewResult['files'][number])=>item.path.slice(item.path.lastIndexOf('/')+1);
-  const counts=(item:CodeViewResult['files'][number])=>item.binary?<span className="code-count">바이너리</span>
+  const counts=(item:CodeViewResult['files'][number])=>item.status==='unchanged'?<span className="code-count">원문</span>:item.binary?<span className="code-count">바이너리</span>
     :item.additions===undefined||item.deletions===undefined?<span className="code-count">미집계</span>
     :<span className="code-count"><b className="add">+{item.additions}</b><b className="del">−{item.deletions}</b></span>;
   // One mark per kind and half percent of height, so a huge diff does not draw a mark per line.
@@ -312,25 +322,25 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>코드 변경</strong><span className="code-task" title={title}>{title}</span><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={loading} onClick={()=>{refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>{content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={loading} onClick={()=>{refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     <div className="code-scope-bar">
-      <select aria-label="변경 기준" value={base&&target?'__branches':commit} onChange={e=>{
-        setCommit(e.target.value);setBase('');setTarget('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setRevision(n=>n+1);
+      <select aria-label="변경 기준" disabled={snapshot?.data.git===false} value={base&&target?'__branches':commit} onChange={e=>{
+        setCommit(e.target.value);setBase('');setTarget('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);
       }}>
         <option value="">미커밋 변경</option>{base&&target&&<option value="__branches">브랜치 비교 중</option>}
         {commit&&!history.some(item=>item.id===commit)&&<option value={commit}>{commit.slice(0,12)}</option>}
         {history.map(item=><option key={item.id} value={item.id}>{item.id.slice(0,8)} · {item.subject}</option>)}
       </select>
       {!!branches.length&&<details className="code-branches"><summary><GitCompare size={14}/>브랜치 비교</summary><div className="code-branch-pick">
-        <select aria-label="기준 브랜치" value={base} onChange={e=>{setBase(e.target.value);setCommit('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setRevision(n=>n+1);}}><option value="">기준 선택</option>{branches.map(item=><option key={item.ref} value={item.ref}>{branchLabel(item.ref)}</option>)}</select>
+        <select aria-label="기준 브랜치" value={base} onChange={e=>{setBase(e.target.value);setCommit('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);}}><option value="">기준 선택</option>{branches.map(item=><option key={item.ref} value={item.ref}>{branchLabel(item.ref)}</option>)}</select>
         <span>→</span>
-        <select aria-label="대상 브랜치" value={target} onChange={e=>{setTarget(e.target.value);setCommit('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setRevision(n=>n+1);}}><option value="">대상 선택</option>{branches.map(item=><option key={item.ref} value={item.ref}>{branchLabel(item.ref)}</option>)}</select>
+        <select aria-label="대상 브랜치" value={target} onChange={e=>{setTarget(e.target.value);setCommit('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);}}><option value="">대상 선택</option>{branches.map(item=><option key={item.ref} value={item.ref}>{branchLabel(item.ref)}</option>)}</select>
       </div><small>기준 → 대상의 파일 차이입니다. 원격 브랜치는 마지막으로 받아온 상태이며 자동 fetch하지 않습니다.</small></details>}
-      {stats&&<span className="code-stats" aria-label="비교 범위 변경량">{snapshot!.data.files.length}개 파일 <b className="add">+{stats.added}</b> <b className="del">−{stats.deleted}</b>{stats.binary>0&&` · 바이너리 ${stats.binary}개`}{stats.unknown>0&&` · 미집계 ${stats.unknown}개 (합계 제외)`}</span>}
+      {stats&&snapshot?.data.files.some(file=>file.status!=='unchanged')&&<span className="code-stats" aria-label="비교 범위 변경량">{snapshot!.data.files.filter(file=>file.status!=='unchanged').length}개 변경 파일 <b className="add">+{stats.added}</b> <b className="del">−{stats.deleted}</b>{stats.binary>0&&` · 바이너리 ${stats.binary}개`}{stats.unknown>0&&` · 미집계 ${stats.unknown}개 (합계 제외)`}</span>}
     </div>
     <div className="code-scope"><span className="code-root" title={snapshot?.data.root}>{snapshot?.data.root??'작업 폴더 확인 중…'}</span>
       {!!worktrees.length&&<select aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path}>{item.path} {item.branch?'· '+item.branch.replace('refs/heads/',''):''}</option>)}</select>}
-      <small>{base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`} · 읽기 전용</small></div>
+      <small>{snapshot?.data.git===false?'Git 없는 작업 폴더':base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`} · 읽기 전용</small></div>
     {pickerError&&<p role="alert">커밋·브랜치 목록 갱신 실패: {pickerError}</p>}
     {listError&&<p role="alert">목록 갱신 실패: {listError}{snapshot?' · 마지막으로 읽은 목록입니다.':''}</p>}
     {listError===REGISTERED_WORKTREE_UNAVAILABLE&&<button onClick={()=>changeWorktree(null)}>세션 작업 폴더 보기</button>}
@@ -355,12 +365,13 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
           <span className="code-path" title={file.path}>{file.path.includes('/')&&<span>{file.path.slice(0,file.path.lastIndexOf('/')+1)}</span>}<b>{fileName(file)}</b></span>
           {position>=0&&<small>{position+1} / {ordered.length}</small>}{counts(file)}
           {hunks.length>1&&<span className="code-hunks"><button aria-label="이전 헝크" title="이전 헝크 (p)" disabled={hunk<=0} onClick={()=>goHunk(-1)}><ChevronUp size={15}/></button><small>헝크 {hunk+1} / {hunks.length}</small><button aria-label="다음 헝크" title="다음 헝크 (n)" disabled={hunk>=hunks.length-1} onClick={()=>goHunk(1)}><ChevronDown size={15}/></button></span>}
+          {!commit&&!base&&!target&&isCodeFile(file.path)&&<button disabled={loading||file.status==='unchanged'} aria-label={content?.source!==undefined?'diff 보기':'파일 원문 보기'} onClick={()=>setViewMode(content?.source!==undefined?'diff':'source')}>{content?.source!==undefined?'diff':'원문'}</button>}
           <button aria-label="긴 줄 줄바꿈" aria-pressed={wrap} title="긴 줄 줄바꿈" onClick={()=>setDiffWrap(!wrap)}><WrapText size={15}/></button>
         </div>}
         {error&&<p role="alert">{error}</p>}
         {loading&&<p role="status">변경을 불러오는 중…</p>}
         <div className="code-diff-area">
-          <div className={`${wrap?'code-diff wrap':'code-diff'}${onQuote?' pickable':''}`} ref={scroll} tabIndex={0} aria-label="파일 diff" onScroll={followHunk}
+          <div className={`${wrap?'code-diff wrap':'code-diff'}${onQuote?' pickable':''}`} ref={scroll} tabIndex={0} aria-label={content?.source!==undefined?'파일 원문':'파일 diff'} onScroll={followHunk}
             onPointerDown={e=>{
               pointer.current=e.pointerType;
               // A finger drag scrolls; touch picks on tap (see onClick).
@@ -387,9 +398,9 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
               const html=highlight(index);
               const sign=row.kind==='add'?'+':row.kind==='delete'?'-':'';
               // The sign is a button for the keyboard: Enter picks the line, Shift+Enter extends to it.
-              return <div key={index} data-diff-row={index} className={`code-line ${row.kind}${index>=start && index<=end?' quoted':''}`}><span className="code-number">{row.old??''}</span><span className="code-number">{row.next??''}</span>
+              return <div key={index} data-diff-row={index} className={`code-line ${row.kind}${content?.line===row.next?' linked-line':''}${index>=start && index<=end?' quoted':''}`}>{content?.source===undefined&&<span className="code-number">{row.old??''}</span>}<span className="code-number">{row.next??''}</span>
                 {onQuote&&row.kind!=='header'
-                  ?<button type="button" className="code-sign" aria-label={`diff ${index+1}번째 줄 선택`} aria-pressed={index>=start&&index<=end} tabIndex={index===signStop?0:-1} onFocus={()=>setCursor({rows,index})}
+                  ?<button type="button" className="code-sign" aria-label={`${content?.source!==undefined?'원문':'diff'} ${index+1}번째 줄 선택`} aria-pressed={index>=start&&index<=end} tabIndex={index===signStop?0:-1} onFocus={()=>setCursor({rows,index})}
                     onClick={e=>{if(e.detail===0)pick(index,e.shiftKey);}}
                     onKeyDown={e=>{if((e.key==='ArrowDown'||e.key==='ArrowUp')&&!e.altKey&&!e.metaKey&&!e.ctrlKey){e.preventDefault();moveSign(index,e.key==='ArrowDown'?1:-1,e.shiftKey);}}}>{sign}</button>
                   :<span className="code-sign">{sign}</span>}
@@ -406,7 +417,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
         {/* Mounted while nothing is picked too, so the chosen template and sent state outlive a pick. */}
         {onQuote&&onSend&&<CodeActions taskId={taskId} quote={active?selectedQuote():undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
           onQuote={text=>{onQuote(text);setRange(undefined);}} onSend={onSend} onClear={clear}
-          onCopy={control=>writeClipboardText(picked.map(row=>(row.kind==='add'?'+':row.kind==='delete'?'-':' ')+row.text).join('\n'),control)}/>}
+          onCopy={control=>writeClipboardText(picked.map(row=>(content?.source!==undefined?'':row.kind==='add'?'+':row.kind==='delete'?'-':' ')+row.text).join('\n'),control)}/>}
         {onQuote&&onSend&&!active&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 답글에 인용하거나 바로 보낼 수 있습니다</p>}
       </section>
     </div>

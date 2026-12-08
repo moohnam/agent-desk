@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {workspaceDocumentPath,workspaceFile} from '../../hub/src/shared-files.ts';
+import {createServer} from 'node:http';
+import {extname,resolve,sep} from 'node:path';
+import {test} from 'node:test';
+import puppeteer from 'puppeteer-core';
+import {interactionData} from '../../perf-bench/interaction-data.mjs';
+
+const dist=resolve(import.meta.dirname,'../../web/dist');
+async function fixture(){
+ const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
+ const data=interactionData(2,'short');
+ data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [설정 열기](${project}/settings.json)`;
+ const source=Array.from({length:400},(_,index)=>`const value${index+1} = ${index+1};`).join('\n')+'\n';
+ await writeFile(join(project,'a.ts'),source);await writeFile(join(project,'settings.json'),'{"enabled":true}\n');
+ const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'p'}),getProject:()=>({root_path:project}),setting:()=>null}};
+ const base={root:project,head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[],worktrees:[],commits:[]};
+ const diff='@@ -1,2 +1,2 @@\n-const value1 = 0;\n+const value1 = 1;\n const value2 = 2;\n';
+ const calls=[],downloads=[],opens=[];let origin;
+ const server=createServer(async(req,res)=>{
+  try{
+   const url=new URL(req.url,origin);
+   if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return}
+   if(url.pathname.startsWith('/api/')){
+    let input={};if(req.method!=='GET'){let raw='';for await(const chunk of req)raw+=chunk;input=raw?JSON.parse(raw):{}}
+    let body=data(url);
+    if(url.pathname==='/api/code-view'){
+     calls.push(input);assert.equal(typeof input.source,'string','runner source must survive source-view options');
+     body=input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
+      :input.href||input.sourceView?{...base,path:'a.ts',source,line:350}
+      :input.path?{...base,path:'a.ts',diff}:base;
+    }
+    if(url.pathname==='/api/file-path')body={path:await workspaceDocumentPath(hub,url.searchParams.get('task_id'),url.searchParams.get('href'))};
+    if(url.pathname==='/api/file-download'){
+     const href=url.searchParams.get('href'),value=await workspaceFile(hub,url.searchParams.get('task_id'),href);downloads.push(href);
+     try{res.writeHead(200,{'content-type':'application/octet-stream'});res.end(await value.file.readFile());}finally{await value.file.close();}return;
+    }
+    if(url.pathname==='/api/open')opens.push(input);
+    if(url.pathname==='/api/preview'&&req.method==='POST')body={kind:'markdown',name:'guide.md',url:'/_preview/guide/guide.md',text:'[문서 안 코드](a.ts#L350)'};
+    if(url.pathname==='/api/prompt-templates')body={revision:'initial',items:[]};
+    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(body??{}));return;
+   }
+   const path=resolve(dist,'.'+(url.pathname==='/'?'/index.html':url.pathname));
+   if(!path.startsWith(dist+sep))throw Error('path');
+   res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.css':'text/css'})[extname(path)]??'application/octet-stream'});res.end(await readFile(path));
+  }catch(error){res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:error.message}))}
+ });
+ await new Promise(done=>server.listen(0,'127.0.0.1',done));origin=`http://127.0.0.1:${server.address().port}`;
+ return {origin,calls,downloads,opens,sourceHref,project,close:async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));await rm(project,{recursive:true,force:true})}};
+}
+
+test('code links reveal a source line, preserve quoting and switch back to diff; non-Git files open in the same panel',{timeout:30_000},async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.evaluateOnNewDocument(()=>{const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href.startsWith('blob:')){window.__sourceDownloaded=true;return;}return click.call(this);};});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.waitForSelector('a.local-link');
+  await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
+  await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
+  assert.equal(await page.$eval('.linked-line code',node=>node.textContent),'const value350 = 350;');
+  assert.ok(await page.$eval('[aria-label="파일 원문"]',node=>node.scrollTop)>0);
+  await page.$eval('.linked-line .code-sign',node=>node.click());await page.waitForSelector('[aria-label="코드 전송 내용"]');
+  const quote=await page.$eval('[aria-label="코드 전송 내용"]',node=>node.textContent);
+  assert.match(quote,/현재 파일 원문/);assert.match(quote,/이후 350/);assert.match(quote,/const value350 = 350;/);
+  await page.click('[aria-label="선택 해제"]');await page.click('[aria-label="diff 보기"]');
+  await page.waitForSelector('[aria-label="파일 diff"] .add');assert.match(await page.$eval('[aria-label="파일 diff"]',node=>node.textContent),/value1 = 1/);
+  await page.click('[aria-label="파일 원문 보기"]');await page.waitForSelector('[aria-label="파일 원문"]');
+  assert.ok(f.calls.some(input=>input.sourceView===true));
+  await page.click('[aria-label="diff 보기"]');await page.waitForSelector('[aria-label="파일 diff"] .add');
+  await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-code-open',{detail:{taskId:'t9',href}})),f.sourceHref);
+  await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
+  await page.click('[aria-label="코드 창 닫기"]');
+  await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='설정 열기').click());
+  await page.waitForSelector('[aria-label="파일 원문"]');assert.match(await page.$eval('[aria-label="파일 원문"]',node=>node.textContent),/enabled/);
+  assert.equal(await page.$eval('[aria-label="변경 기준"]',node=>node.disabled),true);
+  await page.click('[aria-label="코드 창 닫기"]');
+  await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100})));
+  await page.waitForFunction(()=>[...document.querySelectorAll('[role=menuitem]')].filter(node=>!node.disabled).length===2);
+  await page.evaluate(()=>[...document.querySelectorAll('[role=menuitem]')].find(node=>node.textContent==='원본 파일 다운로드').click());
+  await page.waitForFunction(()=>window.__sourceDownloaded===true);assert.deepEqual(f.downloads,[f.sourceHref]);
+  await page.evaluate(()=>{window.__TAURI__={};[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100}));});
+  await page.waitForFunction(()=>[...document.querySelectorAll('[role=menuitem]')].some(node=>node.textContent==='기본 앱으로 열기'&&!node.disabled));
+  await page.evaluate(()=>[...document.querySelectorAll('[role=menuitem]')].find(node=>node.textContent==='기본 앱으로 열기').click());
+  await page.waitForFunction(()=>!document.querySelector('[role=menu]'));assert.equal(f.opens.at(-1).href,f.project+'/a.ts');await page.evaluate(()=>delete window.__TAURI__);
+  await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t9',href}})),f.project+'/guide.md');
+  await page.waitForFunction(()=>[...document.querySelectorAll('.document-card a.local-link')].some(link=>link.textContent==='문서 안 코드'));
+  await page.evaluate(()=>[...document.querySelectorAll('.document-card a.local-link')].find(link=>link.textContent==='문서 안 코드').click());
+  await page.waitForSelector('[aria-label="파일 원문"] .linked-line');assert.equal(f.opens.length,1);
+ }finally{await browser?.close();await f.close()}
+});
