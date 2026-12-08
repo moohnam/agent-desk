@@ -39,7 +39,8 @@ test('desktop Backspace preserves editing; emphasis matches both approved palett
       ['light', 'rgb(198, 106, 0)', 'rgb(113, 140, 0)'],
       ['dark', 'rgb(165, 180, 252)', 'rgb(94, 234, 212)'],
     ]) {
-      await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: theme }]);
+      await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: theme === 'dark' ? 'light' : 'dark' }]);
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
       const styles = await page.evaluate(() => ['bold', 'italic', 'nested'].map(id => {
         const s = getComputedStyle(document.getElementById(id)); return { color: s.color, size: parseFloat(s.fontSize) };
       }));

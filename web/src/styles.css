@@ -13,20 +13,18 @@
   --proj-5: #6fbb02; --proj-6: #9e7b0b; --proj-7: #b58eec; --proj-8: #0b6e37;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --md-bold: #a5b4fc; --md-italic: #5eead4;
-    --bg: #0b0d11; --col: #14171d; --col-head: #171a21; --hover: #1a1e26; --sel: #1d2140;
-    --border: #252a34; --line: #343a47; --text: #e6e8ec; --muted: #9aa2b1; --faint: #687083;
-    --accent: #8b93ff; --accent-soft: #1e2244; --accent-text: #0b0d11;
-    --warn: #fbbf5a; --warn-bg: #241c0d; --warn-border: #7a5717; --warn-strong: #f59e0b;
-    --run: #7cc4f0; --run-bg: #10222f; --bad: #fca5a5; --bad-bg: #2a1416; --bad-border: #6b2a2e;
-    --good: #86efac; --good-bg: #10241a; --code: #1c2028;
-    --shadow: 0 1px 2px rgb(0 0 0 / .4), 0 8px 24px rgb(0 0 0 / .35);
-    --proj-1: #4595ff; --proj-2: #f05086; --proj-3: #17c9c5; --proj-4: #a245c5;
-    --proj-5: #8bd93c; --proj-6: #bb962e; --proj-7: #cfaffe; --proj-8: #0a8c48;
-    color-scheme: dark;
-  }
+:root[data-theme="dark"] {
+  --md-bold: #a5b4fc; --md-italic: #5eead4;
+  --bg: #0b0d11; --col: #14171d; --col-head: #171a21; --hover: #1a1e26; --sel: #1d2140;
+  --border: #252a34; --line: #343a47; --text: #e6e8ec; --muted: #9aa2b1; --faint: #687083;
+  --accent: #8b93ff; --accent-soft: #1e2244; --accent-text: #0b0d11;
+  --warn: #fbbf5a; --warn-bg: #241c0d; --warn-border: #7a5717; --warn-strong: #f59e0b;
+  --run: #7cc4f0; --run-bg: #10222f; --bad: #fca5a5; --bad-bg: #2a1416; --bad-border: #6b2a2e;
+  --good: #86efac; --good-bg: #10241a; --code: #1c2028;
+  --shadow: 0 1px 2px rgb(0 0 0 / .4), 0 8px 24px rgb(0 0 0 / .35);
+  --proj-1: #4595ff; --proj-2: #f05086; --proj-3: #17c9c5; --proj-4: #a245c5;
+  --proj-5: #8bd93c; --proj-6: #bb962e; --proj-7: #cfaffe; --proj-8: #0a8c48;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -317,13 +315,9 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   border: 1px solid var(--line);
   border-radius: 2px;
 }
-@media (prefers-color-scheme: light) {
-  .hex-color[data-bright] { background-color: #000; border-radius: 4px; padding: 0 3px; }
-}
-@media (prefers-color-scheme: dark) {
-  .hex-color[data-dark] { background-color: #fff; border-radius: 4px; padding: 0 3px; }
-  .hex-color[data-dark="black"] { background-color: #000; }
-}
+:root[data-theme="light"] .hex-color[data-bright] { background-color: #000; border-radius: 4px; padding: 0 3px; }
+:root[data-theme="dark"] .hex-color[data-dark] { background-color: #fff; border-radius: 4px; padding: 0 3px; }
+:root[data-theme="dark"] .hex-color[data-dark="black"] { background-color: #000; }
 .link.more { display: block; margin-top: 2px; }
 
 .md { white-space: normal; }
