@@ -1,4 +1,5 @@
 import { constants } from 'node:fs';
+import { previewFormat } from '../../shared/file-preview.ts';
 import { createHash } from 'node:crypto';
 import { lstat, mkdtemp, open, opendir, realpath, rm, utimes } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -33,7 +34,7 @@ export class DocumentPermissionError extends HttpError {
   readonly path: string;
   constructor(path: string) { super(403, '프로젝트 밖의 문서입니다. 실제 파일 경로를 확인한 뒤 이 파일만 허용해 주세요.'); this.path = path; }
 }
-const isPreviewDocument = (path: string) => ['.md', '.markdown', '.html', '.htm'].includes(extname(path).toLowerCase());
+const isPreviewDocument = (path: string) => !!previewFormat(path);
 
 /** Task files, temporary artifacts, task-scoped notes, or one explicitly approved document. */
 async function workspaceFileLocation(hub: Hub, taskId: string, href: string, base?: string, approvedPath?: string, sharedRunner = false) {
@@ -74,9 +75,9 @@ async function workspaceFileLocation(hub: Hub, taskId: string, href: string, bas
 
 /** Metadata only, with the same document boundary as preview reads; never return a temporary copy. */
 export async function workspaceDocumentPath(hub: Hub, taskId: string, href: string, approvedPath?: string, sharedRunner = false) {
-  if (!isPreviewDocument(filePath(href, '/'))) throw new HttpError(400, 'Markdown 또는 HTML 문서 경로만 복사할 수 있습니다');
+  if (!isPreviewDocument(filePath(href, '/'))) throw new HttpError(400, '미리보기를 지원하는 파일 경로만 복사할 수 있습니다');
   const { path } = await workspaceFileLocation(hub, taskId, href, undefined, approvedPath, sharedRunner);
-  if (!isPreviewDocument(path)) throw new HttpError(400, 'Markdown 또는 HTML 문서 경로만 복사할 수 있습니다');
+  if (!isPreviewDocument(path)) throw new HttpError(400, '미리보기를 지원하는 파일 경로만 복사할 수 있습니다');
   if (!(await lstat(path)).isFile()) throw new HttpError(400, '일반 파일의 경로만 복사할 수 있습니다');
   return path;
 }

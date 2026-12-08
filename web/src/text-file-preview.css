@@ -1,0 +1,12 @@
+.text-file-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0}
+.text-file-tools .btn[aria-pressed=true]{background:var(--hover);font-weight:600}
+.text-file-scroll{height:min(60vh,600px);min-height:180px;overflow:auto;border:1px solid var(--border);border-radius:6px;overscroll-behavior:contain}
+.text-file-lines{position:relative;font:12px/21px ui-monospace,SFMono-Regular,Menlo,monospace;min-width:100%;width:max-content}
+.text-file-line{display:flex;height:21px;white-space:pre}
+.text-file-line code{font:inherit;padding:0 16px 0 10px}
+.text-file-number{position:sticky;left:0;flex:none;min-width:6em;padding:0 8px;text-align:right;color:var(--muted);background:var(--col);border-right:1px solid var(--border);user-select:none}
+.text-file-preview .hljs-keyword,.text-file-preview .hljs-literal{color:#b86ac7}
+.text-file-preview .hljs-string,.text-file-preview .hljs-attr{color:#449c74}
+.text-file-preview .hljs-number,.text-file-preview .hljs-type{color:#c78b44}
+.text-file-preview .hljs-comment{color:var(--muted);font-style:italic}
+.text-file-preview .hljs-section,.text-file-preview .hljs-title{color:#5299d3}

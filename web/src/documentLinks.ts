@@ -1,4 +1,5 @@
 import { api } from './api.ts';
+import { previewFormat } from '../../shared/file-preview.ts';
 
 /** Local document links share the thread's reading pane; other files retain the OS opener. */
 export const DOCUMENT_OPEN = 'desk-document-open';
@@ -11,9 +12,11 @@ export function documentPath(href:string,base?:string) {
     ? href : base.replace(/[^/]*$/,'')+href;
 }
 export function isDocumentLink(href:string) {
-  if (/^[a-z][a-z\d+.-]*:/i.test(href) && !/^file:/i.test(href)) return false;
-  try {return /\.(md|markdown|html?)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i.test(decodeURIComponent(href));}
-  catch{return false;}
+  try {
+    const path=decodeURIComponent(href).replace(/#L\d+(-L?\d+)?$/, '').replace(/:\d+(:\d+)?(-\d+)?$/, '');
+    if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^file:/i.test(path)) return false;
+    return !!previewFormat(path);
+  }catch{return false;}
 }
 
 /** Match alternate spellings that do not need the runner's filesystem to resolve. */

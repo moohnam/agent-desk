@@ -4,7 +4,7 @@ import { documentHref, documentPath, isDocumentLink } from '../../web/src/docume
 import { readReferences, toggleReference } from '../../web/src/threadReferences.ts';
 
 test('document dispatch recognizes local files and leaves websites and other files alone',()=>{
- for(const href of ['/tmp/report.html','~/docs/a.md','file:///tmp/a%20b.HTML','report.markdown#L3','./doc.htm:12'])assert.equal(isDocumentLink(href),true,href);
+ for(const href of ['/tmp/report.html','~/docs/a.md','file:///tmp/a%20b.HTML','report.markdown#L3','./doc.htm:12','data.JSON','events.jsonl','a.yaml','a.yml','a.toml','runtime.log#L100','notes.txt:3'])assert.equal(isDocumentLink(href),true,href);
  for(const href of ['https://site/a.html','lectern:report.md','image.png','broken%ZZ.md'])assert.equal(isDocumentLink(href),false,href);
 });
 test('document-only references retain choices without reopening and coexist with selected posts',()=>{
