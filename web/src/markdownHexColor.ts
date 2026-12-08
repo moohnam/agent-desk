@@ -1,7 +1,12 @@
 import type { Root, Element, ElementContent, RootContent } from 'hast';
 
-/** A standalone hex color code (#RGB or #RRGGBB) in prose: not glued to other word characters. */
-const HEX = /(^|[^\w#])(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})(?![0-9a-zA-Z])/g;
+/** A hex-shaped run in prose: # followed by 3 or 6 hex digits, not glued to a word character
+ *  (Korean included; \w only covers ASCII) before it. The code after it is validated separately,
+ *  because a regex lookahead cannot see past the match itself. */
+const HEX = /(^|[^\w#])#([0-9a-fA-F]{3,6})/g;
+/** True when the run is exactly a standalone color: 3 or 6 digits, at least one a-f letter
+ *  (so issue/PR numbers like #123 stay plain), and no word character right after it. */
+const isStandaloneColor = (run: string) => /^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(run) && /[a-fA-F]/.test(run);
 
 /** WCAG relative luminance of a hex color; shorthand digits are expanded first. */
 function luminance(hex: string): number {
@@ -32,9 +37,14 @@ export function rehypeHexColor() {
         if (child.type !== 'text' || !child.value.includes('#')) return [child];
         const parts: ElementContent[] = []; let start = 0;
         for (const match of child.value.matchAll(HEX)) {
+          const run = match[2];
+          // A regex lookahead cannot see past the match, so the trailing boundary is checked here:
+          // a word character right after (#100번, @에이전트#123) means it is a ref, not a color.
+          const after = child.value[match.index! + match[1].length + run.length + 1];
+          if (!isStandaloneColor(run) || (after !== undefined && /[\p{L}\p{N}_]/u.test(after))) continue;
+          const hex = '#' + run;
           const at = match.index! + match[1].length;
           if (at > start) parts.push({type: 'text', value: child.value.slice(start, at)});
-          const hex = match[2];
           const lum = luminance(hex);
           // The custom property travels as a CSS declaration string; react-markdown parses it into React's style object.
           const properties: Element['properties'] = {className: ['hex-color'], style: `--hex:${hex}`};

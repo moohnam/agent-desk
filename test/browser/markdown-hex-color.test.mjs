@@ -19,7 +19,8 @@ test('hex color codes render in their own color; low-contrast ones get a chip pe
     const page = await browser.newPage();
     // The written text is kept as-is, including its case.
     assert.equal(html('배경 #FFFFFF 글자'), '<p>배경 <span class="hex-color" style="--hex:#FFFFFF" data-bright="">#FFFFFF</span> 글자</p>');
-    await page.setContent(`<div>${html('#FFFFFF와 #4f46e5와 #0b0d11')}</div>`);
+    // Codes glued to a word character (Korean included) stay plain; spaced ones are rendered.
+    await page.setContent(`<div>${html('#FFFFFF 와 #4f46e5 와 #0b0d11')}</div>`);
     await page.addStyleTag({ content: await readFile(new URL('../../web/src/styles.css', import.meta.url), 'utf8') });
     const read = () => page.$$eval('.hex-color', els => els.map(el => {
       const style = getComputedStyle(el);
