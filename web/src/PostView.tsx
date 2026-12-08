@@ -1,4 +1,5 @@
-import { MessageLinkButtons } from './MessageLinkButtons.tsx';
+import { MessageLinkMenu } from './MessageLinkMenu.tsx';
+import { createPortal } from 'react-dom';
 import { imeKey } from './keys.ts';
 import { useAnswerWriter, answerOperation } from './answerComposer.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
@@ -140,6 +141,10 @@ function PostViewInner(props: Props) {
   ) : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
     : richText(text), [post.kind, isNote, p, text, onLocalLink, props.onError]);
   const copyText = (post.kind === 'assistant' || post.kind === 'user' || post.kind === 'question') && typeof p.text === 'string' ? p.text : '';
+  // Message links are copied from the card's right-click menu, so the header keeps a single copy button.
+  const linkable = !!task && task.kind !== 'note' && !props.speaker && (post.kind === 'user' || post.kind === 'assistant');
+  const [linkMenu, setLinkMenu] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => setLinkMenu(null), [post.taskId, post.id]);
   const postTime = post.event.edited_at ?? post.event.ts;
   const engine = task?.engine ?? 'claude';
   const avatar = props.speaker ? ['subagent', props.speaker.avatar] : post.kind === 'user' && p.request ? ['user', '⇄'] : post.kind === 'user' ? ['user', userAvatar(p.author?.ownerName)] : post.kind === 'alert' ? ['alert', '!']
@@ -174,7 +179,14 @@ function PostViewInner(props: Props) {
         if ((e.target as HTMLElement).closest('a, button, input, textarea, select, summary, label')) return;
         if (window.getSelection()?.toString()) return;
         props.onOpenThread?.();
-      }}>
+      }}
+      onContextMenu={linkable ? (e) => {
+        // Selected text, links, code and controls keep the browser's own menu (copy, open link...).
+        if (window.getSelection()?.toString()) return;
+        if ((e.target as HTMLElement).closest('a, button, input, textarea, select, summary, label, pre, code, .menu')) return;
+        e.preventDefault();
+        setLinkMenu({ x: e.clientX, y: e.clientY });
+      } : undefined}>
       <div className="av-wrap"><div className={`av ${avatar[0]}`}>{avatar[1]}</div></div>
       <div className="main">
         <div className="ph">
@@ -190,8 +202,6 @@ function PostViewInner(props: Props) {
           <time className="time" dateTime={postTime} title={`${post.event.edited_at ? '수정 ' : ''}${new Date(postTime).toLocaleString('ko-KR')}`}>
             <RelTime iso={postTime} />
           </time>
-          {task && task.kind !== 'note' && !props.speaker && (post.kind === 'user' || post.kind === 'assistant') &&
-            <MessageLinkButtons taskId={post.taskId} eventId={post.id} onNotice={props.onError} />}
           {copyText && <CopyButton text={copyText} label="메시지 Markdown 원문 복사" className="reference-button" onNotice={props.onError} />}
           {canEditNote && !editing && <>
             {props.onAttachNote && <button type="button" className="icon-btn reference-button" title="에이전트 지시에 첨부" aria-label="에이전트 지시에 첨부"
@@ -236,6 +246,8 @@ function PostViewInner(props: Props) {
         {!!props.subagents?.length && <SubagentChips items={props.subagents} onOpen={props.onSubagent} />}
         {working && <div className="working"><span className="dots"><span /><span /><span /></span>작업 중…</div>}
       </div>
+      {linkMenu && linkable && createPortal(<MessageLinkMenu {...linkMenu} taskId={post.taskId} eventId={post.id}
+        onNotice={props.onError} onClose={() => setLinkMenu(null)} />, document.body)}
     </article>
   );
 }
