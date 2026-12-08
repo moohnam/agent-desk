@@ -5,7 +5,7 @@ export function rehypeMentions() {
   return (root: Root) => {
     const walk = (parent: Root | Element) => {
       if (parent.type === 'element' && (['a','code','pre','math','script','style'].includes(parent.tagName)
-        || (parent.properties.className as string[] | undefined)?.some(name => /^(katex|mention)/.test(name)))) return;
+        || (parent.properties.className as string[] | undefined)?.some(name => /^(katex|mention|hex)/.test(name)))) return;
       parent.children = (parent.children as RootContent[]).flatMap<RootContent>(child => {
         if (child.type === 'element') { walk(child); return [child]; }
         if (child.type !== 'text') return [child];
