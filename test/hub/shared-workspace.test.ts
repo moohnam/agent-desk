@@ -223,6 +223,12 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
    assert.equal(response.status,403,'a remote browser cannot open the hub OS');
   }
   assert.equal(osOpens,0);
+  const download=url+'/api/file-download?'+new URLSearchParams({source:source.id,task_id:task.id,href:'docs/index.html'});
+  assert.equal((await fetch(download)).status,401);
+  const attachment=await fetch(download,{headers:{cookie}});
+  assert.equal(attachment.status,200);
+  assert.match(attachment.headers.get('content-disposition')??'',/^attachment;/);
+  assert.equal(await attachment.text(),readFileSync(join(f.project,'docs','index.html'),'utf8'));
   const sourcePath=await fetch(url+`/api/workspaces/${source.id}/file-path?`+new URLSearchParams({task_id:task.id,href:'docs/note.md:12'}),{headers:{cookie}});
   assert.equal(sourcePath.status,200);assert.deepEqual(await sourcePath.json(),{path:realpathSync(join(f.project,'docs','note.md'))});
   assert.equal((await fetch(url+remote.body.url,{headers:{origin:'null'}})).status,200);
