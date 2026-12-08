@@ -220,7 +220,7 @@ export class DocumentPreviews {
       const id=randomBytes(24).toString('base64url');
       this.grants.set(id,{entry,allowed,until:Date.now()+LEASE,owner});
       const url=`/_preview/${id}/${encodeURIComponent(entry.name)}`;
-      return {url,name:entry.name,...format,...(page&&{page}),...(entry.identity&&{identity:entry.identity}),...(kind==='markdown'&&text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
+      return {url,name:entry.name,...format,...(page&&{page}),...(entry.identity&&{identity:entry.identity}),...((kind==='markdown'||kind==='table')&&text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
     } catch(error) {
       if(this.entries.get(key)===entry)this.entries.delete(key);
       throw error;
