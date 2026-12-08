@@ -84,11 +84,6 @@ export async function measurePanelStep(page, step, action, expected={}) {
         case 'save': return !first('.permission-editor') && all('.permission-rule').length===80 &&
           [...all('.permission-rule strong')].some(e=>e.textContent==='echo edited');
         case 'picker': return all('[data-source="pr"]').length===100 && !!first('[data-source="commit"]') && !!first('[data-source="branch"]');
-        case 'search': {
-          const options=all('.code-source-results button');
-          return first('[aria-label="비교 대상 검색"]')?.value===expected.query && options.length===1 &&
-            options[0].dataset.source===expected.kind && options[0].dataset.value===expected.value;
-        }
         case 'diff': return first('[aria-label="PR 변경 내용"]')?.textContent==='+bench-pr-73';
         default: throw new Error('알 수 없는 측정 단계 '+step);
       }
@@ -106,9 +101,8 @@ export async function measurePanelStep(page, step, action, expected={}) {
     }
     if(step==='arrival') start(null);
     else {
-      const event=step==='search'?'input':'click';
+      const event='click';
       const listener=e=>{
-        if(step==='search' && e.target.value!==expected.query) return;
         document.removeEventListener(event,listener,true);
         start(e.timeStamp);
       };
@@ -119,6 +113,66 @@ export async function measurePanelStep(page, step, action, expected={}) {
   await page.waitForFunction(()=>!!window.panelTiming,{timeout:10000});
   const {start,end,origin}=await page.evaluate(()=>window.panelTiming);
   return step==='arrival' ? origin+end-sentAt : end-start;
+}
+
+// 결과 목록의 DOM 갱신과 브라우저 프레임 대기를 독립적으로 측정한다.
+export async function measureSearch(page, query, kind, value, label) {
+  await page.evaluate(({query,kind,value,label})=>{
+    const input=document.querySelector('[aria-label="비교 대상 검색"]');
+    const matchingRow=()=>{
+      const buttons=document.querySelectorAll('.code-source-results button');
+      return document.querySelector('[aria-label="비교 대상 검색"]')?.value===query && buttons.length===1 &&
+        buttons[0].dataset.source===kind && buttons[0].dataset.value===value &&
+        buttons[0].textContent===label ? buttons[0] : null;
+    };
+    delete window.searchTiming;
+    function onInput(event) {
+      if(input.value!==query)return;
+      input.removeEventListener('input',onInput,true);
+      const start=event.timeStamp;
+      let dom;
+      const observe=()=>{
+        if(matchingRow())dom??=performance.now();
+        else dom=undefined;
+      };
+      const observer=new MutationObserver(observe);
+      observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
+      queueMicrotask(observe); // 마지막 입력 전에 이미 한 행으로 좁혀졌을 수도 있다.
+      function visible() {
+        const row=matchingRow();
+        return row?.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
+          row.getBoundingClientRect().height>0;
+      }
+      function frame() {
+        observe();
+        if(dom===undefined || !visible()){requestAnimationFrame(frame);return;}
+        const confirmedDom=dom;
+        const firstFrame=performance.now();
+        // 같은 프레임에서 앱이 뒤이어 등록한 rAF 콜백의 DOM 변경도 확인한다.
+        requestAnimationFrame(()=>setTimeout(()=>{
+          observe();
+          if(dom!==confirmedDom || !visible()){requestAnimationFrame(frame);return;}
+          observer.disconnect();
+          window.searchTiming={domMs:dom-start,frameMs:firstFrame-start};
+        },0));
+      }
+      requestAnimationFrame(frame);
+    }
+    input.addEventListener('input',onInput,true);
+  },{query,kind,value,label});
+  await page.locator('[aria-label="비교 대상 검색"]').fill(query);
+  const timing=await page.waitForFunction(()=>window.searchTiming,{timeout:10000}).catch(async error=>{
+    if(error.name!=='TimeoutError')throw error;
+    const observed=await page.evaluate(()=>{
+      const rows=document.querySelectorAll('.code-source-results button');
+      return {count:rows.length,rows:Array.from(rows).slice(0,3).map(row=>({
+        kind:row.dataset.source,value:row.dataset.value,label:row.textContent,
+        visible:row.checkVisibility({visibilityProperty:true,opacityProperty:true}) && row.getBoundingClientRect().height>0,
+      }))};
+    });
+    throw new Error(`코드 선택기 검색 시간 초과. 검색어 ${JSON.stringify(query)}, 기대 ${JSON.stringify({kind,value,label})}, 관측 ${JSON.stringify(observed)}`,{cause:error});
+  });
+  try {return await timing.jsonValue();} finally {await timing.dispose();}
 }
 
 export async function measureComponent(page,scenario,fixture) {
@@ -146,13 +200,12 @@ export async function measureComponent(page,scenario,fixture) {
   await page.click('[aria-label="코드 변경 보기"]');
   await page.waitForSelector('.code-line.add');
   const openMs=await measurePanelStep(page,'picker',()=>page.click('[aria-label="변경 기준"]'));
-  const search=(query,kind,value)=>measurePanelStep(page,'search',
-    ()=>page.locator('[aria-label="비교 대상 검색"]').fill(query),{query,kind,value});
-  const branchSearchMs=await search('branch: bnch','branch','refs/heads/bench');
-  const commitSearchMs=await search('commit: 2222','commit','2'.repeat(40));
-  const searchMs=await search('pr: 리뷰전용','pr',sourceUrl);
+  const branch=await measureSearch(page,'branch: bnch','branch','refs/heads/bench','bench (로컬)');
+  const commit=await measureSearch(page,'commit: 2222','commit','2'.repeat(40),'22222222 · 측정 커밋');
+  const pr=await measureSearch(page,'pr: 리뷰전용','pr',sourceUrl,'#73 · 리뷰 측정 전용');
   const diffMs=await measurePanelStep(page,'diff',()=>page.click('.code-source-results button'));
-  return {openMs,branchSearchMs,commitSearchMs,searchMs,diffMs};
+  return {openMs,diffMs,branchDomMs:branch.domMs,commitDomMs:commit.domMs,prDomMs:pr.domMs,
+    branchFrameMs:branch.frameMs,commitFrameMs:commit.frameMs,prFrameMs:pr.frameMs};
 }
 
 export async function paneMemoryCycles(timedPage,columns,historyId,agents,cpu) {

@@ -1,7 +1,7 @@
 export const panelMetrics: Record<string,string[]> = {
   'permission-rules': ['openMs', 'editMs', 'saveMs'],
   'approval-queue': ['arrivalMs', 'approveMs'],
-  'code-source': ['openMs', 'branchSearchMs', 'commitSearchMs', 'searchMs', 'diffMs'],
+  'code-source': ['openMs', 'branchDomMs', 'commitDomMs', 'prDomMs', 'diffMs'],
 };
 
 export function isCodePanelScenario(scenario: string) {
@@ -23,7 +23,7 @@ function compareMetrics(metrics: string[], before: Record<string, number>, after
     const previous = before[metric], current = after[metric];
     if (!Number.isFinite(previous) || !Number.isFinite(current) || previous < 0 || current < 0)
       throw new Error(`유효하지 않은 성능 지표: ${metric}`);
-    const tolerance = metric === 'jsHeapBytes' ? 1024*1024 : metric === 'domNodes' ? 100 : metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs', 'pageMs', 'graphMs','editMs','saveMs','arrivalMs','approveMs','searchMs','branchSearchMs','commitSearchMs','diffMs'].includes(metric) ? 17 : 0;
+    const tolerance = metric.endsWith('DomMs') ? 1 : metric === 'jsHeapBytes' ? 1024*1024 : metric === 'domNodes' ? 100 : metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs', 'pageMs', 'graphMs','editMs','saveMs','arrivalMs','approveMs','diffMs'].includes(metric) ? 17 : 0;
     const limit = Math.max(previous * 1.2, previous + tolerance);
     return { metric, previous, current, limit, passed: current <= limit };
   });

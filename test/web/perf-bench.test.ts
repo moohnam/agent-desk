@@ -78,13 +78,19 @@ test('permission and source-picker comparisons detect a regression in each measu
   for (const [scenario, names] of [
     ['permission-rules', ['openMs', 'editMs', 'saveMs']],
     ['approval-queue', ['arrivalMs', 'approveMs']],
-    ['code-source', ['openMs', 'branchSearchMs', 'commitSearchMs', 'searchMs', 'diffMs']],
+    ['code-source', ['openMs', 'branchDomMs', 'commitDomMs', 'prDomMs', 'diffMs']],
   ] as const) {
     const before = Object.fromEntries(names.map(key => [key, 100]));
     assert.equal(comparePerformance(scenario, before, before).passed, true);
     for (const key of names)
       assert.equal(comparePerformance(scenario, before, {...before, [key]: 130}).passed, false);
   }
+});
+
+test('source search compares DOM latency independently of frame scheduling', () => {
+  const base={openMs:30,diffMs:30,branchDomMs:0.5,commitDomMs:0.5,prDomMs:0.5,commitFrameMs:20};
+  assert.equal(comparePerformance('code-source',base,{...base,commitFrameMs:200}).passed,true);
+  assert.equal(comparePerformance('code-source',base,{...base,commitDomMs:5}).passed,false);
 });
 
 test('panel baselines detect a single slow action and retained heap or DOM growth', () => {
