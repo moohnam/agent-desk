@@ -11,7 +11,8 @@ function horizontalAxis(rows: string[][], x: number, type: string) {
   const step = 580 / Math.max(rows.length, 1);
   const labelEvery = Math.max(1, Math.ceil(rows.length / 6));
   if (type === 'line' && rows.length) {
-    const entries = rows.map(row => ({row, value: number(row[x])}));
+    const entries = rows.filter(row => row[x]?.trim()).map(row => ({row, value: number(row[x])}));
+    if (!entries.length) return [];
     if (entries.every((entry): entry is {row: string[]; value: number} => entry.value !== undefined)) {
       entries.sort((a, b) => a.value - b.value);
       const min = entries[0].value, max = entries[entries.length - 1].value;
@@ -49,14 +50,15 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
   const name = (i:number)=>heads[i] || (i+1)+'열';
   const colors = ['#457bc0','#c26934','#398064','#ae5281','#6c65ae'];
   const data = show ? rows.slice(0,500) : [];
+  const points = horizontalAxis(data, x, type);
+  const missingX = data.length - points.length;
   let low = 0, high = 0;
-  for (const row of data) for (const i of ys) {
+  for (const {row} of points) for (const i of ys) {
     const v = number(row[i]); if (v!==undefined) { low=Math.min(low,v); high=Math.max(high,v); }
   }
   const scale = Math.max(Math.abs(low),Math.abs(high),1);
   const py = (v:number)=>152-140*((v/scale-low/scale)/((high/scale-low/scale)||1));
   const step = 580/Math.max(data.length,1);
-  const points = horizontalAxis(data, x, type);
   return <div><button type="button" aria-pressed={show} onClick={()=>setShow(!show)}>{show?'표 보기':'그래프 보기'}</button>
     {!show ? children : <div>
       <label>X축 <select value={x} onChange={e=>setX(Number(e.target.value))}>{heads.map((_,i)=><option key={i} value={i} disabled={i===soleNumeric}>{name(i)}</option>)}</select></label>
@@ -78,7 +80,8 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
         })}
         {points.map(({cx,label},i)=>label!==undefined&&<text key={i} x={cx} y={175} textAnchor="middle" fill="currentColor" fontSize={10}>{label}</text>)}
       </svg>}
-      {ys.length>0&&<p>{ys.map((col,k)=><span key={col} style={{marginInlineEnd:8}}><span style={{color:colors[k%colors.length]}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high}</p>}
+      {ys.length>0&&points.length>0&&<p>{ys.map((col,k)=><span key={col} style={{marginInlineEnd:8}}><span style={{color:colors[k%colors.length]}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high}</p>}
+      {ys.length>0&&missingX>0&&<p>숫자 X축 값이 비어 있는 {missingX}개 행을 제외했습니다.</p>}
       {rows.length>500&&<small>처음 500행을 표시합니다.</small>}
     </div>}
   </div>;
