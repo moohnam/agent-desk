@@ -423,15 +423,33 @@ test('thirteen chart series have distinct colors that match their legends',async
   const toggle=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card button')].find(b=>b.textContent==='그래프 보기'));
   await toggle.evaluate(b=>b.click());
   for(const box of await page.$$('.document-card fieldset input:not(:checked)')) await box.click();
+  const readColors=()=>page.$eval('.document-card svg[role="img"]',svg=>{
+   const series=[...svg.querySelectorAll('g')].map(group=>{
+    const mark=group.querySelector('rect,circle'),line=group.querySelector('path');
+    return [mark.querySelector('title').textContent.split(' · ')[1],getComputedStyle(mark).fill,
+      line ? getComputedStyle(line).stroke : getComputedStyle(mark).fill];
+   });
+   const legend=[...svg.nextElementSibling.querySelectorAll('span > span')].map(dot=>[dot.parentElement.textContent.slice(1).trim(),getComputedStyle(dot).color]);
+   return {series,legend};
+  });
+  const checkColors=async(expected)=>{
+   const {series,legend}=await readColors();
+   assert.deepEqual(series.map(([name,fill])=>[name,fill]),legend);
+   for(const [,fill,stroke] of series) assert.equal(fill,stroke);
+   assert.deepEqual(Object.fromEntries(legend),expected);
+  };
+  const initial=Object.fromEntries((await readColors()).legend);
+  assert.equal(new Set(Object.values(initial)).size,13);
+  const {S1,...remaining}=initial;
+  const [first]=await page.$$('.document-card fieldset input');
   for(const type of ['bar','line']){
    const selects=await page.$$('.document-card select');
    await selects.at(-1).select(type);
-   const colors=await page.$eval('.document-card svg[role="img"]',(svg,type)=>({
-    marks:[...svg.querySelectorAll('g')].map(g=>type==='bar'?getComputedStyle(g.querySelector('rect')).fill:getComputedStyle(g.querySelector('path')).stroke),
-    legend:[...svg.nextElementSibling.querySelectorAll('span > span')].map(dot=>getComputedStyle(dot).color),
-   }),type);
-   assert.equal(new Set(colors.marks).size,13);
-   assert.deepEqual(colors.marks,colors.legend);
+   await checkColors(initial);
+   await first.click();
+   await checkColors(remaining);
+   await first.click();
+   await checkColors(initial);
   }
  }finally{await browser?.close();await f.close()}
 });
