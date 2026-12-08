@@ -16,11 +16,12 @@ try{parent.document.body.dataset.previewEscape='yes'}catch{document.querySelecto
 fetch('/api/forbidden').catch(()=>{});
 </script>`;
 
-function tinyPdf(rotation = 0, userUnit = 1) {
- const streams=['BT /F1 24 Tf 40 100 Td (First PDF page) Tj ET','BT /F1 24 Tf 40 100 Td (Needle second page) Tj ET'];
+function tinyPdf(rotation = 0, userUnit = 1, {height = 200, streams = [
+ 'BT /F1 24 Tf 40 100 Td (First PDF page) Tj ET','BT /F1 24 Tf 40 100 Td (Needle second page) Tj ET',
+]} = {}) {
  const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-  ...[5,6].map(content=>`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Rotate ${rotation} /UserUnit ${userUnit} /Resources << /Font << /F1 7 0 R >> >> /Contents ${content} 0 R >>`),
-  ...streams.map(stream=>`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`),'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  ...[5,6].map(content=>`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 ${height}] /Rotate ${rotation} /UserUnit ${userUnit} /Resources << /Font << /F1 7 0 R /F2 8 0 R >> >> /Contents ${content} 0 R >>`),
+  ...streams.map(stream=>`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`),'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>','<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>'];
  let body='%PDF-1.7\n';const offsets=[0];
  objects.forEach((object,index)=>{offsets.push(Buffer.byteLength(body));body+=`${index+1} 0 obj\n${object}\nendobj\n`});
  const xref=Buffer.byteLength(body);body+=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
@@ -199,6 +200,38 @@ test('PDF renders selectable pages, zooms, searches and copies text; shared imag
   assert.equal(await page.$('.image-preview-scroll.fit'),null);
   await page.click('.image-preview button:nth-child(1)');
   assert.ok(await page.$('.image-preview-scroll.fit'));
+ }finally{await browser?.close();await f.close()}
+});
+
+test('PDF reveals a search phrase across font changes and preserves the clipboard on textless pages', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['drawing.pdf']=tinyPdf(0,1,{height:1300,streams:[
+  '0.5 g 20 1190 300 50 re f',
+  'BT /F1 20 Tf 20 1220 Td (Header) Tj ET BT /F1 20 Tf 20 40 Td (The North) Tj /F2 20 Tf (wind atlas) Tj ET',
+ ]});
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(8000);await page.setViewport({width:1440,height:1000});
+  await browser.defaultBrowserContext().overridePermissions(f.origin,['clipboard-read','clipboard-write','clipboard-sanitized-write']);
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'drawing.pdf'}})));
+  const copy='[aria-label="PDF 현재 페이지 텍스트 복사"]';
+  await page.waitForSelector(copy);
+  await page.type('[aria-label="PDF 검색어"]','northWIND');
+  await page.waitForFunction(()=>{
+   const scroll=document.querySelector('.pdf-preview-scroll'), marks=[...document.querySelectorAll('.pdf-search-match')];
+   if (!scroll || scroll.scrollTop===0 || marks.map(mark=>mark.textContent).join('')!=='Northwind') return false;
+   const viewport=scroll.getBoundingClientRect();
+   return marks.every(mark=>{const r=mark.getBoundingClientRect();return r.top>=viewport.top && r.bottom<=viewport.top+scroll.clientHeight;});
+  });
+  assert.deepEqual(await page.$$eval('.pdf-search-match',marks=>marks.map(mark=>mark.textContent)),['North','wind']);
+  await page.click(copy);
+  const copied=await page.evaluate(()=>navigator.clipboard.readText());
+  assert.match(copied,/The Northwind atlas/);
+  await page.click('[aria-label="PDF 이전 페이지"]');
+  await page.waitForFunction(s=>document.querySelector('[aria-label="PDF 페이지"]').value==='1'&&!document.querySelector('.pdf-preview p[role="status"]')&&document.querySelector(s).disabled,{},copy);
+  await page.click(copy);
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),copied);
  }finally{await browser?.close();await f.close()}
 });
 

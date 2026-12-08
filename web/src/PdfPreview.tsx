@@ -12,6 +12,54 @@ GlobalWorkerOptions.workerSrc=workerUrl;
 const textOf=(content:TextContent)=>
   content.items.map(item=>'str' in item?item.str+('hasEOL' in item&&item.hasEOL?'\n':''):'').join('');
 
+function searchPattern(query: string) {
+  return new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+}
+
+function highlightPage(layer: HTMLElement, text: string, query: string) {
+  for (const mark of layer.querySelectorAll('mark.pdf-search-match')) mark.replaceWith(mark.textContent ?? '');
+  if (!query) return;
+
+  // PDF.js emits a positioned span for each text item and a br for each hasEOL.
+  // Walk both in extraction order so a word can cross font or style boundaries.
+  const matches = text.matchAll(searchPattern(query));
+  let match = matches.next().value;
+  let offset = 0;
+  for (const item of layer.querySelectorAll('span[role="presentation"], br')) {
+    if (!match) break;
+    if (item.tagName === 'BR') { offset++; continue; }
+    const value = item.textContent ?? '';
+    const end = offset + value.length;
+    if (match.index >= end) { offset = end; continue; }
+    const parts = document.createDocumentFragment();
+    let cursor = 0;
+    while (match && match.index < end) {
+      const start = Math.max(0, match.index - offset);
+      const stop = Math.min(value.length, match.index + match[0].length - offset);
+      const mark = document.createElement('mark');
+      mark.className = 'pdf-search-match';
+      mark.textContent = value.slice(start, stop);
+      parts.append(value.slice(cursor, start), mark);
+      cursor = stop;
+      if (match.index + match[0].length > end) break;
+      match = matches.next().value;
+    }
+    if (parts.hasChildNodes()) item.replaceChildren(parts, value.slice(cursor));
+    offset = end;
+  }
+}
+
+function revealMatch(layer: HTMLElement, scroll: HTMLElement) {
+  const first = layer.querySelector('.pdf-search-match');
+  if (!first) return;
+  const box = first.getBoundingClientRect(), viewport = scroll.getBoundingClientRect();
+  // Scroll only this PDF, preserving the position of the other pinned cards.
+  if (box.top < viewport.top || box.bottom > viewport.top + scroll.clientHeight)
+    scroll.scrollTop += box.top - viewport.top - (scroll.clientHeight - box.height) / 2;
+  if (box.left < viewport.left || box.right > viewport.left + scroll.clientWidth)
+    scroll.scrollLeft += box.left - viewport.left - (scroll.clientWidth - box.width) / 2;
+}
+
 export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:string)=>void}) {
   const [pdf,setPdf]=useState<PDFDocumentProxy|null>(null),[page,setPage]=useState(1),[zoom,setZoom]=useState(1);
   const [error,setError]=useState(''),[busy,setBusy]=useState(true),[pageText,setPageText]=useState('');
@@ -48,16 +96,16 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
   },[pdf,page,zoom]);
   useEffect(()=>{
     if(!pdf)return;
-    const needle=query.trim().toLocaleLowerCase();let alive=true;
+    const needle=query.trim();let alive=true;
     if(!needle){setMatches([]);setMatch(0);setSearching(false);return;}
     setSearching(true);setMatches([]);
     const timer=setTimeout(()=>{
       void (async()=>{
-        const found:number[]=[];
+        const found:number[]=[],pattern=searchPattern(needle);
         for(let number=1;number<=pdf.numPages&&alive;number++){
           let text=textCache.current.get(number);
           if(text===undefined){text=textOf(await (await pdf.getPage(number)).getTextContent());textCache.current.set(number,text);}
-          if(text.toLocaleLowerCase().includes(needle))found.push(number);
+          if(text.search(pattern)!==-1)found.push(number);
         }
         if(alive){setMatches(found);setMatch(0);setSearching(false);if(found.length)setPage(found[0]);}
       })().catch(reason=>{if(alive){setSearching(false);setError(reason instanceof Error?reason.message:'PDF를 검색하지 못했습니다.');}});
@@ -65,17 +113,24 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
     return()=>{alive=false;clearTimeout(timer);};
   },[pdf,query]);
   useEffect(()=>{
-    for(const span of layer.current?.querySelectorAll('span')??[])
-      span.classList.toggle('pdf-search-match',!!query.trim()&&!!span.textContent?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  },[query,page,busy]);
-  const nextMatch=(direction:number)=>{const next=(match+direction+matches.length)%matches.length;setMatch(next);setPage(matches[next]);};
+    if (busy || !layer.current || !scroll.current) return;
+    const active = matches.includes(page);
+    highlightPage(layer.current, pageText, active ? query.trim() : '');
+    if (active) revealMatch(layer.current, scroll.current);
+  },[query,matches,page,pageText,busy]);
+  const nextMatch=(direction:number)=>{
+    const next=(match+direction+matches.length)%matches.length;
+    setMatch(next);
+    if (page===matches[next] && layer.current && scroll.current) revealMatch(layer.current,scroll.current);
+    setPage(matches[next]);
+  };
   return <div className="pdf-preview">
     <div className="media-preview-tools" role="group" aria-label="PDF 페이지와 확대">
       <button className="btn" disabled={!pdf||page===1} onClick={()=>setPage(value=>value-1)} aria-label="PDF 이전 페이지">이전</button>
       <label>페이지 <input aria-label="PDF 페이지" type="number" min={1} max={pdf?.numPages??1} value={page} onChange={event=>{const n=Number(event.target.value);if(pdf&&Number.isInteger(n)&&n>=1&&n<=pdf.numPages)setPage(n);}}/></label><span>/ {pdf?.numPages??'…'}</span>
       <button className="btn" disabled={!pdf||page===pdf.numPages} onClick={()=>setPage(value=>value+1)} aria-label="PDF 다음 페이지">다음</button>
       <label>확대 <select aria-label="PDF 확대" value={zoom} onChange={event=>setZoom(Number(event.target.value))}>{[0.5,0.75,1,1.25,1.5,2,3].map(value=><option key={value} value={value}>{value*100}%</option>)}</select></label>
-      <CopyButton text={pageText} label="PDF 현재 페이지 텍스트 복사" onNotice={onNotice}/>
+      <CopyButton disabled={busy || !pageText.trim()} text={pageText} label="PDF 현재 페이지 텍스트 복사" onNotice={onNotice}/>
     </div>
     <div className="media-preview-tools" role="search" aria-label="PDF 텍스트 검색">
       <input type="search" aria-label="PDF 검색어" placeholder="PDF 텍스트 검색" value={query} onChange={event=>setQuery(event.target.value)}/>

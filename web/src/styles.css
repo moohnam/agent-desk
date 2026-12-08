@@ -785,7 +785,7 @@ textarea.input { resize: none; }
 .pdf-preview-page { position: relative; width: fit-content; margin: 0 auto; background: white; }
 .pdf-preview-page canvas { display: block; }
 .pdf-preview-page .textLayer { --scale-round-x: 1px; --scale-round-y: 1px; }
-.pdf-preview-page .pdf-search-match { background: #facc1566; }
+.pdf-preview-page .pdf-search-match { color: inherit; background: #facc1566; }
 .image-preview-scroll { text-align: center; }
 .image-preview-scroll img { display: block; max-width: none; margin: 0 auto; }
 .image-preview-scroll.fit img { max-width: 100%; max-height: min(72vh, 900px); object-fit: contain; }
