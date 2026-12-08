@@ -21,18 +21,28 @@ export function isDocumentLink(href:string) {
   }catch{return false;}
 }
 
+function pathSegments(path:string) {
+  const segments:string[]=[];
+  for (const part of path.split('/')) {
+    if (part==='..') segments.pop();
+    else if (part && part!=='.') segments.push(part);
+  }
+  return segments;
+}
+
 /** Select an editor for recognizable project configuration. The runner validates actual file access. */
 export function projectConfigLink(href:string, cwd:string|undefined) {
   if (!cwd || !isDocumentLink(href) || !isCodeLink(href)) return false;
   try {
     const root=(remoteLocation(cwd)?.path ?? cwd).replace(/\/+$/,'')+'/';
-    let value=decodeURIComponent(href.startsWith('file:') ? new URL(href).pathname : href)
+    const value=decodeURIComponent(/^file:/i.test(href) ? new URL(href).pathname : href)
       .replace(/(?:#L|:)\d+(?::\d+)?(?:-L?\d+)?$/,'');
-    if (value.startsWith('~/') && !root.startsWith('~/')) return false;
-    const base=new URL('file:///'+root.replace(/^\//,''));
-    const path=new URL(value,base).pathname;
-    if (!path.startsWith(base.pathname)) return false;
-    const rel=path.slice(base.pathname.length);
+    const homePath=root.startsWith('~/');
+    if ((value.startsWith('~/') && !homePath) || (value.startsWith('/') && homePath)) return false;
+    const absolute=value.startsWith('/') || value.startsWith('~/') ? value : root+value;
+    const base=pathSegments(root), path=pathSegments(absolute);
+    if (!base.every((segment,index)=>segment===path[index])) return false;
+    const rel=path.slice(base.length).join('/');
     if (/\.txt$/i.test(rel)) return /(?:^|\/)CMakeLists\.txt$/i.test(rel);
     if (/(?:^|\/)pnpm-workspace\.yaml$/i.test(rel)) return true;
     return /(?:^|\/)(?:package(?:-lock)?|tsconfig(?:\.[^/]+)?|jsconfig|composer|deno|pyproject|cargo|go-task|compose(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?|settings|config|[^/]+[.-]config)\.(?:json|ya?ml|toml)$/i.test(rel)
