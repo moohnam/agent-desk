@@ -63,7 +63,7 @@ function revealMatch(layer: HTMLElement, scroll: HTMLElement) {
 export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:string)=>void}) {
   const [pdf,setPdf]=useState<PDFDocumentProxy|null>(null),[page,setPage]=useState(1),[zoom,setZoom]=useState(1);
   const [error,setError]=useState(''),[busy,setBusy]=useState(true),[pageText,setPageText]=useState('');
-  const [query,setQuery]=useState(''),[matches,setMatches]=useState<number[]>([]),[match,setMatch]=useState(0),[searching,setSearching]=useState(false);
+  const [query,setQuery]=useState(''),[matches,setMatches]=useState<number[]>([]),[searching,setSearching]=useState(false);
   const canvas=useRef<HTMLCanvasElement>(null),layer=useRef<HTMLDivElement>(null),scroll=useRef<HTMLDivElement>(null);
   const textCache=useRef(new Map<number,string>());
   useEffect(()=>{
@@ -97,7 +97,7 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
   useEffect(()=>{
     if(!pdf)return;
     const needle=query.trim();let alive=true;
-    if(!needle){setMatches([]);setMatch(0);setSearching(false);return;}
+    if(!needle){setMatches([]);setSearching(false);return;}
     setSearching(true);setMatches([]);
     const timer=setTimeout(()=>{
       void (async()=>{
@@ -107,7 +107,7 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
           if(text===undefined){text=textOf(await (await pdf.getPage(number)).getTextContent());textCache.current.set(number,text);}
           if(text.search(pattern)!==-1)found.push(number);
         }
-        if(alive){setMatches(found);setMatch(0);setSearching(false);if(found.length)setPage(found[0]);}
+        if(alive){setMatches(found);setSearching(false);if(found.length)setPage(found[0]);}
       })().catch(reason=>{if(alive){setSearching(false);setError(reason instanceof Error?reason.message:'PDF를 검색하지 못했습니다.');}});
     },250);
     return()=>{alive=false;clearTimeout(timer);};
@@ -118,11 +118,14 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
     highlightPage(layer.current, pageText, active ? query.trim() : '');
     if (active) revealMatch(layer.current, scroll.current);
   },[query,matches,page,pageText,busy]);
-  const nextMatch=(direction:number)=>{
-    const next=(match+direction+matches.length)%matches.length;
-    setMatch(next);
-    if (page===matches[next] && layer.current && scroll.current) revealMatch(layer.current,scroll.current);
-    setPage(matches[next]);
+  const match = matches.indexOf(page);
+  const nextMatch=(direction:1|-1)=>{
+    const target = direction === 1
+      ? matches.find(number => number > page) ?? matches[0]
+      : matches.findLast(number => number < page) ?? matches[matches.length-1];
+    if (target === undefined) return;
+    if (page===target && layer.current && scroll.current) revealMatch(layer.current,scroll.current);
+    setPage(target);
   };
   return <div className="pdf-preview">
     <div className="media-preview-tools" role="group" aria-label="PDF 페이지와 확대">
@@ -136,7 +139,7 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
       <input type="search" aria-label="PDF 검색어" placeholder="PDF 텍스트 검색" value={query} onChange={event=>setQuery(event.target.value)}/>
       <button className="btn" disabled={!matches.length} onClick={()=>nextMatch(-1)} aria-label="PDF 이전 검색 페이지">이전</button>
       <button className="btn" disabled={!matches.length} onClick={()=>nextMatch(1)} aria-label="PDF 다음 검색 페이지">다음</button>
-      <span role="status">{searching?'검색 중…':query.trim()?matches.length?`${match+1} / ${matches.length} 페이지`:'검색 결과 없음':''}</span>
+      <span role="status">{searching?'검색 중…':query.trim()?match>=0?`${match+1} / ${matches.length} 페이지`:matches.length?`검색 결과가 있는 페이지 ${matches.length}개`:'검색 결과 없음':''}</span>
     </div>
     {busy&&<p className="muted" role="status">PDF 페이지를 불러오는 중…</p>}
     {error&&<p className="error" role="alert">{error}</p>}
