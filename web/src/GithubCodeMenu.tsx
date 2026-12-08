@@ -21,11 +21,14 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
   const [open,setOpen] = useState(false);
   const [accounts,setAccounts] = useState<Accounts>();
   const [login,setLogin] = useState<Login>();
-  const [diff,setDiff] = useState<string>();
+  const reauthTarget = useRef<string | undefined>(undefined);
+  const [reauthNotice,setReauthNotice] = useState('');
+  const [diff,setDiff] = useState<{url:string;text:string}>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const current = useRef<AbortController | undefined>(undefined);
   const pendingAction = useRef(false);
+  const actionRevision = useRef(0);
 
   const refresh = useCallback(async (url:string) => {
     current.current?.abort();
@@ -39,8 +42,12 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
       const user = state.accounts.find(a=>a.active && a.valid);
       if (url && user) {
         const result = await github<{diff:string}>('diff',{url,login:user.login},controller.signal);
-        if (!controller.signal.aborted) setDiff(result.diff);
-      } else if (url) setError('이 PR을 열려면 사용할 GitHub 계정을 연결해 주세요.');
+        if (!controller.signal.aborted) setDiff({url,text:result.diff});
+      } else if (url) setError(state.environmentToken
+        ? '허브 환경 토큰의 인증을 확인할 수 없습니다. GH_TOKEN 또는 GITHUB_TOKEN을 갱신한 뒤 허브를 다시 시작해 주세요.'
+        : state.accounts.some(a=>!a.valid)
+          ? 'GitHub 인증이 만료되었거나 유효하지 않습니다. 계정 메뉴에서 다시 인증해 주세요.'
+          : '이 PR을 열려면 사용할 GitHub 계정을 연결해 주세요.');
     } catch (e) {
       if (!controller.signal.aborted) setError((e as Error).message);
     } finally { if (!controller.signal.aborted) setBusy(false); }
@@ -49,42 +56,61 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
   useEffect(()=>{
     if (!following) return;
     const update = () => { if (!pendingAction.current && !document.hidden) void refresh(pr); };
-    update();
+    if (!document.hidden) void refresh(pr);
     window.addEventListener('focus',update);
     window.addEventListener(githubAccountChanged,update);
     return ()=>{window.removeEventListener('focus',update);window.removeEventListener(githubAccountChanged,update);current.current?.abort();};
   },[following,pr,refreshKey,refresh]);
 
   useEffect(()=>{
-    if (!open) return;
+    if (!open && !pr && !login?.pending) return;
     let alive = true;
     let timer:ReturnType<typeof setTimeout>;
     const poll = async () => {
+      const revision=actionRevision.current;
       try {
         const status = await github<Login>('login');
-        if (!alive) return;
-        setLogin(status);
-        if (status.pending) timer=setTimeout(poll,1000);
+        if (!alive || revision!==actionRevision.current || pendingAction.current) return;
+        if (status.pending) { setLogin(status); timer=setTimeout(poll,1000); }
         else if (login?.pending) {
           if (status.failed) setError('로그인이 끝나지 않았습니다. 다시 시도해 주세요.');
-          else void refresh(pr);
+          else {
+            const state=await github<Accounts>('accounts');
+            if (!alive) return;
+            setAccounts(state);
+            const target=reauthTarget.current;
+            if (target && !state.accounts.some(a=>a.login===target && a.active && a.valid))
+              setReauthNotice('@'+target+' 계정의 인증이 복구되지 않았습니다. GitHub에서 @'+target+' 계정을 선택해 다시 인증해 주세요.');
+            else { reauthTarget.current=undefined; setReauthNotice(''); }
+            window.dispatchEvent(new Event(githubAccountChanged));
+          }
+          setLogin(status);
+        } else setLogin(status);
+      } catch (e) {
+        if (alive && revision===actionRevision.current) {
+          setError((e as Error).message);
+          if (login?.pending) timer=setTimeout(poll,1000);
         }
-      } catch (e) { if (alive) setError((e as Error).message); }
+      }
     };
     void poll();
     return ()=>{alive=false;clearTimeout(timer);};
-  },[open,login?.pending,pr,refresh]);
+  },[open,login?.pending,pr]);
 
-  async function change(user?:string) {
+  async function change(user?:string,reauthenticate=false) {
     if (pendingAction.current) return;
     pendingAction.current=true;
+    actionRevision.current++;
     current.current?.abort(); setBusy(true); setError(''); setDiff(undefined);
     let switched=false;
     try {
-      if (user) {
+      if (user && !reauthenticate) {
         setAccounts(await github<Accounts>('switch',{login:user}));
         switched=true;
-      } else setLogin(await github<Login>('login',{}));
+      } else {
+        reauthTarget.current=reauthenticate?user:undefined; setReauthNotice('');
+        setLogin(await github<Login>('login',{}));
+      }
     } catch(e) {
       setError((e as Error).message);
       setAccounts(await github<Accounts>('accounts').catch(()=>undefined));
@@ -103,18 +129,22 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     {open && <section aria-label="GitHub 계정 및 PR" onKeyDown={e=>{if(e.key!=='Escape')e.stopPropagation();}}>
       <strong>GitHub 계정</strong>
       {accounts && !accounts.accounts.length && <small>로그인이 필요합니다.</small>}
-      {accounts?.accounts.map(a=><button key={a.login} disabled={busy||login?.pending||accounts.environmentToken||!a.valid||a.active} onClick={()=>void change(a.login)}>
-        {a.active?'✓ ':''}@{a.login}{!a.valid?' · 인증 확인 필요':''}
+      {accounts?.accounts.map(a=><button key={a.login} disabled={busy||login?.pending||accounts.environmentToken||(a.valid&&a.active)} onClick={()=>void change(a.login,!a.valid)}>
+        {a.active?'✓ ':''}@{a.login}{!a.valid?' · 다시 인증…':''}
       </button>)}
-      <small>{accounts?.environmentToken?'허브 환경 변수로 인증 중입니다.':'계정을 전환하면 이 허브의 터미널에도 적용됩니다.'}</small>
+      {accounts?.accounts.some(a=>!a.valid) && !accounts.environmentToken && <small>인증이 만료되었거나 유효하지 않은 계정은 다시 인증해 주세요. GitHub에서 해당 계정을 선택해 주세요.</small>}
+      <small>{accounts?.environmentToken?'허브 환경 변수로 인증 중입니다. 인증이 만료되면 GH_TOKEN 또는 GITHUB_TOKEN을 갱신한 뒤 허브를 다시 시작해 주세요.':'계정을 전환하면 이 허브의 터미널에도 적용됩니다.'}</small>
       <button disabled={busy||login?.pending||accounts?.environmentToken} onClick={()=>void change()}>계정 추가…</button>
+      {reauthTarget.current && login?.pending && <p role="status">GitHub에서 @{reauthTarget.current} 계정을 선택해 주세요.</p>}
       {login?.pending && <p role="status">GitHub 인증 대기 중 {login.code && <>· <b>{login.code}</b> · <a href="https://github.com/login/device" target="_blank" rel="noreferrer">브라우저에서 인증</a></>}</p>}
+      {reauthNotice && <p role="alert">{reauthNotice}</p>}
       {error && <p role="alert">{error}</p>}
       {busy && <small role="status">GitHub 확인 중…</small>}
 
     </section>}
   </details>{pr && outlet && createPortal(<>
     {busy && <p role="status">PR 변경 내용 확인 중…</p>}{error && <p role="alert">{error}</p>}
-    {diff!==undefined && <pre aria-label="PR 변경 내용" className="code-pr-diff">{diff||'표시할 변경이 없습니다.'}</pre>}
+    {!open && reauthNotice && <p role="alert">{reauthNotice}</p>}
+    {diff?.url===pr && <pre aria-label="PR 변경 내용" className="code-pr-diff">{diff.text||'표시할 변경이 없습니다.'}</pre>}
   </>,outlet)}</>;
 }

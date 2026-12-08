@@ -295,7 +295,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     return highlighted.get(index);
   };
   const choices=useMemo<SourceChoice[]>(()=>[
-    ...branches.map(b=>({kind:'branch' as const,value:b.ref,label:branchLabel(b.ref)})),
+    ...(branches.length>1?branches:[]).map(b=>({kind:'branch' as const,value:b.ref,label:branchLabel(b.ref)})),
     ...history.map(c=>({kind:'commit' as const,value:c.id,label:c.id.slice(0,8)+' · '+c.subject})),
     {kind:'working',value:'',label:'미커밋 변경'},
   ],[branches,history]);
@@ -306,8 +306,10 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   function pickSource(choice:SourceChoice) {
     if(choice.kind==='pr'){setRange(undefined);setPr(choice);return;}
     if(choice.kind==='branch'){
-      const defaultBase=base || branches.find(b=>b.ref==='refs/heads/main')?.ref
-        || branches.find(b=>b.ref!==choice.value)?.ref || choice.value;
+      const alternatives=branches.filter(b=>b.ref!==choice.value);
+      const defaultBase=alternatives.find(b=>b.ref===base)?.ref
+        ?? alternatives.find(b=>b.ref==='refs/heads/main')?.ref ?? alternatives[0]?.ref;
+      if(!defaultBase)return;
       selectLocal('',defaultBase,choice.value);
     }else selectLocal(choice.value,'','');
   }
@@ -353,13 +355,13 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>{pr?'PR 변경':content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu key={pr?.value} pr={pr?.value??''} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={!pr&&loading} onClick={()=>{if(pr){setPrRefresh(n=>n+1);return;}refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>{pr?'PR 변경':content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu pr={pr?.value??''} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={()=>{if(pr){setPrRefresh(n=>n+1);return;}refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     <div className="code-scope-bar">
       <button className="code-source-trigger" aria-label="변경 기준" aria-haspopup="dialog" onClick={()=>setPicker(true)}>
         {pr?.label??(snapshot?.data.git===false?'PR 열기':target?branchLabel(target):commit?history.find(c=>c.id===commit)?.subject??commit.slice(0,8):'미커밋 변경')} ▾
       </button>
       {!pr && target && <label>기준 <select aria-label="기준 브랜치" value={base} onChange={e=>selectLocal('',e.target.value,target)}>
-        {branches.map(b=><option key={b.ref} value={b.ref}>{branchLabel(b.ref)}</option>)}
+        {branches.filter(b=>b.ref!==target).map(b=><option key={b.ref} value={b.ref}>{branchLabel(b.ref)}</option>)}
       </select></label>}
       {picker && <CodeSourcePicker repo={snapshot?.data.githubRepo} local={snapshot?.data.git===false?[]:choices} onPick={pickSource} onClose={()=>setPicker(false)}/>}
       {!!worktrees.length&&<select aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path}>{item.path} {item.branch?'· '+item.branch.replace('refs/heads/',''):''}</option>)}</select>}

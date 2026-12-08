@@ -96,10 +96,13 @@ async function githubReadIdentity(expected?:unknown) {
 export async function listGithubPrs(repo:unknown) {
   if(typeof repo!=='string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split('/').some(x=>x==='.'||x==='..')) throw new HttpError(400,'GitHub 저장소를 확인해 주세요.');
   const identity=await githubReadIdentity();
-  const raw=await conditionalRead(identity,`repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100`,'application/vnd.github+json','열린 PR 목록을 읽지 못했습니다.');
-  const items=(JSON.parse(raw) as {number:number;title:string}[]).map(({number,title})=>({number,title}));
+  const [owner,name]=repo.split('/');
+  const query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(first:100,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title}}}}';
+  const raw=await run(['api','graphql',...hostArgs,'-f','query='+query,'-f','owner='+owner,'-f','name='+name],'열린 PR 목록을 읽지 못했습니다.',identity.env);
+  const result=JSON.parse(raw) as {data:{repository:{pullRequests:{nodes:{number:number;title:string}[]}}|null}};
+  if (!result.data?.repository) throw new HttpError(502,'GitHub의 PR 응답을 확인할 수 없습니다.');
+  const items=result.data.repository.pullRequests.nodes.map(({number,title})=>({number,title}));
   return {login:identity.user,items};
-
 }
 
 export async function githubPrDiff(url: unknown, user: unknown) {

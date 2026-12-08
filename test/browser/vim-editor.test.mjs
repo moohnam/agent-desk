@@ -1279,7 +1279,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       }
       await open();
       await page.click('[aria-label="변경 기준"]');
-      await page.waitForSelector('[aria-label="비교 대상 검색"]');
+      await page.waitForSelector('[data-source="commit"]');
+      assert.equal(await page.$('[data-source="branch"]'),null,'a single branch has no comparison partner');
       await page.keyboard.press('Escape');
       await page.waitForSelector('[aria-label="비교 대상 선택"]',{hidden:true});
       assert.ok(await page.$('.code-panel'),'first Escape closes the comparison picker only');
@@ -1799,6 +1800,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('.code-line.add');
       await page.select('[aria-label="코드 worktree"]','/repo-feature');
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='dirty worktree');
+      await pickCodeSource(page,'branch','refs/heads/main');
+      await page.waitForFunction(()=>document.querySelector('[aria-label="기준 브랜치"]')?.value==='refs/heads/feature');
+      assert.ok(!await page.$('[aria-label="기준 브랜치"] option[value="refs/heads/main"]'));
+      assert.ok(requests.every(req=>!req.target||req.base!==req.target));
       await pickCodeSource(page,'branch','refs/heads/feature');
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='committed');
       await page.click('.code-line.add');await page.click('.quote-code');
