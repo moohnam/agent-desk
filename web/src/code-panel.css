@@ -9,15 +9,11 @@
 
 /* What is compared: the basis, branch comparison and the totals in one row; the folder and base under it. */
 .code-scope-bar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap}
-.code-scope-bar>select{flex:0 1 260px}
-.code-branches{font-size:12px}.code-branches summary{display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--muted);padding:3px 8px;border:1px solid var(--border);border-radius:6px}
-.code-branches[open]{flex-basis:100%}.code-branches[open] summary{color:var(--text)}
-.code-branch-pick{display:flex;align-items:center;gap:6px;margin:6px 0}.code-branch-pick select{flex:1}
-.code-branches small{color:var(--muted)}
+.code-scope-bar>select{margin-left:auto;max-width:min(100%,260px)}
 .code-stats{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .code-scope{display:flex;align-items:center;gap:8px;padding:5px 10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border);min-width:0}
 .code-root{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
-.code-scope select{flex:0 1 200px;font-size:12px}.code-scope small{margin-left:auto;white-space:nowrap}
+.code-scope small{margin-left:auto;white-space:nowrap}
 
 /* The file tree beside the diff; above it when the panel is narrow. */
 .code-main{flex:1;min-height:0;display:grid;grid-template-columns:clamp(120px,var(--files-width,30%),65%) 6px minmax(0,1fr)}
@@ -79,3 +75,15 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 @container (max-width: 640px){.code-actions .row{flex-wrap:wrap}.code-actions .spacer{display:none}}
 
 .code-line.linked-line{box-shadow:inset 3px 0 0 var(--accent);background:var(--sel)}
+
+.code-github summary{display:flex;cursor:pointer;padding:4px;border-radius:4px}
+.code-github section{position:absolute;z-index:3;top:38px;right:8px;width:min(44rem,calc(100% - 16px));max-height:calc(100% - 52px);overflow:auto;padding:12px;display:grid;gap:7px;background:var(--col);border:1px solid var(--border);border-radius:8px}
+.code-github section small{color:var(--muted)}
+.code-source-trigger{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--border);background:var(--col-head);border-radius:6px;padding:4px 8px;color:var(--text)}
+.code-source-results small{display:block;padding:6px 10px;color:var(--muted)}
+.code-source-results button{display:block;width:100%;text-align:left;overflow-wrap:anywhere;padding:6px 10px}
+.code-source-results button.on{background:var(--sel)}
+.code-pr-pane{min-height:0;overflow:auto}
+.code-pr-diff{margin:0;padding:10px;font:12px/1.6 var(--mono)}
+
+.code-pr-pane.wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}

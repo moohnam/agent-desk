@@ -77,14 +77,18 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
   // Gather independent Git metadata before diff; configured filters stay disabled for every diff.
   const needsTips=!!commit || path===undefined;
   const needsRefs=path===undefined || options.base!==undefined || options.target!==undefined;
-  const [filters,head,upstream,refs]=await Promise.all([
+  const [filters,head,upstream,refs,origin]=await Promise.all([
     git(['config','--null','--name-only','--get-regexp','^filter\\..*\\.(clean|process|required)$']).catch(error=>{
       if(error.code===1)return '';throw error;
     }),
     git(['rev-parse','--verify','HEAD']).then(s=>s.trim(),()=>null),
     needsTips ? git(['rev-parse','--verify','@{upstream}^{commit}']).then(s=>s.trim(),()=>null) : null,
     needsRefs ? git(['for-each-ref','--format=%(refname)%09%(objectname)','refs/heads/','refs/remotes/','refs/replace/']) : '',
+    path===undefined ? git(['remote','get-url','origin']).catch(()=> '') : '',
   ]);
+  // Return only the repository slug, never URL credentials or a local remote path.
+  const slug = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(origin.trim())?.[1];
+  const github = slug ? {githubRepo:slug} : {};
   for(const key of filters.split('\0').filter(Boolean))overrides.push('-c',`${key}=${key.endsWith('.required')?'false':''}`);
   const tips=head ? [...new Set(upstream?[head,upstream]:[head])] : [];
   const emptyTree = async () => (await git(['hash-object','-t','tree','--stdin'])).trim();
@@ -115,7 +119,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     return commits;
   }
   if(options.metadataOnly && path===undefined && !commit && !options.base && !options.target)
-    return {root,head,files:[],branches,worktrees,commits:await history(tips)};
+    return {root,head,...github,files:[],branches,worktrees,commits:await history(tips)};
   let baseId:string|undefined,targetId:string|undefined;
   if(options.base!==undefined||options.target!==undefined){
     if(commit!==undefined||typeof options.base!=='string'||typeof options.target!=='string')throw new HttpError(400,'비교할 기준과 대상 브랜치가 필요합니다');
@@ -173,7 +177,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
       }
     }
   }
-  const result: CodeViewResult = {root,head,files,...(baseId?{base:options.base,target:options.target,baseId,targetId}:{})};
+  const result: CodeViewResult = {root,head,files,...github,...(baseId?{base:options.base,target:options.target,baseId,targetId}:{})};
   if(commit)result.commit=commit;
   if(path===undefined) {
     result.branches=branches;result.worktrees=worktrees;

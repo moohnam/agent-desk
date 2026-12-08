@@ -19,7 +19,7 @@ async function fixture(deleted=false){
  const source=Array.from({length:400},(_,index)=>`const value${index+1} = ${index+1};`).join('\n')+'\n';
  await writeFile(join(project,'a.ts'),source);await writeFile(join(project,'settings.json'),'{"enabled":true}\n');
  const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'p'}),getProject:()=>({root_path:project}),setting:()=>null}};
- const base={root:project,head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[],worktrees:[],commits:[]};
+ const base={root:project,githubRepo:'example/repo',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[{ref:'refs/heads/feat/account-menu',id:'b'.repeat(40)},{ref:'refs/heads/main',id:'a'.repeat(40)}],worktrees:[],commits:[{id:'e765797'.padEnd(40,'0'),subject:'GitHub 계정 메뉴'}]};
  const diff='@@ -1,2 +1,2 @@\n-const value1 = 0;\n+const value1 = 1;\n const value2 = 2;\n';
  const calls=[],downloads=[],opens=[];let origin;
  const server=createServer(async(req,res)=>{
@@ -81,7 +81,7 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.click('[aria-label="코드 창 닫기"]');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='설정 열기').click());
   await page.waitForSelector('[aria-label="파일 원문"]');assert.match(await page.$eval('[aria-label="파일 원문"]',node=>node.textContent),/enabled/);
-  assert.equal(await page.$eval('[aria-label="변경 기준"]',node=>node.disabled),true);
+  assert.match(await page.$eval('[aria-label="변경 기준"]',node=>node.textContent),/PR 열기/);
   await page.click('[aria-label="코드 창 닫기"]');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100})));
   await page.waitForFunction(()=>[...document.querySelectorAll('[role=menuitem]')].filter(node=>!node.disabled).length===2);
@@ -135,4 +135,322 @@ test('a link into a deleted file reveals and highlights the original line',async
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(el=>el.textContent==='소스 열기').click());
   await page.waitForFunction(()=>document.querySelector('.linked-line code')?.textContent.includes('removed row 350')&&document.querySelector('[aria-label="파일 diff"]').scrollTop>0);
  } finally {await browser?.close();await f.close();}
+});
+
+test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다시 조회한다',async()=>{
+  const f=await fixture();
+  let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();
+    let active='personal';
+    const reads=[];
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      const input=JSON.parse(req.postData()||'{}');
+      if(path.endsWith('/switch'))active=input.login;
+      const state={accounts:['personal','work'].map(login=>({login,active:login===active,valid:true})),environmentToken:false};
+      let body=state;
+      if(path.endsWith('/prs'))body={items:[{number:2,title:'GitHub 계정 메뉴'}]};
+      if(path.endsWith('/login')) body={pending:false};
+      if(path.endsWith('/diff')) {
+        reads.push(input.login);
+        body={diff:'+'+input.login};
+      }
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('a.local-link');
+    await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
+    await page.locator('[aria-label="변경 기준"]').click();
+    const search=page.locator('[aria-label="비교 대상 검색"]');
+    await page.waitForSelector('[data-source="pr"]');
+    assert.deepEqual(await page.$$eval('.code-source-results small',nodes=>nodes.map(n=>n.textContent)),['PR','브랜치','커밋','작업 폴더']);
+    for(const [query,kind] of [['branch:acmn','branch'],['commit:e79','commit'],['PR: 계메','pr']]){
+      await search.fill(query);
+      await page.waitForFunction(k=>{const options=[...document.querySelectorAll('[data-source]')].filter(n=>n.closest('.code-source-results'));return options.length===1&&options[0].dataset.source===k;},{},kind);
+    }
+    await page.keyboard.press('Enter');
+    const shows=user=>page.waitForFunction(u=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+'+u,{},user);
+    await shows('personal');
+    assert.equal(await page.$eval('[aria-label="코드 새로고침"]',b=>b.title),'현재 PR 변경 내용 다시 읽기');
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('.code-github button::-p-text(@work)').click();
+    await shows('work');
+    active='personal';
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await shows('personal');
+    assert.deepEqual(reads,['personal','work','personal']);
+  }finally{await browser?.close();await f.close();}
+});
+
+test('늦게 도착한 PR 목록이 키보드로 선택한 커밋을 바꾸지 않는다',async()=>{
+  const f=await fixture();
+  let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();
+    const request=Promise.withResolvers();
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      if(new URL(req.url()).pathname==='/api/github/prs')request.resolve(req);
+      else void req.continue();
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.waitForSelector('[data-source="branch"]');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    const selection=()=>page.$eval('.code-source-results button.on',b=>b.dataset.source);
+    assert.equal(await selection(),'commit');
+    await (await request.promise).respond({status:200,contentType:'application/json',body:JSON.stringify({items:[{number:2,title:'PR'}]})});
+    await page.waitForSelector('[data-source="pr"]');
+    assert.equal(await selection(),'commit');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('GitHub 계정 메뉴'));
+  } finally {await browser?.close();await f.close();}
+});
+
+for(const failed of [false,true])test('계정 전환 '+(failed?'실패 후에도 현재 PR을 실제 계정으로 읽는다':'완료 시 현재 열린 PR을 새 계정으로 읽는다'),async()=>{
+  const f=await fixture();
+  let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();
+    const switchRequest=Promise.withResolvers();
+    let active='personal';
+    const accounts=()=>({accounts:['personal','work'].map(login=>({login,active:login===active,valid:true})),environmentToken:false});
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      if(path.endsWith('/switch'))return switchRequest.resolve(req);
+      const input=JSON.parse(req.postData()||'{}');
+      const body=path.endsWith('/prs')?{items:[{number:17,title:'first'},{number:19,title:'second'}]}:
+        path.endsWith('/login')?{pending:false}:path.endsWith('/diff')?{diff:input.login+' '+input.url.split('/').pop()}:accounts();
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    const pick=async n=>{
+      await page.locator('[aria-label="변경 기준"]').click();
+      await page.locator('[data-value="https://github.com/example/repo/pull/'+n+'"]').click();
+    };
+    const shows=text=>page.waitForFunction(v=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent===v,{},text);
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await pick(17);await shows('personal 17');
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('.code-github button::-p-text(@work)').click();
+    const request=await switchRequest.promise;
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await pick(19);await shows('personal 19');
+    if(failed) {
+      await request.respond({status:409,contentType:'application/json',body:JSON.stringify({error:'계정을 전환하지 못했습니다.'})});
+      await page.waitForFunction(()=>[...document.querySelectorAll('[role="alert"]')].some(n=>n.textContent.includes('계정을 전환하지 못했습니다')));
+      await shows('personal 19');
+    } else {
+      active='work';
+      await request.respond({status:200,contentType:'application/json',body:JSON.stringify(accounts())});
+      await shows('work 19');
+    }
+  } finally {await browser?.close();await f.close();}
+});
+
+test('만료된 계정을 다시 인증하면 메뉴를 닫아도 현재 PR과 열린 선택기를 갱신한다',async()=>{
+  const f=await fixture();let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();page.setDefaultTimeout(6000);
+    let valid=false,pending=false,starts=0,lists=0,failedPolls=0;
+    const diffs=[];
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      const input=JSON.parse(req.postData()||'{}');
+      let status=200,body={accounts:[{login:'work',active:true,valid}],environmentToken:false};
+      if(path.endsWith('/login')) {
+        if(req.method()==='POST'){starts++;pending=true;}
+        if(req.method()==='GET'&&pending&&failedPolls===0){failedPolls++;status=503;body={error:'로그인 상태를 잠시 읽지 못했습니다.'};}
+        else body={pending,...(pending?{code:'ABCD-1234'}:{})};
+      }
+      if(path.endsWith('/prs')) {
+        lists++;
+        status=valid?200:409;
+        body=valid?{items:[{number:19,title:'인증 후 PR'}]}:{error:'GitHub 인증을 확인해 주세요.'};
+      }
+      if(path.endsWith('/diff')){diffs.push(input);body={diff:'+'+input.login+' '+input.url.split('/').pop()};}
+      void req.respond({status,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.locator('[aria-label="비교 대상 검색"]').fill('https://github.com/example/repo/pull/17');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[role="alert"]')?.textContent.includes('계정 메뉴에서 다시 인증'));
+    assert.equal(starts,0);
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    const expectOneError=selector=>page.waitForFunction(sel=>{
+      const alerts=[...document.querySelectorAll('.code-panel [role="alert"]')];
+      return alerts.length===1 && alerts[0].closest(sel) && alerts[0].textContent.includes('계정 메뉴에서 다시 인증');
+    },{},selector);
+    await expectOneError('.code-github');
+    await page.click('[aria-label="코드 뷰 더 보기"]');
+    await expectOneError('.code-pr-pane');
+    await page.click('[aria-label="코드 뷰 더 보기"]');
+    await page.locator('.code-github button::-p-text(@work · 다시 인증…)').click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.code-github [role="status"]')].some(n=>n.textContent.includes('ABCD-1234')));
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.waitForFunction(()=>document.querySelector('.finder .muted')?.textContent.includes('GitHub'));
+    const before=lists;
+    valid=true;pending=false;
+    await page.waitForSelector('[data-value="https://github.com/example/repo/pull/19"]');
+    await page.waitForFunction(()=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+work 17');
+    assert.ok(lists>before);assert.equal(starts,1);assert.equal(failedPolls,1);assert.equal(diffs.at(-1).login,'work');
+  } finally {await browser?.close();await f.close();}
+});
+
+test('만료된 계정 대신 다른 계정으로 로그인하면 복구 실패를 알리고 실제 계정으로 PR을 읽는다',async()=>{
+  const f=await fixture();let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();page.setDefaultTimeout(6000);
+    let pending=false,starts=0;
+    const diffs=[];
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      const input=JSON.parse(req.postData()||'{}');
+      let body={accounts:[{login:'personal',active:true,valid:true},{login:'work',active:false,valid:false}],environmentToken:false};
+      if(path.endsWith('/login')) {
+        if(req.method()==='POST'){starts++;pending=true;}
+        body={pending,...(pending?{code:'ABCD-1234'}:{})};
+      }
+      if(path.endsWith('/prs'))body={items:[{number:17,title:'현재 PR'}]};
+      if(path.endsWith('/diff')){diffs.push(input);body={diff:'+'+input.login+' '+input.url.split('/').pop()};}
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.locator('[data-source="pr"]').click();
+    await page.waitForSelector('[aria-label="PR 변경 내용"]');
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('.code-github button::-p-text(@work · 다시 인증…)').click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.code-github [role="status"]')].some(n=>n.textContent==='GitHub에서 @work 계정을 선택해 주세요.'));
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.locator('[aria-label="비교 대상 검색"]').fill('https://github.com/example/repo/pull/19');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+personal 19');
+    pending=false;
+    const notices=()=>page.$$eval('[role="alert"]',nodes=>nodes.filter(n=>n.textContent.includes('@work 계정의 인증이 복구되지 않았습니다')).length);
+    await page.waitForFunction(()=>[...document.querySelectorAll('[role="alert"]')].some(n=>n.textContent.includes('@work 계정의 인증이 복구되지 않았습니다')));
+    await page.waitForFunction(()=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+personal 19');
+    assert.equal(await notices(),1);
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    assert.equal(await notices(),1);
+    assert.equal(starts,1);assert.ok(diffs.length>=3);assert.ok(diffs.every(input=>input.login==='personal'));assert.ok(diffs.at(-1).url.endsWith('/19'));
+  } finally {await browser?.close();await f.close();}
+});
+
+test('다시 인증 실패 후 자동으로 로그인을 반복하지 않는다',async()=>{
+  const f=await fixture();let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();page.setDefaultTimeout(6000);
+    let starts=0;
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      let body={accounts:[{login:'work',active:true,valid:false}],environmentToken:false};
+      if(path.endsWith('/login')) {
+        if(req.method()==='POST'){starts++;body={pending:true};}
+        else body={pending:false,failed:starts>0};
+      }
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('.code-github button::-p-text(@work · 다시 인증…)').click();
+    await page.waitForFunction(()=>document.querySelector('.code-github [role="alert"]')?.textContent.includes('다시 시도'));
+    assert.equal(starts,1);
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(()=>!document.querySelector('.code-github button')?.disabled);
+    assert.equal(starts,1);
+    await page.locator('.code-github button::-p-text(@work · 다시 인증…)').click();
+    await page.waitForFunction(()=>document.querySelector('.code-github [role="alert"]')?.textContent.includes('다시 시도'));
+    assert.equal(starts,2);
+  } finally {await browser?.close();await f.close();}
+});
+
+test('환경 토큰 인증은 다시 로그인 대신 허브 환경 변수 갱신을 안내한다',async()=>{
+  const f=await fixture();let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();let starts=0;let showAccounts=true;
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      if(path.endsWith('/login')&&req.method()==='POST')starts++;
+      const body=path.endsWith('/login')?{pending:false}:{accounts:showAccounts?[{login:'work',active:true,valid:false},{login:'other',active:false,valid:false}]:[],environmentToken:true};
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.waitForFunction(()=>document.querySelector('.code-github section')?.textContent.includes('GH_TOKEN 또는 GITHUB_TOKEN을 갱신'));
+    assert.deepEqual(await page.$$eval('.code-github button',buttons=>buttons.slice(0,2).map(b=>b.textContent)),['✓ @work · 허브 토큰 갱신 필요','@other · 인증 확인 필요']);
+    assert.ok(await page.$$eval('.code-github button',buttons=>buttons.every(button=>button.disabled)));
+    showAccounts=false;
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(()=>document.querySelector('.code-github section')?.textContent.includes('활성 계정을 확인할 수 없습니다. 허브 토큰 갱신이 필요합니다.'));
+    assert.equal(starts,0);
+  } finally {await browser?.close();await f.close();}
+});
+
+for(const focus of ['검색창','PR 버튼']) test(`목록에서 선택한 PR이 사라지면 다시 고를 때까지 Enter가 열지 않는다 (${focus})`,async()=>{
+  const f=await fixture();let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();page.setDefaultTimeout(6000);
+    let numbers=[17,18];
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      if(!new URL(req.url()).pathname.endsWith('/github/prs'))return void req.continue();
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify({items:numbers.map(number=>({number,title:'비교'}))})});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.locator('[aria-label="비교 대상 검색"]').fill('pr:');
+    await page.waitForSelector('.on[data-value$="/17"]');
+    if(focus==='PR 버튼'){
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      assert.match(await page.evaluate(()=>document.activeElement.dataset.value),/\/18$/);
+    }
+    numbers=focus==='PR 버튼'?[17,19]:[18,19];
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.waitForSelector('.code-source-results [data-value$="/19"]');
+    await page.waitForFunction(()=>document.querySelector('.finder [role="status"]')?.textContent.includes('다시 선택'));
+    assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'비교 대상 검색');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$('.code-source-results .on'),null);
+    assert.ok(await page.$('[aria-label="비교 대상 검색"]'));
+    await page.keyboard.press('ArrowDown');
+    await page.waitForSelector('.on[data-value$="/'+numbers[0]+'"]');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForSelector('.on[data-value$="/19"]');
+    assert.equal(await page.$('.finder [role="status"]'),null);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('#19'));
+  }finally{await browser?.close();await f.close();}
 });

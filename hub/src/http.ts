@@ -1,3 +1,4 @@
+import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff } from './github-cli.ts';
 import { pipeline } from 'node:stream/promises';
 import { messageReceipt } from './message-receipt.ts';
 import { taskCodeView } from './code-view.ts';
@@ -300,6 +301,21 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         throw new HttpError(404, '외부 연결 요청을 찾을 수 없습니다');
       }
       if ((parts[0] === 'api' || url.pathname === '/mcp') && !sameOrigin(req)) throw new HttpError(403, '다른 사이트에서 보낸 요청은 받지 않습니다');
+      if (parts[0] === 'api' && parts[1] === 'github') {
+        if (!local || !access.isLocal(req)) throw new HttpError(403, 'GitHub는 허브가 실행 중인 기기에서만 사용할 수 있습니다.');
+        res.setHeader('cache-control','no-store');
+        if (req.method === 'GET' && url.pathname === '/api/github/accounts') return send(res,200,await githubAccounts());
+        if (req.method === 'GET' && url.pathname === '/api/github/login') return send(res,200,githubLoginState());
+        if (req.method === 'POST') {
+          if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415,'JSON 요청이 필요합니다.');
+          const input = await readJson(req);
+          if (url.pathname === '/api/github/switch') return send(res,200,await switchGithubAccount(input.login));
+          if (url.pathname === '/api/github/login') return send(res,202,startGithubLogin());
+          if (url.pathname === '/api/github/prs') return send(res,200,await listGithubPrs(input.repo));
+          if (url.pathname === '/api/github/diff') return send(res,200,await githubPrDiff(input.url,input.login));
+        }
+        throw new HttpError(404,'GitHub 요청을 찾을 수 없습니다.');
+      }
       if (url.pathname === '/api/updates' || url.pathname.startsWith('/api/updates/')) {
         res.setHeader('cache-control', 'no-store');
         if (req.method === 'GET' && url.pathname === '/api/updates') return send(res, 200, await updates.view(url.searchParams.get('refresh') === '1'));
