@@ -16,7 +16,15 @@ import { MarkdownImage } from './MarkdownImage.tsx';
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
 const APP_LINK = /^(akb|lectern|file):/i;
 // agent-desk links reach the anchor below as written, which keeps only well-formed message links as links.
-const transformUrl = (url: string) => (APP_LINK.test(url) || /^agent-desk:/i.test(url)) ? url : defaultUrlTransform(url);
+const transformUrl = (url: string) => {
+  if (APP_LINK.test(url) || /^agent-desk:/i.test(url)) return url;
+  // A bare filename with a line suffix looks like a URL scheme to Markdown.
+  if (/^[a-z][a-z\d+.-]*:\d+(?::\d+)?(?:-\d+)?$/i.test(url)) {
+    const relative = './' + url;
+    if (isCodeLink(relative) || isDocumentLink(relative)) return relative;
+  }
+  return defaultUrlTransform(url);
+};
 
 export const isLocalLink = (href: string | undefined) =>
   !!href && (APP_LINK.test(href) || (!/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith('#') && !href.startsWith('//')));
