@@ -12,16 +12,16 @@ type Props={repo?:string;local:SourceChoice[];onPick:(choice:SourceChoice)=>void
 
 export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
   const [query,setQuery]=useState('');
-  const [prs,setPrs]=useState<SourceChoice[]>([]);
+  const [prs,setPrs]=useState<SourceChoice[]>();
   const [hint,setHint]=useState('');
-  const [selected,setSelected]=useState<SourceChoice>();
+  const [selected,setSelected]=useState<SourceChoice|null>();
   useEffect(()=>{
     if(!repo)return;
     let controller:AbortController;
     const load=()=>{
       controller?.abort();
       const {signal}=controller=new AbortController();
-      setPrs([]);setHint('열린 PR 확인 중…');
+      setPrs(undefined);setHint('열린 PR 확인 중…');
       return github<{items:{number:number;title:string}[]}>('prs',{repo},signal)
         .then(({items})=>{
           if(signal.aborted)return;
@@ -39,7 +39,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
   const scope=prefix?.[1].toLowerCase();
   const term=input.slice(prefix?.[0].length??0);
   const results=useMemo(()=>{
-    const items=[...prs,...local];
+    const items=[...(prs??[]),...local];
     if((!scope||scope==='pr') && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/.test(term))
       return [{kind:'pr' as const,value:term,label:term}];
     return groups.filter(group=>!scope||scope===group).flatMap(group=>items.filter(item=>item.kind===group)
@@ -47,16 +47,17 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
       .filter(entry=>entry.score!==undefined).sort((a,b)=>b.score!-a.score!).map(entry=>entry.item));
   },[prs,local,term,scope]);
   useLayoutEffect(()=>{
-    if(!selected && results.length)setSelected(results[0]);
-  },[results,selected]);
-  const at=selected ? results.findIndex(item=>item.kind===selected.kind && item.value===selected.value) : results.length ? 0 : -1;
+    if(selected===undefined && results.length)setSelected(results[0]);
+    if(selected?.kind==='pr' && prs && !results.some(item=>item.kind==='pr' && item.value===selected.value))setSelected(null);
+  },[prs,results,selected]);
+  const at=selected ? results.findIndex(item=>item.kind===selected.kind && item.value===selected.value) : selected===undefined && results.length ? 0 : -1;
   const choose=(item:SourceChoice)=>{onPick(item);onClose();};
   useEffect(()=>{document.getElementById('code-source-option-'+at)?.scrollIntoView({block:'nearest'});},[at]);
   return createPortal(<Modal title="비교 대상 선택" onClose={onClose}><div className="finder">
     <input autoFocus className="input" aria-label="비교 대상 검색" placeholder="이름·번호·PR 주소 검색 · pr: / branch: / commit:" value={query}
       onChange={e=>{setQuery(e.target.value);setSelected(undefined);}} onKeyDown={e=>{
         if(imeKey(e.nativeEvent))return;
-        if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const next=Math.max(0,Math.min(results.length-1,at+(e.key==='ArrowDown'?1:-1)));setSelected(results[next]);}
+        if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const next=Math.max(0,Math.min(results.length-1,at+(e.key==='ArrowDown'?1:-1)));if(results[next])setSelected(results[next]);}
         if(e.key==='Enter'&&!e.repeat&&results[at]){e.preventDefault();choose(results[at]);}
       }}/>
     <div className="finder-list code-source-results">
@@ -66,6 +67,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
       </div>)}
       {!results.length&&<p>검색 결과가 없습니다.</p>}
     </div>
+    {selected===null && <p className="muted small" role="status">목록이 갱신되었습니다. 비교 대상을 다시 선택해 주세요.</p>}
     {(!scope||scope==='pr')&&<p className="muted small">{repo?hint:'PR은 GitHub 주소를 붙여 넣어 열 수 있습니다.'}</p>}
   </div></Modal>,document.body);
 }

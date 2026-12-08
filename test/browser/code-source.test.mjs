@@ -292,6 +292,14 @@ test('만료된 계정을 다시 인증하면 메뉴를 닫아도 현재 PR과 �
     await page.waitForFunction(()=>document.querySelector('[role="alert"]')?.textContent.includes('계정 메뉴에서 다시 인증'));
     assert.equal(starts,0);
     await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    const expectOneError=selector=>page.waitForFunction(sel=>{
+      const alerts=[...document.querySelectorAll('.code-panel [role="alert"]')];
+      return alerts.length===1 && alerts[0].closest(sel) && alerts[0].textContent.includes('계정 메뉴에서 다시 인증');
+    },{},selector);
+    await expectOneError('.code-github');
+    await page.click('[aria-label="코드 뷰 더 보기"]');
+    await expectOneError('.code-pr-pane');
+    await page.click('[aria-label="코드 뷰 더 보기"]');
     await page.locator('.code-github button::-p-text(@work · 다시 인증…)').click();
     await page.waitForFunction(()=>[...document.querySelectorAll('.code-github [role="status"]')].some(n=>n.textContent.includes('ABCD-1234')));
     await page.locator('[aria-label="코드 뷰 더 보기"]').click();
@@ -386,20 +394,55 @@ test('환경 토큰 인증은 다시 로그인 대신 허브 환경 변수 갱�
   const f=await fixture();let browser;
   try {
     browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
-    const page=await browser.newPage();let starts=0;
+    const page=await browser.newPage();let starts=0;let showAccounts=true;
     await page.setRequestInterception(true);
     page.on('request',req=>{
       const path=new URL(req.url()).pathname;
       if(!path.startsWith('/api/github/'))return void req.continue();
       if(path.endsWith('/login')&&req.method()==='POST')starts++;
-      const body=path.endsWith('/login')?{pending:false}:{accounts:[{login:'work',active:true,valid:false}],environmentToken:true};
+      const body=path.endsWith('/login')?{pending:false}:{accounts:showAccounts?[{login:'work',active:true,valid:false},{login:'other',active:false,valid:false}]:[],environmentToken:true};
       void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
     await page.locator('a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="코드 뷰 더 보기"]').click();
     await page.waitForFunction(()=>document.querySelector('.code-github section')?.textContent.includes('GH_TOKEN 또는 GITHUB_TOKEN을 갱신'));
+    assert.deepEqual(await page.$$eval('.code-github button',buttons=>buttons.slice(0,2).map(b=>b.textContent)),['✓ @work · 허브 토큰 갱신 필요','@other · 인증 확인 필요']);
     assert.ok(await page.$$eval('.code-github button',buttons=>buttons.every(button=>button.disabled)));
+    showAccounts=false;
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(()=>document.querySelector('.code-github section')?.textContent.includes('활성 계정을 확인할 수 없습니다. 허브 토큰 갱신이 필요합니다.'));
     assert.equal(starts,0);
   } finally {await browser?.close();await f.close();}
+});
+
+test('목록에서 선택한 PR이 사라지면 새 대상을 직접 고를 때까지 Enter가 열지 않는다',async()=>{
+  const f=await fixture();let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();page.setDefaultTimeout(6000);
+    let number=17;
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      if(!new URL(req.url()).pathname.endsWith('/github/prs'))return void req.continue();
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify({items:[{number,title:'비교'}]})});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.locator('[aria-label="비교 대상 검색"]').fill('pr:');
+    await page.waitForSelector('.on[data-value$="/17"]');
+    number=19;
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.waitForSelector('.code-source-results [data-value$="/19"]');
+    await page.waitForFunction(()=>document.querySelector('.finder [role="status"]')?.textContent.includes('다시 선택'));
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$('.code-source-results .on'),null);
+    assert.ok(await page.$('[aria-label="비교 대상 검색"]'));
+    await page.keyboard.press('ArrowDown');
+    await page.waitForSelector('.on[data-value$="/19"]');
+    assert.equal(await page.$('.finder [role="status"]'),null);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('#19'));
+  }finally{await browser?.close();await f.close();}
 });

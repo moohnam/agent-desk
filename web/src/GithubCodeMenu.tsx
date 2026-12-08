@@ -128,9 +128,10 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     <summary aria-label="코드 뷰 더 보기" title="GitHub 계정 및 PR"><MoreHorizontal size={16}/></summary>
     {open && <section aria-label="GitHub 계정 및 PR" onKeyDown={e=>{if(e.key!=='Escape')e.stopPropagation();}}>
       <strong>GitHub 계정</strong>
-      {accounts && !accounts.accounts.length && <small>로그인이 필요합니다.</small>}
+      {accounts?.environmentToken && !accounts.accounts.some(a=>a.active) && <small>활성 계정을 확인할 수 없습니다. 허브 토큰 갱신이 필요합니다.</small>}
+      {accounts && !accounts.environmentToken && !accounts.accounts.length && <small>로그인이 필요합니다.</small>}
       {accounts?.accounts.map(a=><button key={a.login} disabled={busy||login?.pending||accounts.environmentToken||(a.valid&&a.active)} onClick={()=>void change(a.login,!a.valid)}>
-        {a.active?'✓ ':''}@{a.login}{!a.valid?' · 다시 인증…':''}
+        {a.active?'✓ ':''}@{a.login}{!a.valid && (accounts.environmentToken?(a.active?' · 허브 토큰 갱신 필요':' · 인증 확인 필요'):' · 다시 인증…')}
       </button>)}
       {accounts?.accounts.some(a=>!a.valid) && !accounts.environmentToken && <small>인증이 만료되었거나 유효하지 않은 계정은 다시 인증해 주세요. GitHub에서 해당 계정을 선택해 주세요.</small>}
       <small>{accounts?.environmentToken?'허브 환경 변수로 인증 중입니다. 인증이 만료되면 GH_TOKEN 또는 GITHUB_TOKEN을 갱신한 뒤 허브를 다시 시작해 주세요.':'계정을 전환하면 이 허브의 터미널에도 적용됩니다.'}</small>
@@ -143,7 +144,7 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
 
     </section>}
   </details>{pr && outlet && createPortal(<>
-    {busy && <p role="status">PR 변경 내용 확인 중…</p>}{error && <p role="alert">{error}</p>}
+    {busy && <p role="status">PR 변경 내용 확인 중…</p>}{!open && error && <p role="alert">{error}</p>}
     {!open && reauthNotice && <p role="alert">{reauthNotice}</p>}
     {diff?.url===pr && <pre aria-label="PR 변경 내용" className="code-pr-diff">{diff.text||'표시할 변경이 없습니다.'}</pre>}
   </>,outlet)}</>;
