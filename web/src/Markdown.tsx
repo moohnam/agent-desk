@@ -11,6 +11,8 @@ import { DocumentLink } from './DocumentLink.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { CONVERSATION_REMARK_PLUGINS, MARKDOWN_REHYPE_PLUGINS, MARKDOWN_REMARK_PLUGINS } from './markdownMath.ts';
 import { prepareMarkdown } from './markdownSource.ts';
+import type { Element, ElementContent } from 'hast';
+import { TableChart } from './TableChart.tsx';
 import { MarkdownImage } from './MarkdownImage.tsx';
 
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
@@ -52,6 +54,32 @@ function Table({ node, ...props }: ComponentProps<'table'> & ExtraProps) {
   return copy ? <div className="markdown-copy-block">{table}{copy}</div> : table;
 }
 
+function cellText(node: ElementContent): string {
+  if (node.type==='text') return node.value;
+  if (node.type!=='element') return '';
+  if (node.tagName==='br') return '\n';
+  if (node.tagName==='img') return String(node.properties.alt ?? '');
+  if (String(node.properties.ariaHidden)==='true') return '';
+  if (node.tagName==='semantics') {
+    // KaTeX renders the same formula as MathML and HTML. Use its original TeX once.
+    const source=elementChildren(node,'annotation').find(child=>child.properties.encoding==='application/x-tex');
+    if (source) return cellText(source);
+  }
+  return node.children.map(cellText).join('');
+}
+function elementChildren(node: Element | undefined, tag:string) {
+  return node?.children.filter((child):child is Element=>child.type==='element' && child.tagName===tag) ?? [];
+}
+function DocumentTable(props:ComponentProps<'table'> & ExtraProps) {
+  const values=useMemo(()=>{
+    const head=elementChildren(elementChildren(props.node,'thead')[0],'tr')[0];
+    const heads=elementChildren(head,'th').map(cellText);
+    const rows=elementChildren(elementChildren(props.node,'tbody')[0],'tr').map(tr=>elementChildren(tr,'td').map(cellText));
+    return {heads,rows};
+  },[props.node]);
+  return <TableChart {...values}><Table {...props}/></TableChart>;
+}
+
 /**
  * Conversation bodies are Markdown. Raw HTML is not rendered. Web links open in a new tab; local links
  * go to `onLocalLink` (the hub opens them, since a web page can't reach local apps or files).
@@ -65,7 +93,7 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
   const copySource = useMemo(() => ({ markdown, onNotice }), [markdown, onNotice]);
   const components = useMemo<Components>(() => ({
         pre: CodeBlock,
-        table: Table,
+        table: resourceBase ? DocumentTable : Table,
         img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={resourceBase}/>,
         a: ({ node: _, ...props }) => {
           // A malformed app link is plain text, not a link that opens the desk itself in a new tab.

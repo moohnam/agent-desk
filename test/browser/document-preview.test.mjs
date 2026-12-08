@@ -242,3 +242,138 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
   assert.notEqual(await page.$eval(panel+' tbody td',el=>el.textContent),'id');
  }finally{await browser?.close();await f.close()}
 });
+
+test('CSV and Markdown tables share axis selection and preserve the original table', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['chart.csv']='city,2024,2025\nA,10,-5\nB,20,12';
+ f.state.texts['chart.md']='| City | 2024 | 2025 |\n| --- | --- | --- |\n| **A** | $10$ | $-5$ |\n| B | $20$ | $12$ |';
+ f.state.texts['scores.tsv']='Score\tCity\n10\tA\n20\tB';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  for (const href of ['chart.csv','chart.md']) {
+   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+   const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.textContent.includes('그래프 보기')),{},href);
+   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 보기').click());
+   await card.evaluate(el=>el.querySelector('fieldset input:last-of-type')?.focus());
+   assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),2);
+   await card.evaluate(el=>[...el.querySelectorAll('fieldset input')].at(-1).click());
+   assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),4);
+   assert.deepEqual(await card.evaluate(el=>[...el.querySelectorAll('svg[role="img"] rect title')].map(t=>t.textContent)),
+    ['A · 2024 · 10','B · 2024 · 20','A · 2025 · -5','B · 2025 · 12']);
+   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='표 보기').click());
+   assert.equal(await card.evaluate(el=>el.querySelector('tbody td')?.textContent),'A');
+  }
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'scores.tsv'}})));
+  const scores=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent==='scores.tsv'&&el.textContent.includes('그래프 보기')));
+  await scores.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 보기').click());
+  assert.equal(await scores.evaluate(el=>el.querySelector('select').selectedOptions[0].textContent),'City');
+  assert.deepEqual(await scores.evaluate(el=>[...el.querySelectorAll('svg[role="img"] rect title')].map(t=>t.textContent)),
+   ['A · Score · 10','B · Score · 20']);
+ }finally{await browser?.close();await f.close()}
+});
+
+test('thirteen chart series have distinct colors that match their legends',async()=>{
+ const f=await fixture();let browser;
+ const names=Array.from({length:13},(_,i)=>'S'+(i+1));
+ const values=names.map((_,i)=>i+1);
+ f.state.texts['palette.csv']=[['x',...names],['A',...values],['B',...values]].map(row=>row.join(',')).join('\n');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'palette.csv'}})));
+  const toggle=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card button')].find(b=>b.textContent==='그래프 보기'));
+  await toggle.evaluate(b=>b.click());
+  for(const box of await page.$$('.document-card fieldset input:not(:checked)')) await box.click();
+  const readColors=()=>page.$eval('.document-card svg[role="img"]',svg=>{
+   const series=[...svg.querySelectorAll('g')].map(group=>{
+    const mark=group.querySelector('rect,circle'),line=group.querySelector('path');
+    return [mark.querySelector('title').textContent.split(' · ')[1],getComputedStyle(mark).fill,
+      line ? getComputedStyle(line).stroke : getComputedStyle(mark).fill];
+   });
+   const legend=[...svg.nextElementSibling.querySelectorAll('span > span')].map(dot=>[dot.parentElement.textContent.slice(1).trim(),getComputedStyle(dot).color]);
+   return {series,legend};
+  });
+  const checkColors=async(expected)=>{
+   const {series,legend}=await readColors();
+   assert.deepEqual(series.map(([name,fill])=>[name,fill]),legend);
+   for(const [,fill,stroke] of series) assert.equal(fill,stroke);
+   assert.deepEqual(Object.fromEntries(legend),expected);
+  };
+  const initial=Object.fromEntries((await readColors()).legend);
+  assert.equal(new Set(Object.values(initial)).size,13);
+  const {S1,...remaining}=initial;
+  const [first]=await page.$$('.document-card fieldset input');
+  for(const type of ['bar','line']){
+   const selects=await page.$$('.document-card select');
+   await selects.at(-1).select(type);
+   await checkColors(initial);
+   await first.click();
+   await checkColors(remaining);
+   await first.click();
+   await checkColors(initial);
+  }
+ }finally{await browser?.close();await f.close()}
+});
+
+test('grouped values and numeric line coordinates match the source table', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['measurements.csv']='seconds,sales,city\n100,"1,200",C\n0,900,A\n1,950,B\n10,"1,20",D';
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'measurements.csv'}})));
+  const panel='section[aria-label="표 미리보기"]';
+  await page.waitForSelector(panel+' tbody td');
+  await page.click(panel+' button');
+  const bars=await page.$$eval(panel+' svg rect',nodes=>nodes.map(node=>({title:node.textContent,x:node.x.baseVal.value})));
+  assert.deepEqual(bars.map(bar=>bar.title),['100 · sales · 1,200','0 · sales · 900','1 · sales · 950']);
+  assert.ok(Math.abs((bars[2].x-bars[1].x)-(bars[1].x-bars[0].x))<0.01);
+  assert.match(await page.$eval(panel,el=>el.innerText),/범위 0 ~ 1200/);
+  await page.select(panel+' select:has(option[value="line"])','line');
+  const positions=()=>page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>node.cx.baseVal.value));
+  const [start,one,end]=await positions();
+  assert.ok(end>one && one>start);
+  assert.ok(Math.abs((one-start)/(end-start)-0.01)<0.00001);
+  const ticks=await page.$$eval(panel+' svg text',nodes=>nodes.map(node=>[node.textContent,node.x.baseVal.getItem(0).value]));
+  assert.ok(ticks.some(([label,pos])=>label==='0'&&pos===start));
+  assert.ok(ticks.some(([label,pos])=>label==='100'&&pos===end));
+  await page.select(panel+' select','2');
+  const [first,second,third]=await positions();
+  assert.ok(second>first && third>second);
+  assert.ok(Math.abs((second-first)-(third-second))<0.01);
+  await page.click(panel+' button');
+  assert.deepEqual(await page.$$eval(panel+' tbody tr',rows=>rows.map(row=>row.cells[1].textContent)),['1,200','900','950','1,20']);
+ }finally{await browser?.close();await f.close()}
+});
+
+test('missing X cells keep numeric line spacing, and missing Y cells break the line', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['missing.csv']='time,reading,label\n-100,-5,-100\n-99,2,sample\n ,999,\n0,,0\n100,8,100';
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'missing.csv'}})));
+  const panel='section[aria-label="표 미리보기"]';
+  await page.waitForSelector(panel+' tbody td');await page.click(panel+' button');
+  await page.select(panel+' select:has(option[value="line"])','line');
+  const points=await page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>[node.textContent,node.cx.baseVal.value]));
+  assert.deepEqual(points.map(([title])=>title),['-100 · reading · -5','-99 · reading · 2','100 · reading · 8']);
+  const [min,next,max]=points.map(([,position])=>position);
+  assert.ok(Math.abs((next-min)/(max-min)-1/200)<0.00001);
+  assert.equal(await page.$eval(panel+' svg g path',node=>node.getAttribute('d').match(/M/g).length),2);
+  const caption=await page.$eval(panel,el=>el.innerText);
+  assert.match(caption,/X축 값이 비어 있는 1개 행/);
+  assert.match(caption,/범위 -5 ~ 8/);
+  await page.select(panel+' select','2');
+  const categorical=await page.$$eval(panel+' svg text',nodes=>nodes.map(node=>[node.textContent,node.x.baseVal.getItem(0).value]));
+  assert.deepEqual(categorical.map(([label])=>label),['-100','sample','','0','100']);
+  const positions=categorical.map(([,position])=>position);
+  assert.ok(positions.every((pos,i)=>i===0||Math.abs(pos-positions[i-1]-(positions[1]-positions[0]))<0.01));
+  assert.doesNotMatch(await page.$eval(panel,el=>el.innerText),/개 행을 제외/);
+ }finally{await browser?.close();await f.close()}
+});
