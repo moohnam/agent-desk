@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {X,Plus,ShieldCheck} from 'lucide-react';
 import {Modal} from './Modal.tsx';
 import {mergePermissionDraft} from './permissionDraft.ts';
@@ -24,7 +24,7 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  const [inputText,setInputText]=useState('{}'),[inputError,setInputError]=useState('');
  useEffect(()=>{setInputText(JSON.stringify(draft?.input??{},null,2));setInputError('')},[draft?.id]);
  const lock=useRef(false),alive=useRef(true),seeded=useRef(false),generation=useRef(0);
- const dirty=!!draft||!!saved&&JSON.stringify(items)!==JSON.stringify(saved.items);
+ const dirty=!!draft||!!saved&&items!==saved.items&&JSON.stringify(items)!==JSON.stringify(saved.items);
  const current=useRef({dirty,busy});current.current={dirty,busy};
  const makeRule=(view:PermissionView):PermissionRule=>{
    const q=approval?.permission,target=q?.kind==='command'?q.command?.join(' '):q?.kind==='file'||q?.kind==='turn'?q.targets?.[0]?.path:q?.tool;
@@ -55,7 +55,10 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
   catch(e){if(!alive.current)return;if(e instanceof SharedPending)setPending(e.operationId??op);setError(e instanceof Error?e.message:String(e));const status=(e as {status?:number}).status;if(status&&status>=400&&status<500&&![408,425,429].includes(status))setPending(undefined);if(status===409){try{const latest=await api.permissionRules(task.id);if(alive.current)setConflict({latest,local:next})}catch{/* Keep the existing draft and original error. */}}}
   finally{lock.current=false;if(alive.current)setBusy(false)}
  };
- const shown=items.filter(r=>scope==='thread'||scope==='project'&&r.scope!=='thread'||scope==='hub'&&r.scope==='hub');
+ const ruleRows=useMemo(()=>{
+  const shown=items.filter(r=>scope==='thread'||scope==='project'&&r.scope!=='thread'||scope==='hub'&&r.scope==='hub');
+  return shown.map(r=><article className="permission-rule" key={r.id}><strong>{r.target}</strong><small>{kindLabels[r.kind]} · {labels[r.scope]} · {r.engines==='*'?'모든 엔진':r.engines.join(', ')}</small><small>{r.kind==='turn'?'현재 턴 동안 · ':''}{r.action??''} {r.cwd??r.connection??''}</small><button className="btn" onClick={()=>{if(r.scope!==scope){setScope(r.scope);return}setDraft({...r})}}>{r.scope===scope?'수정':'출처로 이동'}</button></article>);
+ },[items,scope]);
  return <aside className="permission-panel" aria-label="Whitelist" onMouseDown={e=>e.stopPropagation()}>
   <header className="permission-heading"><h2><ShieldCheck size={16}/> Whitelist</h2><button className="icon-btn" aria-label="Whitelist 닫기" onClick={close}><X/></button></header>
   <div className="permission-body"><p className="small muted">{task.project_name} #{task.seq} · {task.title}</p>
@@ -67,7 +70,7 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
   {conflict&&<div className="permission-conflict"><p>최신 규칙을 가져왔습니다. 내 초안은 유지했습니다.</p>{mergePermissionDraft(saved.items,conflict.local,conflict.latest.items).conflicts.length>0&&<p>같은 규칙을 양쪽에서 수정했습니다. 충돌하는 규칙에 적용할 내용을 선택하세요.</p>}{(['remote','local'] as const).map(prefer=><button className="btn" disabled={busy} key={prefer} onClick={()=>{const merged=mergePermissionDraft(saved.items,conflict.local,conflict.latest.items,prefer);setSaved(conflict.latest);setItems(merged.items);setDraft(undefined);setConflict(undefined);setError('최신 목록에 합쳤습니다. 내용을 확인하고 저장해 주세요')}}>{prefer==='remote'?'충돌은 최신 값 유지':'충돌은 내 변경 유지'}</button>)}</div>}
 
   {!saved&&<p>규칙을 불러오는 중…</p>}
-  {shown.map(r=><article className="permission-rule" key={r.id}><strong>{r.target}</strong><small>{kindLabels[r.kind]} · {labels[r.scope]} · {r.engines==='*'?'모든 엔진':r.engines.join(', ')}</small><small>{r.kind==='turn'?'현재 턴 동안 · ':''}{r.action??''} {r.cwd??r.connection??''}</small><button className="btn" disabled={busy||!!conflict||!!draft||!!pending} onClick={()=>{if(r.scope!==scope){setScope(r.scope);return}setDraft({...r})}}>{r.scope===scope?'수정':'출처로 이동'}</button></article>)}
+  <fieldset className="permission-list" disabled={busy||!!conflict||!!draft||!!pending}>{ruleRows}</fieldset>
   <button className="btn" disabled={!saved?.runnerId||busy||!!conflict||!!draft||!!pending} onClick={()=>{setScope('thread');setDraft(makeRule(saved))}}><Plus size={14}/> 규칙 추가</button>
   {draft&&<div className="permission-editor"><h3>허용 규칙 편집</h3>
    <label>요청 종류<select disabled={busy||!!conflict||!!pending||!!approval} value={draft.kind} onChange={e=>update({kind:e.target.value as PermissionRule['kind'],match:e.target.value==='turn'?'tree':'exact'})}>{Object.entries(kindLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>

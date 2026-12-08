@@ -205,9 +205,11 @@ export function useHub() {
     // agents send many a second; one render per batch instead of one per message.
     let batch: HubMessage[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let urgentFlush = false;
     let projectTimer:ReturnType<typeof setTimeout>|undefined;
     const flush = () => {
       timer = undefined;
+      urgentFlush = false;
       const ms = batch;
       batch = [];
       const tasks = new Map<string, TaskView>();
@@ -335,7 +337,16 @@ export function useHub() {
         };
         es.onmessage=msg=>{
           const mapped=mapMessage(source.id,source.view_index,JSON.parse(msg.data));
-          if(mapped){api.remember(source.id,mapped);batch.push(mapped);timer??=setTimeout(flush,SSE_BATCH_MS);}
+          if (!mapped) return;
+          api.remember(source.id,mapped);
+          batch.push(mapped);
+          if (!urgentFlush && (mapped.type === 'approval' || mapped.type === 'question')) {
+            clearTimeout(timer);
+            urgentFlush = true;
+            timer = setTimeout(flush, 0);
+          } else {
+            timer ??= setTimeout(flush, SSE_BATCH_MS);
+          }
         };
       }
     };

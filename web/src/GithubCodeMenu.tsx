@@ -62,8 +62,9 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     return ()=>{window.removeEventListener('focus',update);window.removeEventListener(githubAccountChanged,update);current.current?.abort();};
   },[following,pr,refreshKey,refresh]);
 
+  const loginPending = !!login?.pending;
   useEffect(()=>{
-    if (!open && !pr && !login?.pending) return;
+    if (!open && !pr && !loginPending) return;
     let alive = true;
     let timer:ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -72,7 +73,7 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
         const status = await github<Login>('login');
         if (!alive || revision!==actionRevision.current || pendingAction.current) return;
         if (status.pending) { setLogin(status); timer=setTimeout(poll,1000); }
-        else if (login?.pending) {
+        else if (loginPending) {
           if (status.failed) setError('로그인이 끝나지 않았습니다. 다시 시도해 주세요.');
           else {
             const state=await github<Accounts>('accounts');
@@ -89,13 +90,13 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
       } catch (e) {
         if (alive && revision===actionRevision.current) {
           setError((e as Error).message);
-          if (login?.pending) timer=setTimeout(poll,1000);
+          if (loginPending) timer=setTimeout(poll,1000);
         }
       }
     };
     void poll();
     return ()=>{alive=false;clearTimeout(timer);};
-  },[open,login?.pending,pr]);
+  },[open,loginPending,pr]);
 
   async function change(user?:string,reauthenticate=false) {
     if (pendingAction.current) return;

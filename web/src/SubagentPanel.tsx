@@ -149,7 +149,7 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
   const {events,more,loading,initialized,error,older,whole}=useSubagentEvents(undefined,reload,{taskId:task.id,members:agents});
   const [extra,setExtra]=useState<{key:string;events:HubEvent[]}>();
   const complete = initialized && !loading && !error && !more || (extra?.events.length === 0 && extra.key);
-  const rows=useMemo(()=>subagentHistoryPosts(agents,mergeTaskEvents(events,extra?.events??[]),complete,engineOf(task.engine ?? 'claude')==='codex'),[agents,events,extra,complete,task.engine]);
+  const rows=useMemo(()=>subagentHistoryPosts(agents,extra?.events.length ? mergeTaskEvents(events,extra.events) : events,complete,engineOf(task.engine ?? 'claude')==='codex'),[agents,events,extra,complete,task.engine]);
   const [selected,setSelected]=useState<string|null>(null);
   const [expanded,setExpanded]=useState<ReadonlySet<string>>(()=>new Set());
   // Keep visited cards mounted across membership changes and reconnects. An explicit jump only
@@ -248,7 +248,9 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
       }else if(f.scrollHeight-f.scrollTop-f.clientHeight<80)void older();
     }}>
       {!loading && !more && !rows.length && !error && <p className="empty">표시할 서브 에이전트 기록이 없습니다.</p>}
-      {visible.map(({row:{key,agent,post,showStatus,compact},index},i)=><div key={key}>
+      {visible.map(({row,index},i)=>{
+        const {key,agent,showStatus,compact}=row;
+        return <div key={key}>
         {index>(visible[i-1]?.index??-1)+1&&<button className="link sa-older" data-history-gap onClick={()=>loadMore((visible[i-1]?.index??-1)+1)}>이전 기록 더 보기</button>}
         <div data-history-key={key} data-subagent={subagentKey(agent)}>
           {compact ? <>
@@ -258,13 +260,13 @@ function HistoryColumn({task, agents, reveal, reload, focused, width = DEFAULT_W
               <strong title={subagentTitle(agent)}>{subagentTitle(agent)}</strong><span>{statusText(agent)}</span>
               <time dateTime={agent.updated_at} title={new Date(agent.updated_at).toLocaleString('ko-KR')}>{new Date(agent.updated_at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}</time>
             </button>
-            {expanded.has(key) && <p className="sa-note">{post.event.payload.text}</p>}
-          </> : <PostView post={post} task={task} model={undefined} approval={undefined} colId="subagent-history"
+            {expanded.has(key) && <p className="sa-note">{row.post.event.payload.text}</p>}
+          </> : <PostView post={row.post} task={task} model={undefined} approval={undefined} colId="subagent-history"
             selected={selected===key} expanded={expanded.has(key)} working={false} flash={false}
-            speaker={{name:subagentTitle(agent),avatar:'SA',tag:showStatus?statusText(agent):post.kind==='user'?'지시':'기록'}}
+            speaker={{name:subagentTitle(agent),avatar:'SA',tag:showStatus?statusText(agent):row.post.kind==='user'?'지시':'기록'}}
             onSelect={()=>setSelected(key)} onToggle={()=>toggle(key)} onAllow={()=>{}} onDeny={()=>{}} onError={onError}/>}
         </div>
-      </div>)}
+      </div>})}
       {error && <p role="alert" className="sa-note">기록을 불러오지 못했습니다: {error}<button className="link" onClick={()=>void whole()}>다시 시도</button></p>}
       {bodies.error && <p role="alert" className="sa-note">종료 요약을 불러오지 못했습니다: {bodies.error}<button className="link" onClick={bodies.retry}>다시 시도</button></p>}
       {loading && <p className="sa-note">불러오는 중…</p>}
@@ -335,7 +337,7 @@ function SubagentColumn({ s, reload, task, engine, focused, width = DEFAULT_WIDT
   // Follow its newest step while reading at the bottom, as the thread does.
   useLayoutEffect(() => {
     const f = feed.current;
-    if (!f) return;
+    if (!f || (s.detailed && !seen)) return;
     const anchor = olderAnchor.current;
     if (anchor) {
       if (loading) return;
@@ -344,7 +346,7 @@ function SubagentColumn({ s, reload, task, engine, focused, width = DEFAULT_WIDT
       if (row) { f.scrollTop += row.getBoundingClientRect().top - f.getBoundingClientRect().top - anchor.offset; return; }
     }
     if (atBottom.current) f.scrollTop = f.scrollHeight;
-  }, [events.length, s.status, loading]);
+  }, [events.length, s.status, s.detailed, seen, loading]);
 
   const detailNote = s.detailNote ?? codexPromptNote(engineOf(task.engine ?? 'claude')==='codex',s,posts,seen && !loading && !more && !error);
   const firstPrompt = posts.find(p => p.kind === 'user')?.id;

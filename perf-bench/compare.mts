@@ -1,10 +1,16 @@
+export const panelMetrics: Record<string,string[]> = {
+  'permission-rules': ['openMs', 'editMs', 'saveMs'],
+  'approval-queue': ['arrivalMs', 'approveMs'],
+  'code-source': ['openMs', 'branchDomMs', 'commitDomMs', 'prDomMs', 'diffMs'],
+};
+
 export function isCodePanelScenario(scenario: string) {
   return scenario === 'code-panel' || scenario === 'code-panel-settled';
 }
 
 /** Same-environment comparisons; small absolute tolerances cover frame scheduling jitter. */
 export function comparePerformance(scenario: string, before: Record<string, number>, after: Record<string, number>) {
-  const metrics = isCodePanelScenario(scenario) ? ['openMs', 'fileMs', 'resizeMs', 'templatesMs'] : scenario === 'thread' ? ['settledMs'] : scenario === 'subagents' ? ['openMs', 'maxFrameGapMs', 'framesOver50ms'] : [
+  const metrics = Object.hasOwn(panelMetrics,scenario) ? panelMetrics[scenario] : scenario === 'table-preview' ? ['openMs', 'pageMs', 'graphMs'] : isCodePanelScenario(scenario) ? ['openMs', 'fileMs', 'resizeMs', 'templatesMs'] : scenario === 'thread' ? ['settledMs'] : scenario === 'subagents' ? ['openMs', 'maxFrameGapMs', 'framesOver50ms'] : [
     'p95FeedbackMs', 'maxFrameGapMs', 'framesOver50ms',
     ...(scenario === 'columns' ? ['motionMs', 'p95MotionMs'] : []),
     ...(scenario === 'repeat' ? ['p95FirstMotionMs', 'p95TailMotionMs'] : []),
@@ -17,16 +23,25 @@ function compareMetrics(metrics: string[], before: Record<string, number>, after
     const previous = before[metric], current = after[metric];
     if (!Number.isFinite(previous) || !Number.isFinite(current) || previous < 0 || current < 0)
       throw new Error(`유효하지 않은 성능 지표: ${metric}`);
-    const tolerance = metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs'].includes(metric) ? 17 : 0;
+    const tolerance = metric.endsWith('DomMs') ? 1 : metric === 'jsHeapBytes' ? 1024*1024 : metric === 'domNodes' ? 100 : metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs', 'pageMs', 'graphMs','editMs','saveMs','arrivalMs','approveMs','diffMs'].includes(metric) ? 17 : 0;
     const limit = Math.max(previous * 1.2, previous + tolerance);
     return { metric, previous, current, limit, passed: current <= limit };
   });
   return { checks, passed: checks.every(check => check.passed) };
 }
 
-type Summary = { current: Record<string, number>; phases?: Record<string, Record<string, number>> };
+type Summary = { worst?: Record<string,number>; retained?: Record<string,number>; current: Record<string, number>; phases?: Record<string, Record<string, number>> };
 export function compareSummaries(scenario: string, before: Summary, after: Summary) {
   const overall = comparePerformance(scenario, before.current, after.current);
+  for (const section of ['worst', 'retained'] as const) {
+    const prev=before[section], next=after[section];
+    if (!prev && !next) continue;
+    if (!prev || !next) throw new Error('기준 결과에 측정 항목이 없습니다: '+section);
+    const keys=section==='worst' ? panelMetrics[scenario] : ['jsHeapBytes','domNodes'];
+    const comparison=compareMetrics(keys,prev,next);
+    overall.checks.push(...comparison.checks.map(check=>({...check,metric:section+'.'+check.metric})));
+    overall.passed &&= comparison.passed;
+  }
   if (scenario !== 'columns' && scenario !== 'repeat' && scenario !== 'subagents') return overall;
   // 같은 입력량끼리만 비교한다: 보낸 실시간 단계, 읽은 기록 글 수, 방문한 컬럼 수.
   if (scenario === 'subagents') for (const [phase, key] of [['live', 'sent'], ['older', 'posts'], ['visit', 'columns']] as const)
