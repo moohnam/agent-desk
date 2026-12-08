@@ -7,10 +7,13 @@ function number(value:string|undefined) {
   return Number.isFinite(n) ? n : undefined;
 }
 export function TableChart({heads,rows,children}:{heads:string[];rows:string[][];children:ReactNode}) {
-  const numeric = useMemo(()=>heads.map((_,i)=>i).filter(i=>{
-    let found = 0;
-    return rows.some(row=>number(row[i]) !== undefined && ++found === 2);
-  }),[heads,rows]);
+  const numeric = useMemo(()=>{
+    const counts = new Uint8Array(heads.length);
+    for (const row of rows) row.forEach((cell,i)=>{
+      if (i<counts.length && counts[i]<2 && number(cell)!==undefined) counts[i]++;
+    });
+    return heads.map((_,i)=>i).filter(i=>counts[i]===2);
+  },[heads,rows]);
   const [show,setShow] = useState(false), [x,setX] = useState(0);
   const [chosen,setChosen] = useState<number[]>(), [type,setType] = useState('bar');
   if (heads.length<2 || !numeric.length) return <>{children}</>;
@@ -46,6 +49,7 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
         })}
         {data.map((row,i)=>i%Math.max(1,Math.ceil(data.length/6))===0&&<text key={i} x={px(i)} y={175} textAnchor="middle" fill="currentColor" fontSize={10}>{row[x]?.slice(0,12)}</text>)}
       </svg>}
+      {ys.length>0&&<p>{ys.map((col,k)=><span key={col} style={{marginInlineEnd:8}}><span style={{color:colors[k%colors.length]}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high}</p>}
       {rows.length>500&&<small>처음 500행을 표시합니다.</small>}
     </div>}
   </div>;
