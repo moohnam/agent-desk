@@ -212,7 +212,7 @@ export class DocumentPreviews {
     try {
       const path=await this.file(entry,entry.name);
       const {kind}=format;
-      const text=kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
+      const text=kind==='table'||kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
       if(kind==='text')entry.textSnapshot??=TextSnapshot.inspect(path);
       const snapshot=kind==='text'?await entry.textSnapshot:undefined;
       const page=snapshot?(format.format==='log'?await snapshot.page():{text:text??'',firstLine:1,totalLines:snapshot.totalLines,before:0,partialFirstLine:false}):undefined;
@@ -222,7 +222,7 @@ export class DocumentPreviews {
       const id=randomBytes(24).toString('base64url');
       this.grants.set(id,{entry,allowed,until:Date.now()+LEASE,owner});
       const url=`/_preview/${id}/${encodeURIComponent(entry.name)}`;
-      return {url,name:entry.name,...format,...(page&&{page}),...(entry.identity&&{identity:entry.identity}),...(kind==='markdown'&&text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
+      return {url,name:entry.name,...format,...(page&&{page}),...(entry.identity&&{identity:entry.identity}),...((kind==='markdown'||kind==='table')&&text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
     } catch(error) {
       if(this.entries.get(key)===entry)this.entries.delete(key);
       throw error;

@@ -1,10 +1,11 @@
 /** The same format registry drives link routing, filesystem permissions and renderers. */
 export type TextPreviewFormat = 'txt' | 'log' | 'json' | 'jsonl' | 'yaml' | 'toml';
-export type PreviewKind = 'html' | 'markdown' | 'text' | 'pdf' | 'image';
+export type PreviewKind = 'html' | 'markdown' | 'text' | 'pdf' | 'image' | 'table';
 export interface PreviewFormat { kind: PreviewKind; format?: TextPreviewFormat; language?: string }
 const formats: Record<string, PreviewFormat> = {
   md: {kind:'markdown'}, markdown: {kind:'markdown'}, html: {kind:'html'}, htm: {kind:'html'},
   pdf: {kind:'pdf'}, png: {kind:'image'}, jpg: {kind:'image'}, jpeg: {kind:'image'}, webp: {kind:'image'},
+  csv: {kind:'table'}, tsv: {kind:'table'},
   txt: {kind:'text',format:'txt'}, log: {kind:'text',format:'log'},
   json: {kind:'text',format:'json',language:'json'}, jsonl: {kind:'text',format:'jsonl',language:'json'},
   yaml: {kind:'text',format:'yaml',language:'yaml'}, yml: {kind:'text',format:'yaml',language:'yaml'},

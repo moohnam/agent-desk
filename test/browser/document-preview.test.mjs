@@ -310,3 +310,43 @@ test('PDF text selection follows page rotation and user units', {timeout:45_000}
   }
  } finally { await browser?.close(); await f.close(); }
 });
+
+test('CSV preview switches headers and pages without altering quoted data', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['sample.csv']='id,label\r\n007,"hello,\r\nworld"\r\n'+Array.from({length:150},(_,i)=>i+',item').join('\r\n');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'sample.csv'}})));
+  const panel='section[aria-label="표 미리보기"]';
+  await page.waitForSelector(panel+' tbody td');
+  assert.deepEqual(await page.$$eval(panel+' tbody tr:first-child td',els=>els.map(e=>e.textContent)),['007','hello,\r\nworld']);
+  await page.click(panel+' input');
+  assert.equal(await page.$eval(panel+' tbody td',el=>el.textContent),'id');
+  await page.click(panel+' nav button:last-child');
+  assert.notEqual(await page.$eval(panel+' tbody td',el=>el.textContent),'id');
+ }finally{await browser?.close();await f.close()}
+});
+
+test('CSV and Markdown tables share axis selection and preserve the original table', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['chart.csv']='city,2024,2025\nA,10,-5\nB,20,12';
+ f.state.texts['chart.md']='| City | 2024 | 2025 |\n| --- | --- | --- |\n| **A** | 10 | -5 |\n| B | 20 | 12 |';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  for (const href of ['chart.csv','chart.md']) {
+   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+   const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.textContent.includes('그래프 보기')),{},href);
+   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 보기').click());
+   await card.evaluate(el=>el.querySelector('fieldset input:last-of-type')?.focus());
+   assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),2);
+   await card.evaluate(el=>[...el.querySelectorAll('fieldset input')].at(-1).click());
+   assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),4);
+   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='표 보기').click());
+   assert.equal(await card.evaluate(el=>el.querySelector('tbody td')?.textContent),'A');
+  }
+ }finally{await browser?.close();await f.close()}
+});
