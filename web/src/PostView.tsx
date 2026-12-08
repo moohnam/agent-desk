@@ -170,7 +170,7 @@ function PostViewInner(props: Props) {
   const cls = ['post', post.kind, post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
 
   return (
-    <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId}
+    <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId} data-selection-task={!isNote&&post.kind==='assistant'?post.taskId:undefined} data-selection-event={post.id}
       onClick={(e) => {
         // In the thread a click is for reading and copying text: it neither selects the post nor
         // scrolls. j/k still move the selection there.

@@ -154,7 +154,7 @@ export interface DeckKeyContext {
 
 /** Handles a key pressed anywhere in the app; ignored while typing or while a dialog or menu is open. */
 export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
-    if (ev.defaultPrevented || imeKey(ev)) return;
+    if (ev.defaultPrevented || imeKey(ev) || document.querySelector('.selection-actions')) return;
     const {
       help, menu, phone, drawer, editable, queue, queueActive, activeCol,
       activeIdx, selectedPost, threadTask, tasks, handoff, pendingG, pendingDelete, pendingNoteDelete, noteAction, switchView,

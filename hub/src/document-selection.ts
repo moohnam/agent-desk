@@ -1,0 +1,7 @@
+/** Trusted, selection-only bridge. Static documents never receive permission to run their own scripts. */
+export const DOCUMENT_SELECTION_SCRIPT = `(()=>{
+const send=()=>{const s=getSelection();if(!s||s.isCollapsed||!s.rangeCount)return;const text=s.toString();if(!text.trim()||text.length>100000)return;const r=s.getRangeAt(0).getBoundingClientRect();parent.postMessage({type:'desk-document-selection',text,x:r.left,y:r.bottom+8},'*');};
+addEventListener('pointerdown',()=>parent.postMessage({type:'desk-document-selection-clear'},'*'));addEventListener('scroll',()=>parent.postMessage({type:'desk-document-selection-clear'},'*'),true);
+addEventListener('keydown',e=>{if(e.key==='Escape')parent.postMessage({type:'desk-document-selection-clear'},'*')});
+addEventListener('pointerup',e=>{if(e.button===0)send()});addEventListener('keyup',e=>{if(e.shiftKey&&e.key.startsWith('Arrow'))send()});
+})();`;
