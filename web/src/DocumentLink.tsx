@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
+import { splitId } from './federation.ts';
 import { api } from './api.ts';
 import { documentHref } from './documentLinks.ts';
 import { writeClipboardText } from './clipboard.ts';
@@ -39,7 +40,7 @@ export function DocumentLink({ path, taskId, previewId, onPreview, ...props }: C
 }
 
 function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:number;path:string;taskId:string;previewId?:string;onClose:(focus?:boolean)=>void;onCopied:()=>void}) {
-  const root = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null), revealButton = useRef<HTMLButtonElement>(null), manual = useRef<HTMLTextAreaElement>(null);
+  const root = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null), manual = useRef<HTMLTextAreaElement>(null);
   const active = useRef(true);
   const [documentPath,setDocumentPath] = useState<{path:string;canReveal?:boolean}>();
   const resolved = documentPath?.path;
@@ -79,6 +80,23 @@ function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:numbe
     try { await api.revealFile(path,taskId,previewId); if (active.current) onClose(true); }
     catch (error) { if (active.current) { setError(error instanceof Error ? error.message : 'Finder에서 파일 위치를 열지 못했습니다.'); setRevealing(false); } }
   };
+  const native = Boolean((window as {__TAURI__?: unknown}).__TAURI__);
+  const openOriginal = async () => {
+    try {
+      if (documentPath?.canReveal || native) await api.open(path,taskId);
+      else {
+        const [source, task] = splitId(taskId);
+        const query = new URLSearchParams({source, task_id:task, href:path, ...(previewId && {preview_id:previewId})});
+        const response = await fetch('/api/file-download?' + query);
+        if (!response.ok) throw new Error((await response.json()).error ?? '원본 다운로드에 실패했습니다.');
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url; link.download = resolved?.split('/').at(-1) || 'document';
+        link.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+      if (active.current) onClose(true);
+    } catch (error) { if (active.current) setError(error instanceof Error ? error.message : String(error)); }
+  };
   return <div ref={root} className="menu" role="menu" aria-label="파일 링크" tabIndex={-1}
     style={{left:Math.max(8,Math.min(x,window.innerWidth-360)),top:Math.max(8,Math.min(y,window.innerHeight-200)),maxWidth:'calc(100vw - 16px)',width:344,maxHeight:192,overflow:'auto'}}
     onContextMenu={event=>event.preventDefault()} onClick={event=>event.stopPropagation()}
@@ -88,13 +106,16 @@ function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:numbe
       else if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) event.stopPropagation();
       else if (['ArrowDown','ArrowUp','Home','End'].includes(event.key) && !fallback) {
         event.preventDefault(); event.stopPropagation();
-        const finder = revealButton.current?.disabled ? null : revealButton.current;
-        const toFinder = event.key === 'End' || event.key !== 'Home' && event.target === button.current;
-        (toFinder ? finder ?? button.current : button.current)?.focus();
+        const items = Array.from(root.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+        const index = items.indexOf(event.target as HTMLButtonElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+          : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+        items[next]?.focus();
       }
     }}>
     <button ref={button} className="item" role="menuitem" disabled={!resolved} onClick={()=>{void copy();}}>원본 파일 경로 복사</button>
-    {documentPath?.canReveal === true && <button ref={revealButton} className="item" role="menuitem" disabled={revealing} onClick={()=>{void reveal();}}>Finder에서 보기</button>}
+    {documentPath?.canReveal === true && <button className="item" role="menuitem" disabled={revealing} onClick={()=>{void reveal();}}>Finder에서 보기</button>}
+    <button className="item" role="menuitem" disabled={!resolved} onClick={()=>{void openOriginal();}}>{documentPath?.canReveal || native ? '기본 앱으로 열기' : '원본 파일 다운로드'}</button>
     {!resolved && !error && <p className="lbl" role="status">원본 경로를 확인하는 중…</p>}
     {error && <p className="lbl" role="alert">{error}</p>}
     {fallback && <><p className="lbl">자동 복사를 사용할 수 없습니다. 선택된 경로를 직접 복사해 주세요.</p>
