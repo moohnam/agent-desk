@@ -13,7 +13,9 @@ const dist=resolve(import.meta.dirname,'../../web/dist');
 async function fixture(deleted=false){
  const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
  const data=interactionData(2,'short');
- data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [설정 열기](${project}/settings.json)`;
+ data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [상대 위치](a.ts:350:1) · [설정 열기](${project}/settings.json)`;
+ const bareFiles=['a_b.ts','1.ts','.env','한글.ts','My%20File.ts'];
+ data.data[9][1].payload.text+=' '+bareFiles.map(name=>`[행 링크](${name}:2)`).join(' ');
  const source=Array.from({length:400},(_,index)=>`const value${index+1} = ${index+1};`).join('\n')+'\n';
  await writeFile(join(project,'a.ts'),source);await writeFile(join(project,'settings.json'),'{"enabled":true}\n');
  const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'p'}),getProject:()=>({root_path:project}),setting:()=>null}};
@@ -28,6 +30,7 @@ async function fixture(deleted=false){
     let input={};if(req.method!=='GET'){let raw='';for await(const chunk of req)raw+=chunk;input=raw?JSON.parse(raw):{}}
     let body=data(url);
     if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,cwd:project})),projects:body.projects.map(p=>({...p,root_path:project}))};
+    if(url.pathname==='/api/tasks/t9/events')body={events:data.data[9],more:false};
     if(url.pathname==='/api/code-view'){
      calls.push(input);assert.equal(typeof input.source,'string','runner source must survive source-view options');
      body=deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
@@ -93,6 +96,34 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.evaluate(()=>[...document.querySelectorAll('.document-card a.local-link')].find(link=>link.textContent==='문서 안 코드').click());
   await page.waitForSelector('[aria-label="파일 원문"] .linked-line');assert.equal(f.opens.length,1);
  }finally{await browser?.close();await f.close()}
+});
+
+test('pinned posts and bare filename line links reveal the same source as the thread',async()=>{
+ const f=await fixture();let browser;
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(6000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  const post='[data-post="20"]';
+  await page.waitForSelector(post+' a.local-link');
+  await page.$eval(post,node=>node.click());
+  const thread='.thread-content '+post;
+  await page.waitForSelector(thread+' [aria-label="이 글을 왼쪽에 고정"]');
+  await page.$eval(thread+' [aria-label="이 글을 왼쪽에 고정"]',node=>node.click());
+  const links=await page.$$eval(thread+' a',els=>els.filter(link=>link.textContent==='행 링크').map(link=>new URL(link.href).searchParams.get('documentPath')));
+  assert.deepEqual(links.map(path=>path&&decodeURIComponent(path)),['./a_b.ts:2','./1.ts:2','./.env:2','./한글.ts:2','./My File.ts:2']);
+  const pinned='.reference-card[data-reference="20"]';
+  await page.waitForSelector(pinned+' a.local-link');
+  await page.$$eval(pinned+' a',links=>links.find(link=>link.textContent==='소스 열기').click());
+  await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
+  assert.equal(f.calls.at(-1).href,f.sourceHref);
+  await page.click('[aria-label="코드 창 닫기"]');
+  await page.$$eval(thread+' a',links=>links.find(link=>link.textContent==='상대 위치').click());
+  await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
+  assert.equal(f.calls.at(-1).href,'./a.ts:350:1');
+  assert.equal(await page.$eval('.linked-line code',node=>node.textContent),'const value350 = 350;');
+  assert.deepEqual(f.opens,[]);
+ } finally {await browser?.close();await f.close();}
 });
 
 test('a link into a deleted file reveals and highlights the original line',async()=>{

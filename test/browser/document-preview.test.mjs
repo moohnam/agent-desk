@@ -393,3 +393,63 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
    ['A · Score · 10','B · Score · 20']);
  }finally{await browser?.close();await f.close()}
 });
+
+test('grouped values and numeric line coordinates match the source table', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['measurements.csv']='seconds,sales,city\n100,"1,200",C\n0,900,A\n1,950,B\n10,"1,20",D';
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'measurements.csv'}})));
+  const panel='section[aria-label="표 미리보기"]';
+  await page.waitForSelector(panel+' tbody td');
+  await page.click(panel+' button');
+  const bars=await page.$$eval(panel+' svg rect',nodes=>nodes.map(node=>({title:node.textContent,x:node.x.baseVal.value})));
+  assert.deepEqual(bars.map(bar=>bar.title),['100 · sales · 1,200','0 · sales · 900','1 · sales · 950']);
+  assert.ok(Math.abs((bars[2].x-bars[1].x)-(bars[1].x-bars[0].x))<0.01);
+  assert.match(await page.$eval(panel,el=>el.innerText),/범위 0 ~ 1200/);
+  await page.select(panel+' select:has(option[value="line"])','line');
+  const positions=()=>page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>node.cx.baseVal.value));
+  const [start,one,end]=await positions();
+  assert.ok(end>one && one>start);
+  assert.ok(Math.abs((one-start)/(end-start)-0.01)<0.00001);
+  const ticks=await page.$$eval(panel+' svg text',nodes=>nodes.map(node=>[node.textContent,node.x.baseVal.getItem(0).value]));
+  assert.ok(ticks.some(([label,pos])=>label==='0'&&pos===start));
+  assert.ok(ticks.some(([label,pos])=>label==='100'&&pos===end));
+  await page.select(panel+' select','2');
+  const [first,second,third]=await positions();
+  assert.ok(second>first && third>second);
+  assert.ok(Math.abs((second-first)-(third-second))<0.01);
+  await page.click(panel+' button');
+  assert.deepEqual(await page.$$eval(panel+' tbody tr',rows=>rows.map(row=>row.cells[1].textContent)),['1,200','900','950','1,20']);
+ }finally{await browser?.close();await f.close()}
+});
+
+test('missing X cells keep numeric line spacing, and missing Y cells break the line', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['missing.csv']='time,reading,label\n-100,-5,-100\n-99,2,sample\n ,999,\n0,,0\n100,8,100';
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'missing.csv'}})));
+  const panel='section[aria-label="표 미리보기"]';
+  await page.waitForSelector(panel+' tbody td');await page.click(panel+' button');
+  await page.select(panel+' select:has(option[value="line"])','line');
+  const points=await page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>[node.textContent,node.cx.baseVal.value]));
+  assert.deepEqual(points.map(([title])=>title),['-100 · reading · -5','-99 · reading · 2','100 · reading · 8']);
+  const [min,next,max]=points.map(([,position])=>position);
+  assert.ok(Math.abs((next-min)/(max-min)-1/200)<0.00001);
+  assert.equal(await page.$eval(panel+' svg g path',node=>node.getAttribute('d').match(/M/g).length),2);
+  const caption=await page.$eval(panel,el=>el.innerText);
+  assert.match(caption,/X축 값이 비어 있는 1개 행/);
+  assert.match(caption,/범위 -5 ~ 8/);
+  await page.select(panel+' select','2');
+  const categorical=await page.$$eval(panel+' svg text',nodes=>nodes.map(node=>[node.textContent,node.x.baseVal.getItem(0).value]));
+  assert.deepEqual(categorical.map(([label])=>label),['-100','sample','','0','100']);
+  const positions=categorical.map(([,position])=>position);
+  assert.ok(positions.every((pos,i)=>i===0||Math.abs(pos-positions[i-1]-(positions[1]-positions[0]))<0.01));
+  assert.doesNotMatch(await page.$eval(panel,el=>el.innerText),/개 행을 제외/);
+ }finally{await browser?.close();await f.close()}
+});
