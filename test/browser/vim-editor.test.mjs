@@ -1,3 +1,4 @@
+import {chooseSelect} from './select-control.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -257,14 +258,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await expectCounts(2, 3, 2, 2, 2);
       await page.click('button[aria-label="실행 위치 필터"]');
       const select = 'select[aria-label="실행 위치 필터"]';
-      await page.select(select, 'local');
+      await chooseSelect(page,select, 'local');
       await expectCounts(1, 1, 1, 1, 1);
       await page.waitForSelector(select + ' option[value="runner:remote-1"]');
-      await page.select(select, 'runner:remote-1');
+      await chooseSelect(page,select, 'runner:remote-1');
       await expectCounts(1, 2, 1, 1, 1);
-      await page.select(select, '');
+      await chooseSelect(page,select, '');
       await expectCounts(2, 3, 2, 2, 2);
-      await page.select(select, 'runner:remote-1');
+      await chooseSelect(page,select, 'runner:remote-1');
       await page.keyboard.press('Escape');
       assert.equal(await page.$eval('.queue-head .count', el => el.textContent), '1');
       await page.click('.attn .wait');
@@ -292,7 +293,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         }
       }
       await page.click('button[aria-label="실행 위치 필터"]');
-      await page.select(select, '');
+      await chooseSelect(page,select, '');
       await page.keyboard.press('Escape');
       await page.click('.attn .run');
       await page.keyboard.press('r');
@@ -453,7 +454,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       }
       await page.goto(origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.column');
       await page.keyboard.press('i');await page.waitForSelector('.compose textarea');
-      if(source)await page.select('[aria-label="새 지시의 실행 대상"]',source);
+      if(source)await chooseSelect(page,'[aria-label="새 지시의 실행 대상"]',source);
       await page.type('.compose textarea','#pi 안녕');
       await page.waitForFunction(()=>document.querySelector('.compose')?.textContent.includes('Pi 모델 설정 안 됨'));
       assert.equal(await page.$eval('.compose textarea',e=>e.value),'#pi 안녕');
@@ -1286,7 +1287,9 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(await page.$('.code-panel'),'first Escape closes the comparison picker only');
       await closed();
       await open();await page.click('.code-line.add');await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
-      await page.waitForSelector('[role="dialog"]');await page.keyboard.press('Escape');
+      await page.waitForSelector('[role="dialog"]');
+      await page.waitForFunction(()=>document.querySelector('button[aria-label="관리할 템플릿"]')?.disabled===false);
+      await page.keyboard.press('Escape');
       await page.waitForSelector('[role="dialog"]',{hidden:true});assert.ok(await page.$('.code-panel'),'dialog closes before the panel');
       assert.ok(await page.$('.code-line.quoted'),'the dialog keeps the picked lines');
       await page.focus('.code-diff');await page.keyboard.press('Escape');assert.equal(await page.$('.code-line.quoted'),null);await closed();
@@ -1798,10 +1801,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       });
       await openReply(page,origin);await page.click('[aria-label="코드 변경 보기"]');
       await page.waitForSelector('.code-line.add');
-      await page.select('[aria-label="코드 worktree"]','/repo-feature');
+      await chooseSelect(page,'[aria-label="코드 worktree"]','/repo-feature');
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='dirty worktree');
       await pickCodeSource(page,'branch','refs/heads/main');
-      await page.waitForFunction(()=>document.querySelector('[aria-label="기준 브랜치"]')?.value==='refs/heads/feature');
+      await page.waitForFunction(()=>document.querySelector('select[aria-label="기준 브랜치"]')?.value==='refs/heads/feature');
       assert.ok(!await page.$('[aria-label="기준 브랜치"] option[value="refs/heads/main"]'));
       assert.ok(requests.every(req=>!req.target||req.base!==req.target));
       await pickCodeSource(page,'branch','refs/heads/feature');
@@ -1942,7 +1945,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       }
       const layout = '.settings-content[aria-label="화면·입력"] select:has(option[value="split"])';
       await page.waitForSelector(layout);
-      await page.select(layout, 'column');
+      await chooseSelect(page,layout, 'column');
       await page.waitForSelector('.deck-space [data-col="thread"]');
       assert.equal(await page.evaluate(() => localStorage.getItem('agent-desk.threadFloat')), '0');
       await page.setViewport({ width: 525, height: 900 });

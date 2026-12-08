@@ -35,6 +35,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
     if (name === './usageReader.ts' && !(name in imports)) return load('usageReader.ts', {}, globals);
     if (name === './AccountProfiles.tsx' && !(name in imports)) return {TaskAccountProfile:'TaskAccountProfile'};
     if (name === './ThreadUsage.tsx' && !(name in imports)) return { ThreadUsage: 'ThreadUsage' };
+    if (name === './Select.tsx') return {Select:'select'};
     if (name === './keys.ts') return keys;
     if (name === './slackEmoji.ts') return slackEmoji;
     if (name === './EditorInput.tsx' && !(name in imports)) return { EditorInput: () => null, editorText: (text: string) => text, inputElement: (input: any) => input?.element ?? input };

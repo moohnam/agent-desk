@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { imeKey } from './keys.ts';
 import { EditorInput, editorText, inputElement, type DeskInput } from './EditorInput.tsx';
 import {useModelCatalogs} from './modelCatalogs.ts';
@@ -494,11 +495,11 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
         <button className="icon-btn" title="닫기" aria-label="닫기" onClick={onClose}><X /></button>
       </header>
       <div className="cmp-body">
-        {(!!sources.length||(target&&target!=='auto'))&&<label>새 지시의 실행 대상<select className="input" aria-label="새 지시의 실행 대상" value={target} onChange={e=>{revision.current++;setTarget(e.target.value);}}>
+        {(!!sources.length||(target&&target!=='auto'))&&<label>새 지시의 실행 대상<Select className="input" aria-label="새 지시의 실행 대상" value={target} onChange={e=>{revision.current++;setTarget(e.target.value);}}>
           {target&&target!=='auto'&&!sources.some(s=>s.id===target)&&<option value={target}>연결되지 않은 공유 실행 대상</option>}
           <option value="auto">프로젝트에 따라 자동 선택</option><option value="">이 허브 · 로컬/원격 러너</option>
           {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
-        </select></label>}
+        </Select></label>}
         <ComposeField value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={6} resizeFrom="bottom"
           projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote}
           placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'

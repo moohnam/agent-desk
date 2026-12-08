@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import {useEffect,useRef,useState} from 'react';
 import {X,Plus,ShieldCheck} from 'lucide-react';
 import {Modal} from './Modal.tsx';
@@ -70,16 +71,16 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
   {shown.map(r=><article className="permission-rule" key={r.id}><strong>{r.target}</strong><small>{kindLabels[r.kind]} · {labels[r.scope]} · {r.engines==='*'?'모든 엔진':r.engines.join(', ')}</small><small>{r.kind==='turn'?'현재 턴 동안 · ':''}{r.action??''} {r.cwd??r.connection??''}</small><button className="btn" disabled={busy||!!conflict||!!draft||!!pending} onClick={()=>{if(r.scope!==scope){setScope(r.scope);return}setDraft({...r})}}>{r.scope===scope?'수정':'출처로 이동'}</button></article>)}
   <button className="btn" disabled={!saved?.runnerId||busy||!!conflict||!!draft||!!pending} onClick={()=>{setScope('thread');setDraft(makeRule(saved))}}><Plus size={14}/> 규칙 추가</button>
   {draft&&<div className="permission-editor"><h3>허용 규칙 편집</h3>
-   <label>요청 종류<select disabled={busy||!!conflict||!!pending||!!approval} value={draft.kind} onChange={e=>update({kind:e.target.value as PermissionRule['kind'],match:e.target.value==='turn'?'tree':'exact'})}>{Object.entries(kindLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+   <label>요청 종류<Select disabled={busy||!!conflict||!!pending||!!approval} value={draft.kind} onChange={e=>update({kind:e.target.value as PermissionRule['kind'],match:e.target.value==='turn'?'tree':'exact'})}>{Object.entries(kindLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</Select></label>
    <label>대상<input disabled={busy||!!conflict||!!pending} value={draft.target} onChange={e=>update({target:e.target.value})}/></label>
-   <label>일치 방식<select value={draft.match} disabled={busy||!!conflict||!!pending} onChange={e=>update({match:e.target.value as PermissionRule['match']})}>
+   <label>일치 방식<Select value={draft.match} disabled={busy||!!conflict||!!pending} onChange={e=>update({match:e.target.value as PermissionRule['match']})}>
     <option value="exact">{draft.kind==='tool'?'이 도구·같은 입력만':'정확한 대상만'}</option>
     {draft.kind==='command'?<><option value="arguments">추가 인자 허용</option><option value="prefix">더 넓은 명령 선택</option></>:draft.kind==='tool'?<><option value="inputs">이 도구의 모든 입력</option><option value="connection">이 연결의 모든 도구</option></>:<option value="tree">폴더와 하위 경로</option>}
-   </select></label>
+   </Select></label>
    {draft.kind==='command'&&<label>실제 작업 폴더<input disabled={busy||!!conflict||!!pending} value={draft.cwd??''} onChange={e=>update({cwd:e.target.value})}/></label>}
-   {(draft.kind==='file'||draft.kind==='turn')&&<label>행위<select disabled={busy||!!conflict||!!pending} value={draft.action} onChange={e=>update({action:e.target.value as PermissionRule['action']})}><option value="read">읽기</option><option value="write">생성·내용 수정</option><option value="delete">삭제</option></select></label>}
+   {(draft.kind==='file'||draft.kind==='turn')&&<label>행위<Select disabled={busy||!!conflict||!!pending} value={draft.action} onChange={e=>update({action:e.target.value as PermissionRule['action']})}><option value="read">읽기</option><option value="write">생성·내용 수정</option><option value="delete">삭제</option></Select></label>}
    {draft.kind==='tool'&&<><label>연결 식별자<input disabled={busy||!!conflict||!!pending} value={draft.connection??''} onChange={e=>update({connection:e.target.value})}/></label><label>동일 입력 (JSON)<textarea disabled={busy||!!conflict||!!pending} value={inputText} onChange={e=>{setInputText(e.target.value);try{update({input:JSON.parse(e.target.value)});setInputError('')}catch{setInputError('올바른 JSON이 필요합니다');setError('올바른 JSON이 필요합니다')}}}/></label><p className="small muted">연결 식별을 검증할 수 없는 엔진 요청은 등록된 규칙이 있어도 사용자에게 묻습니다.</p></>}
-   <label>규칙 범위<select disabled={busy||!!conflict||!!pending} value={draft.scope} onChange={e=>{const scope=e.target.value as PermissionRule['scope'];update({scope,scopeId:scope==='hub'?'hub':scope==='project'?saved.projectId:saved.taskId})}}>{Object.entries(labels).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
+   <label>규칙 범위<Select disabled={busy||!!conflict||!!pending} value={draft.scope} onChange={e=>{const scope=e.target.value as PermissionRule['scope'];update({scope,scopeId:scope==='hub'?'hub':scope==='project'?saved.projectId:saved.taskId})}}>{Object.entries(labels).map(([k,v])=><option value={k} key={k}>{v}</option>)}</Select></label>
    <fieldset disabled={busy||!!conflict||!!pending}><legend>적용 엔진</legend><label><input type="checkbox" checked={draft.engines==='*'} onChange={e=>update({engines:e.target.checked?'*':['claude']})}/>모든 엔진</label>{draft.engines!=='*'&&['claude','codex','agy'].map(engine=><label key={engine}><input type="checkbox" checked={draft.engines.includes(engine)} onChange={e=>update({engines:e.target.checked?[...draft.engines as string[],engine]:(draft.engines as string[]).filter(x=>x!==engine)})}/>{engine}</label>)}</fieldset>
    <p className="small muted">실행 위치: {draft.runnerId}. 다른 서버의 같은 경로에는 적용하지 않습니다.</p>
    <p className="small muted">{draft.kind==='turn'?'현재 턴의 후속 작업에도 권한이 유지될 수 있으며 규칙 삭제로 회수되지 않습니다.':'복합 명령·불명확한 대상·미지원 요청은 사용자에게 묻습니다.'}</p>

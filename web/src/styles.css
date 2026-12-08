@@ -443,7 +443,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .thread-title-error { margin: 5px 0 0 28px; color: var(--bad); font-size: 12px; }
 .thread-move { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 0; font-size: 12px; }
 .thread-move label { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
-.thread-move select { min-width: 0; max-width: 100%; flex: 1; }
+.thread-move .select-control { min-width: 0; max-width: 100%; flex: 1; }
 .thread-move p { flex-basis: 100%; margin: 0; color: var(--muted); }
 .thread-move p[role=alert] { color: var(--bad); }
 .thread-head .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); margin-top: 4px; padding-left: 28px; }

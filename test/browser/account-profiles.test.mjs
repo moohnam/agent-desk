@@ -1,3 +1,4 @@
+import {chooseSelect} from './select-control.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
@@ -111,7 +112,7 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   assert.match(await page.$eval(area,e=>e.textContent),/기존 CLI 로그인 · 한도 회복 추정:/);
   const priority=area+' select[aria-label="업무 계정 #1 계정 우선순위"]';
   assert.deepEqual(await page.$$eval(priority+' option',options=>options.map(option=>option.value)),['1','2','3']);
-  await page.select(priority,'1');
+  await chooseSelect(page,priority,'1');
   await page.waitForFunction(selector=>document.querySelector(selector)?.value==='1'&&!document.querySelector(selector)?.disabled,{},priority);
   assert.ok(writes.some(w=>w.request?.action==='priority'&&w.request.id==='22222222-2222-2222-2222-222222222222'&&w.request.priority===1));
   assert.equal(await page.$eval(area+' select[aria-label$="계정 우선순위"]',e=>e.getAttribute('aria-label')),'업무 계정 #1 계정 우선순위');

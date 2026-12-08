@@ -1,3 +1,4 @@
+import {chooseSelect} from './select-control.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
@@ -38,11 +39,11 @@ test('Pi models are selected and refreshed in settings without model tags', {tim
   await page.waitForSelector('.settings-button');await page.click('.settings-button');await page.waitForSelector('.settings-nav button:nth-child(2)');await page.click('.settings-nav button:nth-child(2)');await page.$eval('.settings-content[aria-label="에이전트 실행"] .settings-row',b=>b.click());
   const select='select[aria-label="Pi · LM Studio 기본 모델"]';
   await page.waitForSelector(select+' option[value="model:pi:lmstudio/small"]');
-  await page.select(select,'model:pi:lmstudio/small');
+  await chooseSelect(page,select,'model:pi:lmstudio/small');
   await page.$$eval('button',buttons=>buttons.find(b=>b.textContent==='LM Studio 모델 새로고침').click());
   await page.waitForSelector(select+' option[value="model:pi:lmstudio/new-model"]');
   assert.equal(await page.$eval(select,e=>e.value),'model:pi:lmstudio/small','refresh preserves the selected model');
-  await page.select(select,'model:pi:lmstudio/new-model');
+  await chooseSelect(page,select,'model:pi:lmstudio/new-model');
   await page.$eval('.model-dialog-form',form=>form.requestSubmit());
   await page.waitForFunction(()=>document.querySelector('.model-dialog-footer')?.textContent.includes('저장했습니다'));
   assert.equal(saved.pi.model,'model:pi:lmstudio/new-model');assert.equal(refreshed,true);

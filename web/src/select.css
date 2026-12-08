@@ -1,0 +1,17 @@
+.select-control{display:inline-flex;min-width:0;max-width:100%;vertical-align:middle}
+.select-trigger{display:flex;align-items:center;gap:7px;min-width:0;max-width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:7px;background:var(--col-head);color:var(--text);font:inherit;font-size:12px;text-align:left}
+.select-trigger>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.select-trigger>svg{flex:none;color:var(--muted)}
+.select-trigger:disabled{opacity:.5}.select-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.select-popup{padding:4px}.select-search{position:sticky;top:0;width:100%;margin-bottom:5px;background:var(--col);z-index:1}
+.select-options button{display:block;width:100%;text-align:left;padding:9px 10px;border:0;border-radius:5px;background:transparent;color:var(--text);font:inherit;font-size:12px}
+.select-options button:hover:not(:disabled),.select-options button[data-active=true],.select-options button[aria-selected=true]{background:var(--sel)}
+.select-options button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.select-options button:disabled{opacity:.5}
+.select-options button>span{display:flex;align-items:center;justify-content:space-between;gap:8px}.select-options b{font-size:12px;font-weight:550;overflow-wrap:anywhere}.select-options svg{flex:none}
+.select-options small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:11px;line-height:1.5;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.select-footer{margin-top:4px;border-top:1px solid var(--border);padding-top:4px}.select-footer button{width:100%;text-align:left;display:flex;align-items:center;gap:7px;border:0;background:transparent;color:var(--text);padding:9px 10px;border-radius:5px}.select-footer button:hover{background:var(--hover)}
+.form label>.select-control,.field>.select-control{display:flex;width:100%}.form label>.select-control>.select-trigger,.field>.select-control>.select-trigger{width:100%}
+.menu .item,.ac .opt,.finder-list>li,.code-source-results button{border-radius:5px}
+.menu .item{padding:9px 10px}.menu .item:focus-visible,.ac .opt:focus-visible,.finder-list>li:focus-visible,.code-source-results button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+.select-control>select[hidden]{display:none!important}
+.ac .opt{padding:9px 10px}.ac .opt.on,.finder-list>li.on,.code-source-results button.on{background:var(--sel)}

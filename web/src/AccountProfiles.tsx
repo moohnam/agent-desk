@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import {useEffect,useRef,useState} from 'react';
 import {api} from './api.ts';
 import {openSourceStream} from './sourceStream.ts';
@@ -96,16 +97,16 @@ export function AccountProfiles({runner}:{runner:string}){
    <p className="small">로그인은 이 러너 머신의 터미널에서 진행합니다. 작업 폴더와 대화 이력은 공유하고 로그인은 계정별로 분리합니다.</p>
    {!adding&&!loginId&&<button className="btn" disabled={busy||!view} onClick={()=>{setAdding(true);setError('');}}>＋ 계정 추가</button>}
    {!adding&&!loginId&&<><button className="btn" disabled={busy} onClick={()=>void run({action:'list'})}>목록 새로고침</button>
-   {view&&!view.rankedDefault&&<label>새 세션의 기본 계정<select className="input" aria-label="새 세션의 기본 계정" value={view.defaultId??''} disabled={busy} onChange={e=>void run({action:'default',id:e.target.value})}>
+   {view&&!view.rankedDefault&&<label>새 세션의 기본 계정<Select className="input" aria-label="새 세션의 기본 계정" value={view.defaultId??''} disabled={busy} onChange={e=>void run({action:'default',id:e.target.value})}>
     <option value="">기존 CLI 로그인</option>{orderedProfiles(view.profiles).map(p=><option key={p.id} value={p.id}>{profileName(p,view.profiles)}</option>)}
-   </select></label>}
+   </Select></label>}
    {view?.cliRecovery&&<RecoveryNotice recovery={view.cliRecovery} cli/>}
    {view&&orderedProfiles(view.profiles).map(p=><div className="field-group" key={p.id}>
     <span>{profileName(p,view.profiles)} · {statusLabel[p.status]}{p.checkedAt?` · 확인 ${new Date(p.checkedAt).toLocaleString()}`:''}</span>
     {p.recovery&&<RecoveryNotice recovery={p.recovery}/>}
-    {p.priority!==undefined&&<label>{priorityLabel}<select className="input" aria-label={`${profileName(p,view.profiles)} ${priorityLabel}`} value={p.priority} disabled={busy} onChange={e=>void run({action:'priority',id:p.id,priority:Number(e.target.value)})}>
+    {p.priority!==undefined&&<label>{priorityLabel}<Select className="input" aria-label={`${profileName(p,view.profiles)} ${priorityLabel}`} value={p.priority} disabled={busy} onChange={e=>void run({action:'priority',id:p.id,priority:Number(e.target.value)})}>
      {view.profiles.map((_,index)=><option key={index} value={index+1}>{index+1}순위</option>)}
-    </select></label>}
+    </Select></label>}
     <div><button className="btn" disabled={busy} onClick={()=>void run({action:'login',id:p.id})}>로그인 방법</button>
     <button className="btn" disabled={busy} onClick={()=>void run({action:'check',id:p.id})}>로그인 확인</button>
     <button className="btn" disabled={busy} onClick={()=>void run({action:'remove',id:p.id})}>목록에서 제거</button></div>

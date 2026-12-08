@@ -8,7 +8,7 @@
 .permission-heading h2 {display:flex;gap:6px;align-items:center;font-size:15px;margin:0}
 .permission-body {padding:12px;overflow:auto;min-height:0;flex:1}
 .permission-body label {display:block;margin:12px 0;font-size:12px}
-.permission-body input,.permission-body select,.permission-body textarea {display:block;width:100%;min-width:0;margin-top:4px;background:var(--bg);color:var(--text);border:1px solid var(--border);padding:7px;border-radius:5px}
+.permission-body input,.permission-body .select-trigger,.permission-body textarea {display:block;width:100%;min-width:0;margin-top:4px;background:var(--bg);color:var(--text);border:1px solid var(--border);padding:7px;border-radius:5px}
 .permission-scopes {display:flex;gap:3px;margin:12px 0;flex-wrap:wrap}
 .permission-scopes .btn {font-size:11px;padding:5px}.permission-scopes [aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
 .permission-rule {padding:12px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}.permission-rule small {display:block;color:var(--muted);margin:5px 0}.permission-rule .btn{font-size:11px}
@@ -18,3 +18,5 @@
 .permission-editor input[type=checkbox]{display:inline;width:auto;margin-right:6px}.permission-required{font-size:12px;overflow-wrap:anywhere}
 
 .thread.permission-open > .thread-head{grid-column:1/-1}.permission-panel{grid-row:2/4}.thread.permission-open .reply-tools{flex-wrap:wrap}.deck.phone .thread-head [aria-label=Whitelist]{display:inline-flex}.whitelist-mark{color:var(--good,#15803d)}.permission-conflict{border:1px solid var(--border);padding:8px}
+
+.permission-body .select-control{display:flex;width:100%}

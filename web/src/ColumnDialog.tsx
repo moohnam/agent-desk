@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { imeKey } from './keys.ts';
 import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -56,11 +57,11 @@ export function ColumnDialog({ column, projects, tasks, channels = [], onManageC
     <Modal title={column ? '컬럼 편집' : '컬럼 추가'} onClose={onClose}>
       <form onSubmit={submit} className="form">
         <div className="field"><label className="lbl" htmlFor="column-content">내용</label>
-          <select id="column-content" className="input" value={channelId} onChange={(event) => setChannelId(event.target.value)}>
+          <Select id="column-content" className="input" value={channelId} onChange={(event) => setChannelId(event.target.value)}>
             <option value="">에이전트 작업</option>
             {channels.map((channel) => <option key={channel.id} value={channel.id}>읽기 전용 · {channel.name}</option>)}
             {channelId && !channels.some((channel) => channel.id === channelId) && <option value={channelId}>삭제된 채널</option>}
-          </select>
+          </Select>
           <p className="muted small">작업 컬럼은 아래 필터로 구성합니다. RSS·봇 컬럼은 먼저 채널 관리에서 등록한 뒤 위 목록에서 고르세요.</p>
           {onManageChannels && <button className="link" type="button" onClick={onManageChannels}>읽기 전용 채널 관리 · 봇 알림 / RSS·Atom</button>}
         </div>

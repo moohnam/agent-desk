@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -132,7 +133,7 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
       <button className="btn" disabled={!pdf||page===1} onClick={()=>setPage(value=>value-1)} aria-label="PDF 이전 페이지">이전</button>
       <label>페이지 <input aria-label="PDF 페이지" type="number" min={1} max={pdf?.numPages??1} value={page} onChange={event=>{const n=Number(event.target.value);if(pdf&&Number.isInteger(n)&&n>=1&&n<=pdf.numPages)setPage(n);}}/></label><span>/ {pdf?.numPages??'…'}</span>
       <button className="btn" disabled={!pdf||page===pdf.numPages} onClick={()=>setPage(value=>value+1)} aria-label="PDF 다음 페이지">다음</button>
-      <label>확대 <select aria-label="PDF 확대" value={zoom} onChange={event=>setZoom(Number(event.target.value))}>{[0.5,0.75,1,1.25,1.5,2,3].map(value=><option key={value} value={value}>{value*100}%</option>)}</select></label>
+      <label>확대 <Select aria-label="PDF 확대" value={zoom} onChange={event=>setZoom(Number(event.target.value))}>{[0.5,0.75,1,1.25,1.5,2,3].map(value=><option key={value} value={value}>{value*100}%</option>)}</Select></label>
       <CopyButton disabled={busy || !pageText.trim()} text={pageText} label="PDF 현재 페이지 텍스트 복사" onNotice={onNotice}/>
     </div>
     <div className="media-preview-tools" role="search" aria-label="PDF 텍스트 검색">
