@@ -4,7 +4,7 @@ import { writeClipboardText } from './clipboard.ts';
 import type { startCodeOpening } from './codeOpening.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { CodeActions } from './CodeActions.tsx';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, GitCompare, Quote } from 'lucide-react';
 import hljs from 'highlight.js/lib/common';
 import { api } from './api.ts';
@@ -175,11 +175,19 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(index>=limit)setLimit(Math.ceil((index+1)/200)*200);
     requestAnimationFrame(()=>{scroll.current?.querySelector(`[data-diff-row="${index}"]`)?.scrollIntoView({block:'start'});if(hold)jumped.current=scroll.current?.scrollTop;});
   };
-  useEffect(()=>{
-    if(!content?.line)return;
-    const index=rows.findIndex(row=>row.next===content.line);
-    if(index>=0)reveal(index,true);
-  },[content,rows]);
+  const linkedRow = useMemo(()=>content?.line===undefined ? -1 :
+    rows.findIndex(row=>(file?.status==='deleted' ? row.old : row.next)===content.line),[rows,content?.line,file?.status]);
+  const revealedContent=useRef<typeof content>(undefined);
+  useLayoutEffect(()=>{
+    if (linkedRow<0 || revealedContent.current===content) return;
+    if (linkedRow>=limit) { setLimit(Math.ceil((linkedRow+1)/200)*200); return; }
+    const row=scroll.current?.querySelector(`[data-diff-row="${linkedRow}"]`);
+    if (row) {
+      row.scrollIntoView({block:'start'});
+      jumped.current=scroll.current?.scrollTop;
+      revealedContent.current=content;
+    }
+  },[linkedRow,content,limit]);
   const goHunk=(dir:1|-1)=>{const next=Math.max(0,Math.min(hunks.length-1,hunk+dir));if(hunks[next]===undefined)return;setHunk(next);reveal(hunks[next],true);};
   const followHunk=()=>{
     const pane=scroll.current;if(!pane||!hunks.length)return;
@@ -398,7 +406,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
               const html=highlight(index);
               const sign=row.kind==='add'?'+':row.kind==='delete'?'-':'';
               // The sign is a button for the keyboard: Enter picks the line, Shift+Enter extends to it.
-              return <div key={index} data-diff-row={index} className={`code-line ${row.kind}${content?.line===row.next?' linked-line':''}${index>=start && index<=end?' quoted':''}`}>{content?.source===undefined&&<span className="code-number">{row.old??''}</span>}<span className="code-number">{row.next??''}</span>
+              return <div key={index} data-diff-row={index} className={`code-line ${row.kind}${index===linkedRow?' linked-line':''}${index>=start && index<=end?' quoted':''}`}>{content?.source===undefined&&<span className="code-number">{row.old??''}</span>}<span className="code-number">{row.next??''}</span>
                 {onQuote&&row.kind!=='header'
                   ?<button type="button" className="code-sign" aria-label={`${content?.source!==undefined?'원문':'diff'} ${index+1}번째 줄 선택`} aria-pressed={index>=start&&index<=end} tabIndex={index===signStop?0:-1} onFocus={()=>setCursor({rows,index})}
                     onClick={e=>{if(e.detail===0)pick(index,e.shiftKey);}}
