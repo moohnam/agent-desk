@@ -8,10 +8,12 @@ import { splitId } from './federation.ts';
 import { ReferenceMoveButtons } from './ReferenceMoveButtons.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { InteractiveDocument } from './InteractiveDocument.tsx';
+import { TextFilePreview } from './TextFilePreview.tsx';
+import type { PreviewResult } from '../../shared/file-preview.ts';
 
 const releasePreview=(url:string)=>fetch('/api/preview',{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({id:url.split('/')[2]}),keepalive:true}).catch(()=>{});
 class PermissionRequired extends Error { constructor(readonly path:string) { super('문서 접근 확인이 필요합니다'); } }
-type Preview = {name:string;url:string;kind:'html'|'markdown';text?:string;identity?:string;scriptVersion?:string};
+type Preview = PreviewResult;
 // Raster-preview approvals did not cover running code on this device.
 const scriptKey = (scope:string) => 'agent-desk.document-script.v2:' + scope;
 function savedScript(scope:string) {
@@ -165,6 +167,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
           onChanged={changed} onFailure={setScriptError}/>
       : <iframe title={preview.name} src={preview.url} sandbox="" referrerPolicy="no-referrer" className="document-frame"/>)}
     {preview?.kind==='html'&&!frameReady&&<div className="document-frame"/>}
+    {preview?.kind==='text'&&preview.page&&<TextFilePreview key={preview.url} preview={preview}/>}
     {preview?.kind==='markdown'&&<div className="body md"><Markdown text={preview.text??''} resourceBase={preview.url} taskId={taskId} linkBase={href}
       onLocalLink={openLink} onNotice={onError}/></div>}
   </section>;

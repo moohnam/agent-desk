@@ -4,7 +4,7 @@ import { documentHref, documentPath, isDocumentLink, isCodeLink } from '../../we
 import { readReferences, toggleReference } from '../../web/src/threadReferences.ts';
 
 test('document dispatch recognizes local files and leaves websites and other files alone',()=>{
- for(const href of ['/tmp/report.html','~/docs/a.md','file:///tmp/a%20b.HTML','report.markdown#L3','./doc.htm:12'])assert.equal(isDocumentLink(href),true,href);
+ for(const href of ['/tmp/report.html','~/docs/a.md','file:///tmp/a%20b.HTML','report.markdown#L3','./doc.htm:12','data.JSON','events.jsonl','a.yaml','a.yml','a.toml','runtime.log#L100','notes.txt:3'])assert.equal(isDocumentLink(href),true,href);
  for(const href of ['https://site/a.html','lectern:report.md','image.png','broken%ZZ.md'])assert.equal(isDocumentLink(href),false,href);
 });
 test('document-only references retain choices without reopening and coexist with selected posts',()=>{
@@ -30,4 +30,30 @@ test('copied document links preserve source task and encoded file path instead o
 test('source dispatch recognizes code and configuration links while preserving document previews',()=>{
  for(const href of ['/tmp/a.ts:12:3','config.yaml#L2-L5','file:///tmp/a%20b.rs#L8','./Dockerfile','~/project/.env.local','package.json'])assert.equal(isCodeLink(href),true,href);
  for(const href of ['https://host/a.ts','lectern:config.json','file://other/tmp/a.ts','report.md','report.html','picture.png','broken%ZZ.ts'])assert.equal(isCodeLink(href),false,href);
+});
+
+test('project settings prefer code while data files and external configurations retain their previews',async()=>{
+ const {projectConfigLink}=await import('../../web/src/documentLinks.ts');
+ assert.equal(projectConfigLink('package.json','/repo'),true);
+ assert.equal(projectConfigLink('/repo/config/runner.yaml:7','user@remote:/repo'),true);
+ assert.equal(projectConfigLink('/repo2/config/runner.yaml','/repo'),false);
+ assert.equal(projectConfigLink('../config/runner.yaml','/repo'),false);
+ assert.equal(projectConfigLink('data.json','/repo'),false);
+ assert.equal(projectConfigLink('notes.txt','/repo'),false);
+ for(const href of ['CMakeLists.txt#L12','lib/CMakeLists.txt:5','pnpm-workspace.yaml#L2'])
+   assert.equal(projectConfigLink(href,'/repo'),true,href);
+ for(const href of ['config/notes.txt','../other/CMakeLists.txt','../other/pnpm-workspace.yaml'])
+   assert.equal(projectConfigLink(href,'/repo'),false,href);
+});
+
+test('configuration links compare filesystem paths with literal punctuation and remote home directories',async()=>{
+ const {projectConfigLink}=await import('../../web/src/documentLinks.ts');
+ for(const href of ['package.json','config/runner.yaml','/opt/repo%232/package.json','file:///opt/repo%232/config/runner.yaml#L2']) {
+   assert.equal(projectConfigLink(href,'/opt/repo#2'),true,href);
+ }
+ assert.equal(projectConfigLink('package.json','/opt/repo?2'),true);
+ assert.equal(projectConfigLink('~/project/dir/../package.json','runner@mac:~/project'),true);
+ assert.equal(projectConfigLink('~/other/package.json','runner@mac:~/project'),false);
+ assert.equal(projectConfigLink('/~/project/package.json','runner@mac:~/project'),false);
+ assert.equal(projectConfigLink('/opt/repo%233/package.json','/opt/repo#2'),false);
 });

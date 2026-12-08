@@ -29,6 +29,7 @@ async function fixture(deleted=false){
    if(url.pathname.startsWith('/api/')){
     let input={};if(req.method!=='GET'){let raw='';for await(const chunk of req)raw+=chunk;input=raw?JSON.parse(raw):{}}
     let body=data(url);
+    if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,cwd:project})),projects:body.projects.map(p=>({...p,root_path:project}))};
     if(url.pathname==='/api/tasks/t9/events')body={events:data.data[9],more:false};
     if(url.pathname==='/api/code-view'){
      calls.push(input);assert.equal(typeof input.source,'string','runner source must survive source-view options');

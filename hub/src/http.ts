@@ -405,6 +405,11 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if(source){const result=await workspaces.trustedCall(source,'/v1/code-view',b);return send(res,result.status,result.body);}
         return send(res,200,await taskCodeView(hub,b));
       }
+      if(req.method==='POST'&&url.pathname==='/api/preview/text') {
+        const b=await readJson(req);
+        if(typeof b.id!=='string'||typeof b.before!=='number')throw new HttpError(400,'텍스트 미리보기와 위치가 필요합니다');
+        return send(res,200,await previews.textPage(b.id,b.before,previewOwner));
+      }
       if (req.method === 'POST' && url.pathname === '/api/preview') {
         const b=await readJson(req);
         if(typeof b.task_id!=='string'||!b.task_id||typeof b.href!=='string'||b.href.length>4096||typeof b.source!=='string')throw new HttpError(400,'작업과 파일 링크가 필요합니다');
