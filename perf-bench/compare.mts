@@ -1,10 +1,16 @@
+export const panelMetrics: Record<string,string[]> = {
+  'permission-rules': ['openMs', 'editMs', 'saveMs'],
+  'approval-queue': ['arrivalMs', 'approveMs'],
+  'code-source': ['openMs', 'branchSearchMs', 'commitSearchMs', 'searchMs', 'diffMs'],
+};
+
 export function isCodePanelScenario(scenario: string) {
   return scenario === 'code-panel' || scenario === 'code-panel-settled';
 }
 
 /** Same-environment comparisons; small absolute tolerances cover frame scheduling jitter. */
 export function comparePerformance(scenario: string, before: Record<string, number>, after: Record<string, number>) {
-  const metrics = scenario === 'table-preview' ? ['openMs', 'pageMs', 'graphMs'] : isCodePanelScenario(scenario) ? ['openMs', 'fileMs', 'resizeMs', 'templatesMs'] : scenario === 'thread' ? ['settledMs'] : scenario === 'subagents' ? ['openMs', 'maxFrameGapMs', 'framesOver50ms'] : [
+  const metrics = Object.hasOwn(panelMetrics,scenario) ? panelMetrics[scenario] : scenario === 'table-preview' ? ['openMs', 'pageMs', 'graphMs'] : isCodePanelScenario(scenario) ? ['openMs', 'fileMs', 'resizeMs', 'templatesMs'] : scenario === 'thread' ? ['settledMs'] : scenario === 'subagents' ? ['openMs', 'maxFrameGapMs', 'framesOver50ms'] : [
     'p95FeedbackMs', 'maxFrameGapMs', 'framesOver50ms',
     ...(scenario === 'columns' ? ['motionMs', 'p95MotionMs'] : []),
     ...(scenario === 'repeat' ? ['p95FirstMotionMs', 'p95TailMotionMs'] : []),
@@ -17,7 +23,7 @@ function compareMetrics(metrics: string[], before: Record<string, number>, after
     const previous = before[metric], current = after[metric];
     if (!Number.isFinite(previous) || !Number.isFinite(current) || previous < 0 || current < 0)
       throw new Error(`유효하지 않은 성능 지표: ${metric}`);
-    const tolerance = metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs', 'pageMs', 'graphMs'].includes(metric) ? 17 : 0;
+    const tolerance = metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs', 'pageMs', 'graphMs','editMs','saveMs','arrivalMs','approveMs','searchMs','branchSearchMs','commitSearchMs','diffMs'].includes(metric) ? 17 : 0;
     const limit = Math.max(previous * 1.2, previous + tolerance);
     return { metric, previous, current, limit, passed: current <= limit };
   });

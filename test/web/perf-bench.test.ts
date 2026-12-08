@@ -73,3 +73,16 @@ for (const scenario of ['code-panel', 'code-panel-settled']) test(`${scenario} c
     assert.deepEqual(result.checks.filter(check => !check.passed).map(check => check.metric), [metric]);
   }
 });
+
+test('permission and source-picker comparisons detect a regression in each measured action', () => {
+  for (const [scenario, names] of [
+    ['permission-rules', ['openMs', 'editMs', 'saveMs']],
+    ['approval-queue', ['arrivalMs', 'approveMs']],
+    ['code-source', ['openMs', 'branchSearchMs', 'commitSearchMs', 'searchMs', 'diffMs']],
+  ] as const) {
+    const before = Object.fromEntries(names.map(key => [key, 100]));
+    assert.equal(comparePerformance(scenario, before, before).passed, true);
+    for (const key of names)
+      assert.equal(comparePerformance(scenario, before, {...before, [key]: 130}).passed, false);
+  }
+});
