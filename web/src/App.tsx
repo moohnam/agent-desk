@@ -1,4 +1,5 @@
 import { SelectionActions } from './SelectionActions.tsx';
+import { ThemeToggle } from './ThemeToggle.tsx';
 import {PermissionPanel,type PermissionLeave} from './PermissionPanel.tsx';
 import { useMessageNavigation } from './useMessageNavigation.ts';
 import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
@@ -1855,6 +1856,7 @@ export function App() {
               });
             }}>
             {notifyState === 'on' ? <Bell /> : <BellOff />}</button>
+          <ThemeToggle />
           <button className="btn" title={`실행 위치 필터${locationFilter ? ' (필터 적용 중)' : ''}`} aria-label="실행 위치 필터"
             aria-haspopup="dialog" aria-expanded={workspaceOpen} onClick={() => setWorkspaceOpen(true)}><Network /></button>
           {!workspaceId && <button className="btn" title="스킬 관리: #스킬이름으로 메시지에 적용" aria-label="스킬" aria-haspopup="dialog" onClick={() => setSkillsOpen(true)}><Puzzle /></button>}
