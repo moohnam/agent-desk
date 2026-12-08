@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, mkdir, symlink, rm, chmod, access, realpath, open, appendFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { readCodeView } from '../../hub/src/code-view.ts';
+import { readCodeView, readCodeLink } from '../../hub/src/code-view.ts';
 import { diffLines } from '../../shared/code-view.ts';
 async function repo(run:(root:string,git:(...args:string[])=>void)=>Promise<void>) {
  const root=await mkdtemp(join(tmpdir(),'desk-code-test-'));
@@ -309,4 +309,39 @@ test('first preview reuses the listing scope and isolates an unreadable first fi
   assert.deepEqual(expired.files.map(file=>file.path),['nested']);
   const fallback=await readCodeView(join(root,'a'),'nested','tracked');
   assert.match(fallback.diff!,/\+changed/);
+}));
+
+
+test('source links prefer diff and fall back to the complete file for lines outside hunks',async()=>repo(async(root,git)=>{
+ const before=Array.from({length:40},(_,index)=>`const value${index+1} = ${index+1};`);
+ await writeFile(join(root,'a.ts'),before.join('\n')+'\n');git('add','.');git('commit','-m','base');
+ const after=[...before];after[1]='const value2 = 100;';await writeFile(join(root,'a.ts'),after.join('\n')+'\n');
+ const diff=await readCodeLink(root,'a.ts:2:5');assert.match(diff.diff!,/value2 = 100/);assert.equal(diff.source,undefined);assert.equal(diff.line,2);
+ const source=await readCodeLink(root,'a.ts#L30');assert.equal(source.diff,undefined);assert.equal(source.source,after.join('\n')+'\n');assert.equal(source.line,30);
+ const forced=await readCodeLink(root,'a.ts',{source:true});assert.equal(forced.source,source.source);
+ await writeFile(join(root,'config.json'),'{}');git('add','config.json');git('commit','-m','config');
+ const unchanged=await readCodeLink(root,'config.json');assert.equal(unchanged.source,'{}');assert.equal(unchanged.files.find(file=>file.path==='config.json')?.status,'unchanged');
+ await rm(join(root,'config.json'));assert.match((await readCodeLink(root,'config.json')).diff!,/-\{\}/);
+}));
+
+test('non-Git workspaces read supported source files with bounded binary-safe reads',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'desk-source-test-'));
+ try {
+  await writeFile(join(root,'Dockerfile'),'FROM scratch\n');
+  const source=await readCodeLink(root,'Dockerfile#L1');assert.equal(source.source,'FROM scratch\n');assert.equal(source.git,false);assert.equal(source.line,1);
+  await writeFile(join(root,'binary.ts'),Buffer.from([0,1]));assert.equal((await readCodeLink(root,'binary.ts')).binary,true);
+  await writeFile(join(root,'large.ts'),'x'.repeat(512*1024+1));await assert.rejects(readCodeLink(root,'large.ts'),/너무 큽니다/);
+  await writeFile(join(root,'report.html'),'<p>document</p>');await assert.rejects(readCodeLink(root,'report.html'),/소스·설정/);
+  await assert.rejects(readCodeLink(root,'Dockerfile#L0'),/줄 번호/);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('source links retain registered-worktree and canonical-path permissions',async()=>repo(async(root,git)=>{
+ await writeFile(join(root,'a.ts'),'base\n');git('add','.');git('commit','-m','base');
+ let other=join(root,'other');git('worktree','add','-b','other',other);other=await realpath(other);await writeFile(join(other,'a.ts'),'other\n');
+ const selected=await readCodeLink(root,'a.ts',{source:true,worktree:other});assert.equal(selected.source,'other\n');assert.equal(selected.root,await realpath(other));
+ await assert.rejects(readCodeLink(root,'a.ts',{worktree:dirname(root)}),/등록된 worktree/);
+ const outside=resolve(import.meta.dirname,'../../package.json');
+ await symlink(outside,join(root,'escape.json'));await assert.rejects(readCodeLink(root,'escape.json'),/코드 파일만/);
+ await mkdir(join(root,'.git','data'));await writeFile(join(root,'.git','data','hidden.ts'),'secret');await assert.rejects(readCodeLink(root,'.git/data/hidden.ts'),/코드 파일만/);
 }));

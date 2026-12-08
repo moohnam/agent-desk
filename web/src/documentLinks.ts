@@ -1,3 +1,4 @@
+import { isCodeFile } from '../../shared/code-view.ts';
 import { api } from './api.ts';
 
 /** Local document links share the thread's reading pane; other files retain the OS opener. */
@@ -14,6 +15,20 @@ export function isDocumentLink(href:string) {
   if (/^[a-z][a-z\d+.-]*:/i.test(href) && !/^file:/i.test(href)) return false;
   try {return /\.(md|markdown|html?)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i.test(decodeURIComponent(href));}
   catch{return false;}
+}
+
+export const CODE_OPEN = 'desk-code-open';
+export function isCodeLink(href:string) {
+  if (/^[a-z][a-z\d+.-]*:/i.test(href) && !/^file:/i.test(href)) return false;
+  try {
+    const url=/^file:/i.test(href)?new URL(href):undefined;
+    if(url?.hostname&&url.hostname!=='localhost')return false;
+    return isCodeFile(decodeURIComponent(url?url.pathname:href).replace(/#L\d+(?:-L?\d+)?$/, '').replace(/:\d+(?::\d+)?(?:-\d+)?$/, ''));
+  } catch { return false; }
+}
+export function previewCodeLink(taskId:string,href:string):boolean {
+  if(!isCodeLink(href))return false;
+  window.dispatchEvent(new CustomEvent(CODE_OPEN,{detail:{taskId,href}}));return true;
 }
 
 /** Match alternate spellings that do not need the runner's filesystem to resolve. */
@@ -34,7 +49,7 @@ export function previewLink(taskId:string,href:string):boolean {
 
 /** Opens a local link from a post through the hub. A hub without the route still hands app URLs to the browser. */
 export const openLink = (taskId: string, onError?: (msg: string) => void) => (href: string) =>
-  previewLink(taskId,href) ? Promise.resolve() : api.open(href, taskId).catch((e: Error) => {
+  previewLink(taskId,href) || previewCodeLink(taskId,href) ? Promise.resolve() : api.open(href, taskId).catch((e: Error) => {
     if (e.message.startsWith('no route') && /^(akb|lectern):/i.test(href)) window.location.href = href;
     else onError?.(e.message);
   });
