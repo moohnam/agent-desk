@@ -9,7 +9,7 @@ import { feedCursor } from './feedCache.ts';
 import { ThreadPosts, type ThreadPostActions } from './ThreadPosts.tsx';
 import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
 import { ANSWER_COMPOSE } from './answerComposer.tsx';
-import { DOCUMENT_OPEN, CODE_OPEN, isCodeLink, isDocumentLink } from './documentLinks.ts';
+import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
 import { compareEvents, splitId } from './federation.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Smartphone, SquarePen } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -914,35 +914,31 @@ export function App() {
   useEffect(() => {
     if (messageNavigation.state.status === 'error') setToast(messageNavigation.state.message);
   }, [messageNavigation.state]);
+  const openFileInPane = (taskId:string,href:string) => {
+    const task=hub.tasks.get(taskId);
+    if (!task) return;
+    const cwd=task.cwd ?? projectsById.get(task.project_id)?.root_path;
+    setDrawer(false);
+    if(threadTask!==taskId)openThread(taskId);
+    if(isCodeLink(href) && (!isDocumentLink(href) || projectConfigLink(href,cwd))) {
+      references.show(false);setCodeRequest(startCodeOpening(taskId,href));
+    } else { closeCode(); references.addFile(taskId,href); }
+  };
   useEffect(()=>{
     const receive=(event:Event)=>{
       const {taskId,href}=(event as CustomEvent<{taskId:string;href:string}>).detail;
-      if(!hub.tasks.has(taskId))return;
-      setDrawer(false);
-      if(threadTask!==taskId)openThread(taskId);
-      closeCode(); references.addFile(taskId,href);
+      openFileInPane(taskId,href);
     };
     window.addEventListener(DOCUMENT_OPEN,receive);
-    return()=>window.removeEventListener(DOCUMENT_OPEN,receive);
-  });
-  useEffect(()=>{
-    const receive=(event:Event)=>{
-      const {taskId,href}=(event as CustomEvent<{taskId:string;href:string}>).detail;
-      if(!hub.tasks.has(taskId)||!isCodeLink(href))return;
-      setDrawer(false);if(threadTask!==taskId)openThread(taskId);
-      references.show(false);setCodeRequest(startCodeOpening(taskId,href));
-    };
     window.addEventListener(CODE_OPEN,receive);
-    return()=>window.removeEventListener(CODE_OPEN,receive);
+    return()=>{window.removeEventListener(DOCUMENT_OPEN,receive);window.removeEventListener(CODE_OPEN,receive);};
   });
   useEffect(()=>{
     const url=new URL(location.href),taskId=url.searchParams.get('documentTask'),href=url.searchParams.get('documentPath');
     if(!taskId||!href||!hub.tasks.has(taskId)||!(isDocumentLink(href)||isCodeLink(href)))return;
     url.searchParams.delete('documentTask');url.searchParams.delete('documentPath');
     history.replaceState(history.state,'',url);
-    setDrawer(false);openThread(taskId);
-    if(isCodeLink(href)){references.show(false);setCodeRequest(startCodeOpening(taskId,href));}
-    else {closeCode(); references.addFile(taskId,href);}
+    openFileInPane(taskId,href);
   },[hub.tasks]);
   const dropThread = () => {
     messageNavigation.reset();

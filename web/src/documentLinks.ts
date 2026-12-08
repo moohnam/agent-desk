@@ -1,3 +1,4 @@
+import { remoteLocation } from '../../shared/remote.ts';
 import { isCodeFile } from '../../shared/code-view.ts';
 import { api } from './api.ts';
 import { previewFormat } from '../../shared/file-preview.ts';
@@ -18,6 +19,23 @@ export function isDocumentLink(href:string) {
     if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^file:/i.test(path)) return false;
     return !!previewFormat(path);
   }catch{return false;}
+}
+
+/** Select an editor for recognizable project configuration. The runner validates actual file access. */
+export function projectConfigLink(href:string, cwd:string|undefined) {
+  if (!cwd || !isDocumentLink(href) || !isCodeLink(href)) return false;
+  try {
+    const root=(remoteLocation(cwd)?.path ?? cwd).replace(/\/+$/,'')+'/';
+    let value=decodeURIComponent(href.startsWith('file:') ? new URL(href).pathname : href)
+      .replace(/(?:#L|:)\d+(?::\d+)?(?:-L?\d+)?$/,'');
+    if (value.startsWith('~/') && !root.startsWith('~/')) return false;
+    const base=new URL('file:///'+root.replace(/^\//,''));
+    const path=new URL(value,base).pathname;
+    if (!path.startsWith(base.pathname)) return false;
+    const rel=path.slice(base.pathname.length);
+    return /(?:^|\/)(?:package(?:-lock)?|tsconfig(?:\.[^/]+)?|jsconfig|composer|deno|pyproject|cargo|go-task|compose(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?|settings|config|[^/]+[.-]config)\.(?:json|ya?ml|toml)$/i.test(rel)
+      || /(?:^|\/)(?:config|configs|\.github|\.vscode)\//i.test(rel);
+  } catch { return false; }
 }
 
 export const CODE_OPEN = 'desk-code-open';

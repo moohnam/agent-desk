@@ -31,3 +31,13 @@ test('source dispatch recognizes code and configuration links while preserving d
  for(const href of ['/tmp/a.ts:12:3','config.yaml#L2-L5','file:///tmp/a%20b.rs#L8','./Dockerfile','~/project/.env.local','package.json'])assert.equal(isCodeLink(href),true,href);
  for(const href of ['https://host/a.ts','lectern:config.json','file://other/tmp/a.ts','report.md','report.html','picture.png','broken%ZZ.ts'])assert.equal(isCodeLink(href),false,href);
 });
+
+test('project settings prefer code while data files and external configurations retain their previews',async()=>{
+ const {projectConfigLink}=await import('../../web/src/documentLinks.ts');
+ assert.equal(projectConfigLink('package.json','/repo'),true);
+ assert.equal(projectConfigLink('/repo/config/runner.yaml:7','user@remote:/repo'),true);
+ assert.equal(projectConfigLink('/repo2/config/runner.yaml','/repo'),false);
+ assert.equal(projectConfigLink('../config/runner.yaml','/repo'),false);
+ assert.equal(projectConfigLink('data.json','/repo'),false);
+ assert.equal(projectConfigLink('notes.txt','/repo'),false);
+});
