@@ -226,7 +226,7 @@ test('large log previews show original tail line numbers and prepend earlier pag
 
 test('CSV preview switches headers and pages without altering quoted data', {timeout:45_000}, async()=>{
  const f=await fixture();let browser;
- f.state.texts['sample.csv']='id,label\r\n007,"hello,\r\nworld"\r\n'+Array.from({length:150},(_,i)=>i+',item').join('\r\n');
+ f.state.texts['sample.csv']='id,"day  one\nnext"\r\n007,"hello,\r\nworld"\r\n'+Array.from({length:150},(_,i)=>i+',item').join('\r\n');
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
@@ -234,6 +234,7 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'sample.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');
+  assert.equal(await page.$eval(panel+' th:last-child',el=>el.innerText),'day  one\nnext');
   assert.deepEqual(await page.$$eval(panel+' tbody tr:first-child td',els=>els.map(e=>e.textContent)),['007','hello,\r\nworld']);
   await page.click(panel+' input');
   assert.equal(await page.$eval(panel+' tbody td',el=>el.textContent),'id');

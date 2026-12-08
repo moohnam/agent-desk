@@ -19,7 +19,7 @@ export function TablePreview({text, separator}: {text:string; separator:','|'\t'
   return <section aria-label="표 미리보기">
     <label><input type="checkbox" checked={header} onChange={e=>{setHeader(e.target.checked);setPage(0);}}/> 첫 행을 제목으로 사용</label>
     <div className="body md" style={{overflow:'auto'}}><table>
-      <thead><tr>{heads.map((h,i)=><th key={i} scope="col">{h}</th>)}</tr></thead>
+      <thead><tr>{heads.map((h,i)=><th key={i} scope="col" style={{whiteSpace:'pre-wrap'}}>{h}</th>)}</tr></thead>
       <tbody>{rows.slice(offset+current*size,offset+(current+1)*size).map((row,j)=><tr key={j}>{heads.map((_,i)=><td key={i} style={{whiteSpace:'pre-wrap'}}>{row[i]}</td>)}</tr>)}</tbody>
     </table></div>
     {last>0 && <nav aria-label="표 페이지"><button disabled={!current} onClick={()=>setPage(current-1)}>이전</button> {current+1} / {last+1} <button disabled={current===last} onClick={()=>setPage(current+1)}>다음</button></nav>}
