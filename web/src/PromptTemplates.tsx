@@ -5,7 +5,7 @@ import { promptTemplates } from './promptTemplates.ts';
 import { workspaceOperationId } from './api.ts';
 import { SharedPending } from './workspace.ts';
 import type { PromptTemplates as Templates } from '../../shared/prompt-templates.ts';
-export function PromptTemplates({onClose,onSaved,source=''}:{source?:string;onClose:()=>void;onSaved?:()=>void}) {
+export function PromptTemplates({onClose,onSaved,source='',createNew=false}:{source?:string;onClose:()=>void;onSaved?:(data:Templates,selected:string)=>void;createNew?:boolean}) {
   const { confirm, confirmation } = useConfirm();
   const [saved,setSaved]=useState<Templates>();
   const [items,setItems]=useState<Templates['items']>([]);
@@ -15,13 +15,16 @@ export function PromptTemplates({onClose,onSaved,source=''}:{source?:string;onCl
   const [busy,setBusy]=useState(false);
   const [pendingSave,setPendingSave]=useState<string>();
   const lock=useRef(false);
+  const created=useRef(false);
   const [reload,setReload]=useState(0);
   const dirty=!!saved&&JSON.stringify(saved.items)!==JSON.stringify(items);
   useSettingsPanel(dirty,busy);
   useEffect(()=>{
     const controller=new AbortController();setBusy(true);setError('');
     void promptTemplates(undefined,controller.signal,source).then(data=>{
-      if(controller.signal.aborted)return;setSaved(data);setItems(data.items);setSelected(data.items[0]?.id??'');
+      if(controller.signal.aborted)return;setSaved(data);
+      if(createNew&&!created.current&&data.items.length<100){created.current=true;const id=workspaceOperationId();setItems([...data.items,{id,name:'',text:''}]);setSelected(id);}
+      else {setItems(data.items);setSelected(data.items[0]?.id??'');}
     },e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
     return()=>controller.abort();
   },[reload,source]);
@@ -33,7 +36,7 @@ export function PromptTemplates({onClose,onSaved,source=''}:{source?:string;onCl
     const operation = pendingSave ?? workspaceOperationId();
     try {
       const data = await promptTemplates({revision:saved.revision,items},undefined,source,operation);
-      setSaved(data);setItems(data.items);setPendingSave(undefined);setNotice('템플릿을 저장했습니다.');onSaved?.();
+      setSaved(data);setItems(data.items);setPendingSave(undefined);setNotice('템플릿을 저장했습니다.');onSaved?.(data,selected);
     } catch (e) {
       if (e instanceof SharedPending) {
         setPendingSave(operation);
@@ -47,7 +50,7 @@ export function PromptTemplates({onClose,onSaved,source=''}:{source?:string;onCl
   };
   return <>{confirmation}<SettingsEditor title="프롬프트 템플릿" onClose={close} wide>
     <div className="form">
-      <p className="muted small">{source?'이 원격 작업공간':'로컬 작업공간'}에 저장하며 연결한 기기와 에이전트가 함께 사용합니다. 선택한 코드와 경로·줄 번호는 템플릿 내용 뒤에 붙습니다. 에이전트의 기본 지침은 변경하지 않습니다.</p>
+      <p className="muted small">{source?'이 원격 작업공간':'로컬 작업공간'}에 저장하며 연결한 기기와 에이전트가 함께 사용합니다. 선택한 내용과 출처는 템플릿 내용 뒤에 붙습니다. 에이전트의 기본 지침은 변경하지 않습니다.</p>
       {error&&<p role="alert" className="error">{error}</p>}
       {notice&&<p role="status">{notice}</p>}
       <label>템플릿 목록<select aria-label="관리할 템플릿" value={selected} disabled={busy} onChange={e=>setSelected(e.target.value)}>

@@ -1,3 +1,4 @@
+import { SelectionActions } from './SelectionActions.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 import {PermissionPanel,type PermissionLeave} from './PermissionPanel.tsx';
 import { useMessageNavigation } from './useMessageNavigation.ts';
@@ -1793,6 +1794,16 @@ export function App() {
 
   return (
     <div className="app">
+      <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
+        onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
+          const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
+          const text=(draft?.text?draft.text+'\n\n':'')+quote+'\n';
+          setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:id,empty:false});
+          openThread(id);
+          requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
+          setToast('해당 스레드의 답글 초안에 인용했습니다.');
+        }}/>
+
       <header className="topbar">
         <div className="brand">
           <button type="button" className="icon-btn brand-refresh" title="앱 새로고침" aria-label="앱 새로고침" onClick={() => window.location.reload()}

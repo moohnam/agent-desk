@@ -1,3 +1,4 @@
+import { DOCUMENT_SELECTION_SCRIPT } from './document-selection.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -297,6 +298,8 @@ export class DocumentPreviews {
     // Only the explicitly approved top-level HTML gets scripts. Other HTML/SVG
     // files in the document directory remain static, including direct navigation.
     const scripts=typeof grant.scripts==='string'&&path===entry.name;
+    const selectionBridge=(ext==='.html'||ext==='.htm')&&path===entry.name;
+    const nonce=selectionBridge?randomBytes(18).toString('base64'):undefined;
     let body:Buffer|undefined;
     if(['.html','.htm','.svg'].includes(ext)) {
       const bytes=await readFile(file);
@@ -304,10 +307,11 @@ export class DocumentPreviews {
       if(scripts&&versionOf(entry.identity,bytes)!==grant.scripts)throw new HttpError(409,'문서가 변경되었습니다. 다시 확인한 뒤 JavaScript를 허용하세요.');
       body=scripts?bytes:Buffer.from(staticDocument(bytes.toString('utf8'),ext==='.svg'));
     }
+    if(selectionBridge&&body)body=Buffer.concat([body,Buffer.from('<script nonce="'+nonce+'">'+DOCUMENT_SELECTION_SCRIPT+'</script>')]);
     const size=body?.length??(await stat(file)).size;
     const root=`${origin}/_preview/${id}/ ${origin.replace(/^http:/,'https:')}/_preview/${id}/`;
     // Header sandbox also protects direct navigation, not just the UI's iframe.
-    const policy=`sandbox${scripts?' allow-scripts':''}; default-src 'none'; script-src ${scripts?"'unsafe-inline'":"'none'"}; style-src 'unsafe-inline' ${root}; img-src data: ${root}; font-src data: ${root}; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
+    const policy=`sandbox${scripts||selectionBridge?' allow-scripts':''}; default-src 'none'; script-src ${scripts?"'unsafe-inline'":nonce?"'nonce-"+nonce+"'":"'none'"}; style-src 'unsafe-inline' ${root}; img-src data: ${root}; font-src data: ${root}; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
     if(this.grants.get(id)!==grant||grant.until<=Date.now()||!grant.allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
     res.writeHead(200,{'content-type':mime,'content-length':size,'cache-control':'no-store','referrer-policy':'no-referrer',
       'x-content-type-options':'nosniff','content-security-policy':policy,'access-control-allow-origin':'*',

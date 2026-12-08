@@ -30,7 +30,7 @@ function tinyPdf(rotation = 0, userUnit = 1, {height = 200, streams = [
 }
 
 async function fixture(){
- const state={html,texts:{},activations:0,forbidden:0,released:[],sources:[]};const data=interactionData(24);
+ const state={html,texts:{},activations:0,forbidden:0,released:[],sources:[],templates:{revision:'initial',items:[]},sends:[]};const data=interactionData(24);
  const cache=new DocumentPreviews(async(_s,_t,href,_b,receive)=>{
   state.sources.push(_s);
   const body=state.texts[href]??(href.endsWith('.pdf')?tinyPdf():href.endsWith('.png')?Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGNkAAAAASUVORK5CYII=','base64'):
@@ -46,7 +46,7 @@ async function fixture(){
    if(parts[0]==='api'){
     let input={};if(req.method!=='GET'){let body='';for await(const c of req)body+=c;input=body?JSON.parse(body):{}}
     let body=data(url);
-    if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks,{...body.tasks[0],id:'w:shared-runner:t0',title:'공유 미리보기'}]};
+    if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks.map(task=>task.id===state.noteTask?{...task,kind:'note'}:task),{...body.tasks[0],id:'w:shared-runner:t0',title:'공유 미리보기'}]};
     if(url.pathname==='/api/forbidden'){state.forbidden++;body={}}
     if(url.pathname==='/api/preview'){
      if(req.method==='POST')body=await cache.prepare(input.source??'',input.task_id,input.href,input.refresh===true,()=>true,undefined,'fixture');
@@ -56,7 +56,9 @@ async function fixture(){
     if(url.pathname==='/api/preview/text')body=await cache.textPage(input.id,input.before,'fixture');
     if(url.pathname==='/api/preview/interactive'){state.activations++;body=await cache.interactive(input.id,input.version,'fixture')}
     if(url.pathname==='/api/removals')body=[];
-    if(url.pathname==='/api/prompt-templates')body={revision:'initial',items:[]};
+    if(url.pathname==='/api/prompt-templates'){if(req.method==='PUT')state.templates={...input,revision:'saved'};body=state.templates;}
+    if(url.pathname.endsWith('/messages')){state.sends.push({path:url.pathname,...input});body={task_id:url.pathname.split('/')[3]};}
+    if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'fixture'}];
     res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(body));return;
    }
    const file=resolve(dist,'.'+(url.pathname==='/'?'/index.html':url.pathname));
@@ -83,14 +85,14 @@ test('HTML scripts require risk approval, render directly and revoke on version 
    await page.waitForSelector('.document-card iframe');
   };
   await open();let frame=await frameOf(page);await frame.waitForSelector('#card');
-  assert.equal(await page.$eval('.document-card iframe',el=>el.getAttribute('sandbox')),'');
+  assert.equal(await page.$eval('.document-card iframe',el=>el.getAttribute('sandbox')),'allow-scripts');
   assert.equal(await frame.evaluate(()=>typeof window.inlineRan),'undefined');assert.equal(f.state.activations,0);
   await page.click('[aria-label="이 문서에서 JS 실행"]');await page.waitForSelector('[aria-label="문서 JS 실행 확인"]');
   assert.equal(f.state.activations,0,'opening the warning must not execute scripts');
   await page.click('[aria-label="문서 JS 실행 확인"] .btn:not(.primary)');
   assert.equal(f.state.activations,0);
   await page.click('[aria-label="이 문서에서 JS 실행"]');await page.click('[aria-label="문서 JS 실행 확인"] .primary');
-  await page.waitForSelector('.document-card iframe[sandbox="allow-scripts"]');frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
+  await page.waitForSelector('.document-interactive iframe');frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
   assert.equal(await frame.$eval('#card',el=>el.dataset.parent),'blocked');
   assert.equal(await page.evaluate(()=>document.body.dataset.previewEscape),undefined);
   assert.equal(await frame.evaluate(()=>typeof window.externalRan),'undefined','unapproved relative JS stays blocked');
@@ -102,7 +104,7 @@ test('HTML scripts require risk approval, render directly and revoke on version 
   assert.equal(f.state.forbidden,0);
   const activeUrl=await page.$eval('.document-card iframe',el=>el.getAttribute('src'));
   await page.click('[aria-label="이 문서의 JS 실행 허용 취소"]');
-  await page.waitForSelector('.document-card iframe[sandbox=""]');
+  await page.waitForSelector('.document-card > iframe');
   await page.waitForFunction(()=>!document.querySelector('.document-interactive'));
   const deadline=Date.now()+2000;while(!f.state.released.includes(activeUrl.split('/')[2])&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));
   assert.ok(f.state.released.includes(activeUrl.split('/')[2]));
@@ -113,12 +115,12 @@ test('HTML scripts require risk approval, render directly and revoke on version 
   await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/preview/interactive')&&r.status()===409),
     page.click('[aria-label="문서 JS 실행 확인"] .primary')]);
   await page.waitForSelector('[aria-label="이 문서에서 JS 실행"]');
-  await page.waitForFunction(prior=>{const f=document.querySelector('.document-card iframe[sandbox=""]');return f&&f.getAttribute('src')!==prior}, {},oldStatic);
+  await page.waitForFunction(prior=>{const f=document.querySelector('.document-card > iframe');return f&&f.getAttribute('src')!==prior}, {},oldStatic);
   frame=await frameOf(page);await frame.waitForSelector('#card');
   assert.equal(await frame.$eval('#card',el=>el.textContent),'새 버전');assert.equal(await frame.evaluate(()=>typeof window.inlineRan),'undefined');
   await page.click('[aria-label="이 문서에서 JS 실행"]');await page.click('[aria-label="문서 JS 실행 확인"] .primary');
-  await page.waitForSelector('.document-card iframe[sandbox="allow-scripts"]');frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
-  await open();await page.waitForSelector('.document-card iframe[sandbox="allow-scripts"]');frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
+  await page.waitForSelector('.document-interactive iframe');frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
+  await open();await page.waitForSelector('.document-interactive iframe');frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
  }finally{await browser?.close();await f.close()}
 });
 
@@ -131,7 +133,7 @@ test('HTML execution stops displaying offscreen and requires renewed consent aft
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
   await page.waitForSelector('.document-card iframe');
   await page.click('[aria-label="이 문서에서 JS 실행"]');await page.click('[aria-label="문서 JS 실행 확인"] .primary');
-  await page.waitForSelector('.document-card iframe[sandbox="allow-scripts"]');
+  await page.waitForSelector('.document-interactive iframe');
   let frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
   const active=await page.$eval('.document-card iframe',el=>el.src);
   await page.$eval('.document-card',el=>el.style.transform='translateY(3000px)');
@@ -140,16 +142,16 @@ test('HTML execution stops displaying offscreen and requires renewed consent aft
   const deadline=Date.now()+2000;while(!f.state.released.includes(new URL(active).pathname.split('/')[2])&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));
   assert.equal((await fetch(active)).status,404);
   await page.$eval('.document-card',el=>el.style.transform='');
-  await page.waitForSelector('.document-card iframe[sandbox="allow-scripts"]');
+  await page.waitForSelector('.document-interactive iframe');
   frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
   const tab=await browser.newPage();await tab.goto(f.origin,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.hidden&&!document.querySelector('.document-interactive iframe'));
   await tab.evaluate(()=>localStorage.removeItem('agent-desk.document-script.v2:'+JSON.stringify(['t0','report.html'])));
-  await page.waitForSelector('.document-card iframe[sandbox=""]');
+  await page.waitForSelector('.document-card > iframe');
   assert.equal(await page.$('.document-interactive'),null);
   await page.bringToFront();
   await page.click('[aria-label="이 문서에서 JS 실행"]');await page.click('[aria-label="문서 JS 실행 확인"] .primary');
-  await page.waitForSelector('.document-card iframe[sandbox="allow-scripts"]');
+  await page.waitForSelector('.document-interactive iframe');
   frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
   await page.$eval('.document-card',el=>el.style.transform='translateY(3000px)');
   await page.waitForFunction(()=>!document.querySelector('.document-interactive iframe'));
@@ -157,7 +159,7 @@ test('HTML execution stops displaying offscreen and requires renewed consent aft
   const refreshed=page.waitForResponse(r=>r.url().endsWith('/api/preview')&&r.request().method()==='POST'&&r.status()===200);
   await page.$eval('.document-card',el=>el.style.transform='');
   await page.waitForSelector('[aria-label="이 문서에서 JS 실행"]');
-  await page.waitForSelector('.document-card iframe[sandbox=""]');
+  await page.waitForSelector('.document-card > iframe');
   const next=await (await refreshed).json();
   await page.waitForFunction(url=>document.querySelector('.document-card iframe')?.getAttribute('src')===url,{},next.url);
   frame=await frameOf(page);await frame.waitForSelector('#card');
@@ -511,5 +513,114 @@ test('missing X cells keep numeric line spacing, and missing Y cells break the l
   const positions=categorical.map(([,position])=>position);
   assert.ok(positions.every((pos,i)=>i===0||Math.abs(pos-positions[i-1]-(positions[1]-positions[0]))<0.01));
   assert.doesNotMatch(await page.$eval(panel,el=>el.innerText),/개 행을 제외/);
+ }finally{await browser?.close();await f.close()}
+});
+
+
+test('selection actions share templates across message, Markdown, PDF and isolated HTML without changing drafts',{timeout:60000},async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,timeout:45000});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+  const select=async(context,selector)=>context.$eval(selector,el=>{const range=document.createRange();range.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(range);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
+  await select(page,'.post.assistant .body');await page.waitForSelector('.selection-actions');
+  await page.click('.selection-actions .template-add');await page.waitForSelector('[aria-label="템플릿 이름"]');
+  await page.type('[aria-label="템플릿 이름"]','선택 내용 검토');await page.type('[aria-label="템플릿 내용"]','선택한 내용을 검토해주세요.');
+  await page.$$eval('[role="dialog"] button',bs=>bs.find(b=>b.textContent==='템플릿 저장').click());
+  await page.waitForSelector('[role="dialog"]',{hidden:true});
+  assert.match(await page.$eval('.selection-actions .template-trigger',e=>e.textContent),/선택 내용 검토/);
+  if(process.env.SELECTION_SCREENSHOTS){await page.click('.selection-actions .template-trigger');await page.screenshot({path:'tmp/selection-review/menu-desktop.png'});await page.keyboard.press('Escape');}
+  await page.click('.selection-actions summary');
+  const first=await page.$eval('.selection-actions pre',e=>e.textContent);assert.match(first,/선택한 내용을 검토/);assert.match(first,/출처:/);
+  await page.click('.selection-actions .quote-source input');assert.doesNotMatch(await page.$eval('.selection-actions pre',e=>e.textContent),/출처:/);
+  await page.click('.selection-actions .quote-code');await page.waitForSelector('.selection-actions',{hidden:true});
+  // Document opens pin the same originating task. Text is frozen before clicking the picker.
+  const open=async href=>{await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);};
+  f.state.texts['selection.md']='# 제목\n\n선택 문서 원문 **강조**입니다. #auto';
+  await open('selection.md');await page.waitForSelector('.document-card .body.md');await select(page,'.document-card .body.md');await page.waitForSelector('.selection-actions');
+  await page.click('.selection-actions summary');assert.match(await page.$eval('.selection-actions pre',e=>e.textContent),/selection.md/);
+  const draft=await page.$eval('.reply-box textarea',e=>e.value);
+  await page.click('.selection-actions .send-code');await page.waitForFunction(()=>document.querySelector('.selection-actions [role="status"]')?.textContent.includes('전송했습니다'));
+  assert.equal(f.state.sends.length,1);assert.equal(f.state.sends[0].path,'/api/tasks/t0/messages');assert.match(f.state.sends[0].text,/```text\n선택|```text\n제목/);assert.equal(await page.$eval('.reply-box textarea',e=>e.value),draft);
+  await page.keyboard.press('Escape');await open('report.pdf');await page.waitForSelector('.textLayer span');await select(page,'.textLayer');await page.waitForSelector('.selection-actions');
+  await page.click('.selection-actions summary');assert.match(await page.$eval('.selection-actions pre',e=>e.textContent),/report.pdf · 1쪽/);
+  await page.keyboard.press('Escape');await open('report.html');await page.waitForSelector('.document-card iframe');const frame=await frameOf(page);await frame.waitForSelector('#card');
+  assert.equal(await frame.evaluate(()=>window.inlineRan),undefined,'untrusted inline scripts remain blocked');
+  await frame.waitForFunction(()=>document.readyState==='complete');await select(frame,'#card');await page.waitForSelector('.selection-actions');await page.click('.selection-actions summary');assert.match(await page.$eval('.selection-actions pre',e=>e.textContent),/report.html/);
+  await page.setViewport({width:390,height:844});await page.waitForSelector('.selection-actions',{hidden:true});
+  await select(frame,'#card');await page.waitForSelector('.selection-actions');assert.ok(await page.$eval('.selection-actions',e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth}));
+  await page.click('.selection-actions .template-trigger');await page.waitForSelector('.template-options');await page.keyboard.press('Escape');await page.waitForSelector('.template-options',{hidden:true});assert.ok(await page.$('.selection-actions'));
+  // A later thread change cannot retarget the already selected document.
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t1',href:'selection.md'}})));
+  await page.click('.selection-actions .send-code');await page.waitForFunction(()=>document.querySelector('.selection-actions [role="status"]')?.textContent.includes('전송했습니다'));
+  assert.equal(f.state.sends.at(-1).path,'/api/tasks/t0/messages');
+  // Messages from the app window (rather than the mounted document frame) are ignored.
+  await page.keyboard.press('Escape');await page.evaluate(()=>window.postMessage({type:'desk-document-selection',text:'forged',x:20,y:20},'*'));await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.$('.selection-actions'),null);
+  f.state.noteTask='t0';await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');await open('selection.md');await page.waitForSelector('.document-card .body.md');await select(page,'.document-card .body.md');await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.$('.selection-actions'),null,'notes never expose selection actions');
+  assert.deepEqual(errors,[]);
+ }finally{await browser?.close();await f.close();}
+});
+
+test('template dropdown scrolling preserves selection and permits choosing the last template',{timeout:30000},async()=>{
+ const f=await fixture();let browser;
+ f.state.templates.items=Array.from({length:30},(_,i)=>({id:'template-'+i,name:'템플릿 '+i,text:'검토 '+i}));
+ try {
+ browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+ const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+ await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+ await page.$eval('.post.assistant .body',el=>{const range=document.createRange();range.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(range);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
+ await page.waitForSelector('.selection-actions');await page.click('.selection-actions .template-trigger');await page.waitForSelector('.template-options');
+ const before=await page.$eval('[aria-label="프롬프트 템플릿"]',e=>({height:e.clientHeight,scrollHeight:e.scrollHeight}));
+ const box=await page.$eval('[aria-label="프롬프트 템플릿"]',e=>{const r=e.getBoundingClientRect();return {x:r.left+100,y:r.top+120}});
+ await page.mouse.move(box.x,box.y);await page.mouse.wheel({deltaY:500});await new Promise(r=>setTimeout(r,200));
+ await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const after=await page.evaluate(()=>({selection:!!document.querySelector('.selection-actions'),templates:!!document.querySelector('.template-options')}));
+ assert.ok(before.scrollHeight>before.height);
+ assert.deepEqual(after,{selection:true,templates:true});
+ await page.$eval('.template-options button:nth-child(31)',e=>e.scrollIntoView({block:'nearest'}));
+ await page.click('.template-options button:nth-child(31)');
+ assert.match(await page.$eval('.selection-actions .template-trigger',e=>e.textContent),/템플릿 29/);
+ await page.click('.selection-actions .send-code');
+ await page.waitForFunction(()=>document.querySelector('.selection-actions [role="status"]')?.textContent.includes('전송했습니다'));
+ assert.match(f.state.sends[0].text,/검토 29/);
+ await page.evaluate(()=>document.dispatchEvent(new Event('scroll')));
+ await page.waitForSelector('.selection-actions',{hidden:true});
+ }finally{await browser?.close();await f.close();}
+});
+
+test('Escape cancels pending selection', {timeout:45000}, async()=>{
+ const f=await fixture();let browser;
+ try{
+ browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+ const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+ await page.setRequestInterception(true);let delayed;let requestedResolve;const requested=new Promise(r=>requestedResolve=r);
+ page.on('request',request=>{if(request.url().endsWith('/api/message-sources')){delayed=request;requestedResolve();}else void request.continue();});
+ await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+ await page.$eval('.post.assistant .body',el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
+ await requested;
+ await page.keyboard.press('Escape');
+ await delayed.respond({status:200,contentType:'application/json',body:JSON.stringify([{sourceId:'',workspaceId:'fixture'}])});
+ await page.waitForNetworkIdle({idleTime:100});
+ await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ assert.equal(!!await page.$('.selection-actions'),false,'Escape로 취소한 선택 메뉴가 뒤늦게 열리면 안 됩니다');
+ }finally{await browser?.close();await f.close()}
+});
+
+test('Escape from HTML selection closes menu', {timeout:45000}, async()=>{
+ const f=await fixture();let browser;
+ try{
+ browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+ const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+ await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+ await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
+ await page.waitForSelector('.document-card iframe');const frame=await frameOf(page);await frame.waitForSelector('#card');
+ await frame.waitForFunction(()=>document.readyState==='complete');await frame.click('#card');
+ await frame.$eval('#card',el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
+ await page.waitForSelector('.selection-actions');
+ assert.equal(await page.evaluate(()=>document.activeElement.tagName),'IFRAME');
+ await page.keyboard.press('Escape');await page.waitForSelector('.selection-actions',{hidden:true});
+ assert.equal(!!await page.$('.selection-actions'),false,'HTML에서 Esc를 눌러도 선택 메뉴가 닫혀야 합니다');
  }finally{await browser?.close();await f.close()}
 });

@@ -132,7 +132,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     setScriptApproval({scope,version});
   };
   const scriptLabel=scriptEnabled?'이 문서의 JS 실행 허용 취소':'이 문서에서 JS 실행';
-  return <section ref={ref} className="reference-card document-card">
+  return <section data-selection-task={taskId} data-selection-source={href} ref={ref} className="reference-card document-card">
     <div className="reference-tools"><FileText/><DocumentLink path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink><span className="spacer"/>
       {preview?.kind === 'markdown' && typeof preview.text === 'string' && <CopyButton text={preview.text} label="문서 Markdown 원문 복사" onNotice={onError} />}
       <ReferenceMoveButtons first={first} last={last} onMove={direction=>onMove(href,direction)}/>
@@ -166,9 +166,9 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
       </div>
     </div>}
     {preview?.kind==='html'&&frameReady&&(runningScript
-      ? <InteractiveDocument key={preview.url} id={preview.url.split('/')[2]} version={preview.scriptVersion!} title={preview.name}
+      ? <InteractiveDocument key={preview.url} id={preview.url.split('/')[2]} version={preview.scriptVersion!} title={preview.name} taskId={taskId} href={href}
           onChanged={changed} onFailure={setScriptError}/>
-      : <iframe title={preview.name} src={preview.url} sandbox="" referrerPolicy="no-referrer" className="document-frame"/>)}
+      : <iframe title={preview.name} data-selection-task={taskId} data-selection-source={href} src={preview.url} sandbox="allow-scripts" referrerPolicy="no-referrer" className="document-frame"/>)}
     {preview?.kind==='html'&&!frameReady&&<div className="document-frame"/>}
     {preview?.kind==='table'&&<TablePreview key={preview.url} text={preview.text??''} separator={/\.tsv$/i.test(preview.name)?'\t':','}/>}
     {preview?.kind==='text'&&preview.page&&<TextFilePreview key={preview.url} preview={preview}/>}
