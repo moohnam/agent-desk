@@ -1,5 +1,5 @@
 import { DocumentPreview } from './DocumentPreview.tsx';
-import { documentLinkKey, previewLink } from './documentLinks.ts';
+import { documentLinkKey, openLink } from './documentLinks.ts';
 import { ReferenceMoveButtons } from './ReferenceMoveButtons.tsx';
 import { ArrowUpRight, Bookmark, PanelLeftClose, X } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -16,7 +16,7 @@ const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
 }) {
   const p = event.payload;
   const markdown = event.kind === 'assistant' || event.kind === 'update' || event.kind === 'user';
-  const open = useMemo(() => (href: string) => { if(previewLink(task.id,href))return; void api.open(href, task.id).catch((e: Error) => onError(e.message)); }, [task.id, onError]);
+  const open = useMemo(() => openLink(task.id, onError), [task.id, onError]);
   return <>
     <div className="reference-author">
       <b>{event.kind === 'user' ? '나' : event.kind === 'assistant' || event.kind === 'update' ? ENGINE_LABEL[engineOf(task.engine)] : event.kind === 'status' ? '알림' : '질문·승인'}</b>
