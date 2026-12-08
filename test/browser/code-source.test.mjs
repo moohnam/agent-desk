@@ -10,7 +10,7 @@ import puppeteer from 'puppeteer-core';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 const dist=resolve(import.meta.dirname,'../../web/dist');
-async function fixture(){
+async function fixture(deleted=false){
  const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
  const data=interactionData(2,'short');
  data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [설정 열기](${project}/settings.json)`;
@@ -29,7 +29,7 @@ async function fixture(){
     let body=data(url);
     if(url.pathname==='/api/code-view'){
      calls.push(input);assert.equal(typeof input.source,'string','runner source must survive source-view options');
-     body=input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
+     body=deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
       :input.href||input.sourceView?{...base,path:'a.ts',source,line:350}
       :input.path?{...base,path:'a.ts',diff}:base;
     }
@@ -63,7 +63,7 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
   await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
   assert.equal(await page.$eval('.linked-line code',node=>node.textContent),'const value350 = 350;');
-  assert.ok(await page.$eval('[aria-label="파일 원문"]',node=>node.scrollTop)>0);
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"]').scrollTop>0);
   await page.$eval('.linked-line .code-sign',node=>node.click());await page.waitForSelector('[aria-label="코드 전송 내용"]');
   const quote=await page.$eval('[aria-label="코드 전송 내용"]',node=>node.textContent);
   assert.match(quote,/현재 파일 원문/);assert.match(quote,/이후 350/);assert.match(quote,/const value350 = 350;/);
@@ -92,4 +92,15 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.evaluate(()=>[...document.querySelectorAll('.document-card a.local-link')].find(link=>link.textContent==='문서 안 코드').click());
   await page.waitForSelector('[aria-label="파일 원문"] .linked-line');assert.equal(f.opens.length,1);
  }finally{await browser?.close();await f.close()}
+});
+
+test('a link into a deleted file reveals and highlights the original line',async()=>{
+ const f=await fixture(true);let browser;
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('a.local-link');
+  await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(el=>el.textContent==='소스 열기').click());
+  await page.waitForFunction(()=>document.querySelector('.linked-line code')?.textContent.includes('removed row 350')&&document.querySelector('[aria-label="파일 diff"]').scrollTop>0);
+ } finally {await browser?.close();await f.close();}
 });
