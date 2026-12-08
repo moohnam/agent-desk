@@ -20,8 +20,8 @@ function luminance(hex: string): number {
 // The column backgrounds a hex code is read against, from --col in styles.css.
 const LIGHT_BG = luminance('#ffffff');
 const DARK_BG = luminance('#14171d');
-// Below this contrast the color disappears into the theme background; CSS then gives it a chip of its own color.
-const MIN_CONTRAST = 2;
+// Below this contrast the color disappears into the theme background; CSS then adds a contrasting background behind the original color.
+const MIN_CONTRAST = 4.5;
 const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
 /** Render hex color codes in prose in their own color, without rewriting code, links or the submitted source. */
@@ -41,8 +41,9 @@ export function rehypeHexColor() {
           const lum = luminance(hex);
           // The custom property travels as a CSS declaration string; react-markdown parses it into React's style object.
           const properties: Element['properties'] = {className: ['hex-color'], style: `--hex:${hex}`};
-          if (contrast(lum, LIGHT_BG) < MIN_CONTRAST) properties['data-bright'] = '';
-          if (contrast(lum, DARK_BG) < MIN_CONTRAST) properties['data-dark'] = '';
+          const needsBlack = contrast(lum, LIGHT_BG) < MIN_CONTRAST;
+          if (needsBlack) properties['data-bright'] = '';
+          if (contrast(lum, DARK_BG) < MIN_CONTRAST) properties['data-dark'] = needsBlack ? 'black' : 'white';
           parts.push({type: 'element', tagName: 'span', properties, children: [{type: 'text', value: hex}]});
           start = at + hex.length;
         }

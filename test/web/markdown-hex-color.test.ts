@@ -17,8 +17,8 @@ test('only full 6-digit codes are colored, with contrast flags',()=>{
  rehypeHexColor()(root);
  const spans=hexSpans(root);
  assert.deepEqual(spans.map(s=>s.children[0]),[{type:'text',value:'#FFFFFF'},{type:'text',value:'#4f46e5'},{type:'text',value:'#0b0d11'}]);
- // White vanishes on the light background, near-black on the dark one; mid tones need no chip.
- assert.deepEqual(spans.map(s=>Object.keys(s.properties).sort()),[['className','data-bright','style'],['className','style'],['className','data-dark','style']]);
+ // The blue and near-black codes both need a chip on the dark theme.
+ assert.deepEqual(spans.map(s=>Object.keys(s.properties).sort()),[['className','data-bright','style'],['className','data-dark','style'],['className','data-dark','style']]);
  assert.equal(spans[0].properties.style,'--hex:#FFFFFF');
  // The written text is kept as-is; only the rendering changes.
  const p=root.children[0] as Element;
