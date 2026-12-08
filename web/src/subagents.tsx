@@ -97,13 +97,14 @@ export function useSubagentBodies(visible: readonly Subagent[]) {
   return {error: failure?.key === key ? failure.message : undefined, retry: () => setAttempt(n => n + 1)};
 }
 
+const emptyEvents = { events: [] as HubEvent[], more: false, loading: true, initialized: false, error: undefined as string | undefined };
+
 /**
  * A subagent's conversation as thread events, oldest first; `more`: older steps exist. Live steps
  * come cut like a thread's; `whole()` loads the newest page again with them whole.
  */
 export function useSubagentEvents(s: Subagent | undefined, reload = 0, history?: {taskId:string; members:Subagent[]}) {
-  const empty = { events: [] as HubEvent[], more: false, loading: true, initialized: false, error: undefined as string | undefined };
-  const [state, setState] = useState(empty);
+  const [state, setState] = useState(emptyEvents);
   const control = useRef<{ load: (older?: boolean) => Promise<void> } | undefined>(undefined);
   const saved=useRef<{task:string;oldest?:number;newest?:number;initialized:boolean;members:Set<string>;pending:Subagent[]}|undefined>(undefined);
   const membership = history?.members.map(subagentKey).sort().join('|');
@@ -112,13 +113,13 @@ export function useSubagentEvents(s: Subagent | undefined, reload = 0, history?:
     if (history && !history.members.length) {
       saved.current = undefined;
       control.current = undefined;
-      setState({...empty, loading:false});
+      setState({...emptyEvents, loading:false});
       return;
     }
     const prior=history && saved.current?.task===history.taskId?saved.current:undefined;
     const memberKeys=new Set(history?.members.map(subagentKey));
     const accepts=(event:HubEvent)=>!history || event.task_id===history.taskId && memberKeys.has(`${event.session_id}/${(event as HubEvent & {subagent_id:string}).subagent_id}`);
-    setState(prev=>prior?{...prev,events:prev.events.filter(accepts),error:undefined}:empty);
+    setState(prev=>prior?{...prev,events:prev.events.filter(accepts),error:undefined}:emptyEvents);
     if (!s && !history) { control.current = undefined; return; }
     let live = true, busy = false, again = false, initialized = prior?.initialized??false;
     let oldest=prior?.oldest, newest=prior?.newest, repair=!!prior;
@@ -130,7 +131,7 @@ export function useSubagentEvents(s: Subagent | undefined, reload = 0, history?:
       // A failed membership repair must finish before advancing the older cursor.
       older = older && !repair;
       busy = true;
-      setState(prev => ({ ...prev, loading: true, error: undefined }));
+      setState(prev => prev.loading && !prev.error ? prev : { ...prev, loading: true, error: undefined });
       try {
         let before = older ? oldest : undefined;
         const boundary = repair ? oldest : newest ?? (initialized ? 0 : undefined);

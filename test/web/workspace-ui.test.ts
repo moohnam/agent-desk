@@ -702,8 +702,9 @@ test('approval and question SSE updates survive delayed workspace snapshots',asy
    setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},
  });
  h.render(()=>module.useHub());streams[0].onopen();await new Promise(r=>setTimeout(r,0));
+ streams[0].onmessage({data:JSON.stringify({type:'runner',connected:true})});
  for(const [type,value] of [['approval',request('old','allowed')],['approval',request('new','pending')],['question',request('old','answered')],['question',request('new','pending')]] as const)streams[0].onmessage({data:JSON.stringify({type,[type]:value})});
- await new Promise(r=>setTimeout(r,65));let result=h.render(()=>module.useHub());assert.deepEqual([...result.approvals.keys()],['new']);assert.deepEqual([...result.questions.keys()],['new']);
+ await new Promise(r=>setTimeout(r,0));let result=h.render(()=>module.useHub());assert.deepEqual([...result.approvals.keys()],['new']);assert.deepEqual([...result.questions.keys()],['new']);
  finish([]);await new Promise(r=>setTimeout(r,0));result=h.render(()=>module.useHub());assert.deepEqual([...result.approvals.keys()],['new']);assert.deepEqual([...result.questions.keys()],['new']);h.unmount();
 });
 

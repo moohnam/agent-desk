@@ -180,6 +180,7 @@ let pane: any;
   window.addEventListener('keydown', e => {
     if (!e.isTrusted || e.key !== 'b' || pane.start != null) return;
     pane.start = e.timeStamp;
+    let completionScheduled = false;
     let previous = performance.now();
     const tick = (now: number) => {
       pane.frames.push(now - previous); previous = now;
@@ -192,7 +193,11 @@ let pane: any;
       const complete = !!panel && !!expected && columns.join() === expected.join() && visible.length > 0
         && visible.filter(c => c !== 'commands').every(c => served.pages.get(c)?.length)
         && visible.every(c => !initialProblems(c).length);
-      if (complete && pane.openMs == null) requestAnimationFrame(() => requestAnimationFrame(() => { pane.openMs = performance.now() - pane.start; }));
+      if (complete && !completionScheduled) {
+        completionScheduled = true;
+        pane.firstReadyMs = performance.now() - pane.start;
+        requestAnimationFrame(() => requestAnimationFrame(() => { pane.openMs = performance.now() - pane.start; }));
+      }
       if (pane.openMs != null && now - pane.start - pane.openMs > 300) {
         pane.maxFrameGapMs = Math.max(...pane.frames);
         pane.framesOver50ms = pane.frames.filter((n: number) => n > 50).length;
