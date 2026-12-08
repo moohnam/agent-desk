@@ -308,15 +308,16 @@ test('creating a feed while every collection slot is busy still succeeds', () =>
 
 
 test('personal feed destinations are allowed without widening public image fetching', async () => {
-  for (const address of ['10.1.2.3','172.16.0.1','172.31.255.254','192.168.1.1','100.64.0.1','127.0.0.1','::1','fd12:3456::1','fc00::1']) {
+  for (const address of ['10.1.2.3','172.16.0.1','172.31.255.254','192.168.1.1','100.64.0.1','127.0.0.1']) {
     assert.equal(isFeedAddress(address), true, address);
     const host = address.includes(':') ? `[${address}]` : address;
     assert.doesNotThrow(() => feedUrl(`http://${host}/rss`, true));
     assert.throws(() => feedUrl(`http://${host}/rss`));
   }
+  assert.equal(isFeedAddress('2606:4700:4700::1111'), true, 'existing public IPv6 support is unchanged');
   for (const host of ['localhost','rss.local','my-private-server.example'])
     assert.doesNotThrow(() => feedUrl(`http://${host}/rss`, true));
-  for (const address of ['0.0.0.0','169.254.169.254','224.0.0.1','255.255.255.255','::','fe80::1','ff02::1','2001:db8::1']) {
+  for (const address of ['::1','fd12:3456::1','fc00::1','::ffff:192.168.1.2','0.0.0.0','169.254.169.254','224.0.0.1','255.255.255.255','::','fe80::1','ff02::1','2001:db8::1']) {
     assert.equal(isFeedAddress(address), false, address);
     assert.throws(() => feedUrl(`http://${address.includes(':') ? `[${address}]` : address}/rss`, true));
   }

@@ -75,7 +75,7 @@ export function ChannelsDialog({ channels, onClose, onOpen, onChanged }: {
         <label>이름<input className="input" value={name} onChange={(event) => setName(event.target.value)} required maxLength={200} /></label>
         <label>종류<select className="input" value={source} disabled={!!editing} onChange={(event) => setSource(event.target.value as 'push' | 'feed')}><option value="push">봇 알림 (API)</option><option value="feed">RSS·Atom 구독</option></select></label>
         {source === 'feed' && <label>구독 URL<input className="input" type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com/feed.xml" required />
-          <span className="muted small">사이트의 RSS·Atom 피드 주소를 입력하세요. 공개 http(s) 주소를 지원합니다.</span>
+          <span className="muted small">공개 또는 허브에서 접근 가능한 IPv4 사설망의 HTTP(S) 주소를 입력하세요. 로컬 서버는 127.0.0.1을 사용하며, 허브가 실행 중인 머신을 가리킵니다.</span>
         </label>}
         <div className="channel-row-actions"><button className="btn primary" disabled={busy || !name.trim() || (!editing && !!receipt)}>{editing ? '채널 저장' : '채널 추가'}</button>{editing && <button type="button" className="btn" onClick={reset}>편집 취소</button>}</div>
       </form>

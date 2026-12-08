@@ -56,7 +56,7 @@ export function isPublicAddress(raw: string): boolean {
   return first >= 0x2000 && first < 0x4000 && !/^2001:(?:0*:|db8:)/.test(address) && !address.startsWith('2002:');
 }
 
-/** Feed subscriptions may reach personal LAN/VPN services; other fetchers stay public-only. */
+/** Feed subscriptions may reach personal IPv4 LAN/VPN services; other fetchers stay public-only. */
 export function isFeedAddress(raw: string): boolean {
   if (isPublicAddress(raw)) return true;
   const address = raw.toLowerCase().replace(/^\[|\]$/g, '');
@@ -65,9 +65,7 @@ export function isFeedAddress(raw: string): boolean {
     return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31)
       || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
   }
-  if (isIP(address) !== 6) return false;
-  const canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
-  return canonical === '::1' || /^(fc|fd)[0-9a-f]{2}:/.test(canonical);
+  return false;
 }
 
 export function feedUrl(raw: unknown, allowPrivate = false): URL {
