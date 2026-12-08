@@ -17,7 +17,7 @@ export function DocumentLink({ path, taskId, previewId, onPreview, ...props }: C
   const close = (focus = false) => { setMenu(null); if (focus) anchor.current?.focus(); };
   return <>
     <a {...props} ref={anchor} href={documentHref(taskId,path)} className="local-link"
-      title={`문서 미리보기: ${path} · 가운데 클릭: 기본 앱 · 우클릭: 파일 메뉴`}
+      title={`파일 보기: ${path} · 가운데 클릭: 기본 앱 · 우클릭: 파일 메뉴`}
       onClick={event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault(); onPreview();
@@ -83,7 +83,7 @@ function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:numbe
   const native = Boolean((window as {__TAURI__?: unknown}).__TAURI__);
   const openOriginal = async () => {
     try {
-      if (documentPath?.canReveal || native) await api.open(path,taskId);
+      if (documentPath?.canReveal || native) await api.open(resolved ?? path,taskId);
       else {
         const [source, task] = splitId(taskId);
         const query = new URLSearchParams({source, task_id:task, href:path, ...(previewId && {preview_id:previewId})});

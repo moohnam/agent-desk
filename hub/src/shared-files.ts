@@ -8,6 +8,8 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ServerResponse } from 'node:http';
 import type { Hub } from './hub.ts';
+import { isCodeFile } from '../../shared/code-view.ts';
+import { resolveRegisteredWorktree, storedCodeContext } from './code-context.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { expandHome } from './paths.ts';
 import { HttpError } from './errors.ts';
@@ -38,17 +40,25 @@ const isPreviewDocument = (path: string) => !!previewFormat(path);
 
 /** Task files, temporary artifacts, task-scoped notes, or one explicitly approved document. */
 async function workspaceFileLocation(hub: Hub, taskId: string, href: string, base?: string, approvedPath?: string, sharedRunner = false) {
+  const requested = filePath(href, '/');
+  const sourceCode = !base && !isPreviewDocument(requested) && isCodeFile(requested);
   let cwd = hub.cwdOf(taskId);
   const beforeSession = !cwd;
   if (beforeSession) {
-    if (!isPreviewDocument(filePath(base ?? href, '/'))) throw new HttpError(404, '파일의 작업을 찾을 수 없습니다');
+    if (!isPreviewDocument(filePath(base ?? href, '/')) && !sourceCode) throw new HttpError(404, '파일의 작업을 찾을 수 없습니다');
     // An idle task or a note may not have started an engine. Its registered project still owns the document.
     const task = hub.store.getTask(taskId);
     if (task) cwd = hub.taskCwdOf(taskId) ?? hub.store.getProject(task.project_id)?.root_path;
     if (cwd && !sharedRunner && remoteLocation(cwd)) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
   }
   if (!cwd) throw new HttpError(404, '파일의 작업을 찾을 수 없습니다');
-  const root = await realpath(expandHome(remoteLocation(cwd)?.path ?? cwd));
+  if(sourceCode&&!sharedRunner&&remoteLocation(cwd))throw new HttpError(409,'원격 작업공간 연결이 필요합니다');
+  let root = await realpath(expandHome(remoteLocation(cwd)?.path ?? cwd));
+  if(sourceCode) {
+    if(approvedPath!==undefined)throw new HttpError(403,'허용한 문서 한 파일만 볼 수 있습니다. 부속 파일은 포함하지 않습니다');
+    const registered=storedCodeContext(hub,taskId).worktree;
+    if(registered)root=await resolveRegisteredWorktree(root,registered);
+  }
   const target = linkTarget(href, root);
   if (target.kind !== 'file') throw new HttpError(400, '파일 링크가 필요합니다');
   const path = await realpath(target.path), temp = await realpath(tmpdir());
@@ -56,7 +66,12 @@ async function workspaceFileLocation(hub: Hub, taskId: string, href: string, bas
     if (base || !isPreviewDocument(path) || !isPreviewDocument(target.path))
       throw new HttpError(403, '허용한 문서 한 파일만 볼 수 있습니다. 부속 파일은 포함하지 않습니다');
     if (typeof approvedPath !== 'string' || path !== approvedPath) throw new DocumentPermissionError(path);
-  } else if (!inside(root, path) && !inside(temp, path) && !await isProjectMemoryFile(root, path)) {
+  }
+  if(sourceCode) {
+    if(!isCodeFile(path)||!inside(root,path)||path.split('/').includes('.git'))
+      throw new HttpError(403,'작업 폴더 안의 소스·설정 파일만 가져올 수 있습니다');
+  }
+  if (approvedPath === undefined && !inside(root, path) && !inside(temp, path) && !await isProjectMemoryFile(root, path)) {
     if (!base && isPreviewDocument(path) && isPreviewDocument(target.path)) throw new DocumentPermissionError(path);
     throw new HttpError(403, '프로젝트·임시 폴더 또는 해당 프로젝트의 Claude 메모리 문서만 가져올 수 있습니다');
   }
@@ -75,9 +90,10 @@ async function workspaceFileLocation(hub: Hub, taskId: string, href: string, bas
 
 /** Metadata only, with the same document boundary as preview reads; never return a temporary copy. */
 export async function workspaceDocumentPath(hub: Hub, taskId: string, href: string, approvedPath?: string, sharedRunner = false) {
-  if (!isPreviewDocument(filePath(href, '/'))) throw new HttpError(400, '미리보기를 지원하는 파일 경로만 복사할 수 있습니다');
+  const source=filePath(href, '/'), document=isPreviewDocument(source);
+  if (!document&&!isCodeFile(source)) throw new HttpError(400, '문서 또는 소스·설정 파일 경로만 복사할 수 있습니다');
   const { path } = await workspaceFileLocation(hub, taskId, href, undefined, approvedPath, sharedRunner);
-  if (!isPreviewDocument(path)) throw new HttpError(400, '미리보기를 지원하는 파일 경로만 복사할 수 있습니다');
+  if (!(document?isPreviewDocument(path):isCodeFile(path))) throw new HttpError(400, '문서 또는 소스·설정 파일 경로만 복사할 수 있습니다');
   if (!(await lstat(path)).isFile()) throw new HttpError(400, '일반 파일의 경로만 복사할 수 있습니다');
   return path;
 }
