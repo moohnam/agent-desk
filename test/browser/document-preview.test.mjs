@@ -410,6 +410,32 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
  }finally{await browser?.close();await f.close()}
 });
 
+test('thirteen chart series have distinct colors that match their legends',async()=>{
+ const f=await fixture();let browser;
+ const names=Array.from({length:13},(_,i)=>'S'+(i+1));
+ const values=names.map((_,i)=>i+1);
+ f.state.texts['palette.csv']=[['x',...names],['A',...values],['B',...values]].map(row=>row.join(',')).join('\n');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'palette.csv'}})));
+  const toggle=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card button')].find(b=>b.textContent==='그래프 보기'));
+  await toggle.evaluate(b=>b.click());
+  for(const box of await page.$$('.document-card fieldset input:not(:checked)')) await box.click();
+  for(const type of ['bar','line']){
+   const selects=await page.$$('.document-card select');
+   await selects.at(-1).select(type);
+   const colors=await page.$eval('.document-card svg[role="img"]',(svg,type)=>({
+    marks:[...svg.querySelectorAll('g')].map(g=>type==='bar'?getComputedStyle(g.querySelector('rect')).fill:getComputedStyle(g.querySelector('path')).stroke),
+    legend:[...svg.nextElementSibling.querySelectorAll('span > span')].map(dot=>getComputedStyle(dot).color),
+   }),type);
+   assert.equal(new Set(colors.marks).size,13);
+   assert.deepEqual(colors.marks,colors.legend);
+  }
+ }finally{await browser?.close();await f.close()}
+});
+
 test('grouped values and numeric line coordinates match the source table', {timeout:45_000}, async()=>{
  const f=await fixture();let browser;
  f.state.texts['measurements.csv']='seconds,sales,city\n100,"1,200",C\n0,900,A\n1,950,B\n10,"1,20",D';
