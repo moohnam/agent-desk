@@ -1,0 +1,39 @@
+import {realpathSync} from 'node:fs';
+import {dirname,join,basename} from 'node:path';
+import {permissionRequest,simpleCommand,validPath,type PermissionRequest,type PermissionTarget} from '../../../shared/permissions.ts';
+/** Resolve on the actual execution host. Missing files use a real existing parent. Never use the hub FS. */
+function path(value:unknown):string|undefined{if(!validPath(value))return;try{const actual=realpathSync(value);return actual===value?actual:undefined}catch{try{const parent=realpathSync(dirname(value));return parent===dirname(value)?join(parent,basename(value)):undefined}catch{return;}}}
+export function normalizePermission(engine:string,method:string,p:Record<string,any>,toolUseId?:string):PermissionRequest {
+  const base={version:1 as const,engine,method,supported:false,kind:'command' as const,lifetime:'once' as const,...(toolUseId?{toolUseId}:{})};
+  const no=(reason:string,kind:PermissionRequest['kind']='command'):PermissionRequest=>({...base,kind,lifetime:kind==='turn'?'turn':'once',reason});
+  const finish=(q:PermissionRequest)=>permissionRequest(q)??no('승인 요청의 필수 정보가 부족합니다',q.kind);
+  if(p.matchedAskRule||p.defaultToNo)return no('엔진이 직접 사용자 확인을 요구한 요청입니다');
+  if(method==='codex.command'||method==='agy.run_command'||method==='claude.Bash'){
+    if(p.blockedPath||p.suppressAlwaysAllowRule||p.networkApprovalContext||p.environmentId||p.kind&&p.kind!=='command')return no('일반 명령 실행과 다른 승인 요청입니다');
+    const command=simpleCommand(p.command),cwd=path(p.cwd);
+    if(!command||!cwd)return no('실제 작업 폴더 또는 단순 명령 인자를 확인할 수 없습니다');
+    return finish({...base,supported:true,command,cwd});
+  }
+  if(method==='codex.permissions'){
+    // Only the installed app-server's explicit read/write profile. Unknown extensions ask a human.
+    const v=p.permissions,fs=v?.fileSystem;
+    if(p.environmentId||!v||Object.keys(v).some(k=>!['network','fileSystem'].includes(k))||v.network!=null&&Object.keys(v.network).some(k=>k!=='enabled')||v.network?.enabled||!fs||Object.keys(fs).some(k=>!['read','write'].includes(k)))return no('권한 프로필 전체를 정확히 비교할 수 없습니다','turn');
+    const targets:PermissionTarget[]=[];
+    for(const action of ['read','write'] as const){const values=fs[action];if(values!=null&&!Array.isArray(values))return no('파일 권한 목록이 아닙니다','turn');for(const value of values??[]){const resolved=path(value);if(!resolved)return no('권한 대상 경로를 확인할 수 없습니다','turn');targets.push({path:resolved,action,tree:true});if(action==='write')targets.push({path:resolved,action:'read',tree:true},{path:resolved,action:'delete',tree:true});}}
+    return finish({...base,kind:'turn',lifetime:'turn',supported:true,targets});
+  }
+  if(method==='codex.files'){
+    if(p.grantRoot)return no('세션 범위 쓰기 승인은 일회 파일 규칙으로 허가하지 않습니다','file');
+    const changes=p.changes;if(!Array.isArray(changes)||!changes.length)return no('전체 파일 변경 목록이 없습니다','file');
+    const targets:PermissionTarget[]=[];
+    for(const c of changes){const target=path(c.path),kind=c.kind?.type??c.kind;if(!target||!['add','update','delete'].includes(kind)||c.kind?.move_path||c.kind?.movePath)return no('파일 변경 전체 범위를 확인할 수 없습니다','file');targets.push({path:target,action:kind==='delete'?'delete':'write'});}
+    return finish({...base,supported:true,kind:'file',targets});
+  }
+  if(engine==='claude'&&['Read','Write','Edit'].some(t=>method==='claude.'+t)){
+    if(p.blockedPath||p.suppressAlwaysAllowRule)return no('엔진이 추가 승인 범위를 요구합니다','file');
+    const target=path(p.file_path);if(!target)return no('파일의 절대 경로를 확인할 수 없습니다','file');
+    return finish({...base,supported:true,kind:'file',targets:[{path:target,action:method==='claude.Read'?'read':'write'}]});
+  }
+  // A display MCP name is not a stable, verified connection identity. Never infer one from a title.
+  return no('이 도구의 승인 범위 또는 연결 식별은 아직 자동 판정을 지원하지 않습니다','tool');
+}

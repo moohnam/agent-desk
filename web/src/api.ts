@@ -274,6 +274,10 @@ async function accountRequest(path:string,body:unknown,source='') {
 export const api = {
   accountProfiles:(runner:string,request:import('../../shared/account-profiles.ts').ProfileAction)=>accountRequest('/account-profiles',{runner,request}),
   taskAccountProfiles:(task:string,action:'list'|'select',id?:string)=>accountRequest(`/tasks/${encodeURIComponent(task)}/account-profiles`,{action,id},splitId(task)[0]),
+  permissionRules: (taskId:string,rules?:import('../../shared/permissions.ts').PermissionRules,approvalId?:string,signal?:AbortSignal,operationId?:string)=>{
+    if(approvalId&&splitId(approvalId)[0]!==splitId(taskId)[0])return Promise.reject(new Error('서로 다른 작업공간의 승인입니다'));
+    return call<import('../../shared/permissions.ts').PermissionView>(rules?'PUT':'GET',`/tasks/${taskId}/permission-rules`,rules?{rules,...(approvalId?{approvalId:splitId(approvalId)[1]}:{})}:undefined,signal,undefined,operationId);
+  },
   promptTemplates: (source='',input?:import('../../shared/prompt-templates.ts').PromptTemplates,signal?:AbortSignal,operationId?:string)=>call<import('../../shared/prompt-templates.ts').PromptTemplates>(input?'PUT':'GET','/prompt-templates',input,signal,source,operationId),
   codeView: (taskId: string, path?: string, signal?: AbortSignal, kind?: 'tracked' | 'untracked', commit?: string, comparison?: {base?:string;target?:string;worktree?:string|null;refreshMetadata?:boolean;metadataOnly?:boolean;firstPreview?:boolean;href?:string;sourceView?:boolean}) => {
     const [source, task_id] = splitId(taskId);

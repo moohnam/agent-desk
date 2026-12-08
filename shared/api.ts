@@ -23,6 +23,7 @@ export interface WireEvent<P = unknown> {
 }
 
 export interface Approval<I = unknown> {
+  permission?: import('./permissions.ts').PermissionRequest;
   queue_order?: number;
   id: string; session_id: string; task_id: string; tool_name: string; input: I;
   status: 'pending' | 'allowed' | 'denied' | 'cancelled' | 'expired' | 'lost'; created_at: string;

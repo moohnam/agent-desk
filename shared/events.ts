@@ -76,6 +76,8 @@ export interface AssistantPayload {
 }
 
 export interface ApprovalPayload {
+  whitelist?: import('./permissions.ts').PermissionProof;
+  toolUseId?: string;
   approvalId: string;
   toolName: string;
   input?: unknown;

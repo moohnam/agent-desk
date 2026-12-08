@@ -1,3 +1,5 @@
+import {permissionRequest,matchingRules,type PermissionProof} from '../../shared/permissions.ts';
+import {readPermissionRules,permissionView,savePermissionRules} from './permissions.ts';
 import { checkInputSize } from '../../shared/input-limits.ts';
 import {catalogModelTags, catalogProblem, catalogModel, catalogsForTarget, type ModelCatalogs, type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import type { ConnectorBroker, ConnectorExecutionContext } from './connector-broker.ts';
@@ -209,7 +211,7 @@ export class Hub extends DeskCore {
       ipv6DeskMcpUrl: () => this.ipv6DeskMcpUrl,
     })))(
       (m, receipt) => {
-        if (!receipt) return this.onRunnerMessage(m);
+        if (!receipt) return this.atomic(()=>this.onRunnerMessage(m));
         this.atomic(() => {
           if (this.store.rememberLocalOutput(receipt.runnerId, receipt.stream, receipt.sequence)) this.onRunnerMessage(m);
         });
@@ -329,7 +331,7 @@ export class Hub extends DeskCore {
     const replayApprovals=()=>{
       // Keep queued inputs behind every saved decision in this runner snapshot.
       this.approvalReplayDepth++;
-      try{for(const a of approvals)this.onRunnerMessage({type:'approval_request',...a});}
+      try{for(const a of approvals)this.atomic(()=>this.onRunnerMessage({type:'approval_request',...a}));}
       finally{this.approvalReplayDepth--;}
       for(const s of sessions)this.settleApprovals(s.sessionId);
     };
@@ -1442,7 +1444,23 @@ export class Hub extends DeskCore {
   resolveApproval(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false) {
     return this.atomic(() => this.resolveApprovalInner(approvalId, allow, message, answers, replied));
   }
-  private resolveApprovalInner(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false) {
+  permissionRules(taskId:string) { return permissionView(this.store,taskId); }
+  savePermissionRules(taskId:string,input:unknown,approvalId?:string) {
+    return this.atomic(()=>{
+      const approval=approvalId?this.store.getApproval(approvalId):undefined;
+      if(approvalId&&(!approval||approval.task_id!==taskId||approval.status!=='pending'))throw new HttpError(409,'요청이 이미 처리되었거나 만료됐습니다');
+      if(approval) this.assertApprovalReply(approval);
+      const saved=savePermissionRules(this.store,taskId,input);
+      if(approval){
+        const session=this.store.getSession(approval.session_id)!;
+        const hits=matchingRules(approval.permission,saved.items,{engine:session.engine,runnerId:session.runner_id,taskId,projectId:saved.projectId});
+        if(!hits.length)throw new HttpError(400,'추가한 규칙으로 현재 요청 전체를 허가할 수 없습니다');
+        this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{rules:hits,revision:saved.revision,at:now()});
+      }
+      return saved;
+    });
+  }
+  private resolveApprovalInner(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false, proof?:PermissionProof) {
     const approval = this.store.getApproval(approvalId);
     if (!approval || approval.status !== 'pending') throw new HttpError(404, 'no pending approval');
     this.assertApprovalReply(approval);
@@ -1452,7 +1470,7 @@ export class Hub extends DeskCore {
     this.publish({ type: 'approval', approval: { ...approval, status: allow ? 'allowed' : 'denied' } });
     this.addEvent(approval.session_id, approval.task_id, 'approval',
       { approvalId, toolName: approval.tool_name, decision: allow ? 'allowed' : 'denied', message,
-        answers: maskSecretAnswers(approval.input, answers), ...(replied && { replied: true }) });
+        answers: maskSecretAnswers(approval.input, answers), ...(replied && { replied: true }),...(proof?{whitelist:proof,toolUseId:approval.permission?.toolUseId}:{}) });
     const command = { type: 'approval_result' as const, sessionId: approval.session_id, approvalId, allow, message, answers };
     this.store.saveApprovalDelivery(command);
     this.deliverApproval(command);
@@ -1519,7 +1537,7 @@ export class Hub extends DeskCore {
       case 'approval_request': {
         const known=this.store.getApproval(m.approvalId);
         if(known) {
-          if(known.session_id!==session.id||known.tool_name!==m.toolName||JSON.stringify(known.input)!==JSON.stringify(m.input))break;
+          if(known.session_id!==session.id||known.tool_name!==m.toolName||JSON.stringify(known.input)!==JSON.stringify(m.input)||JSON.stringify(known.permission)!==JSON.stringify(permissionRequest(m.permission)))break;
           const decision=this.store.approvalDelivery(m.approvalId,session.id);
           if(decision){this.deliverApproval(decision);break;}
           // Old hubs marked startup silence as denied, without a user decision event.
@@ -1531,10 +1549,20 @@ export class Hub extends DeskCore {
         }
         const approval: Approval = {
           id: m.approvalId, session_id: session.id, task_id: taskId, tool_name: m.toolName,
-          input: m.input, status: 'pending', created_at: now(),
+          input: m.input, status: 'pending', created_at: now(), ...(permissionRequest(m.permission)?{permission:permissionRequest(m.permission)}:{}),
         };
         this.store.createApproval(approval);
+        if(approval.permission)this.store.setApprovalPermission(approval.id,approval.permission);
         this.connectorBroker?.bindApproval(approval.id, session.id);
+        if(session.permission_mode==='default' && session.source==='app' && approval.permission?.supported) {
+          const rules=readPermissionRules(this.store),task=this.store.getTask(taskId)!;
+          const hits=matchingRules(approval.permission,rules.items,{engine:session.engine,runnerId:session.runner_id,taskId,projectId:task.project_id});
+          if(hits.length){
+            let authorized=true;
+            try{this.assertApprovalReply(approval);this.requireRunner(session.id);}catch(error){if(!(error instanceof HttpError))throw error;authorized=false;}
+            if(authorized){this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{rules:hits,revision:rules.revision,at:now()});break;}
+          }
+        }
         this.publish({ type: 'approval', approval });
         this.addEvent(session.id, taskId, 'approval',
           { approvalId: m.approvalId, toolName: m.toolName, input: m.input, decision: 'pending' });

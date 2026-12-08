@@ -52,6 +52,8 @@ function noteEventId(input: string): number {
 export const NOTE_CUT_ROUTE = 'POST /tasks/:id/notes/:id/cut';
 
 const routes = [
+  'GET /tasks/:id/permission-rules',
+  'PUT /tasks/:id/permission-rules',
   'GET /prompt-templates',
   'PUT /prompt-templates',
   'GET /settings',
@@ -167,6 +169,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
   if (route === 'POST /approvals/:id' && (typeof body.allow !== 'boolean' || (body.message !== undefined && typeof body.message !== 'string'))) throw new HttpError(400,'승인 응답 형식이 잘못되었습니다');
   if (body.permission_mode !== undefined && !['auto','default'].includes(body.permission_mode)) throw new HttpError(400,'승인 모드가 잘못되었습니다');
   switch (route) {
+        case 'GET /tasks/:id/permission-rules':return reply(200,hub.permissionRules(id));
+        case 'PUT /tasks/:id/permission-rules':{if(body.approvalId!==undefined&&typeof body.approvalId!=='string')throw new HttpError(400,'승인 ID가 잘못되었습니다');return reply(200,hub.savePermissionRules(id,body.rules,body.approvalId));}
         case 'GET /account-profiles/:id':return reply(200,hub.remotes.profileResult(id));
         case 'POST /account-profiles':{
           if(typeof body.runner!=='string'||body.request?.action==='select'||body.request?.session!==undefined)throw new HttpError(400,'러너 계정 관리 요청이 잘못되었습니다');

@@ -187,6 +187,8 @@ CREATE INDEX IF NOT EXISTS subagent_event_source ON subagent_event(session_id, s
 CREATE TABLE IF NOT EXISTS approval (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT NOT NULL, tool_name TEXT NOT NULL,
   input_json TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS approval_permission (
+  approval_id TEXT PRIMARY KEY REFERENCES approval(id) ON DELETE CASCADE, request_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approval_delivery (
   approval_id TEXT PRIMARY KEY REFERENCES approval(id) ON DELETE CASCADE,
   session_id TEXT NOT NULL, command_json TEXT NOT NULL);
@@ -778,6 +780,13 @@ export class Store {
       .run(a.id, a.session_id, a.task_id, a.tool_name, JSON.stringify(a.input), a.status, a.created_at);
     a.queue_order = this.queueOrder('','approval',a.id);
   }
+  setApprovalPermission(id:string, request:import('../../shared/permissions.ts').PermissionRequest) {
+    this.db.prepare('INSERT INTO approval_permission VALUES (?,?)').run(id,JSON.stringify(request));
+  }
+  approvalPermission(id:string):import('../../shared/permissions.ts').PermissionRequest|undefined {
+    const row=this.db.prepare('SELECT request_json FROM approval_permission WHERE approval_id=?').get(id) as {request_json:string}|undefined;
+    return row?JSON.parse(row.request_json):undefined;
+  }
   setApprovalStatus(id: string, status: Approval['status']) {
     this.db.prepare('UPDATE approval SET status = ? WHERE id = ?').run(status, id);
   }
@@ -786,7 +795,7 @@ export class Store {
       unknown as (Omit<Approval, 'input'> & { input_json: string }) | undefined;
     if (!row) return undefined;
     const { input_json, ...a } = row;
-    return { ...a, input: JSON.parse(input_json), queue_order:this.queueOrder('','approval',a.id) };
+    return { ...a, input: JSON.parse(input_json), queue_order:this.queueOrder('','approval',a.id),permission:this.approvalPermission(a.id) };
   }
   pendingCounts(taskId: string) {
     return this.db.prepare(`SELECT
@@ -797,7 +806,7 @@ export class Store {
   pendingApprovals(): Approval[] {
     const rows = this.db.prepare("SELECT * FROM approval WHERE status = 'pending' ORDER BY created_at").all() as
       unknown as (Omit<Approval, 'input'> & { input_json: string })[];
-    return rows.map(({ input_json, ...a }) => ({ ...a, input: JSON.parse(input_json), queue_order:this.queueOrder('','approval',a.id) }));
+    return rows.map(({ input_json, ...a }) => ({ ...a, input: JSON.parse(input_json), queue_order:this.queueOrder('','approval',a.id),permission:this.approvalPermission(a.id) }));
   }
 
   createQuestion(q: Question) {

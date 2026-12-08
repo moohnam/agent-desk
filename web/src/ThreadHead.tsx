@@ -1,7 +1,7 @@
 import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
-import { Bot, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
+import { Bot, ShieldCheck, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, modelMatches, effortNote, engineOf, modelTagsOf } from '../../shared/compose.ts';
 import { modelShort, projectColor } from './projects.ts';
@@ -13,7 +13,7 @@ import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
   accountMenuSlot?:HTMLDivElement|null; onAccountChosen?:()=>void;
   task: TaskView | undefined; project: Project | undefined; model: string | undefined; events: HubEvent[];
   now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (r: DOMRect) => void;
@@ -21,6 +21,7 @@ export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, pr
   projects?: Project[]; onMoved?: () => void;
   /** Context reset: its panel is open, or closed with work kept; null: none. */
   handoff: 'open' | 'kept' | null; onHandoff: () => void;
+  permissionOpen?: boolean; onPermissions?: () => void;
   codeOpen?: boolean; onCode?: () => void;
   references?: { open: boolean; count: number }; onReferences?: () => void;
   /** The subagent pane: open, and how many of the task's subagents run now. */
@@ -169,6 +170,7 @@ export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, pr
         {draft && <DraftBadge />}
         {task && destinations.length > 0 && <button className="icon-btn" aria-label="프로젝트로 이동" title="프로젝트로 이동"
           aria-expanded={!!move} onClick={() => { if (!moving.current) setMove(move ? undefined : { projectId: '' }); }}><FolderInput /></button>}
+        {task && onPermissions && <button className="icon-btn" aria-label="Whitelist" aria-pressed={!!permissionOpen} onClick={onPermissions}><ShieldCheck /></button>}
         {task && onCode && <button className="icon-btn code-view-toggle" aria-label="코드 변경 보기" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
         {task && subagents && <button className="icon-btn" aria-label="서브 에이전트 창" aria-pressed={subagents.open}
           title={`서브 에이전트·백그라운드 창 열기 / 닫기 (b)${subagents.running ? ` · 실행 중 ${subagents.running}개` : ''}`} onClick={onSubagents}>

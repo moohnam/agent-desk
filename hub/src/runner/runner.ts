@@ -328,7 +328,7 @@ export class Runner {
         break;
       case 'background': s.background = m.tasks; this.schedule(m.sessionId, entry); break;
       case 'approval_request':
-        s.approvals.push({ approvalId: m.approvalId, toolName: m.toolName, input: m.input });
+        s.approvals.push({ approvalId: m.approvalId, toolName: m.toolName, input: m.input, ...(m.permission?{permission:m.permission}:{}) });
         this.schedule(m.sessionId, entry);
         break;
       case 'approval_cancelled':

@@ -111,7 +111,7 @@ export type SubagentEvent = (Exclude<RunnerEvent, { kind: 'status' }> | { kind: 
 /** A session the runner is still running, reported when the hub (re)connects. */
 export interface LiveSession {
   sessionId: string; busy: boolean;
-  approvals: { approvalId: string; toolName: string; input: unknown }[];
+  approvals: { approvalId: string; toolName: string; input: unknown; permission?: import('./permissions.ts').PermissionRequest }[];
   background?: BackgroundTask[];
 }
 
@@ -128,7 +128,7 @@ export type RunnerToHub =
   /** Only to a hub that asked for them (`start.subagents`); `subagent` replaces what was known of it. */
   | { type: 'subagent'; sessionId: string; subagent: SubagentInfo }
   | { type: 'subagent_event'; sessionId: string; subagentId: string; event: SubagentEvent }
-  | { type: 'approval_request'; sessionId: string; approvalId: string; toolName: string; input: unknown }
+  | { type: 'approval_request'; sessionId: string; approvalId: string; toolName: string; input: unknown; permission?: import('./permissions.ts').PermissionRequest }
   | { type: 'approval_cancelled'; sessionId: string; approvalId: string; reason?: 'expired' }
   /**
    * The session ended. `busy`: whether a turn was still in progress (runner's view). `reason`
