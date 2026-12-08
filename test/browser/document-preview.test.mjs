@@ -346,7 +346,7 @@ test('PDF text selection follows page rotation and user units', {timeout:45_000}
 
 test('CSV preview switches headers and pages without altering quoted data', {timeout:45_000}, async()=>{
  const f=await fixture();let browser;
- f.state.texts['sample.csv']='id,label\r\n007,"hello,\r\nworld"\r\n'+Array.from({length:150},(_,i)=>i+',item').join('\r\n');
+ f.state.texts['sample.csv']='id,"day  one\nnext"\r\n007,"hello,\r\nworld"\r\n'+Array.from({length:150},(_,i)=>i+',item').join('\r\n');
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
@@ -354,6 +354,7 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'sample.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');
+  assert.equal(await page.$eval(panel+' th:last-child',el=>el.innerText),'day  one\nnext');
   assert.deepEqual(await page.$$eval(panel+' tbody tr:first-child td',els=>els.map(e=>e.textContent)),['007','hello,\r\nworld']);
   await page.click(panel+' input');
   assert.equal(await page.$eval(panel+' tbody td',el=>el.textContent),'id');
@@ -365,7 +366,8 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
 test('CSV and Markdown tables share axis selection and preserve the original table', {timeout:45_000}, async()=>{
  const f=await fixture();let browser;
  f.state.texts['chart.csv']='city,2024,2025\nA,10,-5\nB,20,12';
- f.state.texts['chart.md']='| City | 2024 | 2025 |\n| --- | --- | --- |\n| **A** | 10 | -5 |\n| B | 20 | 12 |';
+ f.state.texts['chart.md']='| City | 2024 | 2025 |\n| --- | --- | --- |\n| **A** | $10$ | $-5$ |\n| B | $20$ | $12$ |';
+ f.state.texts['scores.tsv']='Score\tCity\n10\tA\n20\tB';
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
@@ -378,8 +380,16 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
    assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),2);
    await card.evaluate(el=>[...el.querySelectorAll('fieldset input')].at(-1).click());
    assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),4);
+   assert.deepEqual(await card.evaluate(el=>[...el.querySelectorAll('svg[role="img"] rect title')].map(t=>t.textContent)),
+    ['A · 2024 · 10','B · 2024 · 20','A · 2025 · -5','B · 2025 · 12']);
    await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='표 보기').click());
    assert.equal(await card.evaluate(el=>el.querySelector('tbody td')?.textContent),'A');
   }
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'scores.tsv'}})));
+  const scores=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent==='scores.tsv'&&el.textContent.includes('그래프 보기')));
+  await scores.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 보기').click());
+  assert.equal(await scores.evaluate(el=>el.querySelector('select').selectedOptions[0].textContent),'City');
+  assert.deepEqual(await scores.evaluate(el=>[...el.querySelectorAll('svg[role="img"] rect title')].map(t=>t.textContent)),
+   ['A · Score · 10','B · Score · 20']);
  }finally{await browser?.close();await f.close()}
 });

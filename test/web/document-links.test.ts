@@ -40,4 +40,8 @@ test('project settings prefer code while data files and external configurations 
  assert.equal(projectConfigLink('../config/runner.yaml','/repo'),false);
  assert.equal(projectConfigLink('data.json','/repo'),false);
  assert.equal(projectConfigLink('notes.txt','/repo'),false);
+ for(const href of ['CMakeLists.txt#L12','lib/CMakeLists.txt:5','pnpm-workspace.yaml#L2'])
+   assert.equal(projectConfigLink(href,'/repo'),true,href);
+ for(const href of ['config/notes.txt','../other/CMakeLists.txt','../other/pnpm-workspace.yaml'])
+   assert.equal(projectConfigLink(href,'/repo'),false,href);
 });

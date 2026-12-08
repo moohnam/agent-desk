@@ -33,6 +33,8 @@ export function projectConfigLink(href:string, cwd:string|undefined) {
     const path=new URL(value,base).pathname;
     if (!path.startsWith(base.pathname)) return false;
     const rel=path.slice(base.pathname.length);
+    if (/\.txt$/i.test(rel)) return /(?:^|\/)CMakeLists\.txt$/i.test(rel);
+    if (/(?:^|\/)pnpm-workspace\.yaml$/i.test(rel)) return true;
     return /(?:^|\/)(?:package(?:-lock)?|tsconfig(?:\.[^/]+)?|jsconfig|composer|deno|pyproject|cargo|go-task|compose(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?|settings|config|[^/]+[.-]config)\.(?:json|ya?ml|toml)$/i.test(rel)
       || /(?:^|\/)(?:config|configs|\.github|\.vscode)\//i.test(rel);
   } catch { return false; }

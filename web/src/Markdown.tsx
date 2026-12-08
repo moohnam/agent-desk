@@ -51,6 +51,12 @@ function cellText(node: ElementContent): string {
   if (node.type!=='element') return '';
   if (node.tagName==='br') return '\n';
   if (node.tagName==='img') return String(node.properties.alt ?? '');
+  if (String(node.properties.ariaHidden)==='true') return '';
+  if (node.tagName==='semantics') {
+    // KaTeX renders the same formula as MathML and HTML. Use its original TeX once.
+    const source=elementChildren(node,'annotation').find(child=>child.properties.encoding==='application/x-tex');
+    if (source) return cellText(source);
+  }
   return node.children.map(cellText).join('');
 }
 function elementChildren(node: Element | undefined, tag:string) {

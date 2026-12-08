@@ -14,9 +14,12 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
     });
     return heads.map((_,i)=>i).filter(i=>counts[i]===2);
   },[heads,rows]);
-  const [show,setShow] = useState(false), [x,setX] = useState(0);
+  const [show,setShow] = useState(false), [selectedX,setX] = useState<number>();
   const [chosen,setChosen] = useState<number[]>(), [type,setType] = useState('bar');
   if (heads.length<2 || !numeric.length) return <>{children}</>;
+  const soleNumeric = numeric.length===1 ? numeric[0] : undefined;
+  const defaultX = soleNumeric===0 ? 1 : 0;
+  const x = selectedX!==undefined && selectedX<heads.length && selectedX!==soleNumeric ? selectedX : defaultX;
   const ys = (chosen ?? [numeric.find(i=>i!==x) ?? numeric[0]]).filter(i=>numeric.includes(i) && i!==x);
   const name = (i:number)=>heads[i] || (i+1)+'열';
   const colors = ['#457bc0','#c26934','#398064','#ae5281','#6c65ae'];
@@ -30,7 +33,7 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
   const step = 580/Math.max(data.length,1), px = (i:number)=>40+(i+0.5)*step;
   return <div><button type="button" aria-pressed={show} onClick={()=>setShow(!show)}>{show?'표 보기':'그래프 보기'}</button>
     {!show ? children : <div>
-      <label>X축 <select value={x} onChange={e=>setX(Number(e.target.value))}>{heads.map((_,i)=><option key={i} value={i}>{name(i)}</option>)}</select></label>
+      <label>X축 <select value={x} onChange={e=>setX(Number(e.target.value))}>{heads.map((_,i)=><option key={i} value={i} disabled={i===soleNumeric}>{name(i)}</option>)}</select></label>
       <fieldset><legend>Y축</legend>{numeric.filter(i=>i!==x).map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={e=>setChosen(e.target.checked?[...ys,i]:ys.filter(j=>j!==i))}/>{name(i)}</label>)}</fieldset>
       <label>그래프 종류 <select value={type} onChange={e=>setType(e.target.value)}><option value="bar">막대</option><option value="line">꺾은선</option></select></label>
       {ys.length===0 ? <p>Y축에 표시할 숫자 열을 선택하세요.</p> : <svg viewBox="0 0 640 185" role="img" aria-label={ys.map(name).join(', ')+' 그래프'} style={{width:'100%'}}>

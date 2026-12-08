@@ -10,6 +10,15 @@ import { TemporaryFiles, SHARED_FILE_LIMIT } from './shared-files.ts';
 import { previewFormat, type PreviewResult } from '../../shared/file-preview.ts';
 import { TextSnapshot } from './text-preview.ts';
 
+async function readTable(path:string) {
+  const bytes=await readFile(path);
+  if (!bytes.includes(0)) {
+    try { return new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
+    catch(error) { if (!(error instanceof TypeError)) throw error; }
+  }
+  throw new HttpError(415,'표 미리보기에는 UTF-8 파일이 필요합니다. UTF-8로 저장한 뒤 다시 열어 주세요.');
+}
+
 const TTL = 24 * 60 * 60 * 1000;
 const LEASE = 90_000;
 const PREVIEW_SCROLL_STYLE = 'html { scrollbar-width: none; } html::-webkit-scrollbar { display: none; }';
@@ -212,7 +221,7 @@ export class DocumentPreviews {
     try {
       const path=await this.file(entry,entry.name);
       const {kind}=format;
-      const text=kind==='table'||kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
+      const text=kind==='table'?await readTable(path):kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
       if(kind==='text')entry.textSnapshot??=TextSnapshot.inspect(path);
       const snapshot=kind==='text'?await entry.textSnapshot:undefined;
       const page=snapshot?(format.format==='log'?await snapshot.page():{text:text??'',firstLine:1,totalLines:snapshot.totalLines,before:0,partialFirstLine:false}):undefined;
