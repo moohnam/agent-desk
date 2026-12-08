@@ -1,4 +1,4 @@
-import type { HubEvent, HubMessage } from './types.ts';
+import type { HubEvent, HubMessage, TaskView } from './types.ts';
 
 type NoteChange = Extract<HubMessage, { type: 'event_updated' | 'event_removed' }>;
 // Protect overlapping HTTP reads and SSE updates, independently of the feed and thread sizes.
@@ -6,13 +6,20 @@ type NoteChange = Extract<HubMessage, { type: 'event_updated' | 'event_removed' 
 const RECENT_CHANGES = 4096;
 const REMOVED = -1;
 const revisions = new Map<number, number>();
-const listeners = new Set<(change: NoteChange) => void>();
+type ChangeListener = (change: NoteChange, task?: TaskView) => void;
+const listeners = new Set<ChangeListener>();
 
 export function noteRevision(event: HubEvent): number | undefined {
-  return event.kind === 'user' && typeof event.payload?.revision === 'number' ? event.payload.revision : undefined;
+  return (event.kind === 'user' || event.kind === 'assistant' && typeof event.payload?.streamId === 'string')
+    && typeof event.payload?.revision === 'number' ? event.payload.revision : undefined;
 }
 
-export function reportNoteChange(change: NoteChange) {
+/** Completed assistant snapshots are immutable; unfinished streams and editable notes need recovery. */
+export function needsEventRefresh(event: HubEvent): boolean {
+  return noteRevision(event) !== undefined && !(event.kind === 'assistant' && event.payload?.streamComplete === true);
+}
+
+export function reportNoteChange(change: NoteChange, task?: TaskView) {
   const id = change.type === 'event_removed' ? change.event_id : change.event.id;
   const revision = change.type === 'event_removed' ? REMOVED : noteRevision(change.event);
   const known = revisions.get(id);
@@ -20,10 +27,10 @@ export function reportNoteChange(change: NoteChange) {
   revisions.delete(id);
   revisions.set(id, revision);
   if (revisions.size > RECENT_CHANGES) revisions.delete(revisions.keys().next().value!);
-  listeners.forEach(fn => fn(change));
+  listeners.forEach(fn => fn(change, task));
 }
 
-export function onNoteChange(fn: (change: NoteChange) => void) {
+export function onNoteChange(fn: ChangeListener) {
   listeners.add(fn);
   return () => { listeners.delete(fn); };
 }

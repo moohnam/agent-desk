@@ -47,7 +47,7 @@ while (!stopping) {
     const input: RemoteExchange = {version:1,journalId:journal.id,commandAck:journal.commandAck,events,
       more:journal.lastEvent > (events.at(-1)?.seq ?? journal.eventAck), sessions:agent.runner.snapshot(),engines:agent.runner.capabilities.engines,
       modelCatalogs:agent.runner.capabilities.modelCatalogs,skillSnapshot:agent.runner.capabilities.skillSnapshot,instructions:true,
-      usageReports, accountProfiles:true, accountAutoSwitch:agent.runner.capabilities.accountAutoSwitch, agySteering:agent.runner.capabilities.agySteering,accountPriority:agent.runner.capabilities.accountPriority};
+      usageReports, accountProfiles:true, accountAutoSwitch:agent.runner.capabilities.accountAutoSwitch, agySteering:agent.runner.capabilities.agySteering,agyFork:agent.runner.capabilities.agyFork,accountPriority:agent.runner.capabilities.accountPriority};
     const res = await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(input),signal:AbortSignal.timeout(10_000)});
     if (!res.ok) {
       await res.body?.cancel();

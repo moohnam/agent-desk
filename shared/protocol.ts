@@ -28,7 +28,7 @@ export interface SkillSnapshot { version: 1; selected: string[]; files: SkillTra
 export const PROTOCOL_VERSION = 1;
 
 /** What a runner can do: the engines it runs, and `close`: it understands the close command. */
-export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; agySteering?: true; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true }
+export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; agySteering?: true; agyFork?: true; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true }
 
 /** A Codex question asked in passing (delivery 'async'): the user's next message answers it. */
 export interface AsyncQuestion { title: string; options: string[] }
@@ -47,7 +47,7 @@ export type HubToRunner =
    * `model`/`effort`: the task's model (alias or family) and effort; absent leaves the engine's default.
    */
   | { type: 'start'; sessionId: string; requestCredential?: string; requestInputId?: string; engine: Engine; cwd: string; prompt: string; resume?: string; fork?: boolean; createDirectory?: true;
-      permissionMode: PermissionMode; connectorMcp?: {url:string;token:string}; ipv6DeskMcpUrl?: string; instructions?: string; model?: ModelName; effort?: Effort; skills?: string[]; skillsHome?: string; skillFiles?: SkillTransfer[]; skillSnapshot?: SkillSnapshot;
+      permissionMode: PermissionMode; assistantStreaming?: boolean; connectorMcp?: {url:string;token:string}; ipv6DeskMcpUrl?: string; instructions?: string; model?: ModelName; effort?: Effort; skills?: string[]; skillsHome?: string; skillFiles?: SkillTransfer[]; skillSnapshot?: SkillSnapshot;
       /** The hub records subagents: the runner may send `subagent` and `subagent_event` for this session. */
       subagents?: true; subagentLinks?: { id: string; toolUseId: string; info?: SubagentInfo }[] }
   /** `steer`: add the message to the running turn (#now) instead of running it after (the hub queues #later). */
@@ -66,7 +66,7 @@ export type HubToRunner =
   | { type: 'approval_result'; sessionId: string; approvalId: string; allow: boolean; message?: string; answers?: Answers };
 
 export type RunnerEvent =
-  | { kind: 'assistant'; text: string; questions?: AsyncQuestion[] }
+  | { kind: 'assistant'; text: string; streamId?: string; revision?: number; streamComplete?: true; questions?: AsyncQuestion[] }
   | { kind: 'tool'; toolUseId: string; name: string; input: unknown }
   | { kind: 'tool_result'; toolUseId: string; isError: boolean; text: string }
   /**
@@ -189,6 +189,14 @@ function validSubagentEvent(e: Record<string, unknown>) {
   return false;
 }
 
+/** Streaming metadata is a pair; malformed snapshots must never become independent posts. */
+export function validAssistantSnapshot(event: {text?: unknown; streamId?: unknown; revision?: unknown; streamComplete?: unknown}): boolean {
+  return str(event.text) && (event.streamId === undefined && event.revision === undefined && event.streamComplete === undefined ||
+    typeof event.streamId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(event.streamId)
+    && Number.isSafeInteger(event.revision) && (event.revision as number) >= 1
+    && (event.streamComplete === undefined || event.streamComplete === true));
+}
+
 /** `m` as a hub command, or why it isn't one. */
 export function checkHubToRunner(m: unknown): HubToRunner | string {
   if (!isObj(m) || !str(m.type)) return 'not a message';
@@ -202,6 +210,7 @@ export function checkHubToRunner(m: unknown): HubToRunner | string {
     case 'request_probe': return m.requestInputId ? m as HubToRunner : 'missing request input ID';
     case 'start':
       return str(m.engine) && str(m.cwd) && (m.cwd as string).startsWith('/') && str(m.prompt) && MODES.includes(m.permissionMode as string)
+        && (m.assistantStreaming === undefined || typeof m.assistantStreaming === 'boolean')
         && (m.createDirectory === undefined || m.createDirectory === true && m.resume === undefined && (m.fork === undefined || m.fork === false))
         && connectorMcp(m.connectorMcp) && (m.subagents === undefined || m.subagents === true) && (m.subagentLinks === undefined || Array.isArray(m.subagentLinks) && m.subagentLinks.length <= 10000 && m.subagentLinks.every(x => isObj(x) && str(x.id) && str(x.toolUseId) && (x.info === undefined || isObj(x.info) && x.info.id === x.id && x.info.toolUseId === x.toolUseId && validSubagentInfo(x.info)))) && (m.ipv6DeskMcpUrl === undefined || validMcpEndpoint(m.ipv6DeskMcpUrl, ipv6DeskMcpEndpoint))
         && optStr(m.instructions) && (m.instructions === undefined || (m.instructions as string).length <= 32768) && optStr(m.resume) && optStr(m.model) && optStr(m.effort) && strList(m.skills) && optStr(m.skillsHome) && snapshot(m.skillSnapshot)
@@ -233,7 +242,8 @@ export function checkRunnerToHub(m: unknown): RunnerToHub | string {
     case 'account_profiles': return isObj(m.report) && m.report.requestId === m.sessionId && (m.report.error === undefined || typeof m.report.error === 'string') ? m as RunnerToHub : 'bad account profile report';
     case 'usage': return checkUsageReport(m.report) ? m as RunnerToHub : 'usage: bad report';
     case 'engine_session': return str(m.engineSessionId) ? m as RunnerToHub : 'engine_session: no id';
-    case 'event': return isObj(m.event) && str(m.event.kind) ? m as RunnerToHub : 'event: no kind';
+    case 'event': return isObj(m.event) && str(m.event.kind)
+      && (m.event.kind !== 'assistant' || validAssistantSnapshot(m.event)) ? m as RunnerToHub : 'event: bad fields';
     case 'busy': {
       if (typeof m.busy !== 'boolean') return 'busy: not a boolean';
       if (m.inputEventId !== undefined && !(m.busy && Number.isSafeInteger(m.inputEventId) && (m.inputEventId as number) > 0)) {

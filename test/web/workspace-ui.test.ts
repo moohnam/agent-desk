@@ -786,8 +786,20 @@ test('a project column receives the first event of a task created in the same SS
     const updated = render().columns.feeds.get('project-column').events;
     assert.equal(updated.find((e: any) => e.id === 13003)?.payload.text, 'edited');
     assert.equal(updated.some((e: any) => e.id === 13004), false);
+    const streamTask = { ...task, id: 'new-stream-task' };
+    const snapshot = { ...event, task_id: streamTask.id, id: 13006, kind: 'assistant', payload: { text: '작성 중', streamId: '55555555-5555-4555-8555-555555555555', revision: 1 } };
+    send({ type: 'event', event: snapshot });
+    send({ type: 'event_updated', event: { ...snapshot, payload: { ...snapshot.payload, text: '작성 완료', revision: 3 } } });
+    send({ type: 'event_updated', event: { ...snapshot, payload: { ...snapshot.payload, text: '오래된 응답', revision: 2 } } });
+    send({ type: 'task', task: streamTask });
+    await new Promise(resolve => setTimeout(resolve, 65));
+    const streaming = render();
+    for (const events of [streaming.hub.events, streaming.columns.feeds.get('project-column').events]) {
+      assert.equal(events.filter((e: any) => e.id === snapshot.id).length, 1);
+      assert.equal(events.find((e: any) => e.id === snapshot.id)?.payload.text, '작성 완료');
+    }
     send({ type: 'event', event: { ...note, id: 13005 } });
-    send({ type: 'removed', taskIds: [task.id], projectIds: [] });
+    send({ type: 'removed', taskIds: [task.id, streamTask.id], projectIds: [] });
     await new Promise(resolve => setTimeout(resolve, 65));
     assert.equal(render().columns.feeds.get('project-column').events.length, 0);
 
@@ -1714,4 +1726,35 @@ test('closing a thread cancels the refresh queued behind its account selection',
  x.reply(1,'personal');await settleTitle();
  assert.equal(x.requests.length,2,'a closed thread must not start another account query');
  assert.equal(x.selected.length,callbacks,'a closed thread must not update its parent');
+});
+
+test('completion notifications use the latest streamed snapshot and older cards cannot replace it', () => {
+  const h=hooks(), events=new Set<(e:HubEvent)=>void>(), notices:any[]=[];
+  const stored=new Map([['agent-desk.notify','1']]);
+  const window={addEventListener(){}, removeEventListener(){}, setInterval:()=>0, clearInterval(){},
+    __TAURI__:{core:{invoke:async(command:string,args:any)=>{if(command==='desk_notify')notices.push(args);}}}};
+  const module=load('notify.ts', {react:h.react,'./notifyTasks.ts':notifyTasks,'./workspace.ts':workspace(''),'../../shared/protocol.ts':{},'./noteEvents.ts':noteEvents}, {
+    window, document:{hasFocus:()=>false}, localStorage:{getItem:(key:string)=>stored.get(key)??null,setItem:(key:string,value:string)=>stored.set(key,value)},
+    location:{href:'http://localhost/'}, URL, Date,
+  });
+  const task={id:'stream-notify',title:'스트리밍',status:'running',updated_at:'running'};
+  const hub={synced:1,tasks:new Map([[task.id,task]]),approvals:new Map(),questions:new Map(),gone:new Set(),access:null,
+    onEvent:(fn:(e:HubEvent)=>void)=>{events.add(fn);return()=>events.delete(fn);}};
+  const render=()=>h.render(()=>module.useDeskNotifications(hub,()=>{}));
+  const snapshot=(id:number,revision:number,text:string):HubEvent=>({id,session_id:'s',task_id:task.id,ts:'',kind:'assistant',payload:{text,streamId:'77777777-7777-4777-8777-777777777777',revision}});
+  try {
+    render();
+    events.forEach(fn=>fn(snapshot(790001,1,'첫 토막')));
+    noteEvents.reportNoteChange({type:'event_updated',event:snapshot(790001,3,'완성된 최종 응답')});
+    hub.tasks=new Map([[task.id,{...task,status:'done',updated_at:'done-1'}]]);
+    render();
+    assert.equal(notices.at(-1)?.body,'완성된 최종 응답');
+    hub.tasks=new Map([[task.id,{...task,updated_at:'running-2'}]]);
+    render();
+    events.forEach(fn=>fn(snapshot(790002,1,'다음 응답')));
+    noteEvents.reportNoteChange({type:'event_updated',event:snapshot(790001,4,'이전 카드의 늦은 갱신')});
+    hub.tasks=new Map([[task.id,{...task,status:'done',updated_at:'done-2'}]]);
+    render();
+    assert.equal(notices.at(-1)?.body,'다음 응답');
+  } finally { h.unmount(); }
 });

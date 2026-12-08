@@ -63,6 +63,11 @@ export interface UserPayload {
 export interface AssistantPayload {
   kind?: 'assistant';
   text: string;
+  /** A negotiated stream uses complete text snapshots and monotonically increasing revisions. */
+  streamId?: string;
+  revision?: number;
+  /** The final snapshot does not need another recovery read when the client reconnects. */
+  streamComplete?: true;
   /** Posted by an attached terminal session (desk_post, desk_checkpoint…), or the takeover note. */
   via?: 'mcp' | 'handoff';
   checkpoint?: boolean;

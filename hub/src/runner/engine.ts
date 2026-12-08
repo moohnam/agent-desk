@@ -11,6 +11,7 @@ export interface StartOptions {
   sessionId: string; cwd: string; prompt: string; resume?: string; fork?: boolean; permissionMode: PermissionMode;
   model?: ModelName; effort?: Effort; skills?: string[]; skillsHome?: string; skillSnapshotHome?: string;
   instructions?: string;
+  assistantStreaming?: boolean;
   claudeConfigDir?:string;
   /** The hub records subagents (`start.subagents`): report them with `subagent` and `subagent_event`. */
   subagents?: boolean;
@@ -65,9 +66,13 @@ export class TurnQueue<T> {
     this.setBusy = setBusy;
     this.ready = ready;
   }
-  /** A message: its turn starts now if nothing runs and the session is ready, else after the ones waiting. */
-  push(turn: T) {
-    if (this.active || !this.ready || this.waiting.length) this.waiting.push(turn);
+  /** A message starts now if ready and idle. `before` restores an unaccepted input's original place. */
+  push(turn: T, before?: (waiting: T) => boolean) {
+    if (this.active || !this.ready || this.waiting.length) {
+      const index = before ? this.waiting.findIndex(before) : -1;
+      if (index < 0) this.waiting.push(turn);
+      else this.waiting.splice(index, 0, turn);
+    }
     else this.begin(turn);
   }
   /** The session is ready (Codex: its thread started); a message that waited for it starts. */

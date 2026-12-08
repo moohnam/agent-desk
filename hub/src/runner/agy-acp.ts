@@ -5,9 +5,26 @@ import { createInterface } from 'node:readline';
 type Id = string | number;
 type Json = any;
 
+/** An actual RPC rejection, distinct from a lost connection or an unknown delivery outcome. */
+export class AgyAcpError extends Error {
+  readonly code: unknown;
+  readonly data: unknown;
+  constructor(error: Json) {
+    super(String(error.message ?? 'agy 요청 실패'));
+    this.code = error.code;
+    this.data = error.data;
+  }
+}
+
+/** Only this explicit non-acceptance permits replaying a concurrent prompt as a new turn. */
+export function unacceptedAgyPrompt(error: unknown): boolean {
+  return error instanceof AgyAcpError && error.code === -32600 &&
+    /^Turn already finished; additional prompt was not accepted[.!]?$/i.test(error.message.trim());
+}
+
 export class AgyAcp {
   private sequence = 0;
-  private requests = new Map<number, { resolve(value: Json): void; reject(error: Error): void }>();
+  private requests = new Map<number, { method: string; resolve(value: Json): void; reject(error: Error): void }>();
   private ended?: Error;
   private child: ChildProcessWithoutNullStreams;
 
@@ -22,12 +39,18 @@ export class AgyAcp {
       const pending = this.requests.get(msg.id);
       if (!pending) return;
       this.requests.delete(msg.id);
-      if (msg.error) pending.reject(new Error(String(msg.error.message ?? 'agy 요청 실패')));
+      if (msg.error) pending.reject(new AgyAcpError(msg.error));
       else pending.resolve(msg.result);
     }).on('close', () => this.close());
     child.stdin.on('error', error => this.close(error));
     child.once('error', error => this.close(error));
     child.once('exit', () => this.close());
+  }
+
+  /** readline can deliver another notification before the resolved prompt's promise resumes. */
+  get hasPendingPrompt(): boolean {
+    for (const request of this.requests.values()) if (request.method === 'session/prompt') return true;
+    return false;
   }
 
   call(method: string, params: Json): Promise<Json> {
@@ -39,6 +62,7 @@ export class AgyAcp {
         reject(new Error(`agy 응답 시간 초과: ${method}`));
       }, 60_000);
       this.requests.set(id, {
+        method,
         resolve: value => { clearTimeout(timer); resolve(value); },
         reject: error => { clearTimeout(timer); reject(error); },
       });

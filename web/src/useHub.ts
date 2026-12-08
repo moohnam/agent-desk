@@ -6,7 +6,7 @@ import { mergeEvents, mergeTaskEvents } from './posts.ts';
 import { assignProjectColors, forgetProjectColors } from './projects.ts';
 import { feedCursor, compactFeed, IDLE_FEED_LIMIT, IDLE_QUERY_LIMIT, LIVE_FEED_LIMIT } from './feedCache.ts';
 import { confirmedMissingTask } from './draftRetention.ts';
-import { noteRevision, onNoteChange, reportNoteChange, visibleNoteEvents } from './noteEvents.ts';
+import { needsEventRefresh, noteRevision, onNoteChange, reportNoteChange, visibleNoteEvents } from './noteEvents.ts';
 import { reportSubagent } from './subagents.tsx';
 import type { Approval, Channel, ChannelEntry, ColumnDef, ColumnFilter, EventKind, HubEvent, HubMessage, PostKind, Project, Question, TaskView } from './types.ts';
 import type { AccessView, RunnerConnectionProblem } from '../../shared/api.ts';
@@ -287,7 +287,10 @@ export function useHub() {
         for (const e of liveEvents) listeners.current.forEach((fn) => fn(e, currentTasks.current.get(e.task_id)));
       }
       // Publish new posts before their edits so a thread can update them even in one batch.
-      for (const m of ms) if (m.type === 'event_updated' || m.type === 'event_removed') reportNoteChange(m);
+      for (const m of ms) {
+        if (m.type === 'event_updated') reportNoteChange(m, currentTasks.current.get(m.event.task_id));
+        else if (m.type === 'event_removed') reportNoteChange(m);
+      }
       for (const m of ms) if (m.type === 'subagent' || m.type === 'subagent_event') reportSubagent(m);
       for (const entry of channelEntries) channelListeners.current.forEach((fn) => fn(entry));
     };
@@ -550,7 +553,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
     if (!entry) return;
     const token = entry.token;
     const limit = NEWEST_FEED_PAGE;
-    const savedNotes = new Set(entry.events.filter(event => noteRevision(event) !== undefined));
+    const savedNotes = new Set(entry.events.filter(needsEventRefresh));
     set(key, e => ({ ...e, loading: true, requestedAt: epoch }));
     const retry = () => {
       if (retries.current.has(key)) return;
@@ -668,7 +671,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
       if (previous?.get(source) === epoch) continue;
       for (const [key, entry] of cache.current) {
         if (!entry.live) continue;
-        const notes = entry.events.filter(event => splitId(event.task_id)[0] === source && noteRevision(event) !== undefined);
+        const notes = entry.events.filter(event => splitId(event.task_id)[0] === source && needsEventRefresh(event));
         request(key, async signal => {
           // A live event may arrive before the scoped state read. Only a fetched page covers the gap.
           const anchor = entry.verifiedNewest?.get(source) ?? entry.olderCursor;
@@ -722,14 +725,14 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
     return onEventBatch ? onEventBatch(receive) : onEvent((event, task) => receive([{ event, task }]));
   }, [onEvent, onEventBatch]);
 
-  useEffect(() => onNoteChange(change => {
+  useEffect(() => onNoteChange((change, liveTask) => {
     let changed = false;
     for (const [key, entry] of cache.current) {
       let events = entry.events;
       if (change.type === 'event_removed') events = visibleNoteEvents(events);
       else {
         const event = change.event;
-        const task = current.current.tasks.get(event.task_id);
+        const task = liveTask ?? current.current.tasks.get(event.task_id);
         const held = events.some(e => e.id === event.id);
         if (matchesNoteQuery(entry.q, event, task)) {
           if (held || entry.live) events = mergeEvents(events, [event]);
@@ -877,8 +880,11 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
     const kept = visibleNoteEvents(held?.events ?? EMPTY_TASK_EVENTS);
     const reconnect = !note && !!held?.loaded && held === previous && held.since === since && held.reload === reload
       && held.sourceReload !== sourceReload && held.cursor != null;
-    const oldestNote = note ? held?.beforeCursor : held?.events.find(e => noteRevision(e) !== undefined)?.id;
-    const oldNotes = reconnect || oldestNote == null ? undefined : new Set(kept);
+    const oldestNote = note ? held?.beforeCursor : held?.events.find(needsEventRefresh)?.id;
+    // Only editable posts can disappear on a new read. A stream refresh may start
+    // hundreds of events after the oldest cached post in an ordinary thread.
+    const oldNotes = reconnect || oldestNote == null ? undefined
+      : new Set(note ? kept : kept.filter(event => event.kind === 'user' && needsEventRefresh(event)));
     publish({ taskId, events: kept, more: held?.more ?? false, cursor: held?.cursor ?? null, beforeCursor: held?.beforeCursor,
       firstLive: held?.firstLive ?? null, since, reload, sourceReload, loaded: reconnect, loadingEarlier: false });
     const floor = () => historyFloor(active.current, oldestNote == null ? since : Math.min(oldestNote, since ?? Infinity));
@@ -899,7 +905,7 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
         if (!('incremental' in page && page.incremental) || !page.more) break;
       }
       // Edits and deletions in an older loaded note do not get a new history ID.
-      const notes = kept.filter(event => noteRevision(event) !== undefined);
+      const notes = kept.filter(needsEventRefresh);
       for (let offset = 0; offset < notes.length; offset += 500) {
         const held = new Map(notes.slice(offset, offset + 500).map(event => [event.id, event]));
         const page = await api.events(taskId, { ids: [...held.keys()] }, controller.signal);
@@ -937,7 +943,7 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
         // events that arrived after the read began still take precedence.
         const retained = oldNotes ? current.events.filter(event => !oldNotes.has(event)) : current.events;
         const keepsEarlier = current.beforeCursor != null && (!page.events.length || current.beforeCursor < page.events[0].id);
-        const keepHistory = !oldNotes && keepsEarlier;
+        const keepHistory = (!note || !oldNotes) && keepsEarlier;
         const incoming = mergeTaskEvents(visibleNoteEvents(page.events), visibleNoteEvents(page.moved ?? []));
         publish({ ...current, events: mergeTaskEvents(retained, incoming),
           more: keepHistory ? current.more : page.more,
@@ -962,7 +968,7 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
         publish({ ...current, events: mergeTaskEvents(current.events, visibleNoteEvents(page.events)) });
       }).catch(() => {});
     };
-    const off = onEvent((e) => {
+    const receive = (e: HubEvent) => {
       if (e.task_id !== taskId) return;
       const current = active.current!;
       publish({ ...current, events: mergeTaskEvents(current.events, [e]),
@@ -971,7 +977,8 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
         cut.add(e.id);
         timer ??= setTimeout(fetchWhole, WHOLE_DELAY_MS);
       }
-    });
+    };
+    const off = onEvent(receive);
     const offNotes = onNoteChange(change => {
       const current = active.current!;
       if (change.type === 'event_removed') {
@@ -983,6 +990,9 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
         return;
       }
       const event = change.event;
+      // A newly opened thread can first see a stream as an update. Each revision
+      // contains the whole answer so it can seed the card and the history backfill.
+      if (event.kind === 'assistant') { receive(event); return; }
       if (event.task_id !== taskId || (!note && !current.events.some(held => held.id === event.id))) return;
       const events = mergeTaskEvents(current.events, [event]);
       if (events !== current.events) publish({ ...current, events });
