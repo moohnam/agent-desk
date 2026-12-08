@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { useConfirm } from './useConfirm.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { SettingsEditor, useSettingsPanel } from './settingsPanel.tsx';
@@ -53,9 +54,9 @@ export function PromptTemplates({onClose,onSaved,source='',createNew=false}:{sou
       <p className="muted small">{source?'이 원격 작업공간':'로컬 작업공간'}에 저장하며 연결한 기기와 에이전트가 함께 사용합니다. 선택한 내용과 출처는 템플릿 내용 뒤에 붙습니다. 에이전트의 기본 지침은 변경하지 않습니다.</p>
       {error&&<p role="alert" className="error">{error}</p>}
       {notice&&<p role="status">{notice}</p>}
-      <label>템플릿 목록<select aria-label="관리할 템플릿" value={selected} disabled={busy} onChange={e=>setSelected(e.target.value)}>
+      <label>템플릿 목록<Select aria-label="관리할 템플릿" value={selected} disabled={busy} onChange={e=>setSelected(e.target.value)}>
         <option value="">템플릿 선택</option>{items.map(item=><option key={item.id} value={item.id}>{item.name||'새 템플릿'}</option>)}
-      </select></label>
+      </Select></label>
       <button disabled={busy||!!pendingSave||!saved||items.length>=100} onClick={()=>{const id=workspaceOperationId();setItems([...items,{id,name:'새 템플릿',text:''}]);setSelected(id);}}>템플릿 추가</button>
       {current&&<>
         <label>이름<input aria-label="템플릿 이름" className="input" maxLength={100} value={current.name} disabled={busy||!!pendingSave} onChange={e=>change('name',e.target.value)}/></label>

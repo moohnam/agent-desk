@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
@@ -120,11 +121,11 @@ export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, pr
     <ThreadHeader notice={<>
       {editing?.error && <p className="thread-title-error" role="alert">{editing.error}</p>}
       {move && <form className="thread-move" onSubmit={e => { e.preventDefault(); void saveMove(); }}>
-        <label>이동할 프로젝트 <select aria-label="이동할 프로젝트" value={move.projectId} disabled={move.saving}
+        <label>이동할 프로젝트 <Select aria-label="이동할 프로젝트" value={move.projectId} disabled={move.saving}
           onChange={e => setMove({ projectId: e.target.value })}>
           <option value="">프로젝트 선택</option>
-          {destinations.map(p => <option key={p.id} value={p.id}>{p.name} · {p.root_path}</option>)}
-        </select></label>
+          {destinations.map(p => <option key={p.id} value={p.id} data-description={p.root_path}>{p.name}</option>)}
+        </Select></label>
         <button type="submit" disabled={!move.projectId || move.saving}>{move.saving ? '이동 중…' : '이동'}</button>
         <button type="button" disabled={move.saving} onClick={() => setMove(undefined)}>취소</button>
         <p>같은 작업공간·머신에서 소속만 바꿉니다. 세션·이력·대기 메시지와 원래 실행 경로를 유지하고 새 작업 번호를 받습니다. 다른 머신으로는 세션을 보존해 이동할 수 없습니다.</p>

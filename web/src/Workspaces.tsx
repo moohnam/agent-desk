@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { requestWithTimeout } from './requestTimeout.ts';
 import { useConfirm } from './useConfirm.tsx';
 import { useSettingsPanel } from './settingsPanel.tsx';
@@ -56,11 +57,11 @@ export function WorkspaceDialog({value,onChange,onClose}:{value:string;onChange:
   const options=[{id:'local',name:'이 기기'},...runners.map(r=>({id:`runner:${r.id}`,name:r.address})),...links.map(l=>({id:`workspace:${l.id}`,name:`${l.name} · 공유${l.connected===false?' · 연결 끊김':''}`}))];
   return <Modal title="실행 위치 필터" onClose={onClose}><div className="form">
     <label className="field"><span className="lbl">실행 위치 필터</span>
-    <select className="input" autoFocus aria-label="실행 위치 필터" value={value} onChange={e=>onChange(e.target.value)}>
+    <Select className="input" autoFocus aria-label="실행 위치 필터" value={value} onChange={e=>onChange(e.target.value)}>
       <option value="">모든 실행 위치</option>
       {value&&!options.some(o=>o.id===value)&&<option value={value}>연결되지 않은 실행 위치</option>}
       {options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
-    </select>
+    </Select>
     <span className="muted small">모든 뷰와 검색 결과에 바로 적용합니다. 작업을 실행할 대상은 바뀌지 않습니다.</span></label>
   </div></Modal>;
 }
@@ -152,13 +153,13 @@ export function WorkspaceConnections({onManagePeers}: {onManagePeers:(id:string)
     <form className="form" onSubmit={async e=>{e.preventDefault();if(requesting&&ssh){await sendRequest();return;}if(busy)return;setBusy(true);setError('');try{await workspaceCall(edit?`/${edit}`:'',edit?'PUT':'POST',{name,url,...(ssh?{publicKey,workspaceId}:{token})});resetForm();await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}}>
       <label>작업공간 이름<input className="input" required value={name} onChange={e=>setName(e.target.value)}/></label>
       <label>공유 러너 주소<input className="input" required placeholder="http://127.0.0.1:15321" value={url} onChange={e=>setUrl(e.target.value)}/></label>
-      <label>인증 방식<select className="input" value={ssh?'ssh':'token'} onChange={e=>{setSsh(e.target.value==='ssh');setRequesting(false);}}><option value="ssh">SSH 공개키</option><option value="token">기존 연결 토큰</option></select></label>
+      <label>인증 방식<Select className="input" value={ssh?'ssh':'token'} onChange={e=>{setSsh(e.target.value==='ssh');setRequesting(false);}}><option value="ssh">SSH 공개키</option><option value="token">기존 연결 토큰</option></Select></label>
       {ssh ? <>
         <label>설치 시 확인한 작업공간 ID<input className="input" required value={workspaceId} onChange={e=>setWorkspaceId(e.target.value)}/></label>
-        {keys.length>0&&<label>ssh-agent 키<select className="input" value={keys.some(k=>k.key===publicKey)?publicKey:''} onChange={e=>setPublicKey(e.target.value)}>
+        {keys.length>0&&<label>ssh-agent 키<Select className="input" value={keys.some(k=>k.key===publicKey)?publicKey:''} onChange={e=>setPublicKey(e.target.value)}>
           <option value="">공개키 선택</option>
           {keys.map(k=><option key={k.fingerprint} value={k.key}>{k.comment ? k.comment+' · ' : ''}{k.fingerprint}</option>)}
-        </select></label>}
+        </Select></label>}
         {requesting ? <>
           <label>요청할 허브 이름<input className="input" required value={hubName} onChange={e=>setHubName(e.target.value)}/></label>
           <label>소유자 표시 이름<input className="input" required value={ownerName} onChange={e=>setOwnerName(e.target.value)}/></label>

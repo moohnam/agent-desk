@@ -5,11 +5,11 @@
 .code-panel header button{padding:4px;display:flex}
 .code-panel p{padding:8px;font-size:12px;margin:0}.code-panel [role=alert]{color:var(--bad)}
 .code-panel .add{color:var(--good);font-weight:600}.code-panel .del{color:var(--bad);font-weight:600}
-.code-panel select{min-width:0;max-width:100%;text-overflow:ellipsis;padding:4px 6px;background:var(--col);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12.5px}
+.code-panel .select-trigger{min-width:0;max-width:100%;text-overflow:ellipsis;padding:4px 6px;background:var(--col);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12.5px}
 
 /* What is compared: the basis, branch comparison and the totals in one row; the folder and base under it. */
 .code-scope-bar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap}
-.code-scope-bar>select{margin-left:auto;max-width:min(100%,260px)}
+.code-scope-bar>.select-control{margin-left:auto;max-width:min(100%,260px)}
 .code-stats{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .code-scope{display:flex;align-items:center;gap:8px;padding:5px 10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border);min-width:0}
 .code-root{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
@@ -67,7 +67,7 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 .code-actions .code-range{flex:0 1 auto;min-width:0;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .code-actions .spacer{flex:1 1 0}
 /* A fixed width: the template list loading in must not rewrap the bar under the pointer. */
-.code-actions select{flex:0 0 140px;width:140px;min-width:0}
+
 .code-actions button{padding:4px 8px;white-space:nowrap}.code-actions button.icon{display:inline-flex;padding:4px}
 .code-actions .send-code:not(:disabled){background:var(--accent);border-color:var(--accent);color:#fff}
 .code-actions pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}

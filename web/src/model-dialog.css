@@ -10,7 +10,7 @@
 .model-engine-settings legend { padding: 0 0 12px; font-size: 15px; font-weight: 600; }
 .model-engine-settings .lbl { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; }
 .model-engine-settings .lbl small { color: var(--muted); font-size: 11.5px; }
-.model-select { width: 100%; max-width: 300px; min-height: 34px; padding: 5px 30px 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--col); }
+.model-select { width: 100%; max-width: 300px; min-height: 34px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--col-head); }
 .model-efforts { display: flex; flex-wrap: wrap; gap: 5px; }
 .model-effort-choice { position: relative; cursor: pointer; }
 .model-effort-choice input { position: absolute; width: 1px; height: 1px; opacity: 0; }
@@ -43,3 +43,5 @@
   .model-dialog-footer { padding: 10px; }
   .model-dialog-footer .btn { padding: 5px 8px; }
 }
+
+.model-dialog-source .select-control,.model-engine-settings .select-control{width:100%;max-width:300px}

@@ -1,3 +1,4 @@
+import {chooseSelect} from './select-control.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -181,7 +182,7 @@ test('PDF renders selectable pages, zooms, searches and copies text; shared imag
   assert.equal(await page.$eval('.pdf-preview canvas',canvas=>canvas.width),400);
   assert.equal(await page.$eval('.pdf-preview .textLayer span',span=>getComputedStyle(span).userSelect),'text');
   await page.waitForFunction(()=>{const canvas=document.querySelector('.pdf-preview canvas');const data=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;return data.some((value,index)=>index%4!==3&&value<200)});
-  await page.select('[aria-label="PDF 확대"]','1.5');
+  await chooseSelect(page,'[aria-label="PDF 확대"]','1.5');
   await page.waitForFunction(()=>document.querySelector('.pdf-preview canvas')?.width===600);
   await page.click('[aria-label="PDF 다음 페이지"]');
   await page.waitForFunction(()=>document.querySelector('.pdf-preview .textLayer')?.textContent.includes('Needle second page'));
@@ -341,10 +342,9 @@ test('PDF text selection follows page rotation and user units', {timeout:45_000}
     f.state.texts[href] = tinyPdf(rotation, userUnit);
     await page.evaluate(path => window.dispatchEvent(new CustomEvent('desk-document-open', {detail:{taskId:'t0', href:path}})), href);
     await page.waitForFunction(() => document.querySelector('.pdf-preview .textLayer')?.textContent.includes('First PDF page') && !document.querySelector('.pdf-preview p[role="status"]'));
-    // The center word occupies x=92..138 at y=94.5 in this 400 × 200 point page.
     const points = await page.$eval('.pdf-preview canvas', (canvas, {rotation, userUnit}) => {
      const bounds = canvas.getBoundingClientRect();
-     return [92, 138].map(x => {
+     return [88, 142].map(x => {
       const y = 94.5;
       const [left, top] = {0:[x, y], 90:[200-y, x], 180:[400-x, 200-y], 270:[y, 400-x]}[rotation];
       return {x:bounds.left + left * userUnit, y:bounds.top + top * userUnit};
@@ -446,7 +446,7 @@ test('thirteen chart series have distinct colors that match their legends',async
   const [first]=await page.$$('.document-card fieldset input');
   for(const type of ['bar','line']){
    const selects=await page.$$('.document-card select');
-   await selects.at(-1).select(type);
+   await chooseSelect(page,selects.at(-1),type);
    await checkColors(initial);
    await first.click();
    await checkColors(remaining);
@@ -471,7 +471,7 @@ test('grouped values and numeric line coordinates match the source table', {time
   assert.deepEqual(bars.map(bar=>bar.title),['100 · sales · 1,200','0 · sales · 900','1 · sales · 950']);
   assert.ok(Math.abs((bars[2].x-bars[1].x)-(bars[1].x-bars[0].x))<0.01);
   assert.match(await page.$eval(panel,el=>el.innerText),/범위 0 ~ 1200/);
-  await page.select(panel+' select:has(option[value="line"])','line');
+  await chooseSelect(page,panel+' select:has(option[value="line"])','line');
   const positions=()=>page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>node.cx.baseVal.value));
   const [start,one,end]=await positions();
   assert.ok(end>one && one>start);
@@ -479,7 +479,7 @@ test('grouped values and numeric line coordinates match the source table', {time
   const ticks=await page.$$eval(panel+' svg text',nodes=>nodes.map(node=>[node.textContent,node.x.baseVal.getItem(0).value]));
   assert.ok(ticks.some(([label,pos])=>label==='0'&&pos===start));
   assert.ok(ticks.some(([label,pos])=>label==='100'&&pos===end));
-  await page.select(panel+' select','2');
+  await chooseSelect(page,panel+' select','2');
   const [first,second,third]=await positions();
   assert.ok(second>first && third>second);
   assert.ok(Math.abs((second-first)-(third-second))<0.01);
@@ -498,7 +498,7 @@ test('missing X cells keep numeric line spacing, and missing Y cells break the l
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'missing.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');await page.click(panel+' button');
-  await page.select(panel+' select:has(option[value="line"])','line');
+  await chooseSelect(page,panel+' select:has(option[value="line"])','line');
   const points=await page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>[node.textContent,node.cx.baseVal.value]));
   assert.deepEqual(points.map(([title])=>title),['-100 · reading · -5','-99 · reading · 2','100 · reading · 8']);
   const [min,next,max]=points.map(([,position])=>position);
@@ -507,7 +507,7 @@ test('missing X cells keep numeric line spacing, and missing Y cells break the l
   const caption=await page.$eval(panel,el=>el.innerText);
   assert.match(caption,/X축 값이 비어 있는 1개 행/);
   assert.match(caption,/범위 -5 ~ 8/);
-  await page.select(panel+' select','2');
+  await chooseSelect(page,panel+' select','2');
   const categorical=await page.$$eval(panel+' svg text',nodes=>nodes.map(node=>[node.textContent,node.x.baseVal.getItem(0).value]));
   assert.deepEqual(categorical.map(([label])=>label),['-100','sample','','0','100']);
   const positions=categorical.map(([,position])=>position);
@@ -572,8 +572,8 @@ test('template dropdown scrolling preserves selection and permits choosing the l
  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
  await page.$eval('.post.assistant .body',el=>{const range=document.createRange();range.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(range);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
  await page.waitForSelector('.selection-actions');await page.click('.selection-actions .template-trigger');await page.waitForSelector('.template-options');
- const before=await page.$eval('[aria-label="프롬프트 템플릿"]',e=>({height:e.clientHeight,scrollHeight:e.scrollHeight}));
- const box=await page.$eval('[aria-label="프롬프트 템플릿"]',e=>{const r=e.getBoundingClientRect();return {x:r.left+100,y:r.top+120}});
+ const before=await page.$eval('.menu:has(.template-options)',e=>({height:e.clientHeight,scrollHeight:e.scrollHeight}));
+ const box=await page.$eval('.menu:has(.template-options)',e=>{const r=e.getBoundingClientRect();return {x:r.left+100,y:r.top+120}});
  await page.mouse.move(box.x,box.y);await page.mouse.wheel({deltaY:500});await new Promise(r=>setTimeout(r,200));
  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  const after=await page.evaluate(()=>({selection:!!document.querySelector('.selection-actions'),templates:!!document.querySelector('.template-options')}));

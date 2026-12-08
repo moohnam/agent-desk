@@ -1,3 +1,4 @@
+import {chooseSelect} from './select-control.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
@@ -175,7 +176,7 @@ test('response queue always sends shortcuts to its global first request and keep
     }
     await scenario('the execution-location filter changes counts but never queue ordering or shortcut target', async page => {
       await page.click('button[aria-label="실행 위치 필터"]');
-      await page.select('select[aria-label="실행 위치 필터"]','local');
+      await chooseSelect(page,'select[aria-label="실행 위치 필터"]','local');
       await page.keyboard.press('Escape');
       assert.equal(await page.$eval('.attn .wait b', el => el.textContent), '1');
       assert.match(await page.$eval(`${row(0)} .tool`, el => el.textContent), /echo A/);

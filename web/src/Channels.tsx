@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { requestWithTimeout } from './requestTimeout.ts';
 import { useState, type FormEvent } from 'react';
 import { api } from './api.ts';
@@ -73,7 +74,7 @@ export function ChannelsDialog({ channels, onClose, onOpen, onChanged }: {
       {error && <p className="error" role="alert">{error}</p>}
       <form className="channel-form" onSubmit={save}>
         <label>이름<input className="input" value={name} onChange={(event) => setName(event.target.value)} required maxLength={200} /></label>
-        <label>종류<select className="input" value={source} disabled={!!editing} onChange={(event) => setSource(event.target.value as 'push' | 'feed')}><option value="push">봇 알림 (API)</option><option value="feed">RSS·Atom 구독</option></select></label>
+        <label>종류<Select className="input" value={source} disabled={!!editing} onChange={(event) => setSource(event.target.value as 'push' | 'feed')}><option value="push">봇 알림 (API)</option><option value="feed">RSS·Atom 구독</option></Select></label>
         {source === 'feed' && <label>구독 URL<input className="input" type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com/feed.xml" required />
           <span className="muted small">공개 또는 허브에서 접근 가능한 IPv4 사설망의 HTTP(S) 주소를 입력하세요. 로컬 서버는 127.0.0.1을 사용하며, 허브가 실행 중인 머신을 가리킵니다.</span>
         </label>}

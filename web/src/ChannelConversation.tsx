@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import type { DeskInput } from './EditorInput.tsx';
 import { AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -132,9 +133,9 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
     </div>
     <div className="reply-box channel-chat-compose" data-answer-task={taskId ?? undefined}>
       {taskId && <AnswerDestination taskId={taskId} />}
-      {!task && <label className="channel-project">대화할 프로젝트<select className="input" aria-label="채널 대화 프로젝트" value={projectId} disabled={busy} onChange={(event) => { edited(); setProject(event.target.value); }}>
+      {!task && <label className="channel-project">대화할 프로젝트<Select className="input" aria-label="채널 대화 프로젝트" value={projectId} disabled={busy} onChange={(event) => { edited(); setProject(event.target.value); }}>
         <option value="">프로젝트 선택</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select></label>}
+      </Select></label>}
       <div className="channel-source-picks" aria-label="다음 질문에 첨부할 알림">
         <span className="small">{sources.size ? `선택 자료 ${sources.size}개` : '새 자료 없이 대화 이어가기'}</span>
         <button className="link" onClick={onBrowse}>알림에서 자료 선택</button>

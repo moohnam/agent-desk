@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { readUsageApi as read } from './usageReader.ts';
 import { catalogModel } from '../../shared/model-catalog.ts';
 import {useModelCatalogs} from './modelCatalogs.ts';
@@ -153,11 +154,11 @@ export function ModelDialog({ onClose, prefetchUsage=false }: { onClose: () => v
         <p className="muted small model-dialog-intro">모델·effort 태그 없이 시작하는 새 작업의 기본값입니다. 작업에서 태그를 지정하면 해당 작업에 유지됩니다.</p>
         <label className="field model-usage-runner">
           <span className="lbl">사용량을 조회할 러너</span>
-          <select className="input model-select" value={targetKey ?? ''} disabled={!targets.length}
+          <Select className="input model-select" value={targetKey ?? ''} disabled={!targets.length}
             onChange={event => { setSelectedRunner(event.target.value); setUsageAttempt(0); }}>
             {!targets.length && <option value="">러너 목록을 불러오는 중…</option>}
             {targets.map(candidate => <option key={usageKey(candidate)} value={usageKey(candidate)}>{candidate.label}</option>)}
-          </select>
+          </Select>
         </label>
         <p className="muted small model-dialog-source">러너가 로그인한 계정의 전체 한도입니다. 같은 계정을 쓰는 러너와 터미널은 한도를 공유합니다.</p>
         {targetsError && <p className="error small" role="alert">러너 목록을 조회하지 못했습니다. {targetsError}</p>}
@@ -183,14 +184,14 @@ export function ModelDialog({ onClose, prefetchUsage=false }: { onClose: () => v
             <legend>{ENGINE_LABEL[engine]}</legend>
             {engine==='pi' && <><p className="muted small">#pi로 실행합니다. 모델과 추론 강도는 여기에서만 선택하며 기존 대화도 다음 입력부터 적용합니다. 진행 중인 응답은 기존 모델로 마칩니다.</p><button type="button" className="btn" disabled={models.loading} onClick={()=>void models.refresh()}>LM Studio 모델 새로고침</button></>}
             <label className="field"><span className="lbl">기본 모델{ENGINE_INFO[engine].family && <small>기존 태그는 계열 최신, 실제 ID는 선택한 버전</small>}</span>
-              <select className="input model-select" aria-label={`${ENGINE_LABEL[engine]} 기본 모델`} value={pick?.[engine].model ?? ''}
+              <Select className="input model-select" aria-label={`${ENGINE_LABEL[engine]} 기본 모델`} value={pick?.[engine].model ?? ''}
                 onChange={event => changeModel(event.target.value ? event.target.value as ModelName : null)}>
                 <option value="">{engine==='pi'?'모델을 선택하세요':`${ENGINE_LABEL[engine]} 기본`}</option>
                 {ENGINE_MODELS[engine].map(model => <option key={model} value={model}>{MODEL_LABEL[model]} · 기존 태그</option>)}
-                {choices.map(model => <option key={model.id} value={catalogModelName(engine,model.id)}>{model.label} · {model.id}</option>)}
+                {choices.map(model => <option key={model.id} value={catalogModelName(engine,model.id)} data-description={model.id}>{model.label}</option>)}
                 {selected && modelReference(selected) && !choices.some(model=>catalogModelName(engine,model.id)===selected)
                   && <option value={selected} disabled>{modelLabel(selected)} · 현재 목록에 없음</option>}
-              </select>
+              </Select>
             </label>
             <div className="field"><span className="lbl">추론 강도 · effort</span>
               <div className="model-efforts" role="radiogroup" aria-label={`${ENGINE_LABEL[engine]} effort`}>

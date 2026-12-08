@@ -1,3 +1,4 @@
+import { Select } from './Select.tsx';
 import { useConfirm } from './useConfirm.tsx';
 import { useDiffWrap, setDiffWrap } from './diffWrap.ts';
 import { PromptTemplates } from './PromptTemplates.tsx';
@@ -88,17 +89,17 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
           <label className="settings-row"><strong>코드 diff 긴 줄 자동 줄바꿈</strong><input aria-label="코드 diff 긴 줄 자동 줄바꿈" type="checkbox" checked={diffWrap} onChange={e=>setDiffWrap(e.target.checked)}/></label>
           <label className="settings-row">
             <strong>대화·메모 편집 키</strong>
-            <select className="input" value={editorMode} onChange={event => setEditorMode(event.target.value === 'vim' ? 'vim' : 'emacs')}>
+            <Select className="input" value={editorMode} onChange={event => setEditorMode(event.target.value === 'vim' ? 'vim' : 'emacs')}>
               <option value="emacs">Emacs</option>
               <option value="vim">Vim</option>
-            </select>
+            </Select>
           </label>
           {onThreadLayoutChange && <label className="settings-row">
             <strong>스레드 보기</strong>
-            <select className="input" value={floatingThread ? 'split' : 'column'} onChange={event => onThreadLayoutChange(event.target.value === 'split')}>
+            <Select className="input" value={floatingThread ? 'split' : 'column'} onChange={event => onThreadLayoutChange(event.target.value === 'split')}>
               <option value="split">오른쪽에 나눠 보기</option>
               <option value="column">컬럼으로 보기</option>
-            </select>
+            </Select>
           </label>}
         </section>
         <section className="settings-content" hidden={section!=='agent'} aria-label="에이전트 실행">
