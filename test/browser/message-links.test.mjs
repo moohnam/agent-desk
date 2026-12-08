@@ -62,14 +62,26 @@ test('message links reveal old cards, preserve drafts, reject stale navigation, 
     const external=await page.$eval('.thread-content a[href="https://example.com/path"]',el=>({target:el.target,href:el.href}));
     assert.equal(external.target,'_blank');
     assert.ok(await page.$('.thread-content .local-link, .thread-content .document-link'));
-    await page.waitForSelector('.thread-content button[aria-label="메시지 웹 링크 복사"]');
+    // The header keeps one copy button (Markdown); message links come from the card's right-click menu.
+    assert.equal(await page.$$eval('.thread-content [data-post="42"] .ph button[title*="복사"]',els=>els.length),1);
     await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('denied');}}});document.execCommand=()=>false;});
-    await page.click('.thread-content button[aria-label="메시지 웹 링크 복사"]');
+    await page.click('.thread-content [data-post="42"] .name',{button:'right'});
+    await page.waitForSelector('[role="menu"][aria-label="메시지 링크"] button:not(:disabled)');
+    // Deck shortcuts (y approves) must not fire while the menu holds focus.
+    assert.equal(await page.evaluate(()=>{const event=new KeyboardEvent('keydown',{key:'y',bubbles:true,cancelable:true});
+      document.querySelector('[role="menu"][aria-label="메시지 링크"] button').dispatchEvent(event);return event.defaultPrevented;}),true);
+    await page.evaluate(()=>[...document.querySelectorAll('[role="menu"][aria-label="메시지 링크"] button')].find(el=>el.textContent==='메시지 웹 링크 복사').click());
     await page.waitForSelector('input[aria-label="복사할 메시지 링크"]');
     const copied=await page.$eval('input[aria-label="복사할 메시지 링크"]',el=>el.value);
     assert.equal(new URL(copied).searchParams.get('source'),'local-workspace');
     assert.equal(new URL(copied).searchParams.get('event'),'42');
-    await page.evaluate(()=>document.querySelector('[role="dialog"] button').click());
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>!document.querySelector('[role="menu"][aria-label="메시지 링크"]'));
+    // A link inside the message keeps the browser's own menu.
+    const linkMenu=await page.$eval('.thread-content a[href="https://example.com/path"]',el=>{
+      const event=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:10,clientY:10});el.dispatchEvent(event);return event.defaultPrevented;});
+    assert.equal(linkMenu,false);
+    assert.equal(await page.$('[role="menu"][aria-label="메시지 링크"]'),null);
     await page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].find(el=>el.textContent==='다음 기록 더 보기').click());
     await page.waitForFunction(()=>document.body.textContent.includes('다음 기록 일시 오류'));
     await page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].find(el=>el.textContent==='다음 기록 더 보기').click());

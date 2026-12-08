@@ -1,4 +1,5 @@
 import type { Position } from 'unist';
+import type { Element, ElementContent } from 'hast';
 import { normalizeMathNotation } from './markdownMath.ts';
 
 /** The rendered positions refer to normalized math. Translate them back before taking a source slice. */
@@ -28,4 +29,11 @@ export function prepareMarkdown(original: string) {
     const lineStart = start === 0 ? 0 : Math.max(source.lastIndexOf('\n', start - 1), source.lastIndexOf('\r', start - 1)) + 1;
     return source.slice(lineStart, end);
   } };
+}
+
+/** The code inside a rendered code block: no fences, info string or quote/list prefixes. */
+export function codeBlockText(node: Element | undefined): string {
+  const text = (child: ElementContent): string => child.type === 'text' ? child.value : child.type === 'element' ? child.children.map(text).join('') : '';
+  const code = node?.children.find((child): child is Element => child.type === 'element' && child.tagName === 'code');
+  return (code ? text(code) : node?.children.map(text).join('') ?? '').replace(/\n$/, '');
 }

@@ -4,6 +4,7 @@ import { splitId } from './federation.ts';
 import { api } from './api.ts';
 import { documentHref } from './documentLinks.ts';
 import { writeClipboardText } from './clipboard.ts';
+import { ContextMenu } from './ContextMenu.tsx';
 
 /** A supported file's normal click stays in the desk; only its auxiliary click uses the OS. */
 export function DocumentLink({ path, taskId, previewId, onPreview, ...props }: ComponentProps<'a'> & {
@@ -60,14 +61,6 @@ function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:numbe
   },[path,taskId,previewId]);
   useEffect(() => { if (resolved && document.activeElement === root.current) button.current?.focus(); },[resolved]);
   useEffect(() => { if (fallback) { manual.current?.focus(); manual.current?.select(); } },[fallback]);
-  const close = useRef(onClose); close.current = onClose;
-  useEffect(() => {
-    const outside = (event:PointerEvent) => { if (!root.current?.contains(event.target as Node)) close.current(); };
-    const scroll = (event:Event) => { if (!root.current?.contains(event.target as Node)) close.current(); };
-    const resize = () => close.current();
-    document.addEventListener('pointerdown',outside,true); document.addEventListener('scroll',scroll,true); window.addEventListener('resize',resize);
-    return () => { document.removeEventListener('pointerdown',outside,true); document.removeEventListener('scroll',scroll,true); window.removeEventListener('resize',resize); };
-  },[]);
   const copy = async () => {
     if (!resolved || !button.current) return;
     const copied = await writeClipboardText(resolved, button.current);
@@ -97,22 +90,7 @@ function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:numbe
       if (active.current) onClose(true);
     } catch (error) { if (active.current) setError(error instanceof Error ? error.message : String(error)); }
   };
-  return <div ref={root} className="menu" role="menu" aria-label="파일 링크" tabIndex={-1}
-    style={{left:Math.max(8,Math.min(x,window.innerWidth-360)),top:Math.max(8,Math.min(y,window.innerHeight-200)),maxWidth:'calc(100vw - 16px)',width:344,maxHeight:192,overflow:'auto'}}
-    onContextMenu={event=>event.preventDefault()} onClick={event=>event.stopPropagation()}
-    onKeyDown={event=>{
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(true); }
-      else if (event.key === 'Tab') { event.stopPropagation(); onClose(true); }
-      else if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) event.stopPropagation();
-      else if (['ArrowDown','ArrowUp','Home','End'].includes(event.key) && !fallback) {
-        event.preventDefault(); event.stopPropagation();
-        const items = Array.from(root.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
-        const index = items.indexOf(event.target as HTMLButtonElement);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-          : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
-        items[next]?.focus();
-      }
-    }}>
+  return <ContextMenu x={x} y={y} label="파일 링크" width={344} height={192} rootRef={root} navigation={!fallback} onClose={onClose}>
     <button ref={button} className="item" role="menuitem" disabled={!resolved} onClick={()=>{void copy();}}>원본 파일 경로 복사</button>
     {documentPath?.canReveal === true && <button className="item" role="menuitem" disabled={revealing} onClick={()=>{void reveal();}}>Finder에서 보기</button>}
     <button className="item" role="menuitem" disabled={!resolved} onClick={()=>{void openOriginal();}}>{documentPath?.canReveal || native ? '기본 앱으로 열기' : '원본 파일 다운로드'}</button>
@@ -120,5 +98,5 @@ function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:numbe
     {error && <p className="lbl" role="alert">{error}</p>}
     {fallback && <><p className="lbl">자동 복사를 사용할 수 없습니다. 선택된 경로를 직접 복사해 주세요.</p>
       <textarea ref={manual} value={resolved} readOnly aria-label="원본 파일 경로" style={{width:'100%',boxSizing:'border-box'}} /></>}
-  </div>;
+  </ContextMenu>;
 }

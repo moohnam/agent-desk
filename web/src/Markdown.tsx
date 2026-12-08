@@ -11,7 +11,7 @@ import { documentPath, isDocumentLink, isCodeLink } from './documentLinks.ts';
 import { DocumentLink } from './DocumentLink.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { CONVERSATION_REMARK_PLUGINS, MARKDOWN_REHYPE_PLUGINS, MARKDOWN_REMARK_PLUGINS } from './markdownMath.ts';
-import { prepareMarkdown } from './markdownSource.ts';
+import { codeBlockText, prepareMarkdown } from './markdownSource.ts';
 import type { Element, ElementContent } from 'hast';
 import { TableChart } from './TableChart.tsx';
 import { MarkdownImage } from './MarkdownImage.tsx';
@@ -34,16 +34,17 @@ export const isLocalLink = (href: string | undefined) =>
 
 const CopySource = createContext<{ markdown: ReturnType<typeof prepareMarkdown>; onNotice?: (message: string) => void } | null>(null);
 
-function useBlockCopy(node: ExtraProps['node'], label: string) {
+function useBlockCopy(node: ExtraProps['node'], label: string, content?: () => string) {
   const source = useContext(CopySource);
   const position = node?.position;
   if (!source || position?.start.offset == null || position.end.offset == null) return null;
-  return <CopyButton text={() => source.markdown.blockSource(position)} label={label} onNotice={source.onNotice} />;
+  return <CopyButton text={content ?? (() => source.markdown.blockSource(position))} label={label} onNotice={source.onNotice} />;
 }
 
 function CodeBlock({ node, ...props }: ComponentProps<'pre'> & ExtraProps) {
   const source = mermaidSource(node);
-  const copy = useBlockCopy(node, source == null ? '코드 블록 Markdown 복사' : 'Mermaid Markdown 복사');
+  // Copying a code block yields its code, ready to paste; tables still copy their Markdown.
+  const copy = useBlockCopy(node, source == null ? '코드 복사' : 'Mermaid 코드 복사', () => source ?? codeBlockText(node));
   if (source != null) return <MermaidBlock source={source} copy={copy} />;
   const pre = <pre {...props} />;
   return copy ? <div className="markdown-copy-block">{pre}{copy}</div> : pre;
