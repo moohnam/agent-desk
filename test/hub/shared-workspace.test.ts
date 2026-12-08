@@ -223,8 +223,31 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
    assert.equal(response.status,403,'a remote browser cannot open the hub OS');
   }
   assert.equal(osOpens,0);
+  const download=url+'/api/file-download?'+new URLSearchParams({source:source.id,task_id:task.id,href:'docs/index.html'});
+  assert.equal((await fetch(download)).status,401);
+  const attachment=await fetch(download,{headers:{cookie}});
+  assert.equal(attachment.status,200);
+  assert.match(attachment.headers.get('content-disposition')??'',/^attachment;/);
+  assert.equal(await attachment.text(),readFileSync(join(f.project,'docs','index.html'),'utf8'));
   const sourcePath=await fetch(url+`/api/workspaces/${source.id}/file-path?`+new URLSearchParams({task_id:task.id,href:'docs/note.md:12'}),{headers:{cookie}});
   assert.equal(sourcePath.status,200);assert.deepEqual(await sourcePath.json(),{path:realpathSync(join(f.project,'docs','note.md'))});
+  // The source file menu uses the same real runner endpoints even before an engine starts.
+  writeFileSync(join(f.project,'source.ts'),'export const source = true;\n');
+  writeFileSync(join(f.project,'image.png'),'not code');
+  writeFileSync(join(f.dir,'outside.ts'),'outside');symlinkSync(join(f.dir,'outside.ts'),join(f.project,'escape.ts'));
+  for(const taskId of [task.id,withoutSession.id]) {
+   const query=new URLSearchParams({task_id:taskId,href:'source.ts#L1'});
+   const codePath=await fetch(url+`/api/workspaces/${source.id}/file-path?`+query,{headers:{cookie}});
+   assert.equal(codePath.status,200);assert.deepEqual(await codePath.json(),{path:realpathSync(join(f.project,'source.ts'))});
+   query.set('source',source.id);
+   const codeDownload=await fetch(url+'/api/file-download?'+query,{headers:{cookie}});
+   assert.equal(codeDownload.status,200);assert.match(codeDownload.headers.get('content-disposition')??'',/source.ts/);
+   assert.equal(await codeDownload.text(),'export const source = true;\n');
+   for(const href of ['image.png','escape.ts']) {
+    const rejected=await fetch(url+`/api/workspaces/${source.id}/file-path?`+new URLSearchParams({task_id:taskId,href}),{headers:{cookie}});
+    assert.equal(rejected.status,href==='image.png'?400:403);
+   }
+  }
   assert.equal((await fetch(url+remote.body.url,{headers:{origin:'null'}})).status,200);
   const renew=()=>fetch(url+'/api/preview',{method:'PUT',headers:{'content-type':'application/json',cookie},body:JSON.stringify({id:remote.body.url.split('/')[2]})});
   assert.equal((await renew()).status,200);

@@ -6,7 +6,7 @@ import ReactMarkdown, { defaultUrlTransform, type ExtraProps, type Components } 
 import 'katex/dist/katex.min.css';
 import { MermaidBlock } from './MermaidBlock.tsx';
 import { mermaidSource } from './mermaid.ts';
-import { documentPath, isDocumentLink } from './documentLinks.ts';
+import { documentPath, isDocumentLink, isCodeLink } from './documentLinks.ts';
 import { DocumentLink } from './DocumentLink.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { CONVERSATION_REMARK_PLUGINS, MARKDOWN_REHYPE_PLUGINS, MARKDOWN_REMARK_PLUGINS } from './markdownMath.ts';
@@ -16,7 +16,15 @@ import { MarkdownImage } from './MarkdownImage.tsx';
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
 const APP_LINK = /^(akb|lectern|file):/i;
 // agent-desk links reach the anchor below as written, which keeps only well-formed message links as links.
-const transformUrl = (url: string) => (APP_LINK.test(url) || /^agent-desk:/i.test(url)) ? url : defaultUrlTransform(url);
+const transformUrl = (url: string) => {
+  if (APP_LINK.test(url) || /^agent-desk:/i.test(url)) return url;
+  // A bare filename with a line suffix looks like a URL scheme to Markdown.
+  if (/^[^/:?#]+:\d+(?::\d+)?(?:-\d+)?$/.test(url)) {
+    const relative = './' + url;
+    if (isCodeLink(relative) || isDocumentLink(relative)) return relative;
+  }
+  return defaultUrlTransform(url);
+};
 
 export const isLocalLink = (href: string | undefined) =>
   !!href && (APP_LINK.test(href) || (!/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith('#') && !href.startsWith('//')));
@@ -68,7 +76,7 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
             event.preventDefault(); openMessageLink(props.href!);
           }} />;
           if (!onLocalLink || !isLocalLink(props.href)) return <a {...props} target="_blank" rel="noreferrer" />;
-          const path=documentPath(props.href!,linkBase), document=!!taskId&&isDocumentLink(path);
+          const path=documentPath(props.href!,linkBase), document=!!taskId&&(isDocumentLink(path)||isCodeLink(path));
           if (document) return <DocumentLink {...props} path={path} taskId={taskId!} previewId={resourceBase?.match(/^\/_preview\/([^/]+)\//)?.[1]} onPreview={()=>onLocalLink(path)} />;
           return <a {...props} className="local-link"
             title={`로컬 앱으로 열기: ${path}`}
