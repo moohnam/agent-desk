@@ -1,5 +1,5 @@
 import { Select } from './Select.tsx';
-import {CodeSourcePicker,type SourceChoice} from './CodeSourcePicker.tsx';
+import {CodeSourceButton,type SourceChoice} from './CodeSourcePicker.tsx';
 import { GithubCodeMenu } from './GithubCodeMenu.tsx';
 import { imeKey, latinKey } from './keys.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
@@ -30,7 +30,6 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   const [target,setTarget]=useState('');
   const [branches,setBranches]=useState<NonNullable<CodeViewResult['branches']>>([]);
   const [worktrees,setWorktrees]=useState<NonNullable<CodeViewResult['worktrees']>>([]);
-  const [picker,setPicker]=useState(false);
   const [pr,setPr]=useState<SourceChoice>();
   const [prRefresh,setPrRefresh]=useState(0);
   const [outlet,setOutlet]=useState<HTMLElement|null>(null);
@@ -358,13 +357,11 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   }}>
     <header><strong>{pr?'PR 변경':content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu pr={pr?.value??''} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={()=>{if(pr){setPrRefresh(n=>n+1);return;}refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     <div className="code-scope-bar">
-      <button className="code-source-trigger" aria-label="변경 기준" aria-haspopup="dialog" onClick={()=>setPicker(true)}>
-        {pr?.label??(snapshot?.data.git===false?'PR 열기':target?branchLabel(target):commit?history.find(c=>c.id===commit)?.subject??commit.slice(0,8):'미커밋 변경')} ▾
-      </button>
+      <CodeSourceButton repo={snapshot?.data.githubRepo} local={snapshot?.data.git===false?[]:choices} onPick={pickSource}
+        label={pr?.label??(snapshot?.data.git===false?'PR 열기':target?branchLabel(target):commit?history.find(c=>c.id===commit)?.subject??commit.slice(0,8):'미커밋 변경')}/>
       {!pr && target && <label>기준 <Select searchable aria-label="기준 브랜치" value={base} onChange={e=>selectLocal('',e.target.value,target)}>
         {branches.filter(b=>b.ref!==target).map(b=><option key={b.ref} value={b.ref}>{branchLabel(b.ref)}</option>)}
       </Select></label>}
-      {picker && <CodeSourcePicker repo={snapshot?.data.githubRepo} local={snapshot?.data.git===false?[]:choices} onPick={pickSource} onClose={()=>setPicker(false)}/>}
       {!!worktrees.length&&<Select searchable aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path} data-description={item.path}>{item.branch?item.branch.replace('refs/heads/',''):item.path}</option>)}</Select>}
       {!pr&&stats&&snapshot?.data.files.some(file=>file.status!=='unchanged')&&<span className="code-stats" aria-label="비교 범위 변경량">{snapshot!.data.files.filter(file=>file.status!=='unchanged').length}개 변경 파일 <b className="add">+{stats.added}</b> <b className="del">−{stats.deleted}</b>{stats.binary>0&&` · 바이너리 ${stats.binary}개`}{stats.unknown>0&&` · 미집계 ${stats.unknown}개 (합계 제외)`}</span>}
     </div>

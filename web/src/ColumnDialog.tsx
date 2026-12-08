@@ -94,7 +94,7 @@ export function ColumnDialog({ column, projects, tasks, channels = [], onManageC
             ))}
           </div>
         </div>
-        <label className="field"><span className="lbl">검색어<small>본문·작업 제목</small></span>
+        <label className="field"><span className="lbl">검색어<small>본문 · fzf 문법</small></span>
           <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         </>}

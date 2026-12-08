@@ -79,7 +79,10 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
           const marks=points.map(({row,cx:p},j)=>{
             const v=number(row[col]); if(v===undefined){ move=true;return null; }
             const y=py(v);
-            line+=(move?'M':'L')+p+' '+y+' ';move=false;
+            if (type === 'line') {
+              line+=(move?'M':'L')+p+' '+y+' ';
+              move=false;
+            }
             const title=<title>{row[x]} · {name(col)} · {row[col]}</title>;
             return type==='line'?<circle key={j} cx={p} cy={y} r={2} fill={color}>{title}</circle>:<rect key={j} x={p-ys.length*w/2+w*k} y={Math.min(y,py(0))} width={w} height={Math.abs(py(0)-y)} fill={color}>{title}</rect>;
           });

@@ -86,8 +86,11 @@ test('a column filter matches by task, kind, status and text', () => {
   const task = { id: 't1', project_id: 'p1', status: 'done', title: 'CI' } as TaskView;
   assert.ok(matches({ taskIds: ['t1'], kinds: ['assistant'], statuses: ['done'], query: 'build' }, post, task));
   assert.ok(!matches({ statuses: ['running'] }, post, task));
-  assert.ok(matches({ query: 'ci' }, post, task), 'the task title counts');
+  assert.ok(!matches({ query: 'ci' }, post, task), 'only what the post says is searched, not its task title');
   assert.ok(!matches({ query: 'deploy' }, post, task));
+  assert.ok(!matches({ query: 'fxd bld' }, post, task), 'plain words are found as written');
+  assert.ok(matches({ query: "'fxd 'bld" }, post, task), 'fuzzy terms, all required');
+  assert.ok(matches({ query: 'deploy | ^fixed' }, post, task), 'alternatives and a line prefix');
 });
 
 

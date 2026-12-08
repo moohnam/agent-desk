@@ -135,6 +135,33 @@ test('feed filters narrow by task and by search text', () => {
   assert.deepEqual({ ...s.countFeed({ q: 'alpha' }) }, { posts: 2, tasks: 2 });
 });
 
+test('search text matches only what posts say, in fzf extended syntax', () => {
+  const s = store(['배포작업', 't2']);
+  s.addEvent('s-배포작업', '배포작업', 'user', { text: '로그를 확인해 주세요' });
+  s.addEvent('s-t2', 't2', 'assistant', { text: '배포가 실패했습니다\n원인: 권한 부족' });
+  s.addEvent('s-t2', 't2', 'assistant', { text: '롤백을 마쳤습니다' });
+  s.addEvent('s-t2', 't2', 'assistant', { text: '배포\n실패' });
+  const texts = (q: string) => s.listFeed(100, undefined, { q }).map((e) => (e.payload as { text: string }).text).sort();
+  assert.deepEqual(texts('배포작업'), [], 'a word only in the task title finds nothing');
+  assert.deepEqual(texts('배실'), [], 'a plain word is found as written');
+  assert.deepEqual(texts("'배실"), ['배포가 실패했습니다\n원인: 권한 부족'], 'fuzzy letters in order within one line');
+  assert.deepEqual(texts('"배포가 실패"'), ['배포가 실패했습니다\n원인: 권한 부족'], 'a quoted phrase');
+  assert.deepEqual(texts('^원인'), ['배포가 실패했습니다\n원인: 권한 부족'], 'a line prefix');
+  assert.deepEqual(texts('마쳤습니다$ | ^실패$'), ['롤백을 마쳤습니다', '배포\n실패'], 'alternatives, a suffix and a whole line');
+  assert.deepEqual(texts('배포 !권한'), ['배포\n실패'], 'all terms, one negated');
+  assert.deepEqual({ ...s.countFeed({ q: '배포 || 롤백' }) }, { posts: 3, tasks: 1 });
+  // A number too large for a JS number reaches the matcher as text instead of failing every search.
+  s.addEvent('s-t2', 't2', 'assistant', { text: 9007199254740993 });
+  assert.deepEqual(texts('마쳤습니다$'), ['롤백을 마쳤습니다']);
+  // Routine status events say nothing, so an all-negative query does not fill a page with them.
+  s.addEvent('s-t2', 't2', 'status', { state: 'running' });
+  s.addEvent('s-t2', 't2', 'status', {});
+  s.addEvent('s-t2', 't2', 'status', { state: null });
+  s.addEvent('s-t2', 't2', 'status', { state: 'error', detail: { message: '배포 중단' } });
+  const states = s.listFeed(100, undefined, { q: '!zzz' }).filter((e) => e.kind === 'status').map((e) => (e.payload as { state: string }).state);
+  assert.deepEqual(states, ['error']);
+});
+
 test('a task-scoped search finds unloaded imported history and excludes the same phrase in another task', () => {
   const s = store(['t1', 't2']);
   s.importEvents('s-t1', 't1', Array.from({ length: 600 }, (_, i) => ({

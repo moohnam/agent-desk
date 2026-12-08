@@ -21,7 +21,7 @@ test('unchanged posts reuse placement across unrelated task and header updates',
   assert.notEqual(layout([...posts], base, tasks), first);
 });
 
-test('filter-dependent task changes invalidate layout, including deletion and title search', () => {
+test('filter-dependent task changes invalidate layout, including deletion', () => {
   const layout = createFeedLayout(), tasks = new Map([['a', task('a')], ['b', task('b')]]);
   for (const filter of [{statuses: ['running']}, {projectIds: ['p']}, {query: 'alpha'}] as ColumnDef['filter'][]) {
     tasks.set('a', task('a')); tasks.set('b', task('b'));

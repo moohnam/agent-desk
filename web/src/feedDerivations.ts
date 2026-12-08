@@ -26,8 +26,7 @@ type Entry = { key: string; tasks: Map<string, TaskView | undefined>; placed: Pl
 /** Only fields consulted by matches can invalidate a column with unchanged posts. */
 function sameFilterTask(a: TaskView | undefined, b: TaskView | undefined, filter: ColumnDef['filter']) {
   return (!filter.projectIds?.length || a?.project_id === b?.project_id)
-    && (!filter.statuses?.length || a?.status === b?.status)
-    && (!filter.query?.trim() || a?.title === b?.title);
+    && (!filter.statuses?.length || a?.status === b?.status);
 }
 
 /** One slot per grouping mode: shared feeds don't evict each other, and filters cannot accumulate. */
@@ -41,7 +40,7 @@ export function createFeedLayout() {
       return old.placed;
     }
     const relevant = new Map<string, TaskView | undefined>();
-    if (def.filter.projectIds?.length || def.filter.statuses?.length || def.filter.query?.trim()) {
+    if (def.filter.projectIds?.length || def.filter.statuses?.length) {
       for (const post of posts) relevant.set(post.taskId, tasks.get(post.taskId));
     }
     const filtered = posts.filter(post => matches(def.filter, post, tasks.get(post.taskId)));

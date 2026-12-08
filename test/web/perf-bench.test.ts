@@ -73,3 +73,34 @@ for (const scenario of ['code-panel', 'code-panel-settled']) test(`${scenario} c
     assert.deepEqual(result.checks.filter(check => !check.passed).map(check => check.metric), [metric]);
   }
 });
+
+test('permission and source-picker comparisons detect a regression in each measured action', () => {
+  for (const [scenario, names] of [
+    ['permission-rules', ['openMs', 'editMs', 'saveMs']],
+    ['approval-queue', ['arrivalMs', 'approveMs']],
+    ['code-source', ['openMs', 'branchDomMs', 'commitDomMs', 'prDomMs', 'diffMs']],
+  ] as const) {
+    const before = Object.fromEntries(names.map(key => [key, 100]));
+    assert.equal(comparePerformance(scenario, before, before).passed, true);
+    for (const key of names)
+      assert.equal(comparePerformance(scenario, before, {...before, [key]: 130}).passed, false);
+  }
+});
+
+test('source search compares DOM latency independently of frame scheduling', () => {
+  const base={openMs:30,diffMs:30,branchDomMs:0.5,commitDomMs:0.5,prDomMs:0.5,commitFrameMs:20};
+  assert.equal(comparePerformance('code-source',base,{...base,commitFrameMs:200}).passed,true);
+  assert.equal(comparePerformance('code-source',base,{...base,commitDomMs:5}).passed,false);
+});
+
+test('panel baselines detect a single slow action and retained heap or DOM growth', () => {
+  const current={arrivalMs:100,approveMs:120};
+  const base={current,worst:{...current},retained:{jsHeapBytes:8*1024*1024,domNodes:4000}};
+  assert.equal(compareSummaries('approval-queue',base,base).passed,true);
+  for (const changed of [
+    {...base,worst:{...current,approveMs:1500}},
+    {...base,retained:{...base.retained,jsHeapBytes:58*1024*1024}},
+    {...base,retained:{...base.retained,domNodes:40000}},
+  ]) assert.equal(compareSummaries('approval-queue',base,changed).passed,false);
+  assert.throws(()=>compareSummaries('approval-queue',base,{current}));
+});

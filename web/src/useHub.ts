@@ -10,6 +10,7 @@ import { needsEventRefresh, noteRevision, onNoteChange, reportNoteChange, visibl
 import { reportSubagent } from './subagents.tsx';
 import type { Approval, Channel, ChannelEntry, ColumnDef, ColumnFilter, EventKind, HubEvent, HubMessage, PostKind, Project, Question, TaskView } from './types.ts';
 import type { AccessView, RunnerConnectionProblem } from '../../shared/api.ts';
+import { matchesSearchText } from '../../shared/search-query.ts';
 
 const FEED_CAP = 3000;
 /** How long an open thread gathers cut live events before fetching them whole. */
@@ -204,9 +205,11 @@ export function useHub() {
     // agents send many a second; one render per batch instead of one per message.
     let batch: HubMessage[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let urgentFlush = false;
     let projectTimer:ReturnType<typeof setTimeout>|undefined;
     const flush = () => {
       timer = undefined;
+      urgentFlush = false;
       const ms = batch;
       batch = [];
       const tasks = new Map<string, TaskView>();
@@ -334,7 +337,16 @@ export function useHub() {
         };
         es.onmessage=msg=>{
           const mapped=mapMessage(source.id,source.view_index,JSON.parse(msg.data));
-          if(mapped){api.remember(source.id,mapped);batch.push(mapped);timer??=setTimeout(flush,SSE_BATCH_MS);}
+          if (!mapped) return;
+          api.remember(source.id,mapped);
+          batch.push(mapped);
+          if (!urgentFlush && (mapped.type === 'approval' || mapped.type === 'question')) {
+            clearTimeout(timer);
+            urgentFlush = true;
+            timer = setTimeout(flush, 0);
+          } else {
+            timer ??= setTimeout(flush, SSE_BATCH_MS);
+          }
         };
       }
     };
@@ -396,10 +408,9 @@ function accepts(q: FeedQuery, e: HubEvent, task: TaskView | undefined): boolean
   return !q.kinds || q.kinds.includes(e.kind);
 }
 
+/** The hub's search rule (shared/search-query.ts): only the note's text, not its task's title. */
 function matchesNoteQuery(q: FeedQuery, event: HubEvent, task: TaskView | undefined): boolean {
-  const query = q.q?.toLowerCase();
-  return accepts(q, event, task) && (!query || String(event.payload.text ?? '').toLowerCase().includes(query)
-    || !!task?.title.toLowerCase().includes(query));
+  return accepts(q, event, task) && (!q.q?.trim() || matchesSearchText(q.q, String(event.payload.text ?? '')));
 }
 
 /** `total`: the column's posts in the hub's database, and their tasks; unknown until counted. */

@@ -145,6 +145,7 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
     const page=await browser.newPage();
     let active='personal';
     const reads=[];
+    let loginReads=0;
     await page.setRequestInterception(true);
     page.on('request',req=>{
       const path=new URL(req.url()).pathname;
@@ -154,7 +155,7 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
       const state={accounts:['personal','work'].map(login=>({login,active:login===active,valid:true})),environmentToken:false};
       let body=state;
       if(path.endsWith('/prs'))body={items:[{number:2,title:'GitHub 계정 메뉴'}]};
-      if(path.endsWith('/login')) body={pending:false};
+      if(path.endsWith('/login')) { loginReads++; body={pending:false}; }
       if(path.endsWith('/diff')) {
         reads.push(input.login);
         body={diff:'+'+input.login};
@@ -175,6 +176,7 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
     await page.keyboard.press('Enter');
     const shows=user=>page.waitForFunction(u=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+'+u,{},user);
     await shows('personal');
+    assert.equal(loginReads,1);
     assert.equal(await page.$eval('[aria-label="코드 새로고침"]',b=>b.title),'현재 PR 변경 내용 다시 읽기');
     await page.locator('[aria-label="코드 뷰 더 보기"]').click();
     await page.locator('.code-github button::-p-text(@work)').click();

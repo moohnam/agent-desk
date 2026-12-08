@@ -20,3 +20,4 @@
 .thread.permission-open > .thread-head{grid-column:1/-1}.permission-panel{grid-row:2/4}.thread.permission-open .reply-tools{flex-wrap:wrap}.deck.phone .thread-head [aria-label=Whitelist]{display:inline-flex}.whitelist-mark{color:var(--good,#15803d)}.permission-conflict{border:1px solid var(--border);padding:8px}
 
 .permission-body .select-control{display:flex;width:100%}
+.permission-list { border:0; padding:0; margin:0; min-width:0; }
