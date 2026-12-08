@@ -1,0 +1,52 @@
+import { useMemo, useState, type ReactNode } from 'react';
+
+function number(value:string|undefined) {
+  const s = value?.trim();
+  if (!s || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s)) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : undefined;
+}
+export function TableChart({heads,rows,children}:{heads:string[];rows:string[][];children:ReactNode}) {
+  const numeric = useMemo(()=>heads.map((_,i)=>i).filter(i=>{
+    let found = 0;
+    return rows.some(row=>number(row[i]) !== undefined && ++found === 2);
+  }),[heads,rows]);
+  const [show,setShow] = useState(false), [x,setX] = useState(0);
+  const [chosen,setChosen] = useState<number[]>(), [type,setType] = useState('bar');
+  if (heads.length<2 || !numeric.length) return <>{children}</>;
+  const ys = (chosen ?? [numeric.find(i=>i!==x) ?? numeric[0]]).filter(i=>numeric.includes(i) && i!==x);
+  const name = (i:number)=>heads[i] || (i+1)+'열';
+  const colors = ['#457bc0','#c26934','#398064','#ae5281','#6c65ae'];
+  const data = show ? rows.slice(0,500) : [];
+  let low = 0, high = 0;
+  for (const row of data) for (const i of ys) {
+    const v = number(row[i]); if (v!==undefined) { low=Math.min(low,v); high=Math.max(high,v); }
+  }
+  const scale = Math.max(Math.abs(low),Math.abs(high),1);
+  const py = (v:number)=>152-140*((v/scale-low/scale)/((high/scale-low/scale)||1));
+  const step = 580/Math.max(data.length,1), px = (i:number)=>40+(i+0.5)*step;
+  return <div><button type="button" aria-pressed={show} onClick={()=>setShow(!show)}>{show?'표 보기':'그래프 보기'}</button>
+    {!show ? children : <div>
+      <label>X축 <select value={x} onChange={e=>setX(Number(e.target.value))}>{heads.map((_,i)=><option key={i} value={i}>{name(i)}</option>)}</select></label>
+      <fieldset><legend>Y축</legend>{numeric.filter(i=>i!==x).map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={e=>setChosen(e.target.checked?[...ys,i]:ys.filter(j=>j!==i))}/>{name(i)}</label>)}</fieldset>
+      <label>그래프 종류 <select value={type} onChange={e=>setType(e.target.value)}><option value="bar">막대</option><option value="line">꺾은선</option></select></label>
+      {ys.length===0 ? <p>Y축에 표시할 숫자 열을 선택하세요.</p> : <svg viewBox="0 0 640 185" role="img" aria-label={ys.map(name).join(', ')+' 그래프'} style={{width:'100%'}}>
+        <path d={'M40 '+py(0)+'H620'} stroke="currentColor"/>
+        {ys.map((col,k)=>{
+          const color=colors[k%colors.length], w=step/(ys.length+1);
+          let line='', move=true;
+          const marks=data.map((row,j)=>{
+            const v=number(row[col]); if(v===undefined){ move=true;return null; }
+            const p=px(j), y=py(v);
+            line+=(move?'M':'L')+p+' '+y+' ';move=false;
+            const title=<title>{row[x]} · {name(col)} · {row[col]}</title>;
+            return type==='line'?<circle key={j} cx={p} cy={y} r={2} fill={color}>{title}</circle>:<rect key={j} x={p-ys.length*w/2+w*k} y={Math.min(y,py(0))} width={w} height={Math.abs(py(0)-y)} fill={color}>{title}</rect>;
+          });
+          return <g key={col}>{type==='line'&&<path d={line} fill="none" stroke={color}/>}{marks}</g>;
+        })}
+        {data.map((row,i)=>i%Math.max(1,Math.ceil(data.length/6))===0&&<text key={i} x={px(i)} y={175} textAnchor="middle" fill="currentColor" fontSize={10}>{row[x]?.slice(0,12)}</text>)}
+      </svg>}
+      {rows.length>500&&<small>처음 500행을 표시합니다.</small>}
+    </div>}
+  </div>;
+}
