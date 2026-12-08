@@ -168,6 +168,8 @@ CREATE TABLE IF NOT EXISTS event (
   ts TEXT NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, edited_at TEXT);
 CREATE INDEX IF NOT EXISTS event_task ON event(task_id, id);
 CREATE INDEX IF NOT EXISTS event_time ON event(ts, id);
+CREATE INDEX IF NOT EXISTS event_assistant_stream ON event(session_id, json_extract(payload_json, '$.streamId'))
+  WHERE kind='assistant' AND json_valid(payload_json) AND json_extract(payload_json, '$.streamId') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS event_turn_input ON event(task_id, session_id, id DESC)
   WHERE kind='user' AND json_valid(payload_json) AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1;
 CREATE TABLE IF NOT EXISTS subagent (
@@ -644,6 +646,14 @@ export class Store {
   updateUserEvent(taskId: string, id: number, editedAt: string, payload: unknown) {
     this.db.prepare("UPDATE event SET edited_at = ?, payload_json = ? WHERE task_id = ? AND id = ? AND kind = 'user'")
       .run(editedAt, JSON.stringify(payload), taskId, id);
+  }
+  assistantStreamEvent(sessionId: string, streamId: string): Event | undefined {
+    const row = this.db.prepare(`SELECT * FROM event WHERE session_id=? AND kind='assistant'
+      AND json_valid(payload_json) AND json_extract(payload_json,'$.streamId')=? ORDER BY id LIMIT 1`).get(sessionId, streamId) as EventRow | undefined;
+    return row && readEventRow(row);
+  }
+  updateAssistantEvent(id: number, payload: unknown) {
+    this.db.prepare("UPDATE event SET payload_json=? WHERE id=? AND kind='assistant'").run(JSON.stringify(payload), id);
   }
   deleteUserEvent(taskId: string, id: number): boolean {
     return this.db.prepare("DELETE FROM event WHERE task_id = ? AND id = ? AND kind = 'user'").run(taskId, id).changes !== 0;

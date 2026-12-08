@@ -142,6 +142,9 @@ test('old local daemon rejects pinned skills and continues to accept plain input
     assert.equal(client.has('s'), false);
     assert.throws(() => client.handle({type:'start', sessionId:'custom', engine:'codex', cwd:temp, prompt:'원문', permissionMode:'default', instructions:'사용자 지침'}), /사용자 지침/);
     assert.equal(client.has('custom'), false);
+    assert.equal(client.agyForkSupported, false);
+    assert.throws(() => client.handle({type:'start',sessionId:'agy-fork',engine:'agy',cwd:temp,prompt:'child',permissionMode:'default',resume:'parent',fork:true}), /AGY.*#fork.*업데이트/);
+    assert.equal(client.has('agy-fork'), false);
     client.handle({ type: 'start', sessionId: 's', engine: 'codex', cwd: temp, prompt: '일반 원문', permissionMode: 'default' });
     assert.throws(() => client.handle({ type: 'send', sessionId: 's', text: '추가 원문', skills: ['parent'], steer: true, skillSnapshot: snapshot }), /고정 스킬 버전/);
     assert.throws(() => client.handle({type:'send',sessionId:'s',text:'현재 턴',steer:true,requiresAgySteering:true}), /AGY 현재 턴/);

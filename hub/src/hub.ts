@@ -33,7 +33,7 @@ import { RemoteRunners } from './runner/remote-hub.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { steeringSkillText } from './runner/skill-input.ts';
 import { collectSkillBundle } from './shared-skill-sync.ts';
-import { ASK_USER, type Answers, type LiveSession, type RunnerToHub, type SkillSnapshot } from '../../shared/protocol.ts';
+import { ASK_USER, validAssistantSnapshot, type Answers, type LiveSession, type RunnerToHub, type SkillSnapshot } from '../../shared/protocol.ts';
 
 type MessageContext = Pick<UserPayload, 'channel_context' | 'note_context' | 'request_mentions'>;
 type MessageOptions = { asyncQuestionId?: number; asyncQuestionText?: string; noteOnly?: boolean; codeReview?: boolean };
@@ -635,7 +635,7 @@ export class Hub extends DeskCore {
     });
     this.store.origins.claim(sessionId);
     this.runner.handle({
-      type: 'start', sessionId, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId), engine, cwd: project.root_path, prompt:notePrompt(prompt, context.note_context)+(this.connectorBroker?.inputNote(sessionId)??''), permissionMode,
+      type: 'start', sessionId, assistantStreaming: true, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId), engine, cwd: project.root_path, prompt:notePrompt(prompt, context.note_context)+(this.connectorBroker?.inputNote(sessionId)??''), permissionMode,
       ...(createDirectory && { createDirectory: true }),
       model: model ?? undefined, effort: effort ?? undefined, skills: c.skills, skillsHome: this.skills.home, skillSnapshot,
     });
@@ -945,6 +945,12 @@ export class Hub extends DeskCore {
     return { task };
   }
 
+  private unresolvedAgyFork(session: Session | undefined) {
+    return !!session && session.engine === 'agy' && !session.engine_session_id && !!this.store.database.prepare(`SELECT 1 FROM event
+      WHERE task_id=? AND session_id=? AND kind='user' AND json_valid(payload_json)
+        AND json_extract(payload_json,'$.delivery')='fork' LIMIT 1`).get(session.task_id,session.id);
+  }
+
   /** Hands a message to the session: to the live one, or by resuming the conversation. */
   private dispatch(sessionId: string, body: string, skills: string[], steer = false, skillSnapshot?: SkillSnapshot, requestInputId?: string, inputEventId?: number) {
     requireAdmission();
@@ -982,11 +988,14 @@ export class Hub extends DeskCore {
       warn();
       this.runner.handle({ type: 'send', sessionId, ...(steer && session.engine === 'agy' && {requiresAgySteering:true as const}), ...(inputEventId !== undefined && {inputEventId}), ...(requestInputId && {requestInputId}), text: body+(this.connectorBroker?.inputNote(sessionId)??''), skills, steer, skillSnapshot });
     } else {
+      // Until the fork reports its own engine identity, restarting without resume would lose its history.
+      if (this.unresolvedAgyFork(session))
+        throw new HttpError(409,'AGY 대화 복제가 완료되었는지 확인할 수 없습니다. 원래 작업에서 #fork를 다시 요청하세요.');
       // A new engine process: whatever ran in the background before went with the old one.
       this.background.delete(sessionId);
       warn();
       this.runner.handle({
-        type: 'start', sessionId, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId,context), requestInputId, instructions: this.startInstructions(sessionId, sessionId), engine: engineOf(session.engine), cwd: session.cwd, prompt: body+(this.connectorBroker?.inputNote(sessionId)??''),
+        type: 'start', sessionId, assistantStreaming: true, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId,context), requestInputId, instructions: this.startInstructions(sessionId, sessionId), engine: engineOf(session.engine), cwd: session.cwd, prompt: body+(this.connectorBroker?.inputNote(sessionId)??''),
         resume: session.engine_session_id ?? undefined, permissionMode: session.permission_mode,
         model: session.model ?? undefined, effort: session.effort ?? undefined, skills, skillsHome: this.skills.home, skillSnapshot,
       });
@@ -1093,6 +1102,8 @@ export class Hub extends DeskCore {
 
   /** Discards a session's waiting messages, saying so in the task with their text. */
   private dropQueue(sessionId: string, taskId: string, why: string, preserveScheduled = false) {
+    // A failed or disconnected fork can never turn its queued follow-ups into an empty conversation.
+    if (preserveScheduled && this.unresolvedAgyFork(this.store.getSession(sessionId))) return;
     const queued = this.store.queued({ sessionId });
     if (preserveScheduled && queued.some(q => q.kind === 'scheduled')) this.retryScheduledReply(sessionId);
     const retained = new Set<string | null>();
@@ -1175,6 +1186,7 @@ export class Hub extends DeskCore {
     this.requireSkillSnapshotRunner(skillSnapshot, parent.id);
     const permissionMode = c.mode ?? parent.permission_mode;
     const engine = engineOf(parent.engine);
+    if (engine === 'agy') this.remotes.requireAgyFork(parent.id);
     const selection = engine === 'pi' ? this.settings().pi : parent;
     const model = c.model ?? selection.model, effort = c.effort ?? selection.effort;
     if (engine === 'pi' && !model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
@@ -1196,7 +1208,7 @@ export class Hub extends DeskCore {
     this.addEvent(parent.id, parentId, 'status', { kind: 'status', state: 'forked', detail: { task_id: task.id, title: task.title, seq: task.seq } });
     this.store.origins.claim(sessionId);
     this.runner.handle({
-      type: 'start', sessionId, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId), engine, cwd: parent.cwd, prompt: notePrompt(c.body, context.note_context)+(this.connectorBroker?.inputNote(sessionId)??''), resume: parent.engine_session_id, fork: true,
+      type: 'start', sessionId, assistantStreaming: true, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId), engine, cwd: parent.cwd, prompt: notePrompt(c.body, context.note_context)+(this.connectorBroker?.inputNote(sessionId)??''), resume: parent.engine_session_id, fork: true,
       permissionMode, model: model ?? undefined, effort: effort ?? undefined, skills: c.skills, skillsHome: this.skills.home, skillSnapshot,
     });
     this.busy.add(sessionId);
@@ -1295,7 +1307,7 @@ export class Hub extends DeskCore {
     this.addEvent(sessionId, taskId, 'user', { text, skills: [], handoff: 'reset', ...(watermark != null && { async_question_watermark: watermark }), ...(queuedAt && { queued_at: queuedAt }) });
     this.store.origins.claim(sessionId);
     this.runner.handle({
-      type: 'start', sessionId, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId, old.id), engine, cwd: old.cwd ?? '', prompt: text+(this.connectorBroker?.inputNote(sessionId)??''), permissionMode: old.permission_mode,
+      type: 'start', sessionId, assistantStreaming: true, requestCredential: this.requests.sessionCredential(sessionId), connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId, old.id), engine, cwd: old.cwd ?? '', prompt: text+(this.connectorBroker?.inputNote(sessionId)??''), permissionMode: old.permission_mode,
       model: model ?? undefined, effort: effort ?? undefined, skills: [], skillsHome: this.skills.home,
     });
     this.busy.add(sessionId);
@@ -1469,6 +1481,7 @@ export class Hub extends DeskCore {
         this.store.updateSession(session.id, { engine_session_id: m.engineSessionId });
         break;
       case 'event':
+        if (m.event.kind === 'assistant' && !validAssistantSnapshot(m.event)) break;
         if (m.event.kind === 'status' && m.event.state === 'request_receipt') {
           const {id,phase,proof,approvalId} = m.event.detail ?? {};
           if(phase==='approval_resolved' && typeof approvalId==='string') {

@@ -1,9 +1,9 @@
 // Antigravity CLI sessions use ACP so native permission prompts can await a Desk decision.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { AgyAcp } from './agy-acp.ts';
+import { AgyAcp, unacceptedAgyPrompt } from './agy-acp.ts';
 import { join } from 'node:path';
-import { MODE_LABEL, type PermissionMode, type ModelName } from '../../../shared/compose.ts';
+import { MODE_LABEL, catalogModelName, variantModelName, type PermissionMode, type ModelName, type Effort } from '../../../shared/compose.ts';
 import { config } from '../config.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
@@ -18,7 +18,7 @@ import type { RunnerEvent } from '../../../shared/protocol.ts';
 
 const AGY_BIN = config.agyBin;
 const APPROVAL_TIMEOUT_MS = 60 * 60_000;
-const DEFAULT_FAMILY: ModelName = 'flash';
+const RECENT_MESSAGE_LIMIT = 256;
 
 type Json = any;
 
@@ -80,7 +80,7 @@ function stopTree(proc: ChildProcess, signal: NodeJS.Signals) {
 }
 
 /** A message waiting for its turn. */
-interface Turn { text: string; inputEventId?: number; skills?: string[]; skillSnapshotHome?: string }
+interface Turn { text: string; order: number; inputEventId?: number; skills?: string[]; skillSnapshotHome?: string }
 
 interface Pending { answer(allow: boolean): void; timer: NodeJS.Timeout }
 
@@ -94,7 +94,7 @@ export const startAgy: StartEngine = (opts) => {
   const children = new AgyChildren(tasks=>{activeChildren=tasks;reportWork();},undefined,subagents);
   let mode = opts.permissionMode;
   let modeVersion = 0;
-  let family: ModelName = opts.model ?? DEFAULT_FAMILY;
+  let family: ModelName | undefined = opts.model;
   let effort = opts.effort;
   let selectedId: string | undefined;
   let selectionVersion = 0;
@@ -102,12 +102,16 @@ export const startAgy: StartEngine = (opts) => {
   let selectionError: Error | undefined;
   let deliveryVersion = 0;
   let deliveryOrder = Promise.resolve();
+  let inputOrder = 0;
   const deferredSends = new Set<symbol>();
   /** The model id the running process uses; a different wanted one restarts it between turns. */
-  let running: string | null = null;
-  /** The model the feed last heard of. */
-  let reported: string | undefined;
-  let conversationId: string | null = opts.fork ? null : opts.resume ?? null;
+  let running: string | undefined | null = null;
+  let runningEffort: Effort | undefined;
+  let nativeModelId: string | undefined;
+  /** Whether the feed has seen this engine start. */
+  let reported = false;
+  let conversationId: string | null = opts.resume ?? null;
+  let forkPending = !!opts.fork;
   let child: ChildProcess | null = null;
   let closing = false;
   /** Ordinary inputs wait for the preceding turn. Steering uses the active ACP session. */
@@ -124,11 +128,33 @@ export const startAgy: StartEngine = (opts) => {
   let modeChange = Promise.resolve();
   let first = true;
   let prompting = false;
+  // The sequence changes for ordinary turns and stays the same for overlapping steering prompts.
+  let turnSeq = 0;
+  const messageTurns = new Map<string, number>();
   let steerActive: ((input: Turn) => void) | undefined;
   let assistantText = '';
+  let messageId: string | undefined;
+  let streamId: string | undefined;
+  let revision = 0;
+  let publishedLength = 0;
+  let publishTimer: NodeJS.Timeout | undefined;
+  const publishText = (complete = false) => {
+    publishTimer = undefined;
+    if ((!complete && publishedLength === assistantText.length) || !assistantText.trim()) return;
+    if (opts.assistantStreaming && (!complete || streamId)) {
+      streamId ??= randomUUID();
+      event({kind:'assistant', text:assistantText, streamId, revision:++revision, ...(complete && {streamComplete:true as const})});
+    } else {
+      event({kind:'assistant', text:assistantText});
+    }
+    publishedLength = assistantText.length;
+  };
   const tools = new Map<string, string>();
   const flushText = () => {
-    if (assistantText.trim()) event({ kind: 'assistant', text: assistantText });
+    clearTimeout(publishTimer);
+    publishText(true);
+    messageId = streamId = undefined;
+    revision = publishedLength = 0;
     assistantText = '';
   };
   const cancelApprovals = () => {
@@ -181,7 +207,24 @@ export const startAgy: StartEngine = (opts) => {
 
   const update = (u: Json) => {
     if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') {
+      if (!acp?.hasPendingPrompt || closing || typeof u.content.text !== 'string') return;
+      if (typeof u.messageId === 'string') {
+        const owner = messageTurns.get(u.messageId);
+        if (owner !== undefined && owner !== turnSeq) return;
+        if (owner === undefined) {
+          messageTurns.set(u.messageId, turnSeq);
+          if (messageTurns.size > RECENT_MESSAGE_LIMIT) messageTurns.delete(messageTurns.keys().next().value!);
+        }
+        if (messageId !== undefined && messageId !== u.messageId) flushText();
+        messageId = u.messageId;
+      }
       assistantText += u.content.text;
+      // Coalesce token deltas. For long answers grow snapshot sizes geometrically.
+      if (opts.assistantStreaming && !publishTimer &&
+          (!publishedLength || assistantText.length - publishedLength >= Math.floor(publishedLength / 8))) {
+        publishTimer = setTimeout(() => publishText(), 250);
+        publishTimer.unref();
+      }
       return;
     }
     if (!['tool_call','tool_call_update'].includes(u?.sessionUpdate) || typeof u.toolCallId !== 'string') return;
@@ -215,8 +258,32 @@ export const startAgy: StartEngine = (opts) => {
     if (version === modeVersion) event({kind:'status',state:'mode',detail:{mode:requested,phase:'applied'}});
   };
 
-  const processFor = async (model: string) => {
-    if (acp && running === model && readySession) return acp;
+  const resolveModel = async (choice: ModelName | undefined, wantedEffort: Effort | undefined, currentId?: string) => {
+    if (!choice && !wantedEffort) return undefined;
+    const inferred = !choice;
+    if (!choice) {
+      if (!currentId) throw new Error('AGY의 현재 모델을 확인할 수 없어 effort를 적용하지 않았습니다. 모델 태그를 함께 지정하세요.');
+      const base = currentId.replace(/-(low|medium|high|xhigh|max|ultra)$/,'');
+      choice = base !== currentId ? variantModelName(base) : catalogModelName('agy',currentId);
+    }
+    const fresh = await runnerModelCatalogs.read('agy');
+    if (!fresh.updatedAt) throw new Error(fresh.error ?? 'agy 모델 목록을 확인하지 못했습니다');
+    const base = currentId?.replace(/-(low|medium|high|xhigh|max|ultra)$/,'');
+    const catalog = base && base !== currentId ? {...fresh,models:fresh.models.filter(model=>model.id.startsWith(`${base}-`))} : fresh;
+    const problem = catalogProblem('agy',choice,wantedEffort,catalog);
+    if (problem) throw new Error(problem);
+    const model = catalogModel(catalog,choice,wantedEffort);
+    if (!model) throw new Error(`agy 모델 목록에 ${choice}이 없습니다`);
+    if (wantedEffort && inferred && model.efforts === null)
+      throw new Error(`${model.label}의 effort 지원을 확인할 수 없습니다. 모델 태그를 함께 지정하세요.`);
+    return model.id;
+  };
+
+  const processFor = async (model: string | undefined, wantedEffort: Effort | undefined, selection: number) => {
+    if (acp && readySession) {
+      if (model !== undefined && nativeModelId === model) return acp;
+      if (model === undefined && running === undefined && runningEffort === wantedEffort) return acp;
+    }
     if (child) {
       if (activity.hasWork() || activeChildren.length || pending.size)
         throw new Error('백그라운드 작업과 승인 요청이 끝난 뒤 모델을 변경하세요');
@@ -229,7 +296,9 @@ export const startAgy: StartEngine = (opts) => {
     delete env.AGENT_DESK_AGY_TOKEN;
     const proc = spawn(AGY_BIN,['acp'],{cwd:opts.cwd,stdio:'pipe',env});
     child=proc;
+    messageTurns.clear();
     running=model;
+    runningEffort=wantedEffort;
     stderrTail.clear();
     proc.stderr.on('data',(chunk:Buffer)=>stderrTail.push(chunk));
     const rpc = new AgyAcp(proc,(method,params,id)=>{
@@ -258,18 +327,42 @@ export const startAgy: StartEngine = (opts) => {
       if (init?.protocolVersion!==1) throw new Error('호환되는 agy ACP v1이 필요합니다');
       const params={cwd:opts.cwd,mcpServers:[]};
       const resumed=!!conversationId;
-      if (conversationId) {
+      let session: Json;
+      if (forkPending) {
+        if (!conversationId) throw new Error('AGY 대화를 복제하려면 원본 세션 ID가 필요합니다');
+        if (!init.agentCapabilities?.sessionCapabilities?.fork)
+          throw new Error('이 agy 버전에서는 대화 복제(#fork)를 지원하지 않습니다. session/fork를 지원하는 버전이 필요합니다');
+        const forked=await rpc.call('session/fork',{...params,sessionId:conversationId});
+        if (typeof forked?.sessionId!=='string' || !forked.sessionId || forked.sessionId===conversationId)
+          throw new Error('agy가 복제된 자식 세션 ID를 반환하지 않았습니다');
+        session=forked;
+        conversationId=forked.sessionId;
+        forkPending=false;
+        emit({type:'engine_session',sessionId,engineSessionId:forked.sessionId});
+      } else if (conversationId) {
         if (!init.agentCapabilities?.sessionCapabilities?.resume && !init.agentCapabilities?.loadSession)
           throw new Error('이 agy 버전에서는 기존 세션을 재개할 수 없습니다');
         const method=init.agentCapabilities?.sessionCapabilities?.resume ? 'session/resume' : 'session/load';
-        await rpc.call(method,{...params,sessionId:conversationId});
+        session=await rpc.call(method,{...params,sessionId:conversationId});
       } else {
         const created=await rpc.call('session/new',params);
         if (typeof created?.sessionId!=='string' || !created.sessionId) throw new Error('agy 세션 ID가 없습니다');
         conversationId=created.sessionId;
+        session=created;
         emit({type:'engine_session',sessionId,engineSessionId:created.sessionId});
       }
-      await rpc.call('session/set_model',{sessionId:conversationId,modelId:model});
+      nativeModelId=typeof session?.models?.currentModelId==='string' ? session.models.currentModelId : undefined;
+      // An omitted model preserves the CLI's new/resumed session choice. An effort-only
+      // request resolves variants of that actual choice, never an arbitrary family default.
+      if (!model && wantedEffort) {
+        model=await resolveModel(undefined,wantedEffort,nativeModelId);
+        if (selection === selectionVersion) selectedId=model;
+      }
+      if (model) {
+        await rpc.call('session/set_model',{sessionId:conversationId,modelId:model});
+        nativeModelId=model;
+        running=model;
+      }
       let version: number;
       do {
         version=modeVersion;
@@ -282,8 +375,8 @@ export const startAgy: StartEngine = (opts) => {
         if (rpc !== acp || closing) throw new Error('agy 연결이 종료되었습니다');
       } while(version!==modeVersion);
       readySession=conversationId!;
-      event({kind:'status',state:reported?'model_changed':'started',detail:{model,cwd:opts.cwd,resumed}});
-      reported=model;
+      event({kind:'status',state:reported?'model_changed':'started',detail:{model:model ?? nativeModelId,cwd:opts.cwd,resumed}});
+      reported=true;
       return rpc;
     } catch(error) {
       if (error instanceof AgyModeError) event({kind:'status',state:'warning',detail:error.detail});
@@ -304,8 +397,6 @@ export const startAgy: StartEngine = (opts) => {
     return text;
   };
 
-  // Bumped per turn, so a turn interrupted while still looking up its model doesn't go on to run.
-  let turnSeq = 0;
   /** Runs a turn; the queue calls it when the one before has ended. */
   const startTurn = async (turn: Turn) => {
     const seq = ++turnSeq;
@@ -316,17 +407,12 @@ export const startAgy: StartEngine = (opts) => {
     try {
       const choice = family, wantedEffort = effort, version = selectionVersion;
       let model = selectedId;
-      if (!model) {
-        const catalog = await runnerModelCatalogs.read('agy');
-        if (!catalog.updatedAt) throw new Error(catalog.error ?? 'agy 모델 목록을 확인하지 못했습니다');
-        const problem = catalogProblem('agy',choice,wantedEffort,catalog);
-        if (problem) throw new Error(problem);
-        model = catalogModel(catalog,choice,wantedEffort)?.id;
-        if (!model) throw new Error(`agy 모델 목록에 ${choice}이 없습니다`);
+      if (!model && choice) {
+        model = await resolveModel(choice,wantedEffort);
         if (version === selectionVersion) selectedId = model;
       }
       if (!current()) return;
-      const proc = await processFor(model);
+      const proc = await processFor(model,wantedEffort,version);
       if (!current()) return;
       let changing;
       do {
@@ -346,11 +432,18 @@ export const startAgy: StartEngine = (opts) => {
       let nextPrompt = 0;
       let latestReply: { index: number; reason?: string } | undefined;
       steerActive = input => {
+        flushText();
         const index = ++nextPrompt;
         const sent = prompt(input).then(result => {
           if (!latestReply || index > latestReply.index) latestReply = {index, reason:result?.stopReason};
         }, error => {
-          if (current()) event({kind:'status',state:'warning',detail:{message:`AGY에 추가 지시를 전달하지 못했습니다: ${error.message}`}});
+          if (!current()) return;
+          if (unacceptedAgyPrompt(error)) {
+            turns.push(input, waiting => input.order < waiting.order);
+            event({kind:'status',state:'warning',detail:{message:'AGY가 종료된 턴의 추가 지시를 접수하지 않아 다음 턴에서 실행합니다.'}});
+          } else {
+            event({kind:'status',state:'warning',detail:{message:`AGY에 추가 지시를 전달하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`}});
+          }
         }).finally(() => outstanding.delete(sent));
         outstanding.add(sent);
       };
@@ -370,12 +463,9 @@ export const startAgy: StartEngine = (opts) => {
     }
   };
 
-  if (opts.fork) {
-    event({ kind: 'status', state: 'warning', detail: { message: 'agy는 대화 복제(#fork)를 지원하지 않아 새 대화로 시작합니다' } });
-  }
-
   const send = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, _requestInputId?: string, inputEventId?: number) => {
     if (closing) return;
+    const order = ++inputOrder;
     const targetTurn = turns.active ? turnSeq : turnSeq + 1;
     const version = deliveryVersion, token = Symbol();
     deferredSends.add(token);
@@ -390,7 +480,7 @@ export const startAgy: StartEngine = (opts) => {
         if (!turns.active && !deferredSends.size) emit({type:'busy',sessionId,busy:false});
         return;
       }
-      const input = { text, skills, skillSnapshotHome, inputEventId };
+      const input = { text, order, skills, skillSnapshotHome, inputEventId };
       if (steer && steerActive && prompting) {
         let change;
         do {
@@ -461,14 +551,10 @@ export const startAgy: StartEngine = (opts) => {
     setModel: (m, e) => {
       const pending = switching.then(async () => {
         const choice = m ?? family, wantedEffort = e ?? effort;
-        const fresh = await runnerModelCatalogs.read('agy');
-        const base = !m && selectedId ? selectedId.replace(/-(low|medium|high|xhigh|max|ultra)$/,'') : undefined;
-        const catalog = base ? {...fresh,models:fresh.models.filter(model=>model.id.startsWith(`${base}-`))} : fresh;
-        const problem = catalogProblem('agy',choice,wantedEffort,catalog);
-        if (problem) throw new Error(problem);
-        const model = catalogModel(catalog,choice,wantedEffort);
-        if (!model) throw new Error(catalog.error ?? 'agy 모델 목록을 확인하지 못했습니다');
-        family = choice; effort = wantedEffort; selectedId = model.id; selectionVersion++; selectionError = undefined;
+        const currentId = selectedId ?? nativeModelId;
+        // Before initialization an effort-only request waits for ACP to report its default.
+        const model = !choice && !currentId ? undefined : await resolveModel(choice,wantedEffort,m ? undefined : currentId);
+        family = choice; effort = wantedEffort; selectedId = model; selectionVersion++; selectionError = undefined;
       });
       switching = pending.catch(error => { selectionError = error instanceof Error ? error : new Error(String(error)); });
       return pending;
@@ -482,6 +568,7 @@ export const startAgy: StartEngine = (opts) => {
     },
     close: () => {
       if (closing) return;
+      flushText();
       closing = true; deliveryVersion++; deferredSends.clear();
       cancelApprovals();
       acp?.close(); children.reset();

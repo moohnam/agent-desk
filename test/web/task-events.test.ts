@@ -366,3 +366,69 @@ test('an oversized older event is left on the hub without leaving a hole in cach
   assert.equal(h.requests[1].at.since, 4);
   h.unmount();
 });
+
+test('assistant snapshots retain one thread card across delayed history and reconnect recovery', async () => {
+  const h = harness();
+  const snapshot = (revision:number, text:string, streamComplete?:true) => ({...event(780001), kind:'assistant' as const, session_id:'stream-session', payload:{text, streamId:'66666666-6666-4666-8666-666666666666', revision, ...(streamComplete && {streamComplete})}});
+  try {
+    h.render('a');
+    h.live(snapshot(1, '작성 중'));
+    noteEvents.reportNoteChange({type:'event_updated', event:snapshot(3, '실시간 최신 응답')});
+    h.requests[0].resolve({events:[snapshot(2, '늦게 온 기록')], more:false});
+    await settled();
+    assert.deepEqual(Array.from(h.render('a').events, e => e.payload.text), ['실시간 최신 응답']);
+    h.render('a', 0, undefined, 1);
+    h.requests[1].resolve({events:[], more:false});
+    await settled();
+    assert.deepEqual(Array.from((h.requests[2].at as {ids:number[]}).ids), [780001]);
+    h.requests[2].resolve({events:[snapshot(4, '재접속 후 최종 응답', true)], more:false});
+    await settled();
+    assert.deepEqual(Array.from(h.render('a', 0, undefined, 1).events, e => e.payload.text), ['재접속 후 최종 응답']);
+    h.render('a', 0, undefined, 2);
+    h.requests[3].resolve({events:[], more:false});
+    await settled();
+    assert.equal(h.requests.length, 4, 'completed assistant streams need no ID recovery request');
+    noteEvents.reportNoteChange({type:'event_updated', event:snapshot(3, '이전 revision')});
+    assert.deepEqual(Array.from(h.render('a', 0, undefined, 2).events, e => e.payload.text), ['재접속 후 최종 응답']);
+
+  } finally { h.unmount(); }
+});
+
+test('a thread opened mid-stream shows the final update before its initial history arrives', async () => {
+  const h = harness();
+  const partial = { ...event(780002), session_id: 's', kind: 'assistant' as const,
+    payload: { text: '작성 중', streamId: '66666666-6666-4666-8666-666666666667', revision: 1 } };
+  const final = { ...partial, payload: { ...partial.payload, text: '완료', revision: 2, streamComplete: true } };
+  try {
+    h.render('a');
+    noteEvents.reportNoteChange({ type: 'event_updated', event: final });
+    assert.deepEqual(Array.from(h.render('a').events, e => e.payload.text), ['완료']);
+    h.requests[0].resolve({ events: [partial], more: false });
+    await settled();
+    assert.deepEqual(Array.from(h.render('a').events, e => e.payload.text), ['완료']);
+  } finally { h.unmount(); }
+});
+
+test('returning to a stream keeps the earlier cached page and its paging boundary', async () => {
+  const h = harness();
+  const first = 790100, last = first + 499;
+  const partial = { ...event(last), session_id: 's', kind: 'assistant' as const,
+    payload: { text: '작성 중', streamId: '66666666-6666-4666-8666-666666666668', revision: 1 } };
+  const final = { ...partial, payload: { ...partial.payload, text: '완료', revision: 2, streamComplete: true } };
+  try {
+    h.render('a');
+    h.requests[0].resolve({ events: [...Array.from({ length: 499 }, (_, i) => event(first + i)), partial], more: true });
+    await settled();
+    h.render(null);
+    noteEvents.reportNoteChange({ type: 'event_updated', event: final });
+    h.render('a');
+    assert.equal(h.requests[1].at.since, last);
+    h.requests[1].resolve({ events: [final, ...Array.from({ length: 499 }, (_, i) => event(last + i + 1))], more: true });
+    await settled();
+    const result = h.render('a');
+    assert.equal(result.events.length, 999);
+    assert.equal(result.events[499].payload.text, '완료');
+    result.loadEarlier();
+    assert.equal(h.requests[2].at.before, first);
+  } finally { h.unmount(); }
+});

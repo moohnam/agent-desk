@@ -23,6 +23,7 @@ class FakeRunner implements RunnerPort {
   sent: HubToRunner[] = [];
   sendError?: Error;
   agySteeringSupported = true;
+  agyForkSupported = true;
   private live = new Set<string>();
   private onMessage: (m: RunnerToHub) => void;
   private onConnection: (c: boolean) => void;
@@ -2036,4 +2037,108 @@ for (const oldQuestion of [true, false]) test(`agent result resume ${oldQuestion
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(runner.sent.filter(c=>c.type==='send'&&c.requestInputId===request.id).length,oldQuestion ? 1 : 0);
   assert.ok(hub.store.openAsyncQuestions(taskId).some(q=>q.event_id===question.id),'unanswered history is not silently discarded');
+});
+
+test('assistant snapshots update one durable event and ignore duplicate or older revisions', t => {
+  const {hub, runner, dir, taskId, sessionId} = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, {recursive:true}); });
+  assert.equal(runner.last('start')?.assistantStreaming, true);
+  const streamId = '11111111-1111-4111-8111-111111111111';
+  const messages: HubMessage[] = [];
+  hub.bus.on('message', message => messages.push(message));
+  const snapshot = (revision:number, text:string, id=streamId) => runner.say({type:'event', sessionId, event:{kind:'assistant', streamId:id, revision, text}});
+  snapshot(1, '작업 중');
+  const first = hub.store.listEvents(taskId).find(e => e.kind === 'assistant')!;
+  runner.say({type:'event', sessionId, event:{kind:'tool', toolUseId:'tool', name:'읽기', input:{}}});
+  runner.say({type:'event', sessionId, event:{kind:'assistant', streamId, revision:3, text:'작업을 마쳤습니다', streamComplete:true}});
+  snapshot(2, '오래된 응답');
+  snapshot(3, '중복 응답');
+  snapshot(4, '완료 뒤에 도착한 응답');
+  const list = hub.store.listEvents(taskId).filter(e => e.kind === 'assistant');
+  assert.equal(list.length, 1);
+  assert.deepEqual(list[0], {...first, payload:{kind:'assistant', streamId, revision:3, text:'작업을 마쳤습니다', streamComplete:true}});
+  assert.equal(messages.filter(m => m.type === 'event' && m.event.kind === 'assistant').length, 1);
+  assert.deepEqual(messages.filter(m => m.type === 'event_updated'), [{type:'event_updated', event:list[0]}]);
+  snapshot(1, '다음 문단', '22222222-2222-4222-8222-222222222222');
+  runner.say({type:'event', sessionId, event:{kind:'assistant', text:'일반 응답'}});
+  runner.say({type:'event', sessionId, event:{kind:'assistant', streamId, revision:0, text:'잘못된 응답'}});
+  assert.equal(hub.store.listEvents(taskId).filter(e => e.kind === 'assistant').length, 3);
+});
+
+test('assistant stream lookup survives a fresh hub instance without creating another event', t => {
+  const initial = started();
+  const {store} = initial.hub;
+  const {taskId, sessionId} = initial;
+  const streamId = '33333333-3333-4333-8333-333333333333';
+  initial.runner.say({type:'event', sessionId, event:{kind:'assistant', streamId, revision:1, text:'시작'}});
+  const first = store.listEvents(taskId).find(e => e.kind === 'assistant')!;
+  initial.hub.dispose();
+  let runner!: FakeRunner;
+  const hub = new Hub(store, {skills:new SkillStore(mkdtempSync(join(tmpdir(), 'desk-stream-skills-'))), runner:(message, connection) => runner = new FakeRunner(message, connection)});
+  t.after(() => { hub.dispose(); store.database.close(); rmSync(initial.dir, {recursive:true}); });
+  runner.hello([{sessionId, busy:true, approvals:[]}]);
+  runner.say({type:'event', sessionId, event:{kind:'assistant', streamId, revision:2, text:'완료'}});
+  assert.deepEqual(store.listEvents(taskId).filter(e => e.kind === 'assistant'), [{...first, payload:{kind:'assistant', streamId, revision:2, text:'완료'}}]);
+});
+
+
+test('a legacy AGY runner rejects forks before creating a task and ordinary work remains available',t=>{
+  const {hub,runner,dir,taskId,sessionId}=started(setup(),'#agy initial');
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  runner.say({type:'engine_session',sessionId,engineSessionId:'parent-agy'});
+  runner.agyForkSupported=false;
+  const tasks=hub.store.listTasks().length, events=hub.store.listEvents(taskId).length, sent=runner.sent.length;
+  assert.throws(()=>hub.sendMessage(taskId,'#fork child'),/AGY.*#fork.*업데이트/);
+  assert.equal(hub.store.listTasks().length,tasks);
+  assert.equal(hub.store.listEvents(taskId).length,events);
+  assert.equal(runner.sent.length,sent);
+  hub.sendMessage(taskId,'ordinary #later');
+  assert.equal(hub.store.queued({taskId}).length,1);
+  runner.agyForkSupported=true;
+  const child=hub.sendMessage(taskId,'#fork child');
+  assert.notEqual(child,taskId);
+  assert.equal(runner.last('start')?.resume,'parent-agy');
+  assert.equal(runner.last('start')?.fork,true);
+});
+
+test('an AGY fork without an engine identity never restarts as an empty conversation',t=>{
+  const {hub,runner,dir,taskId,sessionId}=started(setup(),'#agy initial');
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  runner.say({type:'engine_session',sessionId,engineSessionId:'parent-agy'});
+  const child=hub.sendMessage(taskId,'#fork child');
+  const childSession=hub.store.latestSession(child)!.id;
+  runner.say({type:'closed',sessionId:childSession,error:'fork failed before session identity'});
+  const sent=runner.sent.length,events=hub.store.listEvents(child).length;
+  assert.throws(()=>hub.sendMessage(child,'retry'),/복제가 완료되었는지/);
+  assert.equal(runner.sent.length,sent);
+  assert.equal(hub.store.listEvents(child).length,events);
+  runner.say({type:'engine_session',sessionId:childSession,engineSessionId:'child-agy'});
+  hub.sendMessage(child,'resume');
+  assert.equal(runner.last('start')?.resume,'child-agy');
+  assert.equal(runner.last('start')?.fork,undefined);
+});
+
+
+for(const shutdown of [false,true])test(`unconfirmed AGY forks preserve queued input across ${shutdown?'shutdown':'reconnect'} without poisoning runner messages`,t=>{
+  const {hub,runner,dir,taskId,sessionId}=started(setup(),'#agy initial');
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true});});
+  runner.say({type:'engine_session',sessionId,engineSessionId:'parent-agy'});
+  const child=hub.sendMessage(taskId,'#fork child');
+  const childSession=hub.store.latestSession(child)!.id;
+  hub.sendMessage(child,'queued follow-up');
+  const queued=hub.store.queued({taskId:child})[0];
+  assert.ok(queued);
+  const before=runner.sent.length;
+  if(shutdown)assert.doesNotThrow(()=>runner.say({type:'closed',sessionId:childSession,busy:true,reason:'shutdown'}));
+  runner.disconnect();
+  assert.doesNotThrow(()=>runner.hello([]));
+  assert.equal(hub.store.queued({taskId:child})[0]?.id,queued.id);
+  assert.equal(runner.sent.length,before);
+  assert.equal(hub.store.listEvents(child).filter(e=>e.kind==='user').length,1,'drain rolls back queued event promotion');
+  assert.doesNotThrow(()=>runner.say({type:'busy',sessionId:childSession,busy:false}));
+  assert.equal(hub.store.queued({taskId:child})[0]?.id,queued.id);
+  runner.say({type:'engine_session',sessionId:childSession,engineSessionId:'child-agy'});
+  runner.say({type:'busy',sessionId:childSession,busy:false});
+  assert.equal(hub.store.queued({taskId:child}).length,0);
+  assert.equal(runner.last('start')?.resume,'child-agy');
 });

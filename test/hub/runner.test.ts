@@ -25,6 +25,10 @@ function setup(adapter: Partial<EngineAdapter> = {}, idleMs = 60_000) {
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
+test('runner advertises safe AGY forks for hub compatibility checks', () => {
+  assert.equal(setup().runner.capabilities.agyFork,true);
+});
+
 test('an engine the runner does not know closes the session instead of running another engine', () => {
   const out: RunnerToHub[] = [];
   const runner = new Runner('test', (m) => out.push(m));
@@ -236,4 +240,27 @@ test('turn input correlation survives command validation, adapter delivery and r
   }
   assert.deepEqual(checkRunnerToHub({type:'busy',sessionId:'turn-boundary',busy:false,inputEventId:42}),{type:'busy',sessionId:'turn-boundary',busy:false});
   runner.handle({type:'close',sessionId:'turn-boundary'});
+});
+
+test('assistant snapshot streaming requires explicit start negotiation and validates its identity/revision pair', () => {
+  const received: (boolean | undefined)[] = [];
+  const runner = new Runner('test', () => {}, {start: options => {
+    received.push(options.assistantStreaming);
+    return {send(){}, interrupt:async()=>{}, setMode:async()=>{}, setModel:async()=>{}, resolveApproval(){}, close(){}};
+  }});
+  runner.handle(start('legacy'));
+  runner.handle({...start('stream'), assistantStreaming:true} as HubToRunner);
+  assert.deepEqual(received, [undefined, true]);
+  runner.handle({type:'close', sessionId:'legacy'});
+  runner.handle({type:'close', sessionId:'stream'});
+  const streamId='44444444-4444-4444-8444-444444444444';
+  const event={kind:'assistant', text:'누적 응답', streamId, revision:1};
+  assert.equal(typeof checkRunnerToHub({type:'event', sessionId:'s', event}), 'object');
+  assert.equal(typeof checkRunnerToHub({type:'event', sessionId:'s', event:{...event, streamComplete:true}}), 'object');
+  assert.equal(typeof checkRunnerToHub({type:'event', sessionId:'s', event:{...event, streamComplete:false}}), 'string');
+  assert.equal(typeof checkRunnerToHub({type:'event', sessionId:'s', event:{kind:'assistant', text:'bad', streamComplete:true}}), 'string');
+  for (const invalid of [{...event, streamId:'bad'}, {...event, revision:0}, {...event, revision:1.5}, {...event, revision:undefined}, {...event, streamId:undefined}]) {
+    assert.equal(typeof checkRunnerToHub({type:'event', sessionId:'s', event:invalid}), 'string');
+  }
+  assert.equal(typeof checkHubToRunner({...start('bad'), assistantStreaming:'yes'}), 'string');
 });

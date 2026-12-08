@@ -151,6 +151,22 @@ export class DeskCore {
 
   /** Records an event of `kind` with that kind's payload (shared/events.ts) and publishes it. */
   addEvent<K extends EventKind>(sessionId: string, taskId: string, kind: K, payload: EventPayloads[K]): Event {
+    if (kind === 'assistant') {
+      const snapshot = payload as EventPayloads['assistant'];
+      if (snapshot.streamId && snapshot.revision !== undefined) {
+        const previous = this.store.assistantStreamEvent(sessionId, snapshot.streamId);
+        if (previous) {
+          const held = previous.payload as EventPayloads['assistant'];
+          if (held.streamComplete || snapshot.revision <= (held.revision ?? 0)) return previous;
+          this.store.updateAssistantEvent(previous.id, payload);
+          const event = {...previous, payload};
+          this.store.touchTask(taskId);
+          this.publish({type:'event_updated', event:feedEvent(event)});
+          this.publishTask(taskId);
+          return event;
+        }
+      }
+    }
     const session = kind === 'user' ? this.store.getSession(sessionId) : undefined;
     if (session) payload = {...payload, continues_turn: (payload as EventPayloads['user']).delivery === 'now'
       && this.busy.has(sessionId) && this.runner.has(sessionId)};

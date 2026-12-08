@@ -894,3 +894,33 @@ test('remote AGY steering checks the connected runner and preserves ordinary sen
     assert.deepEqual(reply.commands.filter(c=>c.value.type==='send').map(c=>c.value.type==='send'&&c.value.text),['ordinary']);
   } finally {t.cleanup();}
 });
+
+
+for(const offered of [false,true])test(`AGY forks recheck capability after downgrade (${offered?'offered':'unoffered'})`,()=>{
+  const t=setup();
+  try {
+    const parent=t.hub.compose(`@remote:ws20:${t.dir} #agy initial`);
+    t.exchange();t.exchange();
+    const id=t.registered.runner.id;
+    const exchange=(agyFork?:true)=>t.hub.atomic(()=>t.hub.remotes.exchange(id,{...t.request(),engines:['codex','agy'],agyFork}));
+    const tasks=t.store.listTasks().length,pending=t.hub.remotes.pendingFor(t.store.latestSession(parent.id)!.id);
+    assert.throws(()=>t.hub.sendMessage(parent.id,'#fork child'),/AGY.*#fork.*업데이트/);
+    assert.equal(t.store.listTasks().length,tasks);
+    assert.equal(t.hub.remotes.pendingFor(t.store.latestSession(parent.id)!.id),pending);
+    exchange(true);
+    const child=t.hub.sendMessage(parent.id,'#fork child');
+    const sessionId=t.store.latestSession(child)!.id;
+    const prior=offered?exchange(true).commands.find(c=>c.value.type!=='auth'&&c.value.sessionId===sessionId):undefined;
+    if(offered){assert.equal(prior?.value.type,'start');assert.equal(prior?.value.type==='start'&&prior.value.fork,true);}
+    const ordinary=t.hub.compose(`@ordinary:ws20:${t.dir}/ordinary #agy ordinary`);
+    const reply=exchange();
+    assert.equal(reply.commands.some(c=>c.value.type!=='auth'&&c.value.sessionId===sessionId),false);
+    assert.ok(reply.commands.some(c=>c.value.type==='start'&&c.value.sessionId===t.store.latestSession(ordinary.id)!.id));
+    assert.equal(t.hub.remotes.pendingFor(sessionId),0);
+    const rejection=t.store.listEvents(child).find(e=>JSON.stringify(e.payload).includes('대화 복제(#fork)'));
+    assert.ok(rejection);
+    assert.equal(JSON.stringify(rejection.payload).includes('실행 여부'),offered);
+    if(offered)assert.ok(reply.commands.some(c=>c.value.type==='close'&&c.seq>prior!.seq));
+    assert.equal(exchange(true).commands.some(c=>c.value.type!=='auth'&&c.value.sessionId===sessionId),false,'an upgrade cannot replay a rejected fork');
+  } finally {t.cleanup();}
+});

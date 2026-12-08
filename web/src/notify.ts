@@ -1,4 +1,5 @@
 import { taskNotificationTransition, type TaskNotificationSnapshot } from './notifyTasks.ts';
+import { onNoteChange } from './noteEvents.ts';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { legacySourceId, legacyTaskId, scopeId, splitId } from './federation.ts';
 // OS notifications for what needs the user while the desk is not in front: approval requests, agent
@@ -159,9 +160,10 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
   openRef.current = open;
   /** Each task's latest agent message seen live; events reach this before the state they come with renders. */
   const said = useRef(new Map<string, string>());
+  const saidEvent = useRef(new Map<string, number>());
   const latestInput = useRef(new Map<string, number>());
   useEffect(() => {
-    if (hub.synced) for (const values of [said.current, latestInput.current]) {
+    if (hub.synced) for (const values of [said.current, saidEvent.current, latestInput.current]) {
       for (const id of values.keys()) if (!hub.tasks.has(id)) values.delete(id);
     }
   }, [hub.synced, hub.tasks]);
@@ -184,12 +186,22 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
     if (!task || !hub.tasks.has(task)) return;
     openRef.current(task);url.searchParams.delete('openTask');history.replaceState(null,'',url);
   }, [hub.synced, hub.tasks]);
-  useEffect(() => hub.onEvent((e) => {
-    if (hub.gone.has(e.task_id)) return;
-    if (e.kind === 'user') latestInput.current.set(e.task_id, Math.max(latestInput.current.get(e.task_id) ?? 0, e.id));
-    const text = e.kind === 'assistant' || e.kind === 'update' ? clip(e.payload?.text) : '';
-    if (text) said.current.set(e.task_id, text);
-  }), [hub.onEvent, hub.gone]);
+  useEffect(() => {
+    const remember = (e: HubEvent) => {
+      if (hub.gone.has(e.task_id)) return;
+      if (e.kind === 'user') latestInput.current.set(e.task_id, Math.max(latestInput.current.get(e.task_id) ?? 0, e.id));
+      const text = e.kind === 'assistant' || e.kind === 'update' ? clip(e.payload?.text) : '';
+      if (text && e.id >= (saidEvent.current.get(e.task_id) ?? 0)) {
+        said.current.set(e.task_id, text);
+        saidEvent.current.set(e.task_id, e.id);
+      }
+    };
+    const offEvents = hub.onEvent(remember);
+    const offChanges = onNoteChange(change => {
+      if (change.type === 'event_updated') remember(change.event);
+    });
+    return () => { offEvents(); offChanges(); };
+  }, [hub.onEvent, hub.gone]);
   useEffect(() => {
     if (!hub.synced) return;
     const before = prev.current;
