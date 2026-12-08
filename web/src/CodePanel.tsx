@@ -1,3 +1,4 @@
+import { GithubCodeMenu } from './GithubCodeMenu.tsx';
 import { imeKey, latinKey } from './keys.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { writeClipboardText } from './clipboard.ts';
@@ -330,7 +331,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>{content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={loading} onClick={()=>{refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>{content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu/><button aria-label="코드 새로고침" title="커밋·브랜치 목록과 현재 변경 다시 읽기" disabled={loading} onClick={()=>{refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     <div className="code-scope-bar">
       <select aria-label="변경 기준" disabled={snapshot?.data.git===false} value={base&&target?'__branches':commit} onChange={e=>{
         setCommit(e.target.value);setBase('');setTarget('');setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);

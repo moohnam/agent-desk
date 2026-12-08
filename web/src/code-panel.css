@@ -79,3 +79,10 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 @container (max-width: 640px){.code-actions .row{flex-wrap:wrap}.code-actions .spacer{display:none}}
 
 .code-line.linked-line{box-shadow:inset 3px 0 0 var(--accent);background:var(--sel)}
+
+.code-github summary{display:flex;cursor:pointer;padding:4px;border-radius:4px}
+.code-github section{position:absolute;z-index:3;top:38px;right:8px;width:min(44rem,calc(100% - 16px));max-height:calc(100% - 52px);overflow:auto;padding:12px;display:grid;gap:7px;background:var(--col);border:1px solid var(--border);border-radius:8px}
+.code-github section small{color:var(--muted)}
+.code-github form{display:flex;gap:6px}
+.code-github input{min-width:0;flex:1}
+.code-github pre{overflow:auto;margin:0;padding:8px;background:var(--col-head);font-size:12px}

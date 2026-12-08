@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { githubAccounts, githubPrDiff, switchGithubAccount, startGithubLogin, githubLoginState } from '../../hub/src/github-cli.ts';
+
+test('GitHub reads are account-bound, revalidate cached diffs, and use one login flow',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'desk-test-gh-'));
+  const original={...process.env};
+  try {
+    process.env.PATH=dir+':'+original.PATH;
+    delete process.env.GH_TOKEN; delete process.env.GITHUB_TOKEN;
+    await writeFile(join(dir,'active'),'one');
+    await writeFile(join(dir,'gh'),`#!/usr/bin/env node
+const fs=require('node:fs'), path=require('node:path'), file=path.join(__dirname,'active');
+const args=process.argv.slice(2), user=fs.readFileSync(file,'utf8');
+if(args[1]==='status')console.log(JSON.stringify({hosts:{'github.com':['one','two'].map(login=>({login,state:'success',active:login===user}))}}));
+else if(args[1]==='switch')fs.writeFileSync(file,args.at(-1));
+else if(args[1]==='login'){process.stderr.write('one-time code: ABCD-1234');setTimeout(()=>{},200);}
+else if(args[1]==='token')process.stdout.write(args.at(-1));
+else if(args[0]==='api'){
+  if(process.env.GH_TOKEN!==user)process.exit(1);
+  if(args.includes('If-None-Match: "v1"')){process.exitCode=1;process.stdout.write('HTTP/2.0 304 Not Modified\\r\\nETag: "v1"\\r\\n\\r\\n');}
+  else process.stdout.write('HTTP/2.0 200 OK\\r\\nETag: "v1"\\r\\n\\r\\n+'+user);
+}else process.exit(1);
+`,{mode:0o700});
+    const url='https://github.com/example/repo/pull/2';
+    assert.equal((await githubAccounts()).accounts[0].active,true);
+    assert.equal((await githubPrDiff(url,'one')).diff,'+one');
+    assert.equal((await githubPrDiff(url,'one')).diff,'+one');
+    await switchGithubAccount('two');
+    await assert.rejects(githubPrDiff(url,'one'),/계정/);
+    assert.equal((await githubPrDiff(url,'two')).diff,'+two');
+    await assert.rejects(githubPrDiff('https://example.com/x/y/pull/2','two'),/주소/);
+    const attempt=startGithubLogin();
+    assert.equal(startGithubLogin(),attempt);
+    await assert.rejects(switchGithubAccount('one'),/진행 중/);
+    for(let i=0;i<100 && githubLoginState().pending;i++)await new Promise(r=>setTimeout(r,20));
+    assert.equal(attempt.code,'ABCD-1234');
+    assert.deepEqual(githubLoginState(),{pending:false,failed:false});
+    process.env.GH_TOKEN='test-only';
+    assert.throws(()=>startGithubLogin(),/환경/);
+    await assert.rejects(switchGithubAccount('one'),/환경/);
+  } finally {
+    for (const key of ['PATH','GH_TOKEN','GITHUB_TOKEN']) {
+      if(original[key]===undefined)delete process.env[key];else process.env[key]=original[key];
+    }
+    await rm(dir,{recursive:true,force:true});
+  }
+});

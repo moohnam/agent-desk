@@ -136,3 +136,44 @@ test('a link into a deleted file reveals and highlights the original line',async
   await page.waitForFunction(()=>document.querySelector('.linked-line code')?.textContent.includes('removed row 350')&&document.querySelector('[aria-label="파일 diff"]').scrollTop>0);
  } finally {await browser?.close();await f.close();}
 });
+
+test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다시 조회한다',async()=>{
+  const f=await fixture();
+  let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();
+    let active='personal';
+    const reads=[];
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      const input=JSON.parse(req.postData()||'{}');
+      if(path.endsWith('/switch'))active=input.login;
+      const state={accounts:['personal','work'].map(login=>({login,active:login===active,valid:true})),environmentToken:false};
+      let body=state;
+      if(path.endsWith('/login')) body={pending:false};
+      if(path.endsWith('/diff')) {
+        reads.push(input.login);
+        body={diff:'+'+input.login};
+      }
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('a.local-link');
+    await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('[aria-label="GitHub PR 주소"]').fill('https://github.com/example/repo/pull/2');
+    await page.waitForFunction(()=>!document.querySelector('.code-github form button')?.disabled);
+    await page.keyboard.press('Enter');
+    const shows=user=>page.waitForFunction(u=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+'+u,{},user);
+    await shows('personal');
+    await page.evaluate(()=>[...document.querySelectorAll('.code-github button')].find(b=>b.textContent==='@work').click());
+    await shows('work');
+    active='personal';
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await shows('personal');
+    assert.deepEqual(reads,['personal','work','personal']);
+  }finally{await browser?.close();await f.close();}
+});
