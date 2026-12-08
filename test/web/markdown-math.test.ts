@@ -16,7 +16,7 @@ test('emoji completion detects Markdown blocks and unfinished inline code at the
   for (const draft of ['인라인 \x60코드\\\x60 뒤 :ro', '인라인 \\\x60문자 뒤 :ro', '예시\n    문단의 :ro',
     '~~~text\n코드\n~~~\n문장 :ro']) assert.equal(inDraftCode(draft), false, draft);
 });
-import { prepareMarkdown } from '../../web/src/markdownSource.ts';
+import { codeBlockText, prepareMarkdown } from '../../web/src/markdownSource.ts';
 
 const render = (source: string) => renderToStaticMarkup(React.createElement(ReactMarkdown, {
   remarkPlugins: MARKDOWN_REMARK_PLUGINS, rehypePlugins: MARKDOWN_REHYPE_PLUGINS,
@@ -143,4 +143,20 @@ test('copy uses the original source of rendered code and tables after math norma
     components: { pre: collect, table: collect },
   }, text));
   assert.deepEqual(result, blocks);
+});
+
+test('code block copy yields only the code, without fences, info string or quote prefixes', () => {
+  const source = [
+    ['> ~~~~ts linenums', '>   const n = 3;', '> ~~~~'].join('\n'),
+    ['- 목록', '', '  ```sh', '  npm test', '  ```'].join('\n'),
+    ['```mermaid', 'graph LR', '    A --> B', '```'].join('\n'),
+    '    indented code',
+    ['```', '', '빈 줄로 시작', '```'].join('\n'),
+  ].join('\n\n');
+  const result: string[] = [];
+  renderToStaticMarkup(React.createElement(ReactMarkdown, {
+    remarkPlugins: MARKDOWN_REMARK_PLUGINS, rehypePlugins: MARKDOWN_REHYPE_PLUGINS,
+    components: { pre: ({ node }: ExtraProps) => { result.push(codeBlockText(node)); return null; } },
+  }, prepareMarkdown(source).text));
+  assert.deepEqual(result, ['  const n = 3;', 'npm test', 'graph LR\n    A --> B', 'indented code', '\n빈 줄로 시작']);
 });
