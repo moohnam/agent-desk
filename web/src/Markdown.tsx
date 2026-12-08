@@ -1,5 +1,6 @@
 import { parseMessageLink, openMessageLink } from './messageLinks.ts';
 import { rehypeMentions } from './markdownMentions.ts';
+import { rehypeHexColor } from './markdownHexColor.ts';
 import { scheduleLayoutRead } from './layoutBatch.ts';
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type ExtraProps, type Components } from 'react-markdown';
@@ -88,7 +89,8 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
   text: string; mentions?: boolean; emoji?: boolean; onLocalLink?: (href: string) => void; onNotice?: (message: string) => void;
   resourceBase?: string; taskId?: string; linkBase?: string;
 }) {
-  const rehypePlugins = useMemo(() => mentions ? [...MARKDOWN_REHYPE_PLUGINS, rehypeMentions] : MARKDOWN_REHYPE_PLUGINS, [mentions]);
+  // Hex colors are wrapped before mentions so a code like #FFFFFF is not styled as a desk tag.
+  const rehypePlugins = useMemo(() => mentions ? [...MARKDOWN_REHYPE_PLUGINS, rehypeHexColor, rehypeMentions] : [...MARKDOWN_REHYPE_PLUGINS, rehypeHexColor], [mentions]);
   const markdown = useMemo(() => prepareMarkdown(text), [text]);
   const copySource = useMemo(() => ({ markdown, onNotice }), [markdown, onNotice]);
   const components = useMemo<Components>(() => ({
