@@ -36,7 +36,7 @@ test('desktop Backspace preserves editing; emphasis matches both approved palett
     await page.focus('#input');
     assert.equal(await page.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', isComposing: true, bubbles: true, cancelable: true }))), true);
     for (const [theme, bold, italic] of [
-      ['light', 'rgb(200, 40, 41)', 'rgb(113, 140, 0)'],
+      ['light', 'rgb(198, 106, 0)', 'rgb(113, 140, 0)'],
       ['dark', 'rgb(165, 180, 252)', 'rgb(94, 234, 212)'],
     ]) {
       await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: theme }]);
