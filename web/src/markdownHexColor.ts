@@ -1,17 +1,15 @@
 import type { Root, Element, ElementContent, RootContent } from 'hast';
 
-/** A hex-shaped run in prose: # followed by 3 or 6 hex digits, not glued to a word character
- *  (Korean included; \w only covers ASCII) before it. The code after it is validated separately,
- *  because a regex lookahead cannot see past the match itself. */
-const HEX = /(^|[^\w#])#([0-9a-fA-F]{3,6})/g;
-/** True when the run is exactly a standalone color: 3 or 6 digits, at least one a-f letter
- *  (so issue/PR numbers like #123 stay plain), and no word character right after it. */
-const isStandaloneColor = (run: string) => /^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(run) && /[a-fA-F]/.test(run);
+/** Only a full 6-digit #RRGGBB counts as a color (final rule, PR #45 review): numeric-only codes
+ *  like #000000 are colors too; 3-digit shorthand (#fff, #abc) and refs (#123) stay plain.
+ *  The leading boundary keeps prose refs out (@에이전트#123); the trailing lookahead blocks ASCII
+ *  letters/digits/_ so longer hashes (#ffffff80, #1234567) are not partially colored, while a
+ *  Korean particle right after (#FF5733입니다) is fine. */
+const HEX = /(^|[^\w#])(#[0-9a-fA-F]{6})(?![0-9A-Za-z_])/g;
 
-/** WCAG relative luminance of a hex color; shorthand digits are expanded first. */
+/** WCAG relative luminance of a #RRGGBB color. */
 function luminance(hex: string): number {
-  const short = hex.slice(1);
-  const value = short.length === 3 ? [...short].map((c) => c + c).join('') : short;
+  const value = hex.slice(1);
   const channel = (at: number) => {
     const s = parseInt(value.slice(at, at + 2), 16) / 255;
     return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
@@ -37,12 +35,7 @@ export function rehypeHexColor() {
         if (child.type !== 'text' || !child.value.includes('#')) return [child];
         const parts: ElementContent[] = []; let start = 0;
         for (const match of child.value.matchAll(HEX)) {
-          const run = match[2];
-          // A regex lookahead cannot see past the match, so the trailing boundary is checked here:
-          // a word character right after (#100번, @에이전트#123) means it is a ref, not a color.
-          const after = child.value[match.index! + match[1].length + run.length + 1];
-          if (!isStandaloneColor(run) || (after !== undefined && /[\p{L}\p{N}_]/u.test(after))) continue;
-          const hex = '#' + run;
+          const hex = match[2];
           const at = match.index! + match[1].length;
           if (at > start) parts.push({type: 'text', value: child.value.slice(start, at)});
           const lum = luminance(hex);
