@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import dns from 'node:dns/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { ChannelEntryInput, HubMessage } from '../../shared/api.ts';
-import { Channels, feedUrl, isPublicAddress, MAX_ENTRY_BYTES, MAX_FEED_BYTES, MAX_FEED_KEPT, parseFeed, stripHtml, type ChannelOptions, type FeedResponse } from '../../hub/src/channels.ts';
+import { Channels, feedUrl, fetchPublicBody, fetchPublicFeed, isFeedAddress, isPublicAddress, MAX_ENTRY_BYTES, MAX_FEED_BYTES, MAX_FEED_KEPT, parseFeed, stripHtml, type ChannelOptions, type FeedResponse } from '../../hub/src/channels.ts';
 import { Store } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { createHttpServer } from '../../hub/src/http.ts';
@@ -301,4 +304,64 @@ test('creating a feed while every collection slot is busy still succeeds', () =>
     assert.doesNotThrow(() => channels.create({ name: 'B', source: 'feed', feed_url: 'https://example.com/b' }));
     assert.equal(channels.list().length, 2);
   } finally { channels.stop(); }
+});
+
+
+test('personal feed destinations are allowed without widening public image fetching', async () => {
+  for (const address of ['10.1.2.3','172.16.0.1','172.31.255.254','192.168.1.1','100.64.0.1','127.0.0.1','::1','fd12:3456::1','fc00::1']) {
+    assert.equal(isFeedAddress(address), true, address);
+    const host = address.includes(':') ? `[${address}]` : address;
+    assert.doesNotThrow(() => feedUrl(`http://${host}/rss`, true));
+    assert.throws(() => feedUrl(`http://${host}/rss`));
+  }
+  for (const host of ['localhost','rss.local','my-private-server.example'])
+    assert.doesNotThrow(() => feedUrl(`http://${host}/rss`, true));
+  for (const address of ['0.0.0.0','169.254.169.254','224.0.0.1','255.255.255.255','::','fe80::1','ff02::1','2001:db8::1']) {
+    assert.equal(isFeedAddress(address), false, address);
+    assert.throws(() => feedUrl(`http://${address.includes(':') ? `[${address}]` : address}/rss`, true));
+  }
+  for (const url of ['file:///etc/passwd','http://user:pass@192.168.1.2/rss']) assert.throws(() => feedUrl(url, true));
+  const { channels } = setup();
+  const { channel } = channels.create({ name:'Personal',source:'feed',feed_url:'http://192.168.1.2/rss' });
+  channels.update(channel.id, { feed_url:'http://10.0.0.2/rss' });
+  assert.equal(channels.list().find(x=>x.id===channel.id)?.feed_url,'http://10.0.0.2/rss');
+});
+
+test('real feed fetch follows private redirects, retains validators and blocks special redirect targets', async () => {
+  const server = createServer((req,res) => {
+    if (req.url === '/redirect') { res.writeHead(302,{location:'/rss'}).end(); return; }
+    if (req.url === '/blocked') { res.writeHead(302,{location:'http://169.254.169.254/latest/meta-data/'}).end(); return; }
+    if (req.headers['if-none-match'] === '"personal"') { res.writeHead(304).end(); return; }
+    res.writeHead(200,{'content-type':'application/rss+xml',etag:'"personal"'}).end(RSS);
+  });
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const base=`http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const result=await fetchPublicFeed(base+'/redirect',{},AbortSignal.timeout(3000));
+    assert.equal(result.status,200); assert.equal(result.body,RSS); assert.equal(result.headers.etag,'"personal"');
+    const cached=await fetchPublicFeed(base+'/rss',{'if-none-match':'"personal"'},AbortSignal.timeout(3000));
+    assert.equal(cached.status,304);
+    await assert.rejects(fetchPublicFeed(base+'/blocked',{},AbortSignal.timeout(3000)),/특수 주소/);
+    await assert.rejects(fetchPublicBody(base+'/rss',{},AbortSignal.timeout(3000),{maxBytes:MAX_FEED_BYTES,maxRedirects:4,label:'이미지'}),/내부망/);
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve())); }
+});
+
+
+test('feed DNS answers are checked and the permitted address is pinned to the request', async (t) => {
+  const server=createServer((_req,res)=>res.end(RSS));
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  let answers=[{address:'127.0.0.1',family:4}], lookups=0;
+  const mocked=t.mock.method(dns,'lookup',async()=>{lookups++;return answers;});
+  syncBuiltinESMExports();
+  const url=`http://personal.invalid:${(server.address() as AddressInfo).port}/rss`;
+  try {
+    assert.equal((await fetchPublicFeed(url,{},AbortSignal.timeout(3000))).body,RSS);
+    assert.equal(lookups,1,'the HTTP request uses the validated DNS result');
+    answers=[{address:'169.254.169.254',family:4}];
+    await assert.rejects(fetchPublicFeed(url,{},AbortSignal.timeout(3000)),/특수 주소/);
+    answers=[{address:'127.0.0.1',family:4},{address:'169.254.169.254',family:4}];
+    await assert.rejects(fetchPublicFeed(url,{},AbortSignal.timeout(3000)),/특수 주소/);
+    answers=[{address:'127.0.0.1',family:4}];
+    await assert.rejects(fetchPublicBody(url,{},AbortSignal.timeout(3000),{maxBytes:MAX_FEED_BYTES,maxRedirects:4,label:'이미지'}),/공개 인터넷/);
+  } finally {mocked.mock.restore();syncBuiltinESMExports();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });

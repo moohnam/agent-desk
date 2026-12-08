@@ -56,28 +56,44 @@ export function isPublicAddress(raw: string): boolean {
   return first >= 0x2000 && first < 0x4000 && !/^2001:(?:0*:|db8:)/.test(address) && !address.startsWith('2002:');
 }
 
-export function feedUrl(raw: unknown): URL {
+/** Feed subscriptions may reach personal LAN/VPN services; other fetchers stay public-only. */
+export function isFeedAddress(raw: string): boolean {
+  if (isPublicAddress(raw)) return true;
+  const address = raw.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isIP(address) === 4) {
+    const [a, b] = address.split('.').map(Number);
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (isIP(address) !== 6) return false;
+  const canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  return canonical === '::1' || /^(fc|fd)[0-9a-f]{2}:/.test(canonical);
+}
+
+export function feedUrl(raw: unknown, allowPrivate = false): URL {
   let u: URL;
   try { u = new URL(typeof raw === 'string' ? raw : ''); } catch { throw new HttpError(400, '올바른 피드 URL이 필요합니다'); }
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.href.length > 4096)
-    throw new HttpError(400, '인증정보 없는 공개 http(s) 피드 URL만 지원합니다');
+    throw new HttpError(400, '인증정보 없는 http(s) URL만 지원합니다');
   const host = u.hostname.replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || (isIP(host) && !isPublicAddress(host)))
-    throw new HttpError(400, '내부망 피드 URL은 지원하지 않습니다');
+  if ((!allowPrivate && (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')))
+    || (isIP(host) && !(allowPrivate ? isFeedAddress(host) : isPublicAddress(host))))
+    throw new HttpError(400, allowPrivate ? '이 특수 주소는 피드 URL로 지원하지 않습니다' : '내부망 URL은 지원하지 않습니다');
   u.hash = '';
   return u;
 }
 
 /** Native HTTP avoids a second DNS lookup after validation (DNS rebinding). No cookies/credentials. */
 export async function fetchPublicBody(raw: string, headers: Record<string, string>, signal: AbortSignal,
-  { maxBytes, maxRedirects, label, agent }: { maxBytes: number; maxRedirects: number; label: string; agent?: false }) {
-  let url = feedUrl(raw);
+  { maxBytes, maxRedirects, label, agent, allowPrivate = false }: { maxBytes: number; maxRedirects: number; label: string; agent?: false; allowPrivate?: boolean }) {
+  let url = feedUrl(raw, allowPrivate);
   for (let redirect = 0; redirect <= maxRedirects; redirect++) {
     signal.throwIfAborted();
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     const addresses = isIP(hostname) ? [{ address: hostname, family: isIP(hostname) }] : await abortable(lookup(hostname, { all: true }), signal);
     signal.throwIfAborted();
-    if (!addresses.length || addresses.some((a) => !isPublicAddress(a.address))) throw new Error('공개 인터넷 주소만 읽을 수 있습니다');
+    if (!addresses.length || addresses.some((a) => !(allowPrivate ? isFeedAddress(a.address) : isPublicAddress(a.address))))
+      throw new Error(allowPrivate ? '지원하지 않는 특수 주소입니다' : '공개 인터넷 주소만 읽을 수 있습니다');
     const pinned = addresses[0];
     const response = await new Promise<{ status: number; headers: Record<string, string | undefined>; body: Buffer; location?: string }>((resolve, reject) => {
       const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
@@ -109,7 +125,7 @@ export async function fetchPublicBody(raw: string, headers: Record<string, strin
     });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     if (!response.location || redirect === maxRedirects) throw new Error(`${label} 리다이렉트가 올바르지 않거나 너무 많습니다`);
-    const next = feedUrl(new URL(response.location, url).href);
+    const next = feedUrl(new URL(response.location, url).href, allowPrivate);
     if (url.protocol === 'https:' && next.protocol !== 'https:') throw new Error('HTTPS 피드를 HTTP로 리다이렉트할 수 없습니다');
     url = next;
   }
@@ -117,7 +133,7 @@ export async function fetchPublicBody(raw: string, headers: Record<string, strin
 }
 export const fetchPublicFeed: FeedFetcher = async (raw, headers, signal) => {
   const { status, headers: resultHeaders, body } = await fetchPublicBody(raw, { ...headers, 'user-agent': 'AgentDesk/1.0 (feed reader)' },
-    signal, { maxBytes: MAX_FEED_BYTES, maxRedirects: 4, label: '피드' });
+    signal, { maxBytes: MAX_FEED_BYTES, maxRedirects: 4, label: '피드', allowPrivate: true });
   return { status, headers: { etag: resultHeaders.etag, 'last-modified': resultHeaders['last-modified'] }, body: body.toString('utf8') };
 };
 
@@ -299,7 +315,7 @@ export class Channels {
     const name = boundedString(input.name, 'name', 300);
     if (input.source !== 'push' && input.source !== 'feed') throw new HttpError(400, 'source는 push 또는 feed여야 합니다');
     if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new HttpError(400, 'enabled는 boolean이어야 합니다');
-    const url = input.source === 'feed' ? feedUrl(input.feed_url).href : null;
+    const url = input.source === 'feed' ? feedUrl(input.feed_url, true).href : null;
     const ts = now(), id = randomUUID(), token = input.source === 'push' ? randomBytes(32).toString('base64url') : null;
     this.store.createChannel({ id, name, source: input.source, feed_url: url, enabled: input.enabled === false ? 0 : 1,
       token_hash: token && hash(token), created_at: ts, updated_at: ts, last_checked_at: null,
@@ -323,7 +339,7 @@ export class Channels {
     }
     if (input.feed_url !== undefined) {
       if (c.source !== 'feed') throw new HttpError(400, 'push 채널은 피드 URL을 갖지 않습니다');
-      patch.feed_url = feedUrl(input.feed_url).href;
+      patch.feed_url = feedUrl(input.feed_url, true).href;
       if (patch.feed_url !== c.feed_url) Object.assign(patch, { etag: null, last_modified: null, failure_count: 0,
         last_error: null, last_checked_at: null, last_success_at: null, next_poll_at: now() });
     }
