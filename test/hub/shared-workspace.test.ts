@@ -178,11 +178,11 @@ test('document previews serve isolated cached HTML and Markdown with bounded rel
   assert.equal((await prepare('docs/outside.md',false,{},withoutSession.id)).status,403);
   assert.equal(html.body.kind,'html');assert.ok(!html.body.text);
   const content=await fetch(url+html.body.url);assert.equal(content.status,200);
-  assert.match(content.headers.get('content-security-policy')!,/^sandbox;/);
-  assert.match(content.headers.get('content-security-policy')!,/script-src 'none'/);
+  assert.match(content.headers.get('content-security-policy')!,/^sandbox allow-scripts;/);
+  assert.match(content.headers.get('content-security-policy')!,/script-src 'nonce-[^']+'/);
   assert.ok(!content.headers.get('content-security-policy')!.includes('allow-same-origin'));
   assert.equal(content.headers.get('referrer-policy'),'no-referrer');
-  const staticHtml=await content.text();assert.match(staticHtml,/<h1>preview<\/h1>/);assert.doesNotMatch(staticHtml,/<script\b/i);
+  const staticHtml=await content.text();assert.match(staticHtml,/<h1>preview<\/h1>/);assert.doesNotMatch(staticHtml,/assets\/app\.js|<script src=/i);assert.match(staticHtml,/<script nonce="[^"]+">/);assert.match(staticHtml,/desk-document-selection/);
   const activate=(body:unknown,headers:Record<string,string>={})=>fetch(url+'/api/preview/interactive',{
    method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body),
   });

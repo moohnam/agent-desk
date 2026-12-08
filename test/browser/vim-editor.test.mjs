@@ -1285,7 +1285,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('[aria-label="비교 대상 선택"]',{hidden:true});
       assert.ok(await page.$('.code-panel'),'first Escape closes the comparison picker only');
       await closed();
-      await open();await page.click('.code-line.add');await page.click('[aria-label="템플릿 관리"]');
+      await open();await page.click('.code-line.add');await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[role="dialog"]');await page.keyboard.press('Escape');
       await page.waitForSelector('[role="dialog"]',{hidden:true});assert.ok(await page.$('.code-panel'),'dialog closes before the panel');
       assert.ok(await page.$('.code-line.quoted'),'the dialog keeps the picked lines');
@@ -1342,14 +1342,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.keyboard.down('Shift');for(let i=0;i<3;i++)await page.keyboard.press('ArrowDown');await page.keyboard.up('Shift');
       assert.equal(await page.$$eval('.code-line.quoted',n=>n.length),4,'keyboard picks a range');
       assert.match(await page.$eval('.code-actions .code-range',e=>e.textContent),/ 3–4$/,'the range uses one side of the numbers');
-      await page.waitForSelector('[aria-label="코드 프롬프트 템플릿"] option[value="t1"]');
-      await page.select('[aria-label="코드 프롬프트 템플릿"]','t1');
+      await page.waitForSelector('[aria-label="코드 프롬프트 템플릿"]:not(:disabled)');
+      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.$$eval('.template-options button',buttons=>buttons.find(b=>b.textContent.includes('리뷰')).click());
       await page.click('.code-actions [aria-label="선택 해제"]');
       assert.equal(await page.$('.code-actions'),null);
       await page.keyboard.press('n');
       await page.waitForFunction(()=>document.querySelector('.code-hunks small').textContent==='헝크 2 / 2');
       await page.click('.code-line.add');
-      assert.equal(await page.$eval('[aria-label="코드 프롬프트 템플릿"]',e=>e.value),'t1','the template survives a new pick');
+      assert.ok((await page.$eval('[aria-label="코드 프롬프트 템플릿"]',e=>e.textContent)).includes('리뷰'),'the template survives a new pick');
       assert.equal(templateReads,1,'templates are read once, not on every pick');
       await page.click('.code-hunks small');await page.keyboard.press('Escape');
       assert.equal(await page.$('.code-line.quoted'),null,'Escape after a click on plain panel text lets the pick go');
@@ -1677,7 +1677,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('button[aria-label="코드 변경 보기"]');
       await page.waitForSelector('.code-line.add');
       await page.click('.code-line.delete');await page.keyboard.down('Shift');await page.click('.code-line.add');await page.keyboard.up('Shift');
-      await page.click('[aria-label="템플릿 관리"]');
+      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForFunction(()=>!Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>b.textContent==='템플릿 추가')?.disabled);
       await clickText('[role="dialog"] button','템플릿 추가');
       await page.$eval('[aria-label="템플릿 이름"]',node=>{node.select();});await page.type('[aria-label="템플릿 이름"]','코드 검토');
@@ -1694,7 +1694,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'최신 목록 다시 불러오기');
       await page.keyboard.press('Escape');
       await page.waitForSelector('[role="dialog"]',{hidden:true});
-      await page.select('[aria-label="코드 프롬프트 템플릿"]',templates.items[0].id);
+      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.$$eval('.template-options button',buttons=>buttons.find(b=>b.textContent.includes('코드 검토')).click());
       await page.click('.code-actions summary');
       const preview=await page.$eval('[aria-label="코드 전송 내용"]',node=>node.textContent);
       assert.ok(preview.startsWith('이 코드의 문제와 수정안을 설명해주세요.\n\n'));
@@ -1729,7 +1729,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안\n\n'+preview+'\n');
       if(width===390)await page.click('button[aria-label="코드 변경 보기"]');
       await page.waitForSelector('.code-line.add');await page.click('.code-line.add');
-      await page.click('[aria-label="템플릿 관리"]');
+      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[aria-label="템플릿 내용"]');
       assert.equal(await page.$eval('[aria-label="템플릿 내용"]',node=>node.value),'이 코드의 문제와 수정안을 설명해주세요.');
       await clickText('[role="dialog"] button','템플릿 삭제');
@@ -1867,7 +1867,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       for(const [index,path,method] of [[2,'/api/tasks/t0/queue/q1','DELETE'],[3,'/api/tasks/t0/reset','POST']]){
         await page.evaluate(async(path,method)=>{await fetch(path,{method});},path,method);
         assert.equal(queue.size,0);
-        if(index===2)await page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='같은 코드로 새 요청').click());
+        if(index===2)await page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='같은 내용으로 새 요청').click());
         else {await page.click('[aria-label="코드 창 닫기"]');await open();}
         const next=page.waitForRequest(request=>request.url().endsWith('/messages'));await send();await next;
         assert.equal(sends.length,index);
@@ -1877,7 +1877,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         assert.equal(queue.size,1);
       }
       // A slow reply for the first pick must not announce a successful send on the second.
-      await page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='같은 코드로 새 요청').click());
+      await page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='같은 내용으로 새 요청').click());
       const last=page.waitForRequest(request=>request.url().endsWith('/messages'));await send();await last;
       await page.click('.code-line.add:last-child');
       await pending.respond({status:200,contentType:'application/json',body:JSON.stringify({task_id:'t0',queued_id:'last'})});

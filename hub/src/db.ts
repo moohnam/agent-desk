@@ -7,6 +7,7 @@ import { dirname } from 'node:path';
 import type { Approval, Channel, ChannelContext, ChannelEntry, ChannelEntryInput, ChannelIngestReceipt, FeedFilter, NoteContext, Project, QueuedKind, Question, Task, TaskStatus, WireEvent } from '../../shared/api.ts';
 import { REQUEST_TOOL, type Effort, type ModelName, type PermissionMode } from '../../shared/compose.ts';
 import { ALERT_STATES, type EventKind } from '../../shared/events.ts';
+import { matchesSearchText } from '../../shared/search-query.ts';
 
 /** An event as stored; its payload is checked where it is read. */
 export type Event = WireEvent;
@@ -75,6 +76,10 @@ const TEXT_KINDS = ['user', 'assistant', 'update', 'question', 'approval', 'stat
 const VALID_PAYLOAD = `CASE WHEN json_valid(e.payload_json) THEN json_type(e.payload_json)='object' ELSE 0 END`;
 const POST_TEXT = `CASE WHEN (${VALID_PAYLOAD}) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END`;
 
+/** SQL function (registered per connection in Store) applying the search box's query syntax. */
+const SEARCH_MATCH = 'desk_search_match';
+const searchMatch = (text: unknown, query: unknown) => matchesSearchText(String(query ?? ''), String(text ?? '')) ? 1 : 0;
+
 /** Whether an event starts a post (web postKind): the rest attaches to the post before it. */
 const IS_POST = `CASE WHEN NOT (${VALID_PAYLOAD}) THEN 1 ELSE (e.kind IN ('user', 'assistant', 'update')
   OR (e.kind IN ('approval', 'question') AND json_extract(e.payload_json, '$.decision') = 'pending')
@@ -103,12 +108,13 @@ function feedWhere(f: FeedFilter): { where: string; args: string[] } {
     }
   }
   if (f.q) {
-    // A task whose title matches brings all its events; otherwise the events whose text does.
-    const like = `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    where.push(`(t.title LIKE ? ESCAPE '\\' OR CASE WHEN e.kind IN (${TEXT_KINDS.map(() => '?').join(',')})
-      THEN ${POST_TEXT} LIKE ? ESCAPE '\\'
-      ELSE CASE WHEN '손상된 기록을 표시할 수 없습니다.' LIKE ? ESCAPE '\\' THEN NOT (${VALID_PAYLOAD}) ELSE 0 END END)`);
-    args.push(like, ...TEXT_KINDS, like, like);
+    // Only what a post says is searched (shared/search-query.ts syntax), not its task's title.
+    // Routine status events say nothing: a query of only `!` terms would otherwise fill pages with them.
+    where.push(`(CASE WHEN e.kind = 'status' AND NOT coalesce(${IS_POST}, 0) THEN 0
+      WHEN e.kind IN (${TEXT_KINDS.map(() => '?').join(',')})
+      THEN ${SEARCH_MATCH}(${POST_TEXT}, ?)
+      ELSE CASE WHEN ${SEARCH_MATCH}('손상된 기록을 표시할 수 없습니다.', ?) THEN NOT (${VALID_PAYLOAD}) ELSE 0 END END)`);
+    args.push(...TEXT_KINDS, f.q, f.q);
   }
   return { where: where.join(' AND '), args };
 }
@@ -252,6 +258,8 @@ export class Store {
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
+    // BigInt arguments: a post whose text is a huge integer must not fail every search query.
+    this.db.function(SEARCH_MATCH, { deterministic: true, useBigIntArguments: true }, searchMatch);
     this.origins = new InputOrigin(this.db);
     // Remote outboxes may temporarily contain answers to secret approval questions.
     if (path !== ':memory:') chmodSync(path, 0o600);

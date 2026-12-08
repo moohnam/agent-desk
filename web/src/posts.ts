@@ -1,5 +1,6 @@
 import { compareEvents } from './federation.ts';
 import { ALERT_STATES } from '../../shared/events.ts';
+import { matchesSearchText } from '../../shared/search-query.ts';
 import { noteRevision } from './noteEvents.ts';
 import type { ColumnFilter, HubEvent, PlacedPost, Post, PostKind, TaskView } from './types.ts';
 
@@ -154,10 +155,7 @@ export function matches(f: ColumnFilter, p: Post, task: TaskView | undefined): b
   if (f.kinds?.length && !f.kinds.includes(p.kind)) return false;
   if (f.projectIds?.length && (!task || !f.projectIds.includes(task.project_id))) return false;
   if (f.statuses?.length && (!task || !f.statuses.includes(task.status))) return false;
-  if (f.query?.trim()) {
-    const q = f.query.trim().toLowerCase();
-    if (!postText(p).toLowerCase().includes(q) && !task?.title.toLowerCase().includes(q)) return false;
-  }
+  if (f.query?.trim() && !matchesSearchText(f.query, postText(p))) return false;
   return true;
 }
 

@@ -4,7 +4,7 @@ import type { ColumnFilter, PostKind, Project, TaskStatus, TaskView } from './ty
 
 /**
  * The search column's query: `#key:value` filters (OR within a key, AND across keys) and plain
- * words, which the hub looks for as one phrase in task titles and post text.
+ * words, which match post text in fzf's extended syntax (shared/search-query.ts).
  */
 export type FilterKey = 'project' | 'task' | 'status' | 'kind';
 
@@ -25,7 +25,7 @@ function keyOf(name: string): FilterKey | undefined {
 
 /** Splits a query into words, keeping a quoted value (`#project:"my app"`) whole. */
 function tokens(text: string): string[] {
-  return text.match(/#[^\s:]+:"(?:\\.|[^"\\])*"?|"(?:\\.|[^"\\])*"?|\S+/g) ?? [];
+  return text.match(/#[^\s:]+:"(?:\\.|[^"\\])*"?|!?\^?"(?:\\.|[^"\\])*(?:"\$?)?|\S+/g) ?? [];
 }
 
 const unquote = (value: string) => value.startsWith('"')
@@ -43,7 +43,8 @@ export function parseSearch(text: string, projects: Project[], tasks: Iterable<T
     const m = /^#([^\s:]+):(.*)$/.exec(tok);
     const exactProject = m?.[1].toLowerCase() === 'project-id';
     const key = exactProject ? 'project' : m && keyOf(m[1]);
-    if (!m || !key) { words.push(unquote(tok)); continue; }
+    // Words keep their quotes: a quoted phrase is one exact term in the text query.
+    if (!m || !key) { words.push(tok); continue; }
     const value = unquote(m[2]);
     if (!value) continue;
     let ok = true;

@@ -4,6 +4,9 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { suggestSearch, type SearchOption } from './search.ts';
 import type { Project, TaskView } from './types.ts';
 
+/** The text query's syntax (shared/search-query.ts), shown on the field. */
+const SEARCH_SYNTAX = "본문 검색 (fzf 문법) · abc 또는 \"a b\": 그대로 · 'abc: 한 줄 안에 글자가 순서대로(fuzzy) · ^abc / abc$: 줄의 시작·끝 · !abc: 제외 · 공백 또는 &&: 모두 · a | b 또는 a || b: 양옆 중 하나";
+
 /**
  * The search panel's head: a query field with `#key:value` completion, the match count, and
  * buttons to keep the search as a column or close it.
@@ -44,6 +47,7 @@ export function SearchHead({ value, onChange, inputRef, projects, tasks, count, 
         <div className="search-field">
           <input ref={inputRef} className="input" value={value} spellCheck={false} autoComplete="off"
             aria-label={plain ? '채널 검색' : '검색어'} placeholder={plain ? '이 채널의 제목·본문 검색' : '검색어 · #project: #status: #kind: #task:'}
+            title={plain ? undefined : SEARCH_SYNTAX}
             onChange={(e) => { onChange(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); setDismissed(false); }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
             onBlur={() => setDismissed(true)} onFocus={() => setDismissed(false)}

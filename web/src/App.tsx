@@ -1,3 +1,5 @@
+import { SelectionActions } from './SelectionActions.tsx';
+import { ThemeToggle } from './ThemeToggle.tsx';
 import {PermissionPanel,type PermissionLeave} from './PermissionPanel.tsx';
 import { useMessageNavigation } from './useMessageNavigation.ts';
 import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
@@ -1792,6 +1794,16 @@ export function App() {
 
   return (
     <div className="app">
+      <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
+        onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
+          const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
+          const text=(draft?.text?draft.text+'\n\n':'')+quote+'\n';
+          setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:id,empty:false});
+          openThread(id);
+          requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
+          setToast('해당 스레드의 답글 초안에 인용했습니다.');
+        }}/>
+
       <header className="topbar">
         <div className="brand">
           <button type="button" className="icon-btn brand-refresh" title="앱 새로고침" aria-label="앱 새로고침" onClick={() => window.location.reload()}
@@ -1844,6 +1856,7 @@ export function App() {
               });
             }}>
             {notifyState === 'on' ? <Bell /> : <BellOff />}</button>
+          <ThemeToggle />
           <button className="btn" title={`실행 위치 필터${locationFilter ? ' (필터 적용 중)' : ''}`} aria-label="실행 위치 필터"
             aria-haspopup="dialog" aria-expanded={workspaceOpen} onClick={() => setWorkspaceOpen(true)}><Network /></button>
           {!workspaceId && <button className="btn" title="스킬 관리: #스킬이름으로 메시지에 적용" aria-label="스킬" aria-haspopup="dialog" onClick={() => setSkillsOpen(true)}><Puzzle /></button>}

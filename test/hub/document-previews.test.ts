@@ -1,3 +1,4 @@
+import { DOCUMENT_SELECTION_SCRIPT } from '../../hub/src/document-selection.ts';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -75,11 +76,11 @@ test('interactive HTML binds the current file bytes and the preview owner', asyn
     const active = await cache.interactive(id, version, 'device/a');
     assert.notEqual(active.url,original.url);
     const response=await capturePreview(cache,active.url);
-    assert.equal(response.body, html);
+    assert.equal(withoutSelectionBridge(response.body), html);
     assert.match(String(response.headers['content-security-policy']),/^sandbox allow-scripts;/);
     assert.match(String(response.headers['content-security-policy']),/script-src 'unsafe-inline';/);
     assert.doesNotMatch(String(response.headers['content-security-policy']),/allow-same-origin|unsafe-eval/);
-    assert.doesNotMatch((await capturePreview(cache,original.url)).body,/<script/);
+    assert.doesNotMatch(withoutSelectionBridge((await capturePreview(cache,original.url)).body),/<script/);
     html += '<!-- edit -->';
     await assert.rejects(cache.interactive(id, version, 'device/a'), { status: 409 });
     const edited = await cache.prepare('', 'task', 'test.html', true, () => allowed, undefined, 'device/a');
@@ -352,7 +353,7 @@ test('HTML responses remove executable content and all external navigation while
  <path d="M0 0 L10 10" fill="url(#gradient)"/><a xlink:href="https://capture.invalid/svg"><text>SVG</text></a>
  <script>alert(1)</script><animate attributeName="href" values="https://capture.invalid/animate"/><foreignObject><iframe src="https://capture.invalid/frame"></iframe></foreignObject></svg>
  </body></html>`;
- const {body,headers}=await previewResponse(source);
+ const response=await previewResponse(source);const headers=response.headers,body=withoutSelectionBridge(response.body);
  assert.doesNotMatch(body,/<(?:script|base|meta|form|iframe|object|animate|foreignObject)\b/i);
  assert.doesNotMatch(body,/\s(?:on\w+|srcset|ping|target|action|srcdoc)=/i);
  assert.doesNotMatch(body,/capture\.invalid|javascript:|outside\.png/);
@@ -361,9 +362,9 @@ test('HTML responses remove executable content and all external navigation while
  assert.match(body,/<a href="#secret">section<\/a>/);
  assert.match(body,/<img src="assets\/chart%20one.png">/);
  assert.match(body,/viewBox="0 0 10 10"/);assert.match(body,/fill="url\(#gradient\)"/);
- assert.equal(headers['content-length'],Buffer.byteLength(body));
+ assert.equal(headers['content-length'],Buffer.byteLength(response.body));
  const policy=String(headers['content-security-policy']);
- assert.match(policy,/^sandbox;/);assert.match(policy,/script-src 'none'/);assert.doesNotMatch(policy,/allow-scripts|unsafe-eval/);
+ assert.match(policy,/^sandbox allow-scripts;/);assert.match(policy,/script-src 'nonce-[^']+'/);assert.doesNotMatch(policy,/allow-same-origin|unsafe-inline.*script|unsafe-eval/);
  assert.match(policy,/connect-src 'none'/);assert.match(policy,/base-uri 'none'/);assert.match(policy,/form-action 'none'/);
  assert.equal(headers['referrer-policy'],'no-referrer');
 });
@@ -373,7 +374,7 @@ test('malformed foreign markup and deep HTML cannot restore active DOM content',
  <noscript><meta http-equiv="refresh" content="0;url=https://capture.invalid"></noscript>
  <svg><style><a id="</style><img src=x onerror=alert(1)>"></a></style></svg>
  ${'<div>'.repeat(2000)}deep${'</div>'.repeat(2000)}`;
- const {body}=await previewResponse(source);
+ const body=withoutSelectionBridge((await previewResponse(source)).body);
  assert.doesNotMatch(body,/<(?:math|mglyph|noscript|meta|script)\b/i);
  assert.doesNotMatch(body,/\sonerror=/i);
  assert.ok(body.length<20_000,'bounded DOM depth prevents recursive serialization exhaustion');
@@ -408,4 +409,17 @@ test('PDF and raster image previews preserve bytes, scope and capability revocat
   await assert.rejects(capturePreview(cache,ready.url),{status:404});
   await assert.rejects(cache.prepare('','task','image.svg',false,()=>true),{status:400});
  }finally{await cache.close();}
+});
+
+function withoutSelectionBridge(body:string){
+ const match=body.match(/<script nonce="([^"]+)">([\s\S]*?)<\/script>$/);
+ assert.ok(match,'trusted selection bridge is present');assert.equal(match[2],DOCUMENT_SELECTION_SCRIPT);
+ return body.slice(0,match.index);
+}
+test('static HTML executes only the nonce-scoped selection bridge and retains opaque origin',async()=>{
+ const {body,headers}=await previewResponse('<p>select me</p><script>window.untrusted=true</script>');
+ const nonce=body.match(/<script nonce="([^"]+)">/)?.[1];assert.ok(nonce);
+ const policy=String(headers['content-security-policy']);assert.ok(policy.includes("script-src 'nonce-"+nonce+"'"));
+ assert.doesNotMatch(policy,/allow-same-origin|unsafe-eval/);assert.doesNotMatch(body,/window.untrusted/);
+ assert.match(withoutSelectionBridge(body),/select me/);
 });

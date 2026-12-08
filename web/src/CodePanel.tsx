@@ -130,7 +130,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   const active=range && range.source===content && !loading ? range : undefined;
   const start=active?Math.min(active.anchor,active.end):-1;
   const end=active?Math.max(active.anchor,active.end):-1;
-  const selectedQuote=()=>{
+  const selectedQuote=(includeSource=true)=>{
     if(!active || !path)return;
     const picked=rows.slice(start,end+1);
     const positions=(side:'old'|'next')=>{
@@ -140,7 +140,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     const snippet=picked.map(row=>(content?.source!==undefined?'':row.kind==='add'?'+':row.kind==='delete'?'-':row.kind==='context'?' ':'')+row.text).join('\n');
     const metadata=JSON.stringify(content?.root)+' / '+JSON.stringify(path)+' · '+(content?.source!==undefined?'현재 파일 원문':content?.baseId?content.base+' ('+content.baseId+') → '+content.target+' ('+content.targetId+')':commit||'미커밋 (HEAD '+(content?.head??'없음')+')')+
       ' · 이전 '+positions('old')+' / 이후 '+positions('next');
-    const body=metadata+'\n'+snippet;
+    const body=(includeSource?metadata+'\n':'')+snippet;
     const fence='`'.repeat(Array.from(body.matchAll(/`+/g)).reduce((n,m)=>Math.max(n,m[0].length+1),3));
     return fence+(content?.source!==undefined?(language(path)??'text'):'diff')+'\n'+body+'\n'+fence;
   };
@@ -442,7 +442,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
           }}>{marks}</div>}
         </div>
         {/* Mounted while nothing is picked too, so the chosen template and sent state outlive a pick. */}
-        {onQuote&&onSend&&<CodeActions taskId={taskId} quote={active?selectedQuote():undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
+        {onQuote&&onSend&&<CodeActions taskId={taskId} quote={active?selectedQuote():undefined} quoteWithoutSource={active?selectedQuote(false):undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
           onQuote={text=>{onQuote(text);setRange(undefined);}} onSend={onSend} onClear={clear}
           onCopy={control=>writeClipboardText(picked.map(row=>(content?.source!==undefined?'':row.kind==='add'?'+':row.kind==='delete'?'-':' ')+row.text).join('\n'),control)}/>}
         {onQuote&&onSend&&!active&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 답글에 인용하거나 바로 보낼 수 있습니다</p>}

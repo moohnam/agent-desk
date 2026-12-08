@@ -143,6 +143,6 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
     </div>
     {busy&&<p className="muted" role="status">PDF 페이지를 불러오는 중…</p>}
     {error&&<p className="error" role="alert">{error}</p>}
-    <div className="pdf-preview-scroll" ref={scroll}><div className="pdf-preview-page"><canvas ref={canvas} aria-label={`PDF ${page}페이지`}/><div ref={layer} className="textLayer"/></div></div>
+    <div className="pdf-preview-scroll" ref={scroll}><div className="pdf-preview-page" data-pdf-page={page}><canvas ref={canvas} aria-label={`PDF ${page}페이지`}/><div ref={layer} className="textLayer"/></div></div>
   </div>;
 }

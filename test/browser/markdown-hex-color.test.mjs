@@ -28,18 +28,20 @@ test('hex color codes render in their own color; low-contrast ones get a chip pe
       return { color: style.color, background: style.backgroundColor, swatch: swatch.backgroundColor,
         visible: swatch.content==='""' && parseFloat(swatch.width)>0 && parseFloat(swatch.height)>0 };
     }));
-    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
     const white='rgb(255, 255, 255)', black='rgb(0, 0, 0)', blue='rgb(79, 70, 229)', dark='rgb(11, 13, 17)', clear='rgba(0, 0, 0, 0)';
     const gray=(v)=>`rgb(${v}, ${v}, ${v})`;
     const expected=(color,background)=>({color,background,swatch:color,visible:true});
     assert.deepEqual(await read(), [expected(white,black),expected(blue,clear),expected(dark,clear),expected(gray(170),black),expected(gray(85),clear),expected(gray(118),clear),expected(gray(119),black)]);
-    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
     assert.deepEqual(await read(), [expected(white,clear),expected(blue,white),expected(dark,white),expected(gray(170),clear),expected(gray(85),white),expected(gray(118),white),expected(gray(119),black)]);
     const card = await page.$('div');
     await card.evaluate(el=>el.classList.add('post'));
     await card.hover();
     assert.equal((await read())[3].background,'rgb(20, 23, 29)');
-    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
     assert.equal((await read())[5].background,white);
     assert.equal(await page.$eval('p', el=>el.textContent),'#FFFFFF 와 #4f46e5 와 #0b0d11 #AAAAAA #555555 #767676 #777777');
   } finally { await browser.close(); }

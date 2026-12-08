@@ -255,6 +255,7 @@ export const startClaude: StartEngine = (opts) => {
   let hadBackground = false;
   let awaitingBackgroundTurn = false;
   let backgroundTurn = false;
+  let warnedUnclassifiedQuota = false;
   const setBusy = (b: boolean, awaitingContinuation?: boolean) => {
     if (busy === b) return;
     busy = b;
@@ -312,8 +313,21 @@ export const startClaude: StartEngine = (opts) => {
   const subagents = opts.subagents ? subagentTracker(sessionId, emit, opts.subagentLinks) : undefined;
   const handle = (m: SDKMessage) => {
     if (m.type==='rate_limit_event') {
-      const until=claudeQuotaReset(m.rate_limit_info);
-      if(until!==undefined)opts.onUsageLimit?.(until,m.rate_limit_info.resetsAt===undefined);
+      const limit=m.rate_limit_info;
+      const until=claudeQuotaReset(limit);
+      if(until!==undefined)opts.onUsageLimit?.(until,limit.resetsAt===undefined);
+      if(!warnedUnclassifiedQuota && limit.status==='rejected' && limit.rateLimitType===undefined &&
+         limit.limitScope===undefined && limit.errorCode===undefined && limit.overageStatus===undefined &&
+         limit.overageResetsAt===undefined && limit.overageDisabledReason===undefined &&
+         !limit.isUsingOverage && !limit.overageInUse){
+        warnedUnclassifiedQuota=true;
+        emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{
+          message:'Claude 요청이 제한되었지만 개인 사용 한도인지 확인할 수 없습니다. 계정은 자동 변경하지 않았습니다.',
+          reason:'claude_quota_unclassified',status:limit.status,
+          ...(Number.isFinite(limit.resetsAt) && {resetsAt:limit.resetsAt}),
+          ...(Number.isFinite(limit.utilization) && {utilization:limit.utilization}),
+        }}});
+      }
       return;
     }
     if (subagents?.(m)) return;
@@ -369,6 +383,7 @@ export const startClaude: StartEngine = (opts) => {
         }
         return;
       }
+      warnedUnclassifiedQuota = false;
       backgroundTurn = awaitingBackgroundTurn = false;
       const state = m.subtype === 'success' && !m.is_error ? 'turn_done' : interrupting ? 'interrupted' : 'error';
       interrupting = false;

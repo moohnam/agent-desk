@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { mergeTaskEvents } from '../../web/src/posts.ts';
 import * as noteEvents from '../../web/src/noteEvents.ts';
+import * as searchQuery from '../../shared/search-query.ts';
 
 type Page = { events: ReturnType<typeof event>[]; more: boolean; incremental?: true; moved?: ReturnType<typeof event>[] };
 
@@ -46,6 +47,7 @@ function harness() {
   const imports: Record<string, unknown> = {
     react, './api.ts': { api }, './posts.ts': { mergeTaskEvents }, './federation.ts': {},
     './projects.ts': {}, './feedCache.ts': {}, './draftRetention.ts': {}, './sourceStream.ts': {}, './noteEvents.ts': noteEvents, './subagents.tsx': {},
+    '../../shared/search-query.ts': searchQuery,
   };
   const context = {
     exports: {}, require: (name: string) => { assert.ok(name in imports, `missing ${name}`); return imports[name]; },

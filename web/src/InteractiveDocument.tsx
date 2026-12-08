@@ -4,8 +4,8 @@ const release=(url:string)=>fetch('/api/preview',{method:'DELETE',headers:{'cont
   body:JSON.stringify({id:url.split('/')[2]}),keepalive:true}).catch(()=>{});
 
 /** Explicitly trusted document code runs in an opaque-origin frame, never in the app. */
-export function InteractiveDocument({ id, version, title, onChanged, onFailure }: {
-  id: string; version: string; title: string; onChanged: () => void; onFailure: (message: string) => void;
+export function InteractiveDocument({ id, version, title, taskId, href, onChanged, onFailure }: {
+  id: string; version: string; title: string; taskId:string; href:string; onChanged: () => void; onFailure: (message: string) => void;
 }) {
   const ref=useRef<HTMLDivElement>(null);
   const [url,setUrl]=useState('');
@@ -45,7 +45,7 @@ export function InteractiveDocument({ id, version, title, onChanged, onFailure }
     return()=>{controller.abort();clearInterval(timer);if(active)void release(active);};
   },[id,version,visible,onChanged,onFailure]);
   return <div ref={ref} className="document-interactive">
-    {visible&&url?<iframe title={title} src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" className="document-frame"/>
+    {visible&&url?<iframe data-selection-task={taskId} data-selection-source={href} title={title} src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" className="document-frame"/>
       :<div className="document-frame">{visible&&<p role="status">JS 미리보기를 여는 중…</p>}</div>}
   </div>;
 }
