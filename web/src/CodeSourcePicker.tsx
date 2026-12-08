@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {Fragment,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Modal} from './Modal.tsx';
 import {fuzzy} from './ColumnFinder.tsx';
@@ -9,6 +9,14 @@ export interface SourceChoice {kind:'pr'|'branch'|'commit'|'working';value:strin
 const groupNames={pr:'PR',branch:'브랜치',commit:'커밋',working:'작업 폴더'};
 const groups=['pr','branch','commit','working'] as const;
 type Props={repo?:string;local:SourceChoice[];onPick:(choice:SourceChoice)=>void;onClose:()=>void};
+
+export function CodeSourceButton({label,...props}:Omit<Props,'onClose'>&{label:string}) {
+  const [open,setOpen]=useState(false);
+  return <>
+    <button className="code-source-trigger" aria-label="변경 기준" aria-haspopup="dialog" onClick={()=>setOpen(true)}>{label} ▾</button>
+    {open&&<CodeSourcePicker {...props} onClose={()=>setOpen(false)}/>}
+  </>;
+}
 
 export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
   const search=useRef<HTMLInputElement>(null);
@@ -67,10 +75,10 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
         if(e.key==='Enter'&&!e.repeat&&results[at]){e.preventDefault();choose(results[at]);}
       }}/>
     <div className="finder-list code-source-results">
-      {results.map((item,i)=><div key={item.kind+item.value}>
+      {results.map((item,i)=><Fragment key={item.kind+item.value}>
         {results[i-1]?.kind!==item.kind&&<small>{groupNames[item.kind]}</small>}
         <button ref={item.kind==='pr'?trackPrButton:undefined} onFocus={()=>setSelected(item)} id={'code-source-option-'+i} className={i===at?'on':''} data-source={item.kind} data-value={item.value} onClick={()=>choose(item)}>{item.label}</button>
-      </div>)}
+      </Fragment>)}
       {!results.length&&<p>검색 결과가 없습니다.</p>}
     </div>
     {selected===null && <p className="muted small" role="status">목록이 갱신되었습니다. 비교 대상을 다시 선택해 주세요.</p>}
