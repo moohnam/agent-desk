@@ -210,7 +210,7 @@ export class DocumentPreviews {
     try {
       const path=await this.file(entry,entry.name);
       const {kind}=format;
-      const text=kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
+      const text=kind==='table'||kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
       if(kind==='text')entry.textSnapshot??=TextSnapshot.inspect(path);
       const snapshot=kind==='text'?await entry.textSnapshot:undefined;
       const page=snapshot?(format.format==='log'?await snapshot.page():{text:text??'',firstLine:1,totalLines:snapshot.totalLines,before:0,partialFirstLine:false}):undefined;
