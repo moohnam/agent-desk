@@ -45,3 +45,15 @@ test('project settings prefer code while data files and external configurations 
  for(const href of ['config/notes.txt','../other/CMakeLists.txt','../other/pnpm-workspace.yaml'])
    assert.equal(projectConfigLink(href,'/repo'),false,href);
 });
+
+test('configuration links compare filesystem paths with literal punctuation and remote home directories',async()=>{
+ const {projectConfigLink}=await import('../../web/src/documentLinks.ts');
+ for(const href of ['package.json','config/runner.yaml','/opt/repo%232/package.json','file:///opt/repo%232/config/runner.yaml#L2']) {
+   assert.equal(projectConfigLink(href,'/opt/repo#2'),true,href);
+ }
+ assert.equal(projectConfigLink('package.json','/opt/repo?2'),true);
+ assert.equal(projectConfigLink('~/project/dir/../package.json','runner@mac:~/project'),true);
+ assert.equal(projectConfigLink('~/other/package.json','runner@mac:~/project'),false);
+ assert.equal(projectConfigLink('/~/project/package.json','runner@mac:~/project'),false);
+ assert.equal(projectConfigLink('/opt/repo%233/package.json','/opt/repo#2'),false);
+});
