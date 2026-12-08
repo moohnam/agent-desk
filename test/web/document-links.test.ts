@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { documentHref, documentPath, isDocumentLink } from '../../web/src/documentLinks.ts';
+import { documentHref, documentPath, isDocumentLink, isCodeLink } from '../../web/src/documentLinks.ts';
 import { readReferences, toggleReference } from '../../web/src/threadReferences.ts';
 
 test('document dispatch recognizes local files and leaves websites and other files alone',()=>{
@@ -24,4 +24,20 @@ test('copied document links preserve source task and encoded file path instead o
  assert.equal(documentPath('sibling.md','/home/user/memory/MEMORY.md'),'/home/user/memory/sibling.md');
  assert.equal(documentPath('/home/other.md','/home/user/memory/MEMORY.md'),'/home/other.md');
  assert.equal(documentPath('https://example.com/a.md','/home/user/MEMORY.md'),'https://example.com/a.md');
+});
+
+
+test('source dispatch recognizes code and configuration links while preserving document previews',()=>{
+ for(const href of ['/tmp/a.ts:12:3','config.yaml#L2-L5','file:///tmp/a%20b.rs#L8','./Dockerfile','~/project/.env.local','package.json'])assert.equal(isCodeLink(href),true,href);
+ for(const href of ['https://host/a.ts','lectern:config.json','file://other/tmp/a.ts','report.md','report.html','picture.png','broken%ZZ.ts'])assert.equal(isCodeLink(href),false,href);
+});
+
+test('project settings prefer code while data files and external configurations retain their previews',async()=>{
+ const {projectConfigLink}=await import('../../web/src/documentLinks.ts');
+ assert.equal(projectConfigLink('package.json','/repo'),true);
+ assert.equal(projectConfigLink('/repo/config/runner.yaml:7','user@remote:/repo'),true);
+ assert.equal(projectConfigLink('/repo2/config/runner.yaml','/repo'),false);
+ assert.equal(projectConfigLink('../config/runner.yaml','/repo'),false);
+ assert.equal(projectConfigLink('data.json','/repo'),false);
+ assert.equal(projectConfigLink('notes.txt','/repo'),false);
 });

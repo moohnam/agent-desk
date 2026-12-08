@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { mkdir, mkdtemp, realpath, rm, writeFile, symlink } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { Hub } from '../../hub/src/hub.ts';
 import { Store } from '../../hub/src/db.ts';
@@ -46,7 +47,7 @@ test('metadata resolves the source real path within existing document permission
   assert.equal(await workspaceDocumentPath(hub,'remote-task',external,external), external);
   await assert.rejects(workspaceDocumentPath(hub,'remote-task',source,external), DocumentPermissionError);
   await assert.rejects(workspaceDocumentPath(hub,'remote-task','directory.md'), /일반 파일/);
-  for (const href of ['missing.pdf','image.png','code.ts','https://example.com/report.md'])
+  for (const href of ['missing.pdf','image.png','https://example.com/report.md'])
     await assert.rejects(workspaceDocumentPath(hub,'remote-task',href), {status:400});
 });
 
@@ -67,4 +68,34 @@ test('old runners never receive path requests and metadata reads do not enter th
     assert.equal(pathRequests,1);
     assert.equal((store.database.prepare('SELECT count(*) n FROM workspace_delivery').get() as {n:number}).n,0);
   } finally { await links.close(); await stop(server); store.database.close(); }
+});
+
+
+test('idle non-Git tasks resolve and download code within the project while rejecting other files and escaping symlinks',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'desk-code-path-'))),project=join(root,'project'),external=join(root,'external.ts');
+ await mkdir(project);await writeFile(join(project,'source.ts'),'export const value = 1;\n');await writeFile(external,'outside');
+ await symlink(external,join(project,'escape.ts'));await writeFile(join(project,'image.png'),'image');await mkdir(join(project,'.git'));await writeFile(join(project,'.git','secret.ts'),'secret');
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'project'}),getProject:()=>({root_path:project}),setting:()=>null}} as unknown as Hub;
+ assert.equal(await workspaceDocumentPath(hub,'idle','source.ts#L1'),join(project,'source.ts'));
+ const read=await workspaceFile(hub,'idle','source.ts');try{assert.equal(await read.file.readFile('utf8'),'export const value = 1;\n');}finally{await read.file.close();}
+ for(const href of ['image.png','escape.ts','.git/secret.ts',external])await assert.rejects(workspaceDocumentPath(hub,'idle',href));
+ for(const href of ['escape.ts','.git/secret.ts',external])await assert.rejects(workspaceFile(hub,'idle',href),{status:403});
+ const remote={...hub,store:{...hub.store,getProject:()=>({root_path:'user@runner:'+project})}} as unknown as Hub;
+ await assert.rejects(workspaceDocumentPath(remote,'idle','source.ts'),{status:409});
+ assert.equal(await workspaceDocumentPath(remote,'idle','source.ts',undefined,true),join(project,'source.ts'));
+ const shared=await workspaceFile(remote,'idle','source.ts',undefined,undefined,true);try{assert.match(await shared.file.readFile('utf8'),/value = 1/);}finally{await shared.file.close();}
+});
+
+
+test('code metadata and file reads resolve relative links in the task registered worktree',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'desk-code-worktree-path-'))),other=join(root,'worktree');
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const git=(...args:string[])=>execFileSync('git',['-C',root,...args],{stdio:'pipe'});
+ git('init');await writeFile(join(root,'source.ts'),'session\n');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','commit','-m','base');git('worktree','add','-b','other',other);
+ await writeFile(join(other,'source.ts'),'registered\n');
+ const hub={cwdOf:()=>root,store:{setting:()=>JSON.stringify({revision:'test',worktree:other})}} as unknown as Hub;
+ assert.equal(await workspaceDocumentPath(hub,'task','source.ts:1'),join(other,'source.ts'));
+ const file=await workspaceFile(hub,'task','source.ts');try{assert.equal(await file.file.readFile('utf8'),'registered\n');}finally{await file.file.close();}
+ await assert.rejects(workspaceDocumentPath(hub,'task',join(root,'source.ts')),{status:403});
 });

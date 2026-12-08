@@ -1,17 +1,22 @@
 import { api } from './api.ts';
 import { firstCodeFile, type CodeViewResult } from '../../shared/code-view.ts';
 
+let openingSequence = 0;
+
 /** Older runners return just the list. Start their first detail read while the bundle loads. */
-export function startCodeOpening(taskId: string) {
+export function startCodeOpening(taskId: string, href?: string) {
   const controller = new AbortController();
   let first: { path: string; kind: 'untracked' | 'tracked'; result: Promise<CodeViewResult> } | undefined;
-  const list = api.codeView(taskId, undefined, controller.signal, undefined, undefined, {firstPreview:true})
+  const list = api.codeView(taskId, undefined, controller.signal, undefined, undefined, {firstPreview:true,href})
     .then(({firstPreview, ...listing}) => {
-      const file = firstCodeFile(listing.files);
+      if(href&&listing.path===undefined)throw new Error('파일 링크를 코드로 보려면 허브와 러너를 업데이트해 주세요');
+      const file = listing.files.find(file=>file.path===listing.path) ?? firstCodeFile(listing.files);
       if (file && !controller.signal.aborted) {
         const kind = file.status === 'untracked' ? 'untracked' : 'tracked';
         let result: Promise<CodeViewResult>;
-        if (firstPreview?.path === file.path && firstPreview.kind === kind) {
+        if (listing.path === file.path && (listing.source !== undefined || listing.diff !== undefined || listing.binary !== undefined)) {
+          result = Promise.resolve(listing);
+        } else if (firstPreview?.path === file.path && firstPreview.kind === kind) {
           result = 'error' in firstPreview ? Promise.reject(new Error(firstPreview.error))
             : Promise.resolve({...listing, path:file.path, diff:firstPreview.diff, binary:firstPreview.binary});
         } else {
@@ -26,7 +31,7 @@ export function startCodeOpening(taskId: string) {
   void list.catch(() => {});
   let owner: object | undefined;
   return {
-    taskId, controller,
+    id: ++openingSequence, taskId, href, controller,
     takeList(panel: object) {
       // Effect replay keeps the mounted panel's ref. A real remount needs a fresh HEAD.
       owner ??= panel;
