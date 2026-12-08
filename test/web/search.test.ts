@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSearch, suggestSearch, taskSearchQuery } from '../../web/src/search.ts';
+import { parseSearchQuery } from '../../shared/search-query.ts';
 import type { Project, TaskView } from '../../web/src/types.ts';
 
 const projects: Project[] = [{ id: 'p1', name: 'web', root_path: '/w', created_at: '' }, { id: 'p2', name: 'Hub', root_path: '/h', created_at: '' }];
@@ -50,5 +51,16 @@ test('a thread search scopes a phrase to exactly its task, including quoted proj
 
 test('plain search text keeps literal backslashes while quoted values accept escaped quotes', () => {
   assert.equal(parseSearch('\\\\server\\folder', projects, tasks).filter.query, '\\\\server\\folder');
-  assert.equal(parseSearch('"say \\"hello\\""', projects, tasks).filter.query, 'say "hello"');
+  // The quoted phrase reaches the text query whole, where it is one exact term.
+  const quoted = parseSearch('"say \\"hello\\""', projects, tasks).filter.query!;
+  assert.equal(quoted, '"say \\"hello\\""');
+  assert.deepEqual(parseSearchQuery(quoted), [[{ mode: 'exact', text: 'say "hello"', negate: false }]]);
+  // A negated phrase also stays whole: its spaces and a `#key:` inside it are text, not filters.
+  const negated = parseSearch('!"a  b" !"x #status:done"', projects, tasks);
+  assert.deepEqual(negated.unknown, []);
+  assert.deepEqual(parseSearchQuery(negated.filter.query!), [
+    [{ mode: 'exact', text: 'a  b', negate: true }], [{ mode: 'exact', text: 'x #status:done', negate: true }]]);
+  // So does an anchored one.
+  assert.deepEqual(parseSearchQuery(parseSearch('^"a  b"$ #kind:user', projects, tasks).filter.query!),
+    [[{ mode: 'line', text: 'a  b', negate: false }]]);
 });
