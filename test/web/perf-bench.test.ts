@@ -86,3 +86,15 @@ test('permission and source-picker comparisons detect a regression in each measu
       assert.equal(comparePerformance(scenario, before, {...before, [key]: 130}).passed, false);
   }
 });
+
+test('panel baselines detect a single slow action and retained heap or DOM growth', () => {
+  const current={arrivalMs:100,approveMs:120};
+  const base={current,worst:{...current},retained:{jsHeapBytes:8*1024*1024,domNodes:4000}};
+  assert.equal(compareSummaries('approval-queue',base,base).passed,true);
+  for (const changed of [
+    {...base,worst:{...current,approveMs:1500}},
+    {...base,retained:{...base.retained,jsHeapBytes:58*1024*1024}},
+    {...base,retained:{...base.retained,domNodes:40000}},
+  ]) assert.equal(compareSummaries('approval-queue',base,changed).passed,false);
+  assert.throws(()=>compareSummaries('approval-queue',base,{current}));
+});

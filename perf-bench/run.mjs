@@ -172,7 +172,6 @@ try {
             await page.waitForFunction(n => document.querySelectorAll('.sa-chip').length === n, { timeout: 30000 }, agents)
               .catch(e => { throw new Error(`${e.message}: 칩 ${[...errors, ...unexpected].join('; ')}`); });
             await new Promise(ok => setTimeout(ok, 500));
-            const beforeOpenMemory = trackMemory ? await rendererMemory(cdp) : undefined;
             const asked = { ...mock.requests };
             await page.evaluate(() => window.armPane());
             await page.keyboard.press('b');
@@ -240,10 +239,12 @@ try {
             const commandProblems = await page.evaluate(() => window.commandProblems());
             if (commandProblems.length) throw new Error(`명령 컬럼의 줄이 기대와 다릅니다: ${commandProblems.slice(0, 5).join('; ')}`);
             if (errors.length || unexpected.length) throw new Error([...errors, ...unexpected].join('; '));
-            const closedMemory = trackMemory ? await paneMemoryCycles(page,cdp,open.columns) : undefined;
+            const cache = await page.evaluate(() => window.cacheStats());
+            const profileResult = profile ? { cpuProfile: summarizeProfile((await cdp.send('Profiler.stop')).profile) } : {};
+            const memoryResult = trackMemory ? await paneMemoryCycles(page,open.columns,Math.max(...mock.allPosts('history')),agents,cpu) : {};
             if (errors.length || unexpected.length) throw new Error([...errors,...unexpected].join('; '));
-            if (run >= 0) results.push({ run, mode, open, ...(closedMemory && {beforeOpenMemory,closedMemory}), visits: [...first.visits, ...visit.visits], older, commandScroll, live: { ...frames, sent: mock.sent.length, deferred: deferred.length, latencies,
-              loadedColumns: Object.keys(loadedAt) }, cache: await page.evaluate(() => window.cacheStats()), ...(profile ? { cpuProfile: summarizeProfile((await cdp.send('Profiler.stop')).profile) } : {}) });
+            if (run >= 0) results.push({ run, mode, open, ...memoryResult, visits: [...first.visits, ...visit.visits], older, commandScroll, live: { ...frames, sent: mock.sent.length, deferred: deferred.length, latencies,
+              loadedColumns: Object.keys(loadedAt) }, cache, ...profileResult });
             process.stderr.write(`${run < 0 ? '준비' : run + 1} subagents: 열기 ${Math.round(open.openMs)}ms(보임 ${open.visible.join('·')}), 실시간 ${liveTotal - deferred.length}개 표시·${deferred.length}개 지연 조회, 방문 ${[...first.visits, ...visit.visits].map(v => `${v.column} ${v.column === 'commands' ? '명령 표시 확인' : v.requestedBefore ? '이미 조회됨' : '방문 시 조회'}`).join('·')}, 이전 페이지 ${older.map(o => `${o.column} ${o.pages}회`).join('·')}\n`);
             continue;
           }
@@ -365,7 +366,7 @@ try {
       } finally {
         try {
           if (trackMemory && !table && results.length > previousCount)
-            results.at(-1).memory = { end: await rendererMemory(cdp) };
+            results.at(-1).memory = { end: results.at(-1).closedMemory?.at(-1) ?? await rendererMemory(cdp) };
         } finally { await page.close(); }
       }
     }
@@ -416,7 +417,13 @@ try {
       maxFrameGapMs: Math.max(...samples.flatMap(s=>s.frames)), framesOver50ms: samples.flatMap(s=>s.frames).filter(n=>n>50).length,
       longTaskMs: samples.reduce((n,s)=>n+s.longTaskMs,0) } };
   }
-  const report = { schema: scenario === 'subagents' ? (trackMemory ? 9 : 8) : 7, environment: { platform: platform(), arch: arch(), processor: cpus()[0]?.model,
+  if (component) summary.worst = Object.fromEntries(panelMetrics[scenario].map(key=>[key,Math.max(...results.map(r=>r.sample[key]))]));
+  if (trackMemory && (component || scenario === 'subagents')) {
+    // 각 회차에서 세 번 닫은 뒤의 최대치(일반 패널은 마지막 한 번)를 취하고 회차 간 중앙값을 비교한다.
+    summary.retained = Object.fromEntries(['jsHeapBytes','domNodes'].map(key=>[key,
+      median(results.map(r=>Math.max(...(r.closedMemory ?? [r.memory.end]).map(m=>m[key]))))]));
+  }
+  const report = { schema: component || (trackMemory && scenario === 'subagents') ? 10 : scenario === 'subagents' ? 8 : 7, environment: { platform: platform(), arch: arch(), processor: cpus()[0]?.model,
     node: process.version, browser: await browser.version(), cpuThrottle: cpu, scenario, fault, text, live, liveText, liveTasks, profile, ...(trackMemory && !table && {trackMemory}), count, runs, build: 'production',
     ...(scenario === 'subagents' && { agents, steps, commands, page: pageSize, liveTotal }) },
     scope: component ? (scenario === 'approval-queue' ? '고정 SSE 20개 도착과 첫 승인 POST 후 다음 요청 표시' : scenario === 'permission-rules' ? '스레드 규칙 80개 열기·첫 규칙 편집·저장' : 'PR 100개·브랜치·커밋 선택기 열기와 PR 검색·diff 표시, 모의 GitHub 응답') : table ? '실제 표·그래프 컴포넌트, 4열 CSV. 열기·다음 페이지·그래프 표시 확인까지의 시간. GC 후 그래프·닫힘·다시 연 표의 JS 힙 바이트와 DOM 노드 수는 회차별 memory에 기록한다.' : codePanel ? '파일 40개·파일당 추가 100줄. 코드 뷰 열기, 파일 전환, 파일 목록 40px 조절, 템플릿 목록 열기. 입력부터 기대 DOM 확인 뒤 이중 rAF까지. 고정 API이며 Git 실행과 원격망은 미포함.' : scenario === 'subagents' ? '실제 App에서 측정 작업의 스레드를 열어 서브 에이전트 칩을 그린 뒤 b로 창을 연다. 실행 중인 서브 에이전트마다 컬럼, 끝난 서브 에이전트는 공통 history, 실행 중 백그라운드 명령은 명령 컬럼이다. 기대 컬럼은 목록 응답에서 제품 판별 함수로 계산하고, 화면 대조는 응답에서 받은 글 ID와 컬럼 안의 data-post, 명령은 명령 컬럼 안의 data-command 키로 한다. 순서: (1) 열기 - feedbackMs는 b 입력부터 창이 보인 rAF, openMs는 기대 컬럼이 모두 서고 처음 화면에 보이는 컬럼의 최신 화면 분량이 그려진 뒤 이중 rAF까지. history는 최신 글의 연속 구간이 위에, 명령은 최신 명령의 연속 구간이 아래에 보여야 하며, 미표시 카드가 있는데 화면이 빈 경우 실패한다. 초기 명령·history 카드 수와 DOM 수를 함께 기록한다. 화면 밖 컬럼은 지연 조회일 수 있어 기다리지 않는다. (2) 실행 중 컬럼 하나를 방문한다(처음 보였으면 생략). (3) 실시간 - live 빈도로 정확히 live×5개의 단계를 실행 중 서브 에이전트에 보낸다. 보낸 순간 기록을 받은 컬럼의 단계만 표본이 되며 p95LatencyMs는 보낸 시각부터 그 컬럼의 카드가 처음 생긴 시각까지의 벽시계 지연이다(latencySamples가 기준과 다르면 비교 불가). 아직 조회하지 않은 컬럼의 단계는 deferred로 센다. (4) 방문 - 처음 화면 밖이던 나머지 컬럼을 명령 컬럼까지 하나씩 보이게 해 첫 조회와 표시까지 잰다(기록만, 판정 제외). (5) deferred 단계는 컬럼마다 실제 이전 페이지를 따라가 카드로 그려졌는지 확인하고, 없으면 영구 누락으로 실패한다. (6) 이전 페이지 - history는 아래로, 실행 중 컬럼 하나는 위로 끝까지 읽어 지연 렌더 카드와 서버 페이지를 모두 소진하도록 직접 스크롤하며 추가 표시까지 재고(p95PageMs), 고정 데이터로 계산한 상한·커서 감소·전체 기록 누락을 검증한다. (7) 명령 컬럼을 위로 스크롤해 전체 줄을 표시하고 기대 키와 다시 대조한다(빠짐·예상 밖·중복·다른 컬럼). 고정 API·루프백이며 실제 네트워크·러너·모델 실행은 포함하지 않는다.' : scenario === 'repeat' ? '실제 App에서 30/60/100ms 요청 간격으로 오른쪽 8회·즉시 왼쪽 4회 키 반복. CDP 왕복과 처리 시간 때문에 실제 간격은 inputs.time으로 확인한다. 마지막 입력 이후 최종 스크롤 변경까지 tailMotionMs, 첫 스크롤 변경까지 firstMotionMs. 최종 목적 컬럼 가시성 검증. 물리 입력·실제 네트워크는 미측정.' : scenario === 'typing' ? '실제 App 작성창에 ASCII 108자를 입력한다. beforeinput부터 input 후 이중 rAF까지의 근삿값이며 INP나 한글 IME 측정이 아님. live는 초당 새 assistant 글+작업상태 쌍의 모의 SSE 빈도이며 토큰 스트리밍과 같지 않음.' : scenario === 'wheel' ? '실제 App에서 CDP 가로 휠 입력으로 컬럼 간 이동. 8회 x 48px 입력을 16ms 대기와 함께 전달하는 동작을 오른쪽 6회·복귀 6회 반복. 실제 macOS 트랙패드 관성·물리 화면은 미측정. feedbackMs는 wheel 이벤트부터 scrollLeft 변경 뒤 rAF까지의 주 스레드 관측 근삿값으로 INP나 컴포지터 표시 지연이 아님. 고정 API, 10개 컬럼. environment.live가 0보다 크면 지정 빈도로 새 글과 작업 상태를 보낸다.' : scenario !== 'thread' ? '실제 App의 키보드 좌우 이동 12회와 H/L 순서 변경 2회. 격리된 고정 API와 10개 컬럼. feedbackMs는 실제 keydown 시각부터 상태 변경 뒤 rAF까지의 표시 근삿값이며 INP가 아님. motionMs는 마지막 스크롤 변경까지. 각 이동은 최소 400ms 및 120ms 정지 후 종료. 실제 네트워크·모델 실행·포인터 드래그 미포함. environment.live가 모의 새 글/상태 갱신 빈도다.' : '실제 ThreadPosts와 buildPosts. 고정 Markdown 데이터. window는 마지막 24개만 조회·렌더링하는 실험이며 완성된 가상 스크롤이 아님. 전송 시간은 루프백이며 실제 원격망 개선 폭을 뜻하지 않음. firstPaintMs는 이중 rAF 근삿값이며 INP가 아님.',

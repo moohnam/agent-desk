@@ -18,15 +18,16 @@ export function componentFixture(scenario, mock) {
   const streams = new Set(), decisions = [];
   let rules = Array.from({length:80}, (_,i)=>({id:'rule-'+i, scope:'thread', scopeId:'t0', engines:'*',
     kind:'command', runnerId:'runner', target:command(i), match:'exact', cwd:'/benchmark'}));
-  let approvals=[];
+  let approvals=[], saves=0;
   const publish = item => {
     assert.ok(streams.size, '연결된 SSE가 없습니다');
     for(const res of streams) res.write('data: '+JSON.stringify({source:'',message:{type:'approval',approval:item}})+'\n\n');
   };
   return {
     connect(res) { streams.add(res); res.on('close',()=>streams.delete(res)); },
-    arrive() { approvals=Array.from({length:20},(_,i)=>approval(i)); approvals.forEach(publish); },
+    arrive() { approvals=Array.from({length:20},(_,i)=>approval(i)); const start=Date.now(); approvals.forEach(publish); return start; },
     decisions,
+    verifySave() { assert.equal(saves,1); assert.equal(rules.find(r=>r.id==='rule-0')?.target,'echo edited'); },
     async response(req,url) {
       const path=url.pathname;
       if(path==='/api/state') return {...mock(url),approvals};
@@ -35,9 +36,9 @@ export function componentFixture(scenario, mock) {
           const {rules:next}=await readBody(req);
           assert.equal(next.items.length,80);
           assert.equal(next.items.find(r=>r.id==='rule-0')?.target,'echo edited');
-          rules=next.items;
+          rules=next.items; saves++;
         }
-        return {revision:'v'+(req.method==='PUT'?2:1),items:rules,taskId:'t0',projectId:'p',runnerId:'runner',cwd:'/benchmark'};
+        return {revision:'v'+(1+saves),items:rules,taskId:'t0',projectId:'p',runnerId:'runner',cwd:'/benchmark'};
       }
       if(path.startsWith('/api/approvals/') && req.method==='POST') {
         const input=await readBody(req);
@@ -50,7 +51,7 @@ export function componentFixture(scenario, mock) {
         if(path==='/api/github/login' && req.method==='GET') return {pending:false};
         if(path==='/api/github/prs' && req.method==='POST') {
           assert.deepEqual(await readBody(req),{repo:'example/bench'});
-          return {items:Array.from({length:100},(_,i)=>({number:i+1,title:i===72?'리뷰 측정 전용':'측정 변경 '+(i+1)}))};
+          return {items:Array.from({length:100},(_,i)=>({number:i+1,title:i===72?'리뷰 측정 전용':i===73?'리뷰 측정 전시':'측정 변경 '+(i+1)}))};
         }
         if(path==='/api/github/accounts') return {accounts:[{login:'bench',active:true,valid:true}],environmentToken:false};
         if(path==='/api/github/diff') {
@@ -60,79 +61,128 @@ export function componentFixture(scenario, mock) {
       }
       const body=await codePanelResponse(req,url,mock.data[0]);
       if(scenario==='code-source' && path==='/api/code-view' && body)
-        return {...body,githubRepo:'example/bench',branches:[{ref:'refs/heads/main',id:'1'.repeat(40)},{ref:'refs/heads/bench',id:'3'.repeat(40)}],
-          commits:[{id:'2'.repeat(40),subject:'측정 커밋'}]};
+        return {...body,githubRepo:'example/bench',branches:[{ref:'refs/heads/main',id:'1'.repeat(40)},{ref:'refs/heads/bench',id:'3'.repeat(40)},{ref:'refs/heads/bncs',id:'4'.repeat(40)}],
+          commits:[{id:'2'.repeat(40),subject:'측정 커밋'},{id:'2223'+'0'.repeat(36),subject:'대조 커밋'}]};
       return body;
     },
   };
 }
 
-// 시작은 브라우저 입력 시각(SSE는 송신 직전), 종료는 기대 DOM 확인 후 다음 프레임이다.
-async function time(page,event,action,ready,...args) {
-  await page.evaluate(event=>{
-    window.panelBenchStart=event ? null : performance.now();
-    if(event) document.addEventListener(event,e=>{window.panelBenchStart=e.timeStamp;},{once:true,capture:true});
-  },event);
-  const displayed = page.waitForFunction(ready,{timeout:10000,polling:'raf'},...args)
-    .then(async handle => {
-      await handle.dispose();
-      return page.evaluate(()=>new Promise((resolve,reject)=>requestAnimationFrame(()=>{
-        if (window.panelBenchStart == null) reject(new Error('시작 입력이 관측되지 않았습니다'));
-        else resolve(performance.now()-window.panelBenchStart);
-      })));
-    });
-  const [duration] = await Promise.all([displayed, action()]);
-  return duration;
+// 관측기를 먼저 설치하고 브라우저가 완료 시각을 확정한 뒤 결과만 읽는다.
+export async function measurePanelStep(page, step, action, expected={}) {
+  await page.evaluate(({step,expected})=>{
+    const all = selector => document.querySelectorAll(selector);
+    const first = selector => document.querySelector(selector);
+    function ready() {
+      switch(step) {
+        case 'arrival':
+        case 'approve':
+          return all('.queue-row').length===expected.count &&
+            first('.queue-row.detail .mono')?.textContent===expected.command;
+        case 'rules': return all('.permission-rule').length===80;
+        case 'edit': return first('.permission-editor label input')?.value==='echo benchmark-0';
+        case 'save': return !first('.permission-editor') && all('.permission-rule').length===80 &&
+          [...all('.permission-rule strong')].some(e=>e.textContent==='echo edited');
+        case 'picker': return all('[data-source="pr"]').length===100 && !!first('[data-source="commit"]') && !!first('[data-source="branch"]');
+        case 'search': {
+          const options=all('.code-source-results button');
+          return first('[aria-label="비교 대상 검색"]')?.value===expected.query && options.length===1 &&
+            options[0].dataset.source===expected.kind && options[0].dataset.value===expected.value;
+        }
+        case 'diff': return first('[aria-label="PR 변경 내용"]')?.textContent==='+bench-pr-73';
+        default: throw new Error('알 수 없는 측정 단계 '+step);
+      }
+    }
+    delete window.panelTiming;
+    function start(at) {
+      const check=()=>{
+        if(ready()) requestAnimationFrame(()=>{
+          if(ready()) window.panelTiming={start:at,end:performance.now(),origin:performance.timeOrigin};
+          else check();
+        });
+        else requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    }
+    if(step==='arrival') start(null);
+    else {
+      const event=step==='search'?'input':'click';
+      const listener=e=>{
+        if(step==='search' && e.target.value!==expected.query) return;
+        document.removeEventListener(event,listener,true);
+        start(e.timeStamp);
+      };
+      document.addEventListener(event,listener,true);
+    }
+  },{step,expected});
+  const sentAt=await action();
+  await page.waitForFunction(()=>!!window.panelTiming,{timeout:10000});
+  const {start,end,origin}=await page.evaluate(()=>window.panelTiming);
+  return step==='arrival' ? origin+end-sentAt : end-start;
 }
 
 export async function measureComponent(page,scenario,fixture) {
   if(scenario==='approval-queue') {
-    const arrivalMs=await time(page,null,()=>fixture.arrive(),()=>document.querySelectorAll('.queue-row').length===20 &&
-      document.querySelector('.queue-row.detail .mono')?.textContent==='echo benchmark-0');
-    const approveMs=await time(page,'click',()=>page.click('.queue-row.detail .yes'),()=>document.querySelectorAll('.queue-row').length===19 &&
-      document.querySelector('.queue-row.detail .mono')?.textContent==='echo benchmark-1');
+    const arrivalMs=await measurePanelStep(page,'arrival',()=>fixture.arrive(),{count:20,command:command(0)});
+    const approveMs=await measurePanelStep(page,'approve',()=>page.click('.queue-row.detail .yes'),{count:19,command:command(1)});
     assert.deepEqual(fixture.decisions,[{path:'/api/approvals/bench-0',input:{allow:true}}]);
     return {arrivalMs,approveMs};
   }
   await page.click('section[data-col="c0"] [data-post]');
   if(scenario==='permission-rules') {
-    const openMs=await time(page,'click',()=>page.click('button[aria-label="Whitelist"]'),()=>document.querySelectorAll('.permission-rule').length===80);
-    const editMs=await time(page,'click',()=>page.click('.permission-rule button'),()=>document.querySelector('.permission-editor label input')?.value==='echo benchmark-0');
+    const open=()=>page.click('button[aria-label="Whitelist"]');
+    const openMs=await measurePanelStep(page,'rules',open);
+    const editMs=await measurePanelStep(page,'edit',()=>page.click('.permission-rule button'));
     await page.locator('.permission-editor label input').fill('echo edited');
-    const saveMs=await time(page,'click',()=>page.click('.permission-body > .form-actions .primary'),()=>
-      document.querySelectorAll('.permission-rule').length===80 && !document.querySelector('.permission-editor') && [...document.querySelectorAll('.permission-rule strong')].some(e=>e.textContent==='echo edited'));
+    const saveMs=await measurePanelStep(page,'save',()=>page.click('.permission-body > .form-actions .primary'));
+    fixture.verifySave();
+    await page.click('[aria-label="Whitelist 닫기"]');
+    const [response]=await Promise.all([page.waitForResponse(r=>r.request().method()==='GET' && r.url().endsWith('/t0/permission-rules')),open()]);
+    assert.equal((await response.json()).items.find(r=>r.id==='rule-0')?.target,'echo edited');
+    await page.waitForFunction(()=>[...document.querySelectorAll('.permission-rule strong')].some(e=>e.textContent==='echo edited'));
+    fixture.verifySave();
     return {openMs,editMs,saveMs};
   }
   await page.click('[aria-label="코드 변경 보기"]');
   await page.waitForSelector('.code-line.add');
-  const openMs=await time(page,'click',()=>page.click('[aria-label="변경 기준"]'),()=>document.querySelectorAll('[data-source="pr"]').length===100 &&
-    !!document.querySelector('[data-source="commit"]') && !!document.querySelector('[data-source="branch"]'));
-  const search = (query, kind, value) => time(page,'input',
-    () => page.locator('[aria-label="비교 대상 검색"]').fill(query),
-    (kind,value) => {
-      const buttons=document.querySelectorAll('.code-source-results button');
-      return buttons.length===1 && buttons[0].dataset.source===kind && buttons[0].dataset.value===value;
-    },kind,value);
+  const openMs=await measurePanelStep(page,'picker',()=>page.click('[aria-label="변경 기준"]'));
+  const search=(query,kind,value)=>measurePanelStep(page,'search',
+    ()=>page.locator('[aria-label="비교 대상 검색"]').fill(query),{query,kind,value});
   const branchSearchMs=await search('branch: bnch','branch','refs/heads/bench');
   const commitSearchMs=await search('commit: 2222','commit','2'.repeat(40));
   const searchMs=await search('pr: 리뷰전용','pr',sourceUrl);
-  const diffMs=await time(page,'click',()=>page.click('.code-source-results button'),()=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent==='+bench-pr-73');
+  const diffMs=await measurePanelStep(page,'diff',()=>page.click('.code-source-results button'));
   return {openMs,branchSearchMs,commitSearchMs,searchMs,diffMs};
 }
 
-export async function paneMemoryCycles(page,cdp,columns) {
-  const closed=[];
-  for(let i=0;i<3;i++) {
-    await page.click('[aria-label="서브 에이전트 창 닫기"]');
-    await page.waitForSelector('.subagent-panel',{hidden:true});
-    closed.push(await rendererMemory(cdp));
-    if(i<2) {
+export async function paneMemoryCycles(timedPage,columns,historyId,agents,cpu) {
+  const context=await timedPage.browser().createBrowserContext();
+  try {
+    const page=await context.newPage();
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.setViewport(timedPage.viewport());
+    const cdp=await page.createCDPSession();
+    await cdp.send('Emulation.setCPUThrottlingRate',{rate:cpu});
+    const url=new URL(timedPage.url());
+    url.searchParams.set('memory-only','1');
+    await page.goto(url.href);
+    await page.waitForSelector('section[data-col="c0"] [data-post]');
+    await page.click('section[data-col="c0"] [data-post]');
+    await page.waitForFunction(n=>document.querySelectorAll('.sa-chip').length===n,{},agents);
+    const beforeOpenMemory=await rendererMemory(cdp);
+    const closedMemory=[];
+    for(let i=0;i<3;i++) {
       await page.keyboard.press('b');
-      await page.waitForFunction(keys=>{
+      await page.waitForFunction((keys,id)=>{
         const shown=[...document.querySelectorAll('.subagent-panel [data-column]')].map(e=>e.dataset.column).sort();
-        return shown.join()===keys.join() && !!document.querySelector('.subagent-panel [data-history-key]');
-      },{timeout:10000},columns);
+        return shown.join()===keys.join() && !!document.querySelector(`.subagent-panel [data-column="history"] [data-post="${id}"]`);
+      },{timeout:10000},columns,historyId);
+      await page.click('[aria-label="서브 에이전트 창 닫기"]');
+      await page.waitForSelector('.subagent-panel',{hidden:true});
+      closedMemory.push(await rendererMemory(cdp));
     }
-  }
-  return closed;
+    assert.deepEqual(errors,[]);
+    return {beforeOpenMemory,closedMemory};
+  } finally { await context.close(); }
 }
