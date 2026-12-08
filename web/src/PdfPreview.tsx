@@ -4,6 +4,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { TextContent } from 'pdfjs-dist/types/src/display/api';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { CopyButton } from './CopyButton.tsx';
+import { pdfCanvasSize } from './pdfCanvasSize.ts';
 
 // Ship the matching worker and fonts with the app; never execute PDF JavaScript,
 // annotations, attachments or XFA. Only a canvas and selectable text are mounted.
@@ -30,11 +31,13 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
     const target=canvas.current,container=layer.current;container.replaceChildren();
     void (async()=>{
       const documentPage=await pdf.getPage(page);if(!alive)return;
-      const viewport=documentPage.getViewport({scale:zoom}),pixelRatio=Math.min(devicePixelRatio||1,2);
-      target.width=Math.ceil(viewport.width*pixelRatio);target.height=Math.ceil(viewport.height*pixelRatio);
+      const viewport=documentPage.getViewport({scale:zoom});
+      const bitmap=pdfCanvasSize(viewport.width,viewport.height,devicePixelRatio);
+      // Release the previous page before combining its height with the new width.
+      target.width=0;target.height=bitmap.height;target.width=bitmap.width;
       target.style.width=`${viewport.width}px`;target.style.height=`${viewport.height}px`;
       container.style.setProperty('--total-scale-factor', String(viewport.scale * viewport.userUnit));
-      render=documentPage.render({canvas:target,viewport,transform:pixelRatio===1?undefined:[pixelRatio,0,0,pixelRatio,0,0]});
+      render=documentPage.render({canvas:target,viewport,transform:[bitmap.width/viewport.width,0,0,bitmap.height/viewport.height,0,0]});
       const content=await documentPage.getTextContent();if(!alive)return;
       const text=textOf(content);textCache.current.set(page,text);setPageText(text);
       textLayer=new TextLayer({textContentSource:content,container,viewport});
