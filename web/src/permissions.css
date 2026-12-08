@@ -1,0 +1,20 @@
+.thread.permission-open { display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,40%); grid-template-rows:auto minmax(0,1fr) auto; }
+.thread.permission-open > :not(.permission-panel):not(.col-resize) { grid-column:1; min-width:0; }
+.thread.permission-open > .thread-head { grid-row:1; }
+.thread.permission-open > .thread-feed { grid-row:2; }
+.thread.permission-open > .reply-box { grid-row:3; }
+.permission-panel { grid-column:2;grid-row:1/4;min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--border);background:var(--col);overflow:hidden; }
+.permission-heading {display:flex;align-items:center;justify-content:space-between;padding:14px;border-bottom:1px solid var(--border)}
+.permission-heading h2 {display:flex;gap:6px;align-items:center;font-size:15px;margin:0}
+.permission-body {padding:12px;overflow:auto;min-height:0;flex:1}
+.permission-body label {display:block;margin:12px 0;font-size:12px}
+.permission-body input,.permission-body select,.permission-body textarea {display:block;width:100%;min-width:0;margin-top:4px;background:var(--bg);color:var(--text);border:1px solid var(--border);padding:7px;border-radius:5px}
+.permission-scopes {display:flex;gap:3px;margin:12px 0;flex-wrap:wrap}
+.permission-scopes .btn {font-size:11px;padding:5px}.permission-scopes [aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+.permission-rule {padding:12px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}.permission-rule small {display:block;color:var(--muted);margin:5px 0}.permission-rule .btn{font-size:11px}
+.permission-editor {margin-top:12px;border:1px solid var(--border);border-radius:7px;padding:10px}.permission-body .form-actions{flex-wrap:wrap;margin-top:14px}
+@media(max-width:680px){.thread.permission-open{grid-template-columns:minmax(0,1fr) minmax(200px,55%)}.permission-heading{padding:8px}.permission-body{padding:8px}}
+
+.permission-editor input[type=checkbox]{display:inline;width:auto;margin-right:6px}.permission-required{font-size:12px;overflow-wrap:anywhere}
+
+.thread.permission-open > .thread-head{grid-column:1/-1}.permission-panel{grid-row:2/4}.thread.permission-open .reply-tools{flex-wrap:wrap}.deck.phone .thread-head [aria-label=Whitelist]{display:inline-flex}.whitelist-mark{color:var(--good,#15803d)}.permission-conflict{border:1px solid var(--border);padding:8px}

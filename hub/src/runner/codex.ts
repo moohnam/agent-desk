@@ -1,3 +1,4 @@
+import {normalizePermission} from './permission-request.ts';
 // Codex engine adapter: drives one `codex app-server` process (JSON-RPC over stdio, one JSON
 // message per line) per session. Unlike `codex exec`, the app server sends approval requests to
 // the client, so the app can allow or deny tool use exactly as with Claude.
@@ -145,20 +146,20 @@ export const startCodex: StartEngine = (opts) => {
   });
 
   // --- Approvals ---
-  const ask = (requestId: Id, toolName: string, input: unknown, reply: Pending['reply']) => {
+  const ask = (requestId: Id, toolName: string, input: unknown, reply: Pending['reply'], permission?: import('../../../shared/permissions.ts').PermissionRequest) => {
     // #auto approves on the user's behalf, but only the user can answer a question.
     if (mode === 'auto' && toolName !== ASK_USER) { respond(requestId, reply(true)); return; }
     const approvalId = randomUUID();
     pending.set(approvalId, { requestId, reply });
     byRequest.set(String(requestId), approvalId);
-    emit({ type: 'approval_request', sessionId, approvalId, toolName, input });
+    emit({ type: 'approval_request', sessionId, approvalId, toolName, input, ...(permission?{permission}:{}) });
   };
 
   const onServerRequest = (id: Id, method: string, p: Json) => {
     switch (method) {
       case 'item/commandExecution/requestApproval':
         ask(id, 'Bash', { command: p.command ?? '', cwd: p.cwd, description: p.reason ?? undefined },
-          (allow) => ({ decision: allow ? 'accept' : 'decline' }));
+          (allow) => ({ decision: allow ? 'accept' : 'decline' }), normalizePermission('codex','codex.command',p,p.itemId));
         return;
       case 'item/fileChange/requestApproval': {
         const changes = fileChanges.get(p.itemId) ?? [];
@@ -166,12 +167,12 @@ export const startCodex: StartEngine = (opts) => {
           file_path: changes.map((c: Json) => c.path).join(', ') || p.grantRoot || '',
           changes: changes.map((c: Json) => ({ path: c.path, kind: c.kind?.type ?? c.kind, diff: clipResult(c.diff ?? '') })),
           description: p.reason ?? undefined,
-        }, (allow) => ({ decision: allow ? 'accept' : 'decline' }));
+        }, (allow) => ({ decision: allow ? 'accept' : 'decline' }),normalizePermission('codex','codex.files',{...p,changes},p.itemId));
         return;
       }
       case 'item/permissions/requestApproval':
         ask(id, 'Permissions', { permissions: p.permissions, description: p.reason ?? undefined },
-          (allow) => ({ permissions: allow ? stripNulls(p.permissions) : {}, scope: 'turn' }));
+          (allow) => ({ permissions: allow ? stripNulls(p.permissions) : {}, scope: 'turn' }),normalizePermission('codex','codex.permissions',p,p.itemId));
         return;
       case 'item/tool/requestUserInput': {
         // Shown like Claude's AskUserQuestion; answers come back keyed by question text.

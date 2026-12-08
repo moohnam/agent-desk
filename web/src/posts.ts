@@ -79,6 +79,16 @@ export function buildPosts(events: HubEvent[]): Post[] {
   if (events.some(e => !e.payload || typeof e.payload !== 'object' || Array.isArray(e.payload)))
     events = events.map(e => !e.payload || typeof e.payload !== 'object' || Array.isArray(e.payload)
       ? { ...e, kind: 'status', payload: { state: 'warning', detail: { message: '손상된 기록을 표시할 수 없습니다.' } } } : e);
+  // Decisions may arrive after an intervening assistant card; attach proof by
+  // session + tool ID rather than whichever card happens to be last.
+  const grants = new Map(events.filter(e=>e.kind==='approval'&&e.payload.whitelist&&e.payload.toolUseId)
+    .map(e=>[`${e.session_id}:${e.payload.toolUseId}`,e.payload.whitelist]));
+  const grantedTools = new Set<string>();
+  if(grants.size)events=events.map(e=>{
+    const key=`${e.session_id}:${e.payload.toolUseId}`,proof=e.kind==='tool'&&grants.get(key);
+    if(!proof)return e;
+    grantedTools.add(key);return {...e,payload:{...e.payload,whitelist:proof}};
+  });
   const posts: Post[] = [];
   const lastByTask = new Map<string, Post>();
   const requests = new Map<string, Post>();
@@ -89,6 +99,7 @@ export function buildPosts(events: HubEvent[]): Post[] {
     if (e.kind === 'approval' && e.payload.decision !== 'pending') {
       const req = requests.get(e.payload.approvalId);
       if (req) { req.resolution = e; continue; }
+      if(e.payload.whitelist&&grantedTools.has(`${e.session_id}:${e.payload.toolUseId}`))continue;
     }
     if (e.kind === 'question' && e.payload.decision !== 'pending') {
       const q = questions.get(e.payload.questionId);

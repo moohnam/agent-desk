@@ -1,3 +1,5 @@
+import {canonicalInput} from '../../../shared/permissions.ts';
+import {normalizePermission} from './permission-request.ts';
 import {profileEnvironment} from './account-profiles.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
@@ -265,6 +267,8 @@ export const startClaude: StartEngine = (opts) => {
     setBusy(true);
   };
 
+  // Tool-specific hook context, never the parent session's guessed working directory.
+  const permissionContexts=new Map<string,{name:string;input:string;cwd:string;agent?:string}>();
   const q = query({
     prompt: prompts,
     options: {
@@ -280,7 +284,15 @@ export const startClaude: StartEngine = (opts) => {
       ...claudeMcpOptions(opts.mcp, opts.connectorMcp),
       ...(opts.claudeConfigDir && {env:profileEnvironment(opts.claudeConfigDir,claudeMcpOptions(opts.mcp, opts.connectorMcp).env)}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: deskInstructions(opts.skillsHome, opts.instructions) },
-      canUseTool: (toolName, input, { signal }) => new Promise<PermissionResult>((resolve) => {
+      hooks:{PreToolUse:[{hooks:[async input=>{
+        if(input.hook_event_name==='PreToolUse'){
+          try{permissionContexts.set(input.tool_use_id,{name:input.tool_name,input:canonicalInput(input.tool_input),cwd:input.cwd,agent:input.agent_id});
+            while(permissionContexts.size>256)permissionContexts.delete(permissionContexts.keys().next().value!);
+          }catch{/* Unverifiable input remains manual. */}
+        }
+        return {};
+      }]}]},
+      canUseTool: (toolName, input, { signal, toolUseID, blockedPath, suppressAlwaysAllowRule, matchedAskRule, defaultToNo, agentID }) => new Promise<PermissionResult>((resolve) => {
         const approvalId = randomUUID();
         pending.set(approvalId, { resolve, input });
         signal.addEventListener('abort', () => {
@@ -289,7 +301,10 @@ export const startClaude: StartEngine = (opts) => {
             resolve({ behavior: 'deny', message: 'Request aborted' });
           }
         });
-        emit({ type: 'approval_request', sessionId, approvalId, toolName, input });
+        const context=permissionContexts.get(toolUseID);permissionContexts.delete(toolUseID);
+        let cwd: string|undefined;
+        try{if(context?.name===toolName&&context.agent===agentID&&context.input===canonicalInput(input))cwd=context.cwd;}catch{/* Keep manual. */}
+        emit({ type: 'approval_request', sessionId, approvalId, toolName, input, permission:normalizePermission('claude','claude.'+toolName,{...input,cwd,blockedPath,suppressAlwaysAllowRule,matchedAskRule,defaultToNo},toolUseID) });
       }),
     },
   });

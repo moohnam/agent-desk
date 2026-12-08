@@ -1,3 +1,4 @@
+import {PermissionPanel,type PermissionLeave} from './PermissionPanel.tsx';
 import { useMessageNavigation } from './useMessageNavigation.ts';
 import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
@@ -125,6 +126,9 @@ export function App() {
   const pendingQueueIds = useRef(new Set<string>());
   const [queueDecisionStates, setQueueDecisionStates] = useState<ReadonlyMap<string, 'sending' | 'sent' | 'failed'>>(new Map());
   const queueGuardDeadlines = useRef(new Map<string, number>());
+  const [permissionContext,setPermissionContext]=useState<{taskId:string;approvalId?:string;opening:string}>();
+  const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
+  const guardPermission=(action:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}});return true};
   const [threadTask, setThreadTask] = useState<string | null>(null);
   const references = useThreadReferences(threadTask, hub.gone);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
@@ -228,6 +232,7 @@ export function App() {
   const setColumns: typeof setCustom = editable ? setCustom : () => setToast(FIXED_NOTE);
   const switchView = (v: View) => {
     if (v === view) return;
+    if(guardPermission(()=>switchView(v)))return;
     messageNavigation.reset();
     closeCode();
     setView(v);
@@ -868,6 +873,7 @@ export function App() {
    */
   const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean } = {}) => {
     if (hub.gone.has(taskId)) return;
+    if(taskId!==threadTask&&guardPermission(()=>openThread(taskId,at)))return;
     if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
     threadInteracted.current = false;
@@ -884,6 +890,13 @@ export function App() {
     // On a phone the thread fills the screen, so the system back gesture should close it.
     if (phone && !history.state?.thread) history.pushState({ thread: true }, '');
   };
+  const permissionOpenHandler=useRef<(taskId:string,approvalId?:string)=>void>(()=>{});
+  permissionOpenHandler.current=(taskId,approvalId)=>{
+    if(!hub.tasks.has(taskId))return;
+    const go=()=>{openThread(taskId);setPermissionContext({taskId,approvalId,opening:crypto.randomUUID()})};
+    if(guardPermission(go))return;go();
+  };
+  useEffect(()=>{const listener=(event:Event)=>{const detail=(event as CustomEvent).detail;if(typeof detail?.taskId==='string')permissionOpenHandler.current(detail.taskId,detail.approvalId)};window.addEventListener('desk-whitelist',listener);return()=>window.removeEventListener('desk-whitelist',listener)},[]);
   const messageReceiver = useRef<(href: string) => void>(() => {});
   messageReceiver.current = href => {
     const target = parseMessageLink(href, location.href);
@@ -915,6 +928,7 @@ export function App() {
     if (messageNavigation.state.status === 'error') setToast(messageNavigation.state.message);
   }, [messageNavigation.state]);
   const openFileInPane = (taskId:string,href:string) => {
+    if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
     if (!task) return;
     const cwd=task.cwd ?? projectsById.get(task.project_id)?.root_path;
@@ -941,12 +955,13 @@ export function App() {
     openFileInPane(taskId,href);
   },[hub.tasks]);
   const dropThread = () => {
+    if(guardPermission(dropThread))return;
     messageNavigation.reset();
     closeCode();
     setThreadTask(null);
     if (activeCol?.id === THREAD) setActive(Math.max(threadSlot(threadAfter) - 1, 0));
   };
-  const closeThread = () => (history.state?.thread ? history.back() : dropThread());
+  const closeThread = () => {if(guardPermission(closeThread))return;history.state?.thread ? history.back() : dropThread()};
   // The thread's task was deleted (here or in another window).
   useEffect(() => { if (threadTask && (hub.gone.has(threadTask) || hub.removalsReady && hub.hiddenTasks.has(threadTask))) closeThread(); }, [hub.gone, hub.hiddenTasks, hub.removalsReady]);
   /** Deletes a task or a project for good (the menu asks twice first). */
@@ -971,8 +986,13 @@ export function App() {
   };
   const dropThreadRef = useRef(dropThread);
   dropThreadRef.current = dropThread;
+  const permissionHistory=useRef({open:!!permissionContext,close:closeThread});
+  permissionHistory.current={open:!!permissionContext,close:closeThread};
   useEffect(() => {
-    const onPop = () => { if (!history.state?.thread) dropThreadRef.current(); };
+    const onPop = () => { if (!history.state?.thread) {
+      if(permissionHistory.current.open){history.pushState({thread:true},'');permissionHistory.current.close();}
+      else dropThreadRef.current();
+    } };
     addEventListener('popstate', onPop);
     return () => removeEventListener('popstate', onPop);
   }, []);
@@ -1349,6 +1369,7 @@ export function App() {
     if (k >= 0) { setActive(k); setFocusCol(null); }
   }, [deck, focusCol]);
   const openChannel = (channel: Channel) => {
+    if(guardPermission(()=>openChannel(channel)))return;
     messageNavigation.reset();
     setChannelsOpen(false);
     setSettingsOpen(false);
@@ -1701,7 +1722,7 @@ export function App() {
       );
     }
     return (
-      <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className="thread"
+      <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className={`thread${permissionContext?.taskId===threadTask?' permission-open':''}`}
         focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && projectColor(threadTaskView.project_id)}
         onMouseDown={() => { press(); setActive(i); setQueueActive(false); }}>
         <ThreadHead accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
@@ -1714,6 +1735,7 @@ export function App() {
           subagents={threadTaskView && subagentsShown ? { open: subagentsVisible,
             running: subagents.length ? subagents.filter(s => isCommand(s) ? isCurrentCommand(s) : isActive(s)).length : backgroundRunningCount(threadTaskView.background) } : undefined}
           onSubagents={toggleSubagents}
+          permissionOpen={permissionContext?.taskId===threadTask} onPermissions={threadTaskView?.source!=='external'&&threadTaskView?.kind!=='note'?()=>{if(permissionContext)permissionLeave.current(()=>{});else if(threadTask)setPermissionContext({taskId:threadTask,opening:crypto.randomUUID()})}:undefined}
           codeOpen={codeTask===threadTask} onCode={()=>{if(codeTask===threadTask)closeCode();else if(threadTask)setCodeRequest(startCodeOpening(threadTask));}}
           onMenu={(r) => setMenu({ colId: col.id, x: r.right, y: r.bottom })} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
@@ -1760,6 +1782,9 @@ export function App() {
         ) : (
           <ReplyBox key={threadTaskView.id} task={threadTaskView} projects={hub.projects} tasks={taskList} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ))}
+        {permissionContext?.taskId===threadTask&&threadTaskView&&<PermissionPanel key={permissionContext.opening} task={threadTaskView}
+          approvalId={permissionContext.approvalId} approval={permissionContext.approvalId?hub.approvals.get(permissionContext.approvalId):undefined}
+          onClose={()=>setPermissionContext(undefined)} onAllowOnly={()=>{const a=permissionContext.approvalId&&hub.approvals.get(permissionContext.approvalId);return a?resolveApproval(a,true):Promise.reject(new Error('승인 요청이 이미 종료됐습니다'))}} register={leave=>{permissionLeave.current=leave}}/>}
         <ResizeHandle width={widthOf(col.id)} onResize={(px) => setWidth(col.id, px)} />
       </ThreadFrame>
     );
