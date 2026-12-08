@@ -5,6 +5,8 @@ import { MoreHorizontal } from 'lucide-react';
 interface Accounts { accounts:{login:string;active:boolean;valid:boolean}[]; environmentToken:boolean }
 interface Login { pending:boolean; code?:string; failed?:boolean }
 
+export const githubAccountChanged='desk-github-account-changed';
+
 export async function github<T>(path:string, body?:object, signal?:AbortSignal):Promise<T> {
   const response = await fetch('/api/github/'+path,{
     method:body?'POST':'GET',cache:'no-store',signal,
@@ -49,7 +51,8 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     const update = () => { if (!pendingAction.current && !document.hidden) void refresh(pr); };
     update();
     window.addEventListener('focus',update);
-    return ()=>{window.removeEventListener('focus',update);current.current?.abort();};
+    window.addEventListener(githubAccountChanged,update);
+    return ()=>{window.removeEventListener('focus',update);window.removeEventListener(githubAccountChanged,update);current.current?.abort();};
   },[following,pr,refreshKey,refresh]);
 
   useEffect(()=>{
@@ -76,13 +79,20 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     if (pendingAction.current) return;
     pendingAction.current=true;
     current.current?.abort(); setBusy(true); setError(''); setDiff(undefined);
+    let switched=false;
     try {
       if (user) {
         setAccounts(await github<Accounts>('switch',{login:user}));
-        await refresh(pr);
+        switched=true;
       } else setLogin(await github<Login>('login',{}));
-    } catch(e) {setAccounts(undefined);setError((e as Error).message);}
-    finally {pendingAction.current=false;setBusy(false);}
+    } catch(e) {
+      setError((e as Error).message);
+      setAccounts(await github<Accounts>('accounts').catch(()=>undefined));
+    }
+    finally {
+      pendingAction.current=false;setBusy(false);
+      if(switched)window.dispatchEvent(new Event(githubAccountChanged));
+    }
   }
 
   return <><details className="code-github" onToggle={e=>{
@@ -93,7 +103,7 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     {open && <section aria-label="GitHub 계정 및 PR" onKeyDown={e=>{if(e.key!=='Escape')e.stopPropagation();}}>
       <strong>GitHub 계정</strong>
       {accounts && !accounts.accounts.length && <small>로그인이 필요합니다.</small>}
-      {accounts?.accounts.map(a=><button key={a.login} disabled={busy||login?.pending||accounts.environmentToken||(a.active&&a.valid)} onClick={()=>void change(a.login)}>
+      {accounts?.accounts.map(a=><button key={a.login} disabled={busy||login?.pending||accounts.environmentToken||!a.valid||a.active} onClick={()=>void change(a.login)}>
         {a.active?'✓ ':''}@{a.login}{!a.valid?' · 인증 확인 필요':''}
       </button>)}
       <small>{accounts?.environmentToken?'허브 환경 변수로 인증 중입니다.':'계정을 전환하면 이 허브의 터미널에도 적용됩니다.'}</small>

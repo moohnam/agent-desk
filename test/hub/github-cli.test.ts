@@ -15,7 +15,7 @@ test('GitHub reads are account-bound, revalidate cached diffs, and use one login
     await writeFile(join(dir,'gh'),`#!/usr/bin/env node
 const fs=require('node:fs'), path=require('node:path'), file=path.join(__dirname,'active');
 const args=process.argv.slice(2), user=fs.readFileSync(file,'utf8');
-if(args[1]==='status')console.log(JSON.stringify({hosts:{'github.com':['one','two'].map(login=>({login,state:'success',active:login===user}))}}));
+if(args[1]==='status')console.log(JSON.stringify({hosts:{'github.com':['one','two','expired'].map(login=>({login,state:login==='expired'?'error':'success',active:login===user}))}}));
 else if(args[1]==='switch')fs.writeFileSync(file,args.at(-1));
 else if(args[1]==='login'){process.stderr.write('one-time code: ABCD-1234');setTimeout(()=>{},200);}
 else if(args[1]==='token')process.stdout.write(args.at(-1));
@@ -32,6 +32,8 @@ else if(args[0]==='api'){
     assert.equal((await githubPrDiff(url,'one')).diff,'+one');
     for(let i=0;i<2;i++)assert.deepEqual(await listGithubPrs('example/repo'),{login:'one',items:[{number:7,title:'one'}]});
     await assert.rejects(listGithubPrs('../repo'),/저장소/);
+    await assert.rejects(switchGithubAccount('expired'),/인증/);
+    assert.equal((await githubAccounts()).accounts.find(a=>a.active)?.login,'one');
     await switchGithubAccount('two');
     assert.deepEqual(await listGithubPrs('example/repo'),{login:'two',items:[{number:7,title:'two'}]});
     await assert.rejects(githubPrDiff(url,'one'),/계정/);

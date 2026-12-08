@@ -184,3 +184,68 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
     assert.deepEqual(reads,['personal','work','personal']);
   }finally{await browser?.close();await f.close();}
 });
+
+test('늦게 도착한 PR 목록이 키보드로 선택한 커밋을 바꾸지 않는다',async()=>{
+  const f=await fixture();
+  let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();
+    const request=Promise.withResolvers();
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      if(new URL(req.url()).pathname==='/api/github/prs')request.resolve(req);
+      else void req.continue();
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator('[aria-label="변경 기준"]').click();
+    await page.waitForSelector('[data-source="branch"]');
+    await page.keyboard.press('ArrowDown');
+    const selection=()=>page.$eval('.code-source-results button.on',b=>b.dataset.source);
+    assert.equal(await selection(),'commit');
+    await (await request.promise).respond({status:200,contentType:'application/json',body:JSON.stringify({items:[{number:2,title:'PR'}]})});
+    await page.waitForSelector('[data-source="pr"]');
+    assert.equal(await selection(),'commit');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('GitHub 계정 메뉴'));
+  } finally {await browser?.close();await f.close();}
+});
+
+test('계정 전환 완료 시 현재 열린 PR을 새 계정으로 읽는다',async()=>{
+  const f=await fixture();
+  let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const page=await browser.newPage();
+    const switchRequest=Promise.withResolvers();
+    let active='personal';
+    const accounts=()=>({accounts:['personal','work'].map(login=>({login,active:login===active,valid:true})),environmentToken:false});
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(!path.startsWith('/api/github/'))return void req.continue();
+      if(path.endsWith('/switch'))return switchRequest.resolve(req);
+      const input=JSON.parse(req.postData()||'{}');
+      const body=path.endsWith('/prs')?{items:[{number:17,title:'first'},{number:19,title:'second'}]}:
+        path.endsWith('/login')?{pending:false}:path.endsWith('/diff')?{diff:input.login+' '+input.url.split('/').pop()}:accounts();
+      void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    });
+    const pick=async n=>{
+      await page.locator('[aria-label="변경 기준"]').click();
+      await page.locator('[data-value="https://github.com/example/repo/pull/'+n+'"]').click();
+    };
+    const shows=text=>page.waitForFunction(v=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent===v,{},text);
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await pick(17);await shows('personal 17');
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await page.locator('.code-github button::-p-text(@work)').click();
+    const request=await switchRequest.promise;
+    await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+    await pick(19);await shows('personal 19');
+    active='work';
+    await request.respond({status:200,contentType:'application/json',body:JSON.stringify(accounts())});
+    await shows('work 19');
+  } finally {await browser?.close();await f.close();}
+});

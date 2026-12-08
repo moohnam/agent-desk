@@ -1,9 +1,9 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Modal} from './Modal.tsx';
 import {fuzzy} from './ColumnFinder.tsx';
 import {imeKey} from './keys.ts';
-import {github} from './GithubCodeMenu.tsx';
+import {github,githubAccountChanged} from './GithubCodeMenu.tsx';
 
 export interface SourceChoice {kind:'pr'|'branch'|'commit'|'working';value:string;label:string}
 const groupNames={pr:'PR',branch:'브랜치',commit:'커밋',working:'작업 폴더'};
@@ -14,7 +14,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
   const [query,setQuery]=useState('');
   const [prs,setPrs]=useState<SourceChoice[]>([]);
   const [hint,setHint]=useState('');
-  const [index,setIndex]=useState(0);
+  const [selected,setSelected]=useState<SourceChoice>();
   useEffect(()=>{
     if(!repo)return;
     let controller:AbortController;
@@ -31,7 +31,8 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
     };
     void load();
     window.addEventListener('focus',load);
-    return ()=>{controller.abort();window.removeEventListener('focus',load);};
+    window.addEventListener(githubAccountChanged,load);
+    return ()=>{controller.abort();window.removeEventListener('focus',load);window.removeEventListener(githubAccountChanged,load);};
   },[repo]);
   const input=query.trim().normalize('NFC');
   const prefix=/^(pr|branch|commit):\s*/i.exec(input);
@@ -45,14 +46,17 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
       .map(item=>({item,score:fuzzy(term,item.label.normalize('NFC'))?.score??(item.kind==='commit'?fuzzy(term,item.value)?.score:undefined)}))
       .filter(entry=>entry.score!==undefined).sort((a,b)=>b.score!-a.score!).map(entry=>entry.item));
   },[prs,local,term,scope]);
-  const at=Math.min(index,results.length-1);
+  useLayoutEffect(()=>{
+    if(!selected && results.length)setSelected(results[0]);
+  },[results,selected]);
+  const at=selected ? results.findIndex(item=>item.kind===selected.kind && item.value===selected.value) : results.length ? 0 : -1;
   const choose=(item:SourceChoice)=>{onPick(item);onClose();};
   useEffect(()=>{document.getElementById('code-source-option-'+at)?.scrollIntoView({block:'nearest'});},[at]);
   return createPortal(<Modal title="비교 대상 선택" onClose={onClose}><div className="finder">
     <input autoFocus className="input" aria-label="비교 대상 검색" placeholder="이름·번호·PR 주소 검색 · pr: / branch: / commit:" value={query}
-      onChange={e=>{setQuery(e.target.value);setIndex(0);}} onKeyDown={e=>{
+      onChange={e=>{setQuery(e.target.value);setSelected(undefined);}} onKeyDown={e=>{
         if(imeKey(e.nativeEvent))return;
-        if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setIndex(Math.max(0,Math.min(results.length-1,at+(e.key==='ArrowDown'?1:-1))));}
+        if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const next=Math.max(0,Math.min(results.length-1,at+(e.key==='ArrowDown'?1:-1)));setSelected(results[next]);}
         if(e.key==='Enter'&&!e.repeat&&results[at]){e.preventDefault();choose(results[at]);}
       }}/>
     <div className="finder-list code-source-results">

@@ -45,6 +45,9 @@ export async function switchGithubAccount(user: unknown) {
   if (typeof user !== 'string' || !userName.test(user)) throw new HttpError(400, 'GitHub 사용자 이름을 확인해 주세요.');
   switching = true;
   try {
+    const before=await githubAccounts();
+    if(!before.accounts.some(a=>a.login===user && a.valid))
+      throw new HttpError(409,'계정 인증을 확인할 수 없습니다. 계정 추가로 다시 로그인해 주세요.');
     await run(['auth','switch',...hostArgs,'--user',user], '계정을 전환하지 못했습니다. 로그인 상태를 확인해 주세요.');
     const state = await githubAccounts();
     if (!state.accounts.some(a=>a.active && a.valid && a.login===user)) throw new HttpError(409,'전환한 계정의 인증을 확인하지 못했습니다.');
