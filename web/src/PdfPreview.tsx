@@ -33,7 +33,7 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
       const viewport=documentPage.getViewport({scale:zoom}),pixelRatio=Math.min(devicePixelRatio||1,2);
       target.width=Math.ceil(viewport.width*pixelRatio);target.height=Math.ceil(viewport.height*pixelRatio);
       target.style.width=`${viewport.width}px`;target.style.height=`${viewport.height}px`;
-      container.parentElement!.style.setProperty('--total-scale-factor',String(zoom));
+      container.style.setProperty('--total-scale-factor', String(viewport.scale * viewport.userUnit));
       render=documentPage.render({canvas:target,viewport,transform:pixelRatio===1?undefined:[pixelRatio,0,0,pixelRatio,0,0]});
       const content=await documentPage.getTextContent();if(!alive)return;
       const text=textOf(content);textCache.current.set(page,text);setPageText(text);

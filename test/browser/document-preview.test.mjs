@@ -16,12 +16,12 @@ try{parent.document.body.dataset.previewEscape='yes'}catch{document.querySelecto
 fetch('/api/forbidden').catch(()=>{});
 </script>`;
 
-function tinyPdf() {
+function tinyPdf(rotation = 0, userUnit = 1) {
  const streams=['BT /F1 24 Tf 40 100 Td (First PDF page) Tj ET','BT /F1 24 Tf 40 100 Td (Needle second page) Tj ET'];
  const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-  ...[5,6].map(content=>`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 7 0 R >> >> /Contents ${content} 0 R >>`),
+  ...[5,6].map(content=>`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Rotate ${rotation} /UserUnit ${userUnit} /Resources << /Font << /F1 7 0 R >> >> /Contents ${content} 0 R >>`),
   ...streams.map(stream=>`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`),'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
- let body='%PDF-1.4\n';const offsets=[0];
+ let body='%PDF-1.7\n';const offsets=[0];
  objects.forEach((object,index)=>{offsets.push(Buffer.byteLength(body));body+=`${index+1} 0 obj\n${object}\nendobj\n`});
  const xref=Buffer.byteLength(body);body+=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
  for(const offset of offsets.slice(1))body+=`${String(offset).padStart(10,'0')} 00000 n \n`;
@@ -273,4 +273,40 @@ test('large log previews show original tail line numbers and prepend earlier pag
   assert.ok(await page.$$eval('.text-file-line',els=>els.length)<100);
   assert.equal(f.state.activations,0);
  }finally{await browser?.close();await f.close()}
+});
+
+test('PDF text selection follows page rotation and user units', {timeout:45_000}, async () => {
+ const f = await fixture();
+ let browser;
+ try {
+  browser = await puppeteer.launch({executablePath:process.env.CHROME_BIN ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome'), headless:true, pipe:true, args:['--disable-background-networking']});
+  const page = await browser.newPage();
+  await page.setViewport({width:1600, height:1200});
+  await page.goto(f.origin, {waitUntil:'domcontentloaded'});
+  await page.waitForSelector('[data-post]');
+  for (const rotation of [0, 90, 180, 270]) {
+   for (const userUnit of [1, 2]) {
+    const href = `geometry-${rotation}-${userUnit}.pdf`;
+    f.state.texts[href] = tinyPdf(rotation, userUnit);
+    await page.evaluate(path => window.dispatchEvent(new CustomEvent('desk-document-open', {detail:{taskId:'t0', href:path}})), href);
+    await page.waitForFunction(() => document.querySelector('.pdf-preview .textLayer')?.textContent.includes('First PDF page') && !document.querySelector('.pdf-preview p[role="status"]'));
+    // The center word occupies x=92..138 at y=94.5 in this 400 × 200 point page.
+    const points = await page.$eval('.pdf-preview canvas', (canvas, {rotation, userUnit}) => {
+     const bounds = canvas.getBoundingClientRect();
+     return [92, 138].map(x => {
+      const y = 94.5;
+      const [left, top] = {0:[x, y], 90:[200-y, x], 180:[400-x, 200-y], 270:[y, 400-x]}[rotation];
+      return {x:bounds.left + left * userUnit, y:bounds.top + top * userUnit};
+     });
+    }, {rotation, userUnit});
+    await page.mouse.move(points[0].x, points[0].y);
+    await page.mouse.down();
+    await page.mouse.move(points[1].x, points[1].y, {steps:16});
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().toString().trim()), 'PDF', href);
+    await page.click('[aria-label="문서 닫기"]');
+    await page.waitForFunction(() => !document.querySelector('.pdf-preview'));
+   }
+  }
+ } finally { await browser?.close(); await f.close(); }
 });
