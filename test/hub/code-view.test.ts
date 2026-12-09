@@ -355,7 +355,7 @@ test('non-Git folder listings stay inside the task and fetch one directory at a 
   await assert.rejects(readCodeView(root,undefined,undefined,'HEAD'));
   await assert.rejects(readCodeView(root,undefined,undefined,undefined,{directory:'missing'}),{status:404});
   await writeFile(join(root,'.git'),'gitdir: ./missing-metadata\n');
-  await assert.rejects(readCodeView(root),/메타데이터/);
+  await assert.rejects(readCodeView(root),/메타데이터.*Git 연결을 확인/);
   await rm(join(root,'.git'));
   await mkdir(join(root,'.git'));
   await assert.rejects(readCodeView(join(root,'src')),/메타데이터/);

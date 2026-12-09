@@ -89,6 +89,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     }else await git(['rev-parse','--show-toplevel']);
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & {stderr?:string};
+    if(failure.stderr?.startsWith('fatal: not a git repository:'))throw new HttpError(409,'Git 저장소 메타데이터를 찾을 수 없습니다. 작업 폴더의 Git 연결을 확인해 주세요');
     if (!options.linkLookup && path===undefined && !commit && !options.base && !options.target && !options.worktree)
     {
       if (failure.code!=='ENOENT') {
@@ -97,7 +98,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
             if ((error as NodeJS.ErrnoException).code==='ENOENT') return undefined;
             throw error;
           });
-          if(marker)throw new HttpError(409,'Git 저장소 메타데이터를 확인할 수 없습니다');
+          if(marker)throw new HttpError(409,'Git 저장소 메타데이터를 확인할 수 없습니다. 작업 폴더의 Git 연결을 확인해 주세요');
           if(dirname(dir)===dir)break;
         }
       }
@@ -109,7 +110,6 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
         throw error;
       });
     }
-    if(failure.stderr?.startsWith('fatal: not a git repository:'))throw new HttpError(409,'Git 저장소 메타데이터를 찾을 수 없습니다. 작업 폴더의 Git 연결을 확인해 주세요');
     throw new HttpError(409,'이 작업 폴더는 Git 저장소가 아닙니다');
   }
   if (options.directory!==undefined && options.directory!=='') throw new HttpError(409,'작업 폴더가 Git 저장소로 바뀌었습니다. 코드 뷰를 다시 열어 주세요');
