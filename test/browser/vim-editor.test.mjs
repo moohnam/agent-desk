@@ -180,6 +180,13 @@ async function expectMode(page, label) {
   await page.waitForFunction((selector, want) => document.querySelector(selector)?.textContent.includes(want), {}, mode, label);
 }
 
+async function openCodeView(page) {
+  if (await page.$('.deck.phone')) {
+    await page.click('[aria-label="스레드 더보기"]');
+    await page.click('::-p-aria(코드 변경 보기[role="menuitem"])');
+  } else await page.click('[aria-label="코드 변경 보기"]');
+}
+
 async function openReply(page, origin) {
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-post]');
@@ -506,7 +513,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(await page.$eval('.thread .feed',e=>document.activeElement===e),'saving returns focus to the feed');
       await page.focus('.thread .feed');await page.keyboard.press('?');await rename();
       assert.equal(await page.$('.thread-title-input'),null,'help takes precedence');await page.keyboard.press('Escape');
-      await page.click('[aria-label="코드 변경 보기"]');await page.waitForSelector('.code-panel button');await page.focus('.code-panel button');await rename();
+      await openCodeView(page);await page.waitForSelector('.code-panel button');await page.focus('.code-panel button');await rename();
       assert.equal(await page.$('.thread-title-input'),null,'code panel keeps its focus');
     },false,'emacs'));
 
@@ -518,13 +525,13 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       });
       await openReply(page, origin);
       await page.type(textarea, '작성 중인 답글');
-      await page.click('[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await page.waitForSelector('.code-panel [role="alert"]');
       await page.focus('.code-panel button[aria-label="코드 보기 닫기"]');
       await page.keyboard.press('Enter');
       await page.waitForSelector('.code-panel', { hidden: true });
       assert.equal(await page.$eval(textarea, field => field.value), '작성 중인 답글');
-      await page.click('[aria-label="코드 변경 보기"]');await page.waitForSelector('.code-panel [role="alert"]');
+      await openCodeView(page);await page.waitForSelector('.code-panel [role="alert"]');
       await page.focus('.code-panel button');await page.keyboard.press('Escape');
       await page.waitForSelector('.code-panel',{hidden:true});assert.ok(await page.$('.thread-head'));
     }, false, 'emacs'));
@@ -540,7 +547,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         }) });
       });
       await openReply(page, origin);
-      await page.click('[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await page.waitForSelector('.code-line.add');
       assert.equal(await page.$eval('.code-line.add code', el => el.textContent), 'plain text');
     }, false, 'emacs'));
@@ -1260,12 +1267,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         void request.respond({status:200,contentType:'application/json',body:JSON.stringify({root:'/test',head:'a'.repeat(40),commit:body.commit,commits:[{id:'b'.repeat(40),subject:'commit'}],branches:[{ref:'refs/heads/main',id:'a'.repeat(40)}],files:[{path:'a.ts',status:'modified'},{path:'b.ts',status:'modified'}],...(body.path?{path:body.path,diff:'@@ -1 +1 @@\n-old();\n+newCode();\n'}:{})})});
       });
       await openReply(page,origin);
-      const open=async()=>{await page.click('[aria-label="코드 변경 보기"]');await page.waitForSelector('.code-line.add');};
+      const open=async()=>{await openCodeView(page);await page.waitForSelector('.code-line.add');};
       const closed=async()=>{
         await page.keyboard.press('Escape');await page.waitForSelector('.code-panel',{hidden:true});
         assert.ok(await page.$('.thread-head'),'Escape must keep the current thread');
       };
-      await page.click('[aria-label="코드 변경 보기"]');await closed(); // No data/bundle readiness wait.
+      await openCodeView(page);await closed(); // No data/bundle readiness wait.
       for(const focus of ['opener','commit','file','body','line']){
         await open();
         if(focus==='commit'){await pickCodeSource(page,'commit','b'.repeat(40));await page.focus('[aria-label="변경 기준"]');}
@@ -1324,7 +1331,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         void request.respond({status:200,contentType:'application/json',body:JSON.stringify({root:'/test',head:'a'.repeat(40),commit:body.commit,commits:[{id:'b'.repeat(40),subject:'commit'}],files:body.commit?two:seven,...(body.path?{path:body.path,diff}:{})})});
       });
       await openReply(page,origin);
-      await page.click('[aria-label="코드 변경 보기"]');await page.waitForSelector('.code-line.add');
+      await openCodeView(page);await page.waitForSelector('.code-line.add');
       const hunk=()=>page.$eval('.code-hunks small',e=>e.textContent);
       await page.focus('.code-diff');await page.keyboard.press('n');
       await page.waitForFunction(()=>document.querySelector('.code-hunks small').textContent==='헝크 2 / 2');
@@ -1406,7 +1413,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         void request.respond({status:200,contentType:'application/json',body:JSON.stringify({root:'/test',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified'}],...(body.path?{path:body.path,diff}:{})})});
       });
       await openReply(page,origin);
-      await page.click('[aria-label="코드 변경 보기"]');await page.waitForSelector('.code-line.add');
+      await openCodeView(page);await page.waitForSelector('.code-line.add');
       const box=await page.$eval('.code-diff',e=>{const b=e.getBoundingClientRect();return {x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height*0.7)};});
       const cdp=await page.createCDPSession();
       await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[box]});
@@ -1439,7 +1446,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         document.querySelector('.code-file[aria-pressed=true]')?.title === path &&
         document.querySelector('.code-line.add code')?.textContent.includes(path), {}, path);
       await openReply(page, origin);
-      await page.click('button[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await waitFile('a.ts');
       assert.equal(requests.length, 1);
       assert.equal(requests[0].firstPreview, true);
@@ -1470,7 +1477,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         void respond(result);
       });
       await openReply(page, origin);
-      await page.click('button[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await page.waitForFunction(() => document.querySelector('.code-line.add code')?.textContent === 'old');
       assert.equal(requests.length, 1);
       hidden = true;
@@ -1510,7 +1517,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await openReply(page,origin);
       await page.type('.reply-box textarea','검토 부탁');
       assert.equal(reads,0,'do not read code before opening the panel');
-      await page.click('button[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await page.waitForSelector('.code-panel .hljs-keyword');
       assert.ok(await page.$('.deck-space > .code-panel'),'code opens inside the pinned document area');
       if(width===1440)assert.ok(await page.evaluate(()=>{
@@ -1590,7 +1597,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await toggleWrap();
       await page.click('button[aria-label="코드 창 닫기"]');
       assert.equal(await page.$('.code-panel'),null);
-      await page.click('button[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await page.waitForSelector('.code-diff:not(.wrap)');
       assert.equal(await page.evaluate(()=>localStorage.getItem('agent-desk.diff-wrap')),'off','wrap preference survives reopening');
       await page.waitForSelector('.code-line.delete');
@@ -1626,7 +1633,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       });
       const waitFile=path=>page.waitForFunction(path=>document.querySelector('.code-panel .code-line.add code')?.textContent.includes(path)&&!document.querySelector('.code-panel [role="status"]'),{},path);
       await openReply(page,origin);
-      await page.click('button[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await waitFile('a.ts');
       failList=true;
       await page.click('button[aria-label="코드 새로고침"]');
@@ -1677,7 +1684,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       });
       const clickText=(selector,text)=>page.$$eval(selector,(nodes,text)=>{const node=nodes.find(node=>node.textContent===text);if(!node)throw new Error(text);node.click();},text);
       await openReply(page,origin);await page.type('.reply-box textarea','기존 초안');
-      await page.click('button[aria-label="코드 변경 보기"]');
+      await openCodeView(page);
       await page.waitForSelector('.code-line.add');
       await page.click('.code-line.delete');await page.keyboard.down('Shift');await page.click('.code-line.add');await page.keyboard.up('Shift');
       await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
@@ -1730,7 +1737,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안');
       await page.click('.quote-code');
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안\n\n'+preview+'\n');
-      if(width===390)await page.click('button[aria-label="코드 변경 보기"]');
+      if(width===390)await openCodeView(page);
       await page.waitForSelector('.code-line.add');await page.click('.code-line.add');
       await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[aria-label="템플릿 내용"]');
@@ -1767,7 +1774,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           ...(body.path?{path:body.path,diff:'@@ -1 +1 @@\n-before\n+after\n'}:{}),
         })});
       });
-      await openReply(page,origin);await page.click('[aria-label="코드 변경 보기"]');
+      await openReply(page,origin);await openCodeView(page);
       const expect=async count=>{
         await page.waitForFunction(n=>document.querySelector('[aria-label="비교 범위 변경량"]')?.textContent.includes(`+${n} −2`),{},count);
         assert.equal(await page.$eval('nav[aria-label="변경 파일"] .code-file',node=>node.textContent),`Ma.ts+${count}−2`);
@@ -1799,7 +1806,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           ...(body.path?{path:body.path,diff:'@@ -1 +1 @@\n-before\n+'+(body.base?'committed':body.worktree?'dirty worktree':'session')+'\n'}:{}),
         })});
       });
-      await openReply(page,origin);await page.click('[aria-label="코드 변경 보기"]');
+      await openReply(page,origin);await openCodeView(page);
       await page.waitForSelector('.code-line.add');
       await chooseSelect(page,'[aria-label="코드 worktree"]','/repo-feature');
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='dirty worktree');
@@ -1830,11 +1837,11 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         return respond({root,head:headChanged&&body.path?'def':'abc',registeredWorktree:registered==='/different'&&!body.path?'/feature':registered,
           files:[{path:'a.ts',status:'modified'}],...(body.path?{path:body.path,diff:`@@ -0,0 +1 @@\n+${root}\n`}:{})});
       });
-      await openReply(page,origin);await page.click('[aria-label="코드 변경 보기"]');
+      await openReply(page,origin);await openCodeView(page);
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='/feature');
       assert.equal(requests.at(-1).worktree,'/feature');
       registered='/missing';
-      await page.click('[aria-label="코드 창 닫기"]');await page.click('[aria-label="코드 변경 보기"]');
+      await page.click('[aria-label="코드 창 닫기"]');await openCodeView(page);
       await page.waitForFunction(()=>document.querySelector('.code-panel [role="alert"]')?.textContent.includes('등록된 작업 폴더'));
       assert.equal(await page.$('.code-panel .code-line'),null);
       await page.$$eval('.code-panel button',buttons=>buttons.find(button=>button.textContent==='세션 작업 폴더 보기').click());
@@ -1858,7 +1865,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         if(path.endsWith('/messages')&&request.method()==='POST'){sends.push(request);pending=request;return;}
         void request.continue();
       });
-      const open=async()=>{await page.click('[aria-label="코드 변경 보기"]');await page.waitForSelector('.code-line.add');await page.click('.code-line.add');};
+      const open=async()=>{await openCodeView(page);await page.waitForSelector('.code-line.add');await page.click('.code-line.add');};
       const send=()=>page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='바로 전송').click());
       await openReply(page,origin);await open();const sending=page.waitForRequest(request=>request.url().endsWith('/messages'));await send();await sending;
       assert.equal(sends.length,1);
@@ -2141,7 +2148,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await page.$eval(`${post(316)} [aria-label="메시지 Markdown 원문 복사"]`, el => el.click());
         await page.waitForFunction(() => window.deskCopied === '문장 속 :+1:과 :ROFL:');
         assert.equal(await rendered(320), '이스케이프 :cry:와 :sob: 옆의 😄\n다음 줄 ❤️');
-        await page.$eval(`${post(316)} [aria-label="이 글을 왼쪽에 고정"]`, el => el.click());
+        await page.$eval(`${post(316)} [aria-label="이 글 고정"]`, el => el.click());
         await page.waitForFunction(() => document.querySelector('.reference-feed .body p')?.textContent === '문장 속 👍과 🤣');
       }, false, 'emacs'));
     }

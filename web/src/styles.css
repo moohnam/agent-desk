@@ -826,7 +826,10 @@ textarea.input { resize: none; }
   .vim-host > .cm-editor { max-height: calc(16px + max(2lh, round(down, calc(min(620px, 50dvh) - 16px), 1lh))); }
 }
 
-.deck.phone .thread-head .code-view-toggle { display: inline-flex; }
+.deck.phone .thread-head .phone-thread-action { display: inline-flex; flex: none; }
+.mobile-thread-menu { max-height: 65dvh; overflow-y: auto; }
+.mobile-thread-menu .account-choices { position: static; width: 100%; }
+.mobile-thread-menu .item { min-height: 44px; }
 
 .account-menu { position:relative; }
 .account-menu .item span { color:var(--muted); }

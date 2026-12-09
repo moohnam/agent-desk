@@ -119,7 +119,7 @@ function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, ev
     </header>
     <div ref={feed} className="reference-feed" onScroll={event => markReferenceScroll(event.currentTarget)}>
       {error && <p className="error" role="alert">글을 불러오지 못했습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></p>}
-      {ids.length === 0 && !files?.length && <p className="empty">오른쪽 스레드의 글에서 <Bookmark aria-label="고정" /> 버튼을 누르면 이곳에 차례로 쌓입니다.</p>}
+      {ids.length === 0 && !files?.length && <p className="empty">스레드의 글에서 <Bookmark aria-label="고정" /> 버튼을 누르면 이곳에 차례로 쌓입니다.</p>}
       {entries.map((entry, index) => {
         const first = index === 0, last = index === entries.length - 1;
         if (entry.kind === 'file') return <DocumentPreview key={`file:${entry.href}`} taskId={task.id} href={entry.href} visible={visible}
@@ -129,7 +129,7 @@ function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, ev
         return <section className="reference-card" key={`event:${id}`} data-reference={id}>
         <div className="reference-tools"><span>{index + 1}</span><span className="spacer" />
           <ReferenceMoveButtons first={first} last={last} onMove={direction => onMove(entry, direction)} />
-          <button className="icon-btn" title="오른쪽 스레드에서 원문 보기" aria-label={`고정한 글 ${index + 1} 원문 보기`} onClick={() => onReveal(id)}><ArrowUpRight /></button>
+          <button className="icon-btn" title="스레드에서 원문 보기" aria-label={`고정한 글 ${index + 1} 원문 보기`} onClick={() => onReveal(id)}><ArrowUpRight /></button>
           <button className="icon-btn" title="고정 해제" aria-label={`고정한 글 ${index + 1} 해제`} onClick={() => onRemove(id)}><X /></button>
         </div>
         {originals.has(id) ? <ReferenceBody visible={visible} event={originals.get(id)!} task={task} onError={onError} />

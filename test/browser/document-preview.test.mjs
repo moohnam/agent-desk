@@ -30,8 +30,9 @@ function tinyPdf(rotation = 0, userUnit = 1, {height = 200, streams = [
  return body+`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
 }
 
-async function fixture(){
+async function fixture(message){
  const state={html,texts:{},activations:0,forbidden:0,released:[],sources:[],templates:{revision:'initial',items:[]},sends:[]};const data=interactionData(24);
+ if(message) for(const rows of data.data) for(const event of rows) event.payload.text=message;
  const cache=new DocumentPreviews(async(_s,_t,href,_b,receive)=>{
   state.sources.push(_s);
   const body=state.texts[href]??(href.endsWith('.pdf')?tinyPdf():href.endsWith('.png')?Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGNkAAAAASUVORK5CYII=','base64'):
@@ -47,6 +48,7 @@ async function fixture(){
    if(parts[0]==='api'){
     let input={};if(req.method!=='GET'){let body='';for await(const c of req)body+=c;input=body?JSON.parse(body):{}}
     let body=data(url);
+    if(message && parts[1]==='tasks' && parts[3]==='events')body={events:data.data.flat().filter(e=>e.task_id===parts[2]),more:false};
     if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks.map(task=>task.id===state.noteTask?{...task,kind:'note'}:task),{...body.tasks[0],id:'w:shared-runner:t0',title:'공유 미리보기'}]};
     if(url.pathname==='/api/forbidden'){state.forbidden++;body={}}
     if(url.pathname==='/api/preview'){
@@ -622,5 +624,30 @@ test('Escape from HTML selection closes menu', {timeout:45000}, async()=>{
  assert.equal(await page.evaluate(()=>document.activeElement.tagName),'IFRAME');
  await page.keyboard.press('Escape');await page.waitForSelector('.selection-actions',{hidden:true});
  assert.equal(!!await page.$('.selection-actions'),false,'HTML에서 Esc를 눌러도 선택 메뉴가 닫혀야 합니다');
+ }finally{await browser?.close();await f.close()}
+});
+
+test('모바일에서 문서를 닫은 뒤 고정창 버튼으로 다시 읽는다',async()=>{
+ const f=await fixture('[보고서 열기](/work/report.md)');
+ f.state.texts['/work/report.md']='## 모바일 문서 본문';let browser;
+ try{
+ browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+ const p=await browser.newPage();p.setDefaultTimeout(5000);await p.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+ await p.goto(f.origin);const link='[data-col="phone"] a.local-link';await p.waitForSelector(link);await p.tap(link);
+ await p.waitForFunction(()=>[...document.querySelectorAll('.document-card h2')].some(e=>e.textContent==='모바일 문서 본문'));
+ await p.tap('[aria-label="고정한 글 창 닫기"]');
+ await p.waitForSelector('.thread-references',{hidden:true});
+ await p.tap('[aria-label="고정한 글 창"]');
+ await p.waitForFunction(()=>[...document.querySelectorAll('.document-card h2')].some(e=>e.textContent==='모바일 문서 본문'));
+ await p.waitForSelector('.thread-references:not([inert])',{visible:true});
+ await p.tap('[aria-label="고정한 글 창 닫기"]');
+ const pin='.thread [data-post] [aria-label="이 글 고정"]';
+ await p.waitForSelector(pin);await p.tap(pin);
+ const original='.reference-card [aria-label$="원문 보기"]';
+ await p.waitForSelector(original,{visible:true});
+ const originalId=await p.$eval('.reference-card',e=>e.dataset.reference);
+ await p.tap(original);
+ await p.waitForSelector('.thread-references',{hidden:true});
+ await p.waitForFunction(id=>document.querySelector('.thread [data-post].selected')?.dataset.post===id,{},originalId);
  }finally{await browser?.close();await f.close()}
 });
