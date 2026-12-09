@@ -374,7 +374,7 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'sample.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');
-  assert.equal(await page.$eval(panel+' th:last-child',el=>el.innerText),'day  one\nnext');
+  assert.equal(await page.$eval(panel+' th:last-child',el=>el.firstChild.textContent),'day  one\nnext');
   assert.deepEqual(await page.$$eval(panel+' tbody tr:first-child td',els=>els.map(e=>e.textContent)),['007','hello,\r\nworld']);
   await page.click(panel+' input');
   assert.equal(await page.$eval(panel+' tbody td',el=>el.textContent),'id');
@@ -402,7 +402,7 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
    assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),4);
    assert.deepEqual(await card.evaluate(el=>[...el.querySelectorAll('svg[role="img"] rect title')].map(t=>t.textContent)),
     ['A · 2024 · 10','B · 2024 · 20','A · 2025 · -5','B · 2025 · 12']);
-   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='표 보기').click());
+   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 숨기기').click());
    assert.equal(await card.evaluate(el=>el.querySelector('tbody td')?.textContent),'A');
   }
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'scores.tsv'}})));
@@ -731,11 +731,50 @@ test('table headers toggle chart columns in Markdown, CSV and TSV without hiding
     await header.$eval('a',el=>{el.addEventListener('click',event=>event.preventDefault(),{once:true});el.click();});
     assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true','following a header link must not toggle a series');
    }
-   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 숨기기').click());
+   const hide=await card.$('button[aria-pressed]');await hide.focus();await page.keyboard.press('Enter');
    assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
    assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true');
    await header.evaluate(el=>el.click());
    assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),2);
+   const first=await card.$('thead th:nth-child(2) button');
+   await first.focus();await page.keyboard.press('Space');
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0,'last selected column can be removed using Space');
+   assert.equal(await card.$$eval('fieldset input:checked',els=>els.length),0);
+   for(const label of ['그래프 숨기기','그래프 보기']) await card.evaluate((el,label)=>[...el.querySelectorAll('button')].find(b=>b.textContent===label).click(),label);
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0,'empty selection survives hiding and showing');
+   assert.equal(await card.$$eval('fieldset input:checked',els=>els.length),0);
+   await first.focus();await page.keyboard.press('Enter');
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),2,'Enter restores a selected column from empty');
   }
+ }finally{await browser?.close();await f.close()}
+});
+
+
+test('header series identity survives duplicate names, axis changes and large source tables', {timeout:30_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['duplicate.csv']='Year,Value,Value,Note\n'+Array.from({length:100},(_,i)=>`${2000+i},${i+1},${i+2},note`).join('\n');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'duplicate.csv'}})));
+  const card=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent==='duplicate.csv'&&el.querySelectorAll('thead th').length===4));
+  await card.$eval('thead th:nth-child(3)',el=>el.click());
+  const selected=()=>card.$$eval('thead th button[aria-pressed]',els=>els.map(el=>el.getAttribute('aria-pressed')));
+  assert.deepEqual(await selected(),['false','true','true','false']);
+  assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),200);
+  await card.$eval('thead th:nth-child(2)',el=>el.click());
+  assert.deepEqual(await selected(),['false','false','true','false']);
+  assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),100);
+  assert.equal(await card.$eval('thead th:last-child button',el=>el.disabled),true);
+  const x=await card.$('select');await chooseSelect(page,x,'2');
+  assert.equal(await card.$eval('thead th:nth-child(3) button',el=>el.disabled),true);
+  assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
+  assert.ok((await card.evaluate(el=>el.textContent)).includes('Y축에 표시할 숫자 열을 선택하세요.'));
+  await card.$eval('thead th:first-child',el=>el.click());
+  assert.deepEqual(await selected(),['true','false','false','false']);
+  assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),100);
+  const gap=await card.evaluate(el=>el.querySelector('svg[role="img"]').getBoundingClientRect().top-el.querySelector('thead').getBoundingClientRect().top);
+  assert.ok(gap<600,'large tables keep the chart near its column headers: '+gap);
  }finally{await browser?.close();await f.close()}
 });

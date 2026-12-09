@@ -1,5 +1,35 @@
 import { Select } from './Select.tsx';
-import { useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+
+const ChartColumns = createContext<{
+  numeric: number[]; x: number; ys: number[]; toggle: (column: number) => void;
+} | null>(null);
+
+export function ChartHeader({column, children, className, onClick, ...props}: ComponentProps<'th'> & {column?: number}) {
+  const chart = useContext(ChartColumns);
+  if (!chart || column === undefined) return <th {...props} className={className} onClick={onClick}>{children}</th>;
+  const selected = chart.ys.includes(column);
+  const reason = column === chart.x ? 'X축 열은 Y축으로 선택할 수 없습니다.'
+    : !chart.numeric.includes(column) ? '숫자 값이 두 행 이상인 열만 선택할 수 있습니다.' : undefined;
+  return <th {...props} className={[className, 'chart-header', !reason && 'chart-header-selectable', selected && 'chart-header-selected'].filter(Boolean).join(' ')}
+    onClick={event => {
+      event.stopPropagation();
+      onClick?.(event);
+      if (event.defaultPrevented || reason) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('a, button, input, select, textarea, label, summary, [role="button"], [role="link"], [contenteditable]:not([contenteditable="false"])')) return;
+      chart.toggle(column);
+    }}>
+    {children}
+    <button type="button" className="chart-header-toggle" disabled={!!reason} aria-pressed={selected}
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
+      aria-label={`${column + 1}열 Y축 ${selected ? '제외' : '추가'}${reason ? `: ${reason}` : ''}`}
+      title={reason ?? `Y축 ${selected ? '제외' : '추가'}`} onClick={event => {
+        event.stopPropagation();
+        chart.toggle(column);
+      }}>{column === chart.x ? 'X' : reason ? '−' : selected ? '✓' : '+'}</button>
+  </th>;
+}
 
 const SERIES_COLORS = [
   '#457bc0', '#c26934', '#398064', '#ae5281', '#6c65ae',
@@ -54,6 +84,11 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
   const defaultX = soleNumeric===0 ? 1 : 0;
   const x = selectedX!==undefined && selectedX<heads.length && selectedX!==soleNumeric ? selectedX : defaultX;
   const ys = (chosen ?? [numeric.find(i=>i!==x) ?? numeric[0]]).filter(i=>numeric.includes(i) && i!==x);
+  const toggle = (column:number) => {
+    if (column===x || !numeric.includes(column)) return;
+    setChosen(ys.includes(column) ? ys.filter(i=>i!==column) : [...ys,column]);
+    setShow(true);
+  };
   const seriesColor = (col:number)=>SERIES_COLORS[numeric.indexOf(col)%SERIES_COLORS.length];
   const name = (i:number)=>heads[i] || (i+1)+'열';
   const data = show ? rows.slice(0,500) : [];
@@ -66,10 +101,11 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
   const scale = Math.max(Math.abs(low),Math.abs(high),1);
   const py = (v:number)=>152-140*((v/scale-low/scale)/((high/scale-low/scale)||1));
   const step = 580/Math.max(data.length,1);
-  return <div><button type="button" aria-pressed={show} onClick={()=>setShow(!show)}>{show?'표 보기':'그래프 보기'}</button>
-    {!show ? children : <div>
+  return <ChartColumns.Provider value={{numeric,x,ys,toggle}}><div><button type="button" aria-pressed={show} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();setShow(!show);}}>{show?'그래프 숨기기':'그래프 보기'}</button>
+    <div className="chart-source" data-chart-visible={show}>{children}</div>
+    {show && <div>
       <label>X축 <Select value={x} onChange={e=>setX(Number(e.target.value))}>{heads.map((_,i)=><option key={i} value={i} disabled={i===soleNumeric}>{name(i)}</option>)}</Select></label>
-      <fieldset><legend>Y축</legend>{numeric.filter(i=>i!==x).map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={e=>setChosen(e.target.checked?[...ys,i]:ys.filter(j=>j!==i))}/>{name(i)}</label>)}</fieldset>
+      <fieldset><legend>Y축</legend>{numeric.filter(i=>i!==x).map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={()=>toggle(i)}/>{name(i)}</label>)}</fieldset>
       <label>그래프 종류 <Select value={type} onChange={e=>setType(e.target.value)}><option value="bar">막대</option><option value="line">꺾은선</option></Select></label>
       {ys.length===0 ? <p>Y축에 표시할 숫자 열을 선택하세요.</p> : <svg viewBox="0 0 640 185" role="img" aria-label={ys.map(name).join(', ')+' 그래프'} style={{width:'100%'}}>
         <path d={'M40 '+py(0)+'H620'} stroke="currentColor"/>
@@ -94,5 +130,5 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
       {ys.length>0&&missingX>0&&<p>숫자 X축 값이 비어 있는 {missingX}개 행을 제외했습니다.</p>}
       {rows.length>500&&<small>처음 500행을 표시합니다.</small>}
     </div>}
-  </div>;
+  </div></ChartColumns.Provider>;
 }
