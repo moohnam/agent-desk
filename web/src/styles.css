@@ -518,13 +518,8 @@ textarea.input { resize: none; }
 .completion-slot { position: relative; min-width: 0; }
 .completion-slot > .ac { top: 50%; transform: translateY(-50%); margin: 0; }
 .completion-notice { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.drawer-editor { display: flex; flex-direction: column; }
-.drawer-completion-slot { order: -1; }
-.drawer-completion-slot > .ac { visibility: var(--drawer-strip-visibility, visible); top: var(--drawer-strip-y, auto); left: calc(100% + 6px); max-width: min(28rem, calc(100vw - 100% - 14px)); margin: 0; }
-@media (max-width: 760px) {
-  .drawer-completion-slot { position: relative; order: 1; }
-  .drawer-completion-slot > .ac { position: static; visibility: visible; max-width: 100%; margin-top: 2px; }
-}
+.drawer-editor { padding-top: 40px; }
+.drawer-editor .cmp-field > :is(.tag-strip, .completion-notice) { top: auto; bottom: calc(100% + 2px); margin: 0; }
 .ac.tag-strip .opts { display: flex; overflow: auto hidden; scrollbar-width: thin; }
 .ac.tag-strip .opt { flex: none; max-width: 16em; padding: 2px 6px; font-size: 12px; line-height: 18px; }
 .tag-strip .opt:hover:not(.on) { background: var(--hover); }

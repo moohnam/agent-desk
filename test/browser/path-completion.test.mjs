@@ -56,7 +56,7 @@ test('composer completes project folders and body paths using the runner filesys
   await page.waitForSelector('[aria-label="새 작업"]');await page.click('[aria-label="새 작업"]');await page.waitForSelector('.compose textarea');
   const fill=async text=>{await page.$eval('.compose textarea',(el,text)=>{const set=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;set.call(el,text);el.setSelectionRange(text.length,text.length);el.dispatchEvent(new Event('input',{bubbles:true}));},text);await page.focus('.compose textarea');};
   const options=async label=>page.waitForFunction(label=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes(label)),{},label);
-  await t.test('scrolling the drawer keeps side suggestions with the editor',async()=>{
+  await t.test('scrolling the drawer keeps suggestions with the editor',async()=>{
    const original=page.viewport();
    try {
     await page.setViewport({width:1280,height:300});
@@ -78,7 +78,7 @@ test('composer completes project folders and body paths using the runner filesys
     assert.ok(Math.abs(after.delta-before.delta)<=1,JSON.stringify({before,after}));
    } finally {await page.$eval('.cmp-body',el=>{el.scrollTop=0;});await page.setViewport(original);}
   });
-  await t.test('a side selection stays visible when the drawer switches to phone layout',async()=>{
+  await t.test('a selected suggestion stays visible when the drawer switches to phone layout',async()=>{
    const original=page.viewport();
    try {
     await page.setViewport({width:1200,height:500});
@@ -94,7 +94,7 @@ test('composer completes project folders and body paths using the runner filesys
     assert.equal(await page.$eval(selector,el=>el.textContent),selected);
    } finally {await page.setViewport(original);}
   });
-  await t.test('drawer tag and path strips stay accessible beside the drawer or below the phone grip',async()=>{
+  await t.test('drawer tag and path strips stay accessible above the input on desktop and phone',async()=>{
    const original=page.viewport();
    try {
     for(const width of [1280,800,390]){
@@ -105,15 +105,15 @@ test('composer completes project folders and body paths using the runner filesys
       await fill(draft);await options(label);
       const layout=await page.evaluate(()=>{
        const drawer=document.querySelector('.compose'),menu=drawer.querySelector('[role=listbox]'),option=menu.querySelector('[role=option]');
-       const box=menu.getBoundingClientRect(),row=option.getBoundingClientRect(),grip=drawer.querySelector('.compose-height-grip').getBoundingClientRect();
-       return {right:box.right,left:box.left,top:box.top,drawerRight:drawer.getBoundingClientRect().right,gripBottom:grip.bottom,
-        input:drawer.querySelector('textarea').getBoundingClientRect().top,
+       const box=menu.getBoundingClientRect(),row=option.getBoundingClientRect(),input=drawer.querySelector('textarea').getBoundingClientRect();
+       return {right:box.right,left:box.left,bottom:box.bottom,input:input.top,inputLeft:input.left,inputRight:input.right,
         clickable:option.contains(document.elementFromPoint(row.left+4,row.top+4))};
       });
       assert.equal(layout.input,top);
       assert.ok(layout.clickable,JSON.stringify(layout));
       assert.ok(layout.right<=width);
-      assert.ok(width===390?layout.top>=layout.gripBottom:layout.left>=layout.drawerRight);
+      assert.ok(layout.bottom<=layout.input && layout.input-layout.bottom<=6,JSON.stringify(layout));
+      assert.ok(layout.left>=layout.inputLeft && layout.right<=layout.inputRight);
       if(width===390)assert.ok(await page.$eval('.compose',drawer=>drawer.querySelector('[role=listbox]').getBoundingClientRect().bottom<=drawer.querySelector('.preview').getBoundingClientRect().top));
       await page.click('.compose [role=option]');
       assert.ok((await page.$eval('.compose textarea',el=>el.value)).includes(label));
