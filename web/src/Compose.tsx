@@ -471,29 +471,9 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
   onClose: () => void; onSent: (task: TaskView) => void;
   noteAttachment?: NoteContext[number]; onClearNoteAttachment?: (attachment: NoteContext[number]) => void;
 }) {
-  const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const sources=useSources();
   const [target,setTarget]=useState(()=>getDraft<string>('drawer-target')??'auto');
   const showTargetSelector = !!sources.length || (!!target && target !== 'auto');
-  useLayoutEffect(() => {
-    if (!completionSlot) return;
-    const editor = completionSlot.parentElement!;
-    const body = editor.parentElement!;
-    const drawer = body.parentElement!;
-    const position = () => {
-      const field = editor.getBoundingClientRect(), view = body.getBoundingClientRect();
-      completionSlot.style.setProperty('--drawer-strip-y', `${Math.max(field.top,view.top)-drawer.getBoundingClientRect().top}px`);
-      completionSlot.style.setProperty('--drawer-strip-visibility', field.bottom <= view.top || field.top >= view.bottom ? 'hidden' : 'visible');
-    };
-    position();
-    body.addEventListener('scroll',position,{passive:true});
-    const observer = new ResizeObserver(position);
-    observer.observe(editor);
-    observer.observe(body);
-    // The optional runner selector can move the editor without resizing it.
-    if (editor.previousElementSibling) observer.observe(editor.previousElementSibling);
-    return () => { body.removeEventListener('scroll',position); observer.disconnect(); };
-  },[completionSlot,showTargetSelector]);
   useEffect(()=>{setDraft('drawer-target',target,{empty:target==='auto'});},[target]);
   useDraftSync<string>('drawer-target',v=>{revision.current++;setTarget(v??'auto');});
   const projects=target==='auto'?allProjects:allProjects.filter(p=>splitId(p.id)[0]===target);
@@ -570,11 +550,10 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
           {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
         </Select></label>}
         <div className="drawer-editor">
-          <ComposeField completionSlot={completionSlot} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={6} resizeFrom="bottom"
+          <ComposeField value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={6} resizeFrom="bottom"
             projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
               : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일'} />
-          <div className="drawer-completion-slot" ref={setCompletionSlot} />
         </div>
         {noteAttachment && <div className="note-attachment">
           <NotePreview note={noteAttachment} />
