@@ -74,7 +74,7 @@ export class WorkspaceLinks {
   private timer:NodeJS.Timeout;
   private stopped = false;
   private requests = new Map<AbortController,string>();
-  private usageCache = new Map<string, { targets?: UsageTarget[]; values: Map<string, EngineUsage> }>();
+  private usageCache = new Map<string, { targets?: UsageTarget[]; values: Map<string, EngineUsage>; requests: Map<string, object> }>();
   private files = new TemporaryFiles();
   removalRevision = randomUUID();
   private removalCache?: {local?:string;items:WorkspaceRemoval[]};
@@ -605,28 +605,36 @@ export class WorkspaceLinks {
   async runnerUsage(id: string, query: UsageQuery, signal?: AbortSignal): Promise<UsageReading> {
     const link = this.link(id);
     const cache = this.runnerUsageCache(id);
+    const key = JSON.stringify([query.runner, query.engine, query.profileId ?? null]);
+    const request = {};
+    cache.requests.delete(key); cache.requests.set(key, request);
+    if (cache.requests.size > 128) cache.requests.delete(cache.requests.keys().next().value!);
     const params = new URLSearchParams({ runner: query.runner, engine: query.engine, refresh: query.refresh ? '1' : '0' });
+    if (query.profileId) params.set('profile', query.profileId);
     const response = await this.read(id, '/runner-usage?' + params, 41_000, signal).catch(() => undefined);
-    if (!this.sameUsageLink(link)) return { status: 'offline' };
+    if (!this.sameUsageLink(link)) return { ...(query.profileId && {profileId: query.profileId}), status: 'offline' };
     if (usageAccessDenied(response)) {
       this.usageCache.delete(id);
-      return { status: 'error', message: '작업공간 연결 권한을 확인하세요.' };
+      return { ...(query.profileId && {profileId: query.profileId}), status: 'error', message: '작업공간 연결 권한을 확인하세요.' };
     }
-    if (signal?.aborted || this.usageCache.get(id) !== cache) return { status: 'offline' };
-    const key = `${query.runner}/${query.engine}`;
-    if (response?.status === 200 && checkUsageReading(response.body, query.engine)) {
+    if (signal?.aborted || this.usageCache.get(id) !== cache) return { ...(query.profileId && {profileId: query.profileId}), status: 'offline' };
+    if (cache.requests.get(key) !== request) return { ...(query.profileId && {profileId: query.profileId}), status: 'offline', value: cache.values.get(key) };
+    if (response?.status === 200 && checkUsageReading(response.body, query.engine, query.profileId)) {
       const reading = response.body;
-      if (reading.value) cache.values.set(key, reading.value);
-      else if (reading.status === 'unsupported') cache.values.delete(key);
+      if (reading.value) {
+        cache.values.delete(key); cache.values.set(key, reading.value);
+        if (cache.values.size > 128) cache.values.delete(cache.values.keys().next().value!);
+      }
+      else if (reading.status === 'unsupported' || reading.auth === 'signed-out') cache.values.delete(key);
       else return { ...reading, value: cache.values.get(key) };
       return reading;
     }
     if (response && response.status < 500) {
       cache.values.delete(key);
-      if (response.status === 404) return { status: 'unsupported' };
-      return { status: 'error', message: '작업공간 연결 권한 또는 러너 설정을 확인하세요.' };
+      if (response.status === 404) return { ...(query.profileId && {profileId: query.profileId}), status: 'unsupported' };
+      return { ...(query.profileId && {profileId: query.profileId}), status: 'error', message: '작업공간 연결 권한 또는 러너 설정을 확인하세요.' };
     }
-    return { status: 'offline', value: cache.values.get(key) };
+    return { ...(query.profileId && {profileId: query.profileId}), status: 'offline', value: cache.values.get(key) };
   }
   private sameUsageLink(before: Link) {
     const current = this.rows().find(link => link.id === before.id);
@@ -634,7 +642,7 @@ export class WorkspaceLinks {
   }
   private runnerUsageCache(id: string) {
     let cache = this.usageCache.get(id);
-    if (!cache) this.usageCache.set(id, cache = { values: new Map() });
+    if (!cache) this.usageCache.set(id, cache = { values: new Map(), requests: new Map() });
     return cache;
   }
   async trustedCall(id:string,path:string,body:unknown,headers:Record<string,string>={}) {

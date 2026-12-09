@@ -139,7 +139,7 @@ export function TaskAccountProfile({slot,onChosen,task,onNotice,onSelected}:{slo
   if(slot && (result||error) && task.engine==='claude' && selecting.current===undefined)void run('list');
  },[slot]);
  const run=async(action:'list'|'select',id?:string)=>{
-  let failed=false;const token=++version.current;if(action==='select')selecting.current=token;setBusy(true);setError('');
+  let failed=false;const token=++version.current;if(action==='select'){selecting.current=token;onSelected(undefined);}setBusy(true);setError('');
   try{const next=await api.taskAccountProfiles(task.id,action,id);if(version.current!==token)return;setResult(next);onSelected(next.view?.selectedId??null);if(action==='select'){onChosen?.();onNotice('계정을 변경했습니다. 다음 메시지부터 같은 대화를 선택한 계정으로 이어갑니다.');}}
   catch(e){failed=true;if(version.current===token){setError(e instanceof Error?e.message:String(e));if(action==='select'){setResult(undefined);onSelected(undefined);}}}
   finally{if(version.current===token)setBusy(false);if(selecting.current===token){selecting.current=undefined;if(refreshPending.current){refreshPending.current=false;if(!failed)refresh();}}}

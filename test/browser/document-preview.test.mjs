@@ -657,10 +657,31 @@ test('selection menu stays away from the pointer during repeated word selection'
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);
+  await page.setRequestInterception(true);
+  page.on('request',request=>{if(!request.url().endsWith('/selection-background'))void request.continue();});
   for(const width of [1440,390]){
    await page.setViewport({width,height:700});await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
    if(await page.$('.compose'))await page.click('.compose button[aria-label="닫기"]');
-   await page.click('.post.assistant .body');await page.waitForSelector('.column.thread .post.assistant .body');await page.waitForNetworkIdle({idleTime:100});
+   await page.click('.post.assistant .body');await page.waitForSelector('.column.thread .post.assistant .body');
+   const background=page.waitForRequest(request=>request.url().endsWith('/selection-background'));
+   await page.evaluate(()=>{void fetch('/selection-background').catch(()=>{});});await background;
+   // Selection depends on rendered geometry, not completion of unrelated background requests.
+   await page.evaluate(async()=>{
+    await document.fonts.ready;
+    await new Promise((resolve,reject)=>{
+     let previous='',since=performance.now(),frame;
+     const timeout=setTimeout(()=>{cancelAnimationFrame(frame);reject(Error('Selection layout did not settle'));},5000);
+     const check=()=>{
+      const rects=[...document.querySelectorAll('.column.thread .post.assistant .body')].map(el=>{
+       const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
+      });
+      const current=JSON.stringify(rects),now=performance.now();
+      if(current!==previous){previous=current;since=now;}
+      if(rects.length&&now-since>=100){clearTimeout(timeout);resolve();return;}
+      frame=requestAnimationFrame(check);
+     };frame=requestAnimationFrame(check);
+    });
+   });
    const point=await page.$$eval('.column.thread .post.assistant .body',elements=>{
     const el=elements.find(el=>{const r=el.getBoundingClientRect();return r.top>350&&r.top<600&&r.left>=0&&r.right<=innerWidth;});
     if(!el)throw Error('No visible lower message '+JSON.stringify(elements.map(el=>{const r=el.getBoundingClientRect();return [r.left,r.top,r.width,r.height];})));

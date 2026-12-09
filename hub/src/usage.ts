@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { profileEnvironment } from './runner/account-profiles.ts';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { EngineAuth, EngineUsage, UsageWindow } from '../../shared/api.ts';
 import { config } from './config.ts';
@@ -64,7 +65,7 @@ export function claudeWindows(r: Json): UsageWindow[] {
     .filter(([k]) => r?.[k]).map(([k, label]) => ({ applicability: k === 'seven_day_opus' ? 'opus' : k === 'seven_day_sonnet' ? 'sonnet' : 'all', label, usedPercent: r[k].utilization ?? null, resetsAt: iso(r[k].resets_at) }));
 }
 
-function claudeAuth(): Promise<EngineAuth> {
+function claudeAuth(env?: NodeJS.ProcessEnv): Promise<EngineAuth> {
   const platform = `${process.platform}-${process.arch}`;
   for (const variant of process.platform === 'linux' ? [platform, `${platform}-musl`] : [platform]) {
     let manifest: string;
@@ -72,7 +73,7 @@ function claudeAuth(): Promise<EngineAuth> {
     catch { continue; }
     const binary = join(dirname(manifest), process.platform === 'win32' ? 'claude.exe' : 'claude');
     return new Promise(resolve => {
-      execFile(binary, ['auth', 'status', '--json'], { cwd: tmpdir(), timeout: 5000, maxBuffer: 64 * 1024 }, (error, stdout) => {
+      execFile(binary, ['auth', 'status', '--json'], { cwd: tmpdir(), env, timeout: 5000, maxBuffer: 64 * 1024 }, (error, stdout) => {
         // The CLI also emits JSON and exits with code 1 when signed out.
         if (error && error.code !== 1) { resolve('unknown'); return; }
         try {
@@ -85,10 +86,10 @@ function claudeAuth(): Promise<EngineAuth> {
   return Promise.resolve('unknown');
 }
 
-async function claudeMeters(): Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>> {
+async function claudeMeters(env?: NodeJS.ProcessEnv): Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>> {
   // A session that never gets a prompt: only its control channel is used.
   const idle: AsyncIterable<never> = { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) };
-  const q = query({ prompt: idle, options: { cwd: tmpdir() } });
+  const q = query({ prompt: idle, options: { cwd: tmpdir(), ...(env && {env}) } });
   try {
     const u = await withTimeout(q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), 'Claude');
     if (!u.rate_limits_available || !u.rate_limits) return { plan: u.subscription_type, windows: [] };
@@ -98,10 +99,10 @@ async function claudeMeters(): Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>
   }
 }
 
-async function claude(): Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>> {
+async function claude(env?: NodeJS.ProcessEnv): Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>> {
   const [auth, meters] = await Promise.all([
-    claudeAuth(),
-    claudeMeters().catch(() => ({ plan: null, windows: [], error: 'Claude 사용량을 조회하지 못했습니다.' })),
+    claudeAuth(env),
+    claudeMeters(env).catch(() => ({ plan: null, windows: [], error: 'Claude 사용량을 조회하지 못했습니다.' })),
   ]);
   return { ...meters, auth };
 }
@@ -171,18 +172,20 @@ function agy(): Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>> {
 
 const READERS: Record<EngineName, () => Promise<Omit<EngineUsage, 'engine' | 'fetchedAt'>>> = { claude, codex, agy, pi: async () => ({plan:'로컬 · LM Studio',windows:[]}) };
 
-/** The last reading per engine. Engines are read separately: agy alone takes several seconds. */
-const last = new Map<EngineName, { at: number; pending: boolean; value: Promise<EngineUsage> }>();
+/** The last reading per engine and Claude profile. Engines are read separately: agy alone takes several seconds. */
+const last = new Map<string, { at: number; pending: boolean; value: Promise<EngineUsage> }>();
 
 /** One engine's usage; a failure comes back as `error`, not as a rejection. */
-export function readEngineUsage(engine: EngineName, refresh = false): Promise<EngineUsage> {
-  const cached = last.get(engine);
+export function readEngineUsage(engine: EngineName, refresh = false, profileDirectory?: string): Promise<EngineUsage> {
+  const key = JSON.stringify([engine, profileDirectory ?? null]);
+  const cached = last.get(key);
   if (cached && (cached.pending || !refresh && Date.now() - cached.at < CACHE_MS)) return cached.value;
-  const value: Promise<EngineUsage> = Promise.resolve().then(READERS[engine]).then(
+  const value: Promise<EngineUsage> = Promise.resolve().then(() => engine === 'claude' && profileDirectory ? claude(profileEnvironment(profileDirectory)) : READERS[engine]()).then(
     (r) => ({ engine, fetchedAt: new Date().toISOString(), ...r }),
     (e) => ({ engine, fetchedAt: new Date().toISOString(), plan: null, windows: [], error: e instanceof Error ? e.message : String(e) }));
   const entry = { at: Date.now(), pending: true, value };
-  last.set(engine, entry);
+  last.delete(key); last.set(key, entry);
+  if (last.size > 64) for (const [oldKey, old] of last) { if (!old.pending) { last.delete(oldKey); break; } }
   void value.then(() => { entry.pending = false; });
   return value;
 }
@@ -191,8 +194,8 @@ export function readEngineUsage(engine: EngineName, refresh = false): Promise<En
 export const readUsage = (refresh = false) => Promise.all(ENGINES.map((e) => readEngineUsage(e, refresh)));
 
 /** Only normalized meter data crosses runner boundaries. Provider errors can contain local details. */
-export async function readRunnerUsage(engine: EngineName, refresh: boolean): Promise<EngineUsage> {
-  const { plan, windows, error, fetchedAt, auth } = await readEngineUsage(engine, refresh);
+export async function readRunnerUsage(engine: EngineName, refresh: boolean, profileDirectory?: string): Promise<EngineUsage> {
+  const { plan, windows, error, fetchedAt, auth } = await readEngineUsage(engine, refresh, profileDirectory);
   return {
     engine, fetchedAt, plan: typeof plan === 'string' ? plan.slice(0, 100) : null,
     ...(auth ? { auth } : {}),

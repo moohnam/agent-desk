@@ -91,6 +91,27 @@ test('runner usage is isolated, shares simultaneous requests and keeps the last 
   } finally { t.cleanup(); }
 });
 
+test('remote profile usage keeps concurrent accounts separate and rejects legacy CLI replies', async () => {
+  const t=setup();
+  try {
+    const id=t.registered.runner.id;
+    const exchange=(usageReports:NonNullable<RemoteExchange['usageReports']>=[])=>t.hub.atomic(()=>t.hub.remotes.exchange(id,{...t.request(),engines:['claude'],usageReports}));
+    exchange();
+    const ids=['11111111-1111-1111-1111-111111111111','22222222-2222-2222-2222-222222222222'];
+    const pending=ids.map(profile=>t.hub.remotes.readUsage(id,'claude',false,profile));
+    const requests=exchange().usageRequests!;
+    assert.deepEqual(requests.map(r=>r.profileId),ids);
+    const value:EngineUsage={engine:'claude',plan:null,fetchedAt:new Date().toISOString(),windows:[{label:'5시간',usedPercent:35,resetsAt:null,applicability:'all'}]};
+    exchange([{requestId:requests[1].requestId,profileId:ids[1],value}]);
+    exchange([{requestId:requests[0].requestId,value}]);
+    assert.equal((await pending[0]).status,'unsupported');
+    assert.deepEqual(await pending[1],{status:'ready',profileId:ids[1],value});
+    t.hub.remotes.rotate(id);
+    assert.equal((await t.hub.remotes.readUsage(id,'claude',false,ids[0])).value,undefined);
+    assert.deepEqual(await t.hub.remotes.readUsage(id,'claude',false,ids[1]),{status:'offline',profileId:ids[1],value});
+  } finally {t.cleanup();}
+});
+
 test('only an explicitly named new remote project creates a missing directory on its runner', () => {
   const t = setup();
   try {

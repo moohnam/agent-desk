@@ -8,12 +8,12 @@ import { readUsageApi } from './usageReader.ts';
 import { threadUsageTarget, threadWindows } from './threadUsage.ts';
 import './thread-usage.css';
 
-export function ThreadUsage({ task, model }: { task: TaskView; model: string | undefined }) {
+export function ThreadUsage({ task, model, profileId }: { task: TaskView; model: string | undefined; profileId?: string }) {
   const [source] = splitId(task.id);
   const [runnerSource, runner] = splitId(task.runner_id ?? '');
   const engine = engineOf(task.engine);
   const enabled = !!runner && source === runnerSource && task.source !== 'external' && engine !== 'agy' && !!model;
-  const key = JSON.stringify([source, runner, engine]);
+  const key = JSON.stringify([source, runner, engine, profileId ?? null]);
   const [result, setResult] = useState<{ key: string; reading: UsageReading }>();
   const anchor = useRef<HTMLSpanElement>(null);
   const details = useRef<HTMLSpanElement>(null);
@@ -91,9 +91,13 @@ export function ThreadUsage({ task, model }: { task: TaskView; model: string | u
         if (!target) { if (!controller.signal.aborted) setResult(undefined); return; }
         const params = new URLSearchParams({runner, engine});
         if (source) params.set('source', source);
-        // Same endpoint and per-runner minute cache as Settings; never force refresh.
+        if (profileId) params.set('profile', profileId);
+        // Reuse the runner/account minute cache; never force refresh from each thread.
         const reading = await readUsageApi<unknown>(`runner-usage?${params}`, controller.signal, 45_000);
-        if (!checkUsageReading(reading, engine)) throw new Error('사용량 응답 오류');
+        if (!checkUsageReading(reading, engine, profileId)) {
+          if (!controller.signal.aborted) setResult(undefined);
+          return;
+        }
         if (!controller.signal.aborted) setResult({key, reading});
       } catch (error) {
         const status = error && typeof error === 'object' && 'status' in error ? Number(error.status) : 0;
@@ -106,7 +110,7 @@ export function ThreadUsage({ task, model }: { task: TaskView; model: string | u
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [key, enabled, source, runner, engine]);
+  }, [key, enabled, source, runner, engine, profileId]);
   const reading = enabled && result?.key === key ? result.reading : undefined;
   const value = reading?.value;
   const windows = value ? threadWindows(value, model) : [];
