@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,unlinkSync} from 'node:fs';
+import {opendir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PathCompletion} from '../../hub/src/runner/path-completion.ts';
@@ -62,4 +63,57 @@ test('cached symbolic links follow target changes and listings remain bounded',a
  for(let i=0;i<105;i++)writeFileSync(join(listing,`file-${i}`),'');
  const result=await paths.read({...request,directoriesOnly:false});
  assert.equal(result.entries.length,100);assert.equal(result.truncated,true);
+});
+
+
+test('completed path results remain readable without consuming pending request capacity',t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-path-cap-'));
+ const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});
+ t.after(()=>{runtime.close();rmSync(root,{recursive:true,force:true});});runtime.exchange();
+ const runner=runtime.hub.remotes.list()[0].id;
+ const post=()=>workspaceApi(runtime.hub,'POST',new URL('http://fixture/path-completions'),{directory:root,prefix:'',directoriesOnly:true}).body.requestId as string;
+ const get=(id:string)=>workspaceApi(runtime.hub,'GET',new URL(`http://fixture/path-completions/${id}`)).body;
+ const ids=Array.from({length:100},post);
+ assert.throws(post,(e:any)=>e.status===429);
+ runtime.hub.remotes.acceptPaths({requestId:ids[0],entries:[]},'wrong-runner');
+ assert.equal(get(ids[0]).pending,true);
+ assert.throws(post,(e:any)=>e.status===429);
+ for(const requestId of ids){
+  runtime.hub.remotes.acceptPaths({requestId,entries:[{name:'folder',directory:true}]},runner);
+  assert.deepEqual(get(requestId).entries,[{name:'folder',directory:true}]);
+  assert.deepEqual(get(requestId).entries,[{name:'folder',directory:true}]);
+ }
+ const next=post();
+ assert.equal(get(next).pending,true);
+ runtime.hub.remotes.acceptPaths({requestId:next,entries:[]},runner);
+ assert.deepEqual(get(next).entries,[]);
+ assert.throws(()=>get(ids[0]),(e:any)=>e.status===404);
+ assert.deepEqual(get(ids[1]).entries,[{name:'folder',directory:true}]);
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
+ t.mock.timers.tick(30001);
+ assert.throws(()=>get(next),(e:any)=>e.status===404);
+ assert.equal(get(post()).pending,true);
+});
+
+test('directory-only listings ignore regular files before limiting link resolution',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-path-filter-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const listing=join(root,'listing'),target=join(root,'target');mkdirSync(listing);mkdirSync(target);
+ for(let i=0;i<1103;i++)writeFileSync(join(listing,`entry-${i}`),'');
+ const names:string[]=[];for await(const entry of await opendir(listing))names.push(entry.name);
+ const [folder,link,broken]=names.slice(-3);
+ for(const name of [folder,link,broken])unlinkSync(join(listing,name));
+ mkdirSync(join(listing,folder));symlinkSync(target,join(listing,link));symlinkSync(join(root,'missing'),join(listing,broken));
+ const result=await new PathCompletion().read({directory:listing,prefix:'',directoriesOnly:true});
+ assert.deepEqual(result.entries,[folder,link].sort((a,b)=>a.localeCompare(b)).map(name=>({name,directory:true})));
+ assert.equal(result.truncated,false);
+});
+
+test('known directories remain visible after the symbolic-link resolution budget',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-path-links-cap-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ for(let i=0;i<1101;i++)symlinkSync(join(root,'missing'),join(root,`entry-${i}`));
+ const names:string[]=[];for await(const entry of await opendir(root))names.push(entry.name);
+ const folder=names.at(-1)!;unlinkSync(join(root,folder));mkdirSync(join(root,folder));
+ const result=await new PathCompletion().read({directory:root,prefix:'',directoriesOnly:true});
+ assert.deepEqual(result.entries,[{name:folder,directory:true}]);
+ assert.equal(result.truncated,true);
 });
