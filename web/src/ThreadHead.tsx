@@ -141,7 +141,7 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
               {/* Switched by a tag, but no turn has run on it yet. */}
               {task.model && !modelMatches(task.model,model) ? ` → ${modelLabel(task.model)} (다음 턴)` : ''}
               {task.effort ? ` · effort ${task.effort}` : ''}</span>
-            {(task.engine!=='claude'||task.source==='external'||profileSelection&&profileSelection.key===profileKey&&profileSelection.id===null)&&<ThreadUsage task={task} model={model} />}
+            {(task.engine!=='claude'||task.source==='external'||profileSelection&&profileSelection.key===profileKey&&profileSelection.id!==undefined)&&<ThreadUsage task={task} model={model} profileId={task.engine==='claude' ? profileSelection?.id ?? undefined : undefined} />}
             {task.source==='app'&&<TaskAccountProfile slot={accountMenuSlot} onChosen={onAccountChosen} task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({key:profileKey!,id})} />}
             {turns > 0 && <span>턴 {turns}</span>}
             {task.permission_mode && task.source !== 'external' && <span>요청한 승인 모드 {MODE_LABEL[task.permission_mode]}</span>}

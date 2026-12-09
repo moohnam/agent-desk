@@ -193,21 +193,21 @@ export class RemoteRunners implements RunnerPort {
       ...this.peers().map(peer => ({ id: peer.id, label: peer.address, runnerId: peer.id }))];
   }
 
-  readUsage(id: string, engine: EngineName, refresh: boolean): Promise<UsageReading> {
+  readUsage(id: string, engine: EngineName, refresh: boolean, profileId?: string): Promise<UsageReading> {
     if (id === 'local') {
-      if (!this.local.connected) return Promise.resolve(this.localUsage.offline(engine));
-      if (!this.localUsageSupported || !this.local.engines.has(engine)) return Promise.resolve({ status: 'unsupported' });
+      if (!this.local.connected) return Promise.resolve(this.localUsage.offline(engine, profileId));
+      if (!this.localUsageSupported || !this.local.engines.has(engine)) return Promise.resolve({ ...(profileId && {profileId}), status: 'unsupported' });
       return this.localUsage.read(engine, refresh, () => this.local.connected,
-        request => this.local.handle({ type: 'refresh_usage', sessionId: 'runner-usage', request }));
+        request => this.local.handle({ type: 'refresh_usage', sessionId: 'runner-usage', request }), profileId);
     }
     const peer = this.peer(id);
     if (!peer) throw new HttpError(404, '등록되지 않은 러너입니다');
     const online = () => { const current = this.peer(id); return !!current && this.heartbeatAlive(current); };
     const probe = this.remoteUsage.get(id);
-    if (!online()) return Promise.resolve(probe?.offline(engine) ?? { status: 'offline' });
+    if (!online()) return Promise.resolve(probe?.offline(engine, profileId) ?? { ...(profileId && {profileId}), status: 'offline' });
     if (!probe || !this.usageSupported.has(id) || !JSON.parse(peer.engines).includes(engine))
-      return Promise.resolve({ status: 'unsupported' });
-    return probe.read(engine, refresh, online);
+      return Promise.resolve({ ...(profileId && {profileId}), status: 'unsupported' });
+    return probe.read(engine, refresh, online, undefined, profileId);
   }
   refreshModels(force=false) {
     this.local.refreshModels?.(force);

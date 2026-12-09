@@ -25,6 +25,40 @@ const listen=(server:Server,port=0)=>new Promise<string>(r=>server.listen(port,'
 const stop=(server:Server)=>new Promise<void>(r=>{server.closeAllConnections();server.close(()=>r());});
 const wait=async(check:()=>boolean|Promise<boolean>)=>{const end=Date.now()+9000;while(!await check()){if(Date.now()>end)throw Error('wait timeout');await delay(30);}};
 
+test('shared usage ignores superseded account replies after sign-out and newer readings', async () => {
+  const responses:ServerResponse[]=[];
+  const server=createServer((_req,res)=>responses.push(res));
+  const origin=await listen(server),store=new Store(':memory:'),links=new WorkspaceLinks(store);
+  store.database.prepare('INSERT INTO workspace_link(id,name,url,workspace_id,token) VALUES(?,?,?,?,?)').run('usage-race','usage',origin,'remote','test');
+  const profileId='11111111-1111-1111-1111-111111111111';
+  const query={runner:'runner',engine:'claude' as const,refresh:false,profileId};
+  const value=(usedPercent:number)=>({engine:'claude',plan:null,fetchedAt:new Date().toISOString(),windows:[{label:'5시간',usedPercent,resetsAt:null}]});
+  const reply=(index:number,body:unknown)=>responses[index].writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));
+  try {
+    const older=links.runnerUsage('usage-race',query);await wait(()=>responses.length===1);
+    const newer=links.runnerUsage('usage-race',query);await wait(()=>responses.length===2);
+    reply(1,{status:'error',profileId,auth:'signed-out'});
+    assert.equal((await newer).auth,'signed-out');
+    reply(0,{status:'ready',profileId,value:value(40)});
+    assert.equal((await older).value,undefined,'late success cannot return the signed-out account meter');
+    const offline=links.runnerUsage('usage-race',query);await wait(()=>responses.length===3);responses[2].destroy();
+    assert.equal((await offline).value,undefined,'late success cannot restore the offline cache');
+
+    const oldLogout=links.runnerUsage('usage-race',query);await wait(()=>responses.length===4);
+    const fresh=links.runnerUsage('usage-race',query);await wait(()=>responses.length===5);
+    const otherProfile='22222222-2222-2222-2222-222222222222';
+    const other=links.runnerUsage('usage-race',{...query,profileId:otherProfile});await wait(()=>responses.length===6);
+    reply(4,{status:'ready',profileId,value:value(70)});
+    assert.equal((await fresh).value?.windows[0].usedPercent,70);
+    reply(3,{status:'error',profileId,auth:'signed-out'});
+    assert.equal((await oldLogout).value?.windows[0].usedPercent,70,'old logout cannot erase a newer reading');
+    reply(5,{status:'ready',profileId:otherProfile,value:value(20)});
+    assert.equal((await other).value?.windows[0].usedPercent,20,'another profile has an independent request order');
+    const cached=links.runnerUsage('usage-race',query);await wait(()=>responses.length===7);responses[6].destroy();
+    assert.equal((await cached).value?.windows[0].usedPercent,70);
+  } finally { await links.close();store.database.close();await stop(server); }
+});
+
 test('the settings usage endpoint routes shared readings and keeps the last result while unreachable', async () => {
   const f = fixture();
   const authority = f.runtime.workspace.server();
@@ -63,7 +97,19 @@ test('the settings usage endpoint routes shared readings and keeps the last resu
     assert.deepEqual(await read(endpoint + '?' + new URLSearchParams({runner:remoteId,source:link.id,engine:'codex'})), {status:'ready',value});
     assert.equal((await read(endpoint + '?' + new URLSearchParams({runner:'not-a-runner',source:link.id,engine:'codex'}))).value,undefined);
     assert.deepEqual(await read(endpoint + '?runner=local&engine=codex'), { status: 'offline' });
+    const profileId='11111111-1111-1111-1111-111111111111';
+    const profileUrl=endpoint+'?'+new URLSearchParams({runner:remoteId,source:link.id,engine:'claude',profile:profileId});
+    const profileInput={...input,engines:['codex','claude']};
+    f.runtime.hub.atomic(()=>f.runtime.hub.remotes.exchange(remoteId,profileInput));
+    const profileReading=read(profileUrl);
+    let profileRequest:import('../../shared/runner-usage.ts').UsageRequest|undefined;
+    await wait(()=>{profileRequest=f.runtime.hub.atomic(()=>f.runtime.hub.remotes.exchange(remoteId,profileInput)).usageRequests?.find(r=>r.profileId===profileId);return !!profileRequest;});
+    const profileValue={...value,engine:'claude' as const};
+    f.runtime.hub.atomic(()=>f.runtime.hub.remotes.exchange(remoteId,{...profileInput,usageReports:[{requestId:profileRequest!.requestId,profileId,value:profileValue}]}));
+    assert.deepEqual(await profileReading,{status:'ready',profileId,value:profileValue});
     await stop(authority);
+    assert.deepEqual(await read(profileUrl),{status:'offline',profileId,value:profileValue});
+    assert.equal((await read(profileUrl.replace(profileId,'22222222-2222-2222-2222-222222222222'))).value,undefined);
     assert.deepEqual(await read(url), { status: 'offline', value });
     assert.equal((await fetch(endpoint + '?runner=default&engine=other&source=' + link.id)).status, 400);
     const delayed = Promise.withResolvers<ServerResponse>();

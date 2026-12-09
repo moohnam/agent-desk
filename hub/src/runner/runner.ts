@@ -17,7 +17,7 @@ import { AgyModeError, startAgy } from './agy.ts';
 import { startCodex } from './codex.ts';
 import { materializeSkillSnapshot, pruneSkillSnapshots } from './skill-input.ts';
 import type { RunnerMcp } from './managed-mcp.ts';
-import { checkUsageRequest, type UsageReport, type UsageRequest } from '../../../shared/runner-usage.ts';
+import { checkUsageRequest, usageKey, type UsageReport, type UsageRequest } from '../../../shared/runner-usage.ts';
 import { readRunnerUsage } from '../usage.ts';
 
 
@@ -65,7 +65,7 @@ export class Runner {
   private switchingProfiles=new Map<string,{rejectedInput:boolean}>();
   private profileRequests=new Map<string,Promise<void>>();
   private get profiles(){return this.profilesStore ??= new AccountProfiles(this.receiptPath+'.profiles',process.env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude'));}
-  private usage = new Map<Engine, { requestId: string; report?: UsageReport }>();
+  private usage = new Map<string, { requestId: string; report?: UsageReport }>();
 
   constructor(id: string, emit: (m: RunnerToHub) => void, opts: { idleMs?: number; start?: StartEngine; mcp?: RunnerMcp; receiptPath?: string; pi?:boolean; profiles?:AccountProfiles } = {}) {
     this.id = id;
@@ -153,24 +153,31 @@ export class Runner {
   get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, pathCompletion:true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
 
   usageReports() {
-    return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []);
+    return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []).slice(0, 3);
   }
 
   exchangeUsage(sent: UsageReport[], requests: UsageRequest[] | undefined) {
     for (const report of sent) {
-      const entry = this.usage.get(report.value.engine);
+      const entry = this.usage.get(usageKey(report.value.engine, report.profileId));
       if (entry?.report === report) entry.report = undefined;
     }
-    if (Array.isArray(requests)) for (const request of requests.slice(0, 3)) this.refreshUsage(request);
+    if (Array.isArray(requests)) for (const request of requests.slice(0, 24)) this.refreshUsage(request);
   }
 
   private refreshUsage(request: UsageRequest, deliver?: (report: UsageReport) => void) {
-    if (!checkUsageRequest(request) || this.usage.get(request.engine)?.requestId === request.requestId) return;
+    if (!checkUsageRequest(request)) return;
+    const key = usageKey(request.engine, request.profileId);
+    if (this.usage.get(key)?.requestId === request.requestId) return;
     const entry: { requestId: string; report?: UsageReport } = { requestId: request.requestId };
-    this.usage.set(request.engine, entry);
-    void readRunnerUsage(request.engine, request.refresh).then(value => {
-      if (this.usage.get(request.engine) !== entry) return;
-      const report = { requestId: request.requestId, value };
+    this.usage.delete(key); this.usage.set(key, entry);
+    if (this.usage.size > 64) this.usage.delete(this.usage.keys().next().value!);
+    void Promise.resolve().then(() => readRunnerUsage(request.engine, request.refresh,
+      request.profileId ? this.profiles.directory(request.profileId) : undefined)).catch(() => ({
+        engine: request.engine, fetchedAt: new Date().toISOString(), plan: null, windows: [],
+        auth: 'signed-out' as const, error: '계정 사용량을 조회할 수 없습니다. 등록 상태를 확인하세요.',
+      })).then(value => {
+      if (this.usage.get(key) !== entry) return;
+      const report = { requestId: request.requestId, value, ...(request.profileId && {profileId: request.profileId}) };
       if (deliver) deliver(report);
       else entry.report = report;
     });

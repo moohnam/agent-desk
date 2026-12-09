@@ -2,9 +2,10 @@ import type { EngineAuth, EngineUsage } from './api.ts';
 import { ENGINES, type EngineName } from './compose.ts';
 
 export interface UsageTarget { id: string; label: string; source?: string; runnerId?: string }
-export interface UsageRequest { requestId: string; engine: EngineName; refresh: boolean }
-export interface UsageReport { requestId: string; value: EngineUsage }
+export interface UsageRequest { requestId: string; engine: EngineName; refresh: boolean; profileId?: string }
+export interface UsageReport { requestId: string; value: EngineUsage; profileId?: string }
 export interface UsageReading {
+  profileId?: string;
   status: 'ready' | 'offline' | 'unsupported' | 'error';
   value?: EngineUsage;
   message?: string;
@@ -19,8 +20,11 @@ const requestId = (value: unknown) => short(value, 36) && /^[0-9a-f-]{36}$/.test
 const auth = (value: unknown) => value === undefined || value === 'authenticated' || value === 'signed-out' || value === 'unknown';
 export const usageEngine = (value: unknown): value is EngineName => ENGINES.includes(value as EngineName);
 
+export const usageKey = (engine: EngineName, profileId?: string) => JSON.stringify([engine, profileId ?? null]);
+export const validUsageProfile = (engine: unknown, id: unknown) => id === undefined || engine === 'claude' && typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
 export function checkUsageRequest(input: unknown): input is UsageRequest {
-  return record(input) && requestId(input.requestId) && usageEngine(input.engine) && typeof input.refresh === 'boolean';
+  return record(input) && requestId(input.requestId) && usageEngine(input.engine) && typeof input.refresh === 'boolean' && validUsageProfile(input.engine, input.profileId);
 }
 
 function checkUsageValue(input: unknown): input is EngineUsage {
@@ -33,11 +37,11 @@ function checkUsageValue(input: unknown): input is EngineUsage {
 }
 
 export function checkUsageReport(input: unknown): input is UsageReport {
-  return record(input) && requestId(input.requestId) && checkUsageValue(input.value);
+  return record(input) && requestId(input.requestId) && checkUsageValue(input.value) && validUsageProfile(input.value.engine, input.profileId);
 }
 
-export function checkUsageReading(input: unknown, engine: EngineName): input is UsageReading {
-  return record(input) && ['ready', 'offline', 'unsupported', 'error'].includes(input.status as string)
+export function checkUsageReading(input: unknown, engine: EngineName, profileId?: string): input is UsageReading {
+  return record(input) && input.profileId === profileId && validUsageProfile(engine, input.profileId) && ['ready', 'offline', 'unsupported', 'error'].includes(input.status as string)
     && (input.value === undefined ? input.status !== 'ready' : checkUsageValue(input.value) && input.value.engine === engine)
     && (input.message === undefined || short(input.message, 160)) && auth(input.auth);
 }

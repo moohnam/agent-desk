@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type { EngineUsage } from '../../../shared/api.ts';
 import type { EngineName } from '../../../shared/compose.ts';
-import { usageEngine, type UsageReading, type UsageReport, type UsageRequest } from '../../../shared/runner-usage.ts';
+import { usageEngine, usageKey, validUsageProfile, type UsageReading, type UsageReport, type UsageRequest } from '../../../shared/runner-usage.ts';
 import { HttpError } from '../errors.ts';
 import type { RemoteRunners } from './remote-hub.ts';
 
-export interface UsageQuery { runner: string; engine: EngineName; refresh: boolean }
+export interface UsageQuery { runner: string; engine: EngineName; refresh: boolean; profileId?: string }
 export function usageQuery(params: URLSearchParams): UsageQuery | undefined {
   const runner = params.get('runner');
   const engine = params.get('engine');
+  const profileId = params.get('profile') ?? undefined;
+  if (!validUsageProfile(engine, profileId)) throw new HttpError(400, 'Claude 계정 식별자를 확인하세요');
   if (runner === null && engine === null) return;
   if (!runner || runner.length > 128 || !usageEngine(engine)) throw new HttpError(400, '조회할 러너와 엔진을 지정하세요');
-  return { runner, engine, refresh: params.get('refresh') === '1' };
+  return { runner, engine, refresh: params.get('refresh') === '1', ...(profileId && {profileId}) };
 }
 
 export function workspaceUsage(remotes: RemoteRunners, includeLocal: boolean, query?: UsageQuery) {
@@ -20,7 +22,7 @@ export function workspaceUsage(remotes: RemoteRunners, includeLocal: boolean, qu
   const matches = targets.filter(target => target.id === query.runner || target.runnerId === query.runner);
   const id = query.runner === 'default' ? targets[0]?.id : matches.length === 1 ? matches[0].id : undefined;
   if (!id || !targets.some(target => target.id === id)) throw new HttpError(404, '등록되지 않은 러너입니다');
-  return remotes.readUsage(id, query.engine, query.refresh);
+  return remotes.readUsage(id, query.engine, query.refresh, query.profileId);
 }
 
 const CACHE_MS = 60_000;
@@ -35,56 +37,74 @@ type Pending = {
 
 /** Metadata requests are short-lived and independent of the durable session queue. */
 export class UsageProbe {
-  private pending = new Map<EngineName, Pending>();
-  private lastSuccess = new Map<EngineName, EngineUsage>();
-  private lastAttempt = new Map<EngineName, { at: number; reading: UsageReading }>();
+  private pending = new Map<string, Pending>();
+  private lastSuccess = new Map<string, EngineUsage>();
+  private lastAttempt = new Map<string, { at: number; reading: UsageReading }>();
 
   requests() { return [...this.pending.values()].map(({ request }) => request); }
 
-  offline(engine: EngineName): UsageReading {
-    return { status: 'offline', value: this.lastSuccess.get(engine) };
+  offline(engine: EngineName, profileId?: string): UsageReading {
+    return { ...(profileId && {profileId}), status: 'offline', value: this.lastSuccess.get(usageKey(engine, profileId)) };
   }
 
   read(engine: EngineName, refresh: boolean, online: () => boolean,
-    dispatch?: (request: UsageRequest) => void): Promise<UsageReading> {
-    const pending = this.pending.get(engine);
+    dispatch?: (request: UsageRequest) => void, profileId?: string): Promise<UsageReading> {
+    const key = usageKey(engine, profileId);
+    const pending = this.pending.get(key);
     if (pending) return pending.result;
-    const last = this.lastAttempt.get(engine);
+    const last = this.lastAttempt.get(key);
     if (last && (!refresh && Date.now() - last.at < CACHE_MS
       || refresh && last.reading.status === 'ready' && Date.now() - last.at < 5000)) return Promise.resolve(last.reading);
 
-    const request = { requestId: randomUUID(), engine, refresh };
+    const request = { requestId: randomUUID(), engine, refresh, ...(profileId && {profileId}) };
+    if (this.pending.size >= 24) return Promise.resolve({... (profileId && {profileId}), status: 'error', message: '사용량 조회가 많습니다. 잠시 후 다시 시도하세요.'});
     const { promise, resolve } = Promise.withResolvers<UsageReading>();
-    const timer = setTimeout(() => this.finish(engine, online()
-      ? { status: 'error', message: '러너의 사용량 조회 응답 시간이 초과되었습니다.', value: this.lastSuccess.get(engine) }
-      : this.offline(engine)), PROBE_MS);
+    const timer = setTimeout(() => this.finish(key, online()
+      ? { status: 'error', message: '러너의 사용량 조회 응답 시간이 초과되었습니다.', value: this.lastSuccess.get(key) }
+      : this.offline(engine, profileId)), PROBE_MS);
     timer.unref();
-    this.pending.set(engine, { request, result: promise, finish: resolve, timer });
+    this.pending.set(key, { request, result: promise, finish: resolve, timer });
     try { dispatch?.(request); }
-    catch { this.finish(engine, this.offline(engine)); }
+    catch { this.finish(key, this.offline(engine, profileId)); }
     return promise;
   }
 
   accept(report: UsageReport) {
+    const pending = [...this.pending.entries()].find(([, p]) => p.request.requestId === report.requestId);
+    if (!pending || pending[1].request.engine !== report.value.engine) return;
+    const [key, {request}] = pending;
+    if (request.profileId !== report.profileId) {
+      this.lastSuccess.delete(key);
+      this.finish(key, {status: 'unsupported', message: '러너의 계정별 사용량 조회 지원을 확인하세요.'});
+      return;
+    }
     const value = report.value;
-    if (this.pending.get(value.engine)?.request.requestId !== report.requestId) return;
-    if (value.error) this.finish(value.engine, { status: 'error', message: value.error, value: this.lastSuccess.get(value.engine), auth: value.auth });
-    else {
-      this.lastSuccess.set(value.engine, value);
-      this.finish(value.engine, { status: 'ready', value });
+    if (value.error || value.auth === 'signed-out') {
+      if (value.auth === 'signed-out') this.lastSuccess.delete(key);
+      this.finish(key, { status: 'error', message: value.error, value: this.lastSuccess.get(key), auth: value.auth });
+    } else {
+      this.lastSuccess.delete(key);
+      this.lastSuccess.set(key, value);
+      if (this.lastSuccess.size > 64) this.lastSuccess.delete(this.lastSuccess.keys().next().value!);
+      this.finish(key, { status: 'ready', value });
     }
   }
 
-  private finish(engine: EngineName, reading: UsageReading) {
-    const pending = this.pending.get(engine);
+  private finish(key: string, reading: UsageReading) {
+    const pending = this.pending.get(key);
     if (!pending) return;
     clearTimeout(pending.timer);
-    this.pending.delete(engine);
-    if (reading.status !== 'offline') this.lastAttempt.set(engine, { at: Date.now(), reading });
+    this.pending.delete(key);
+    reading = {...reading, ...(pending.request.profileId && {profileId: pending.request.profileId})};
+    if (reading.status !== 'offline') {
+      this.lastAttempt.delete(key);
+      this.lastAttempt.set(key, { at: Date.now(), reading });
+      if (this.lastAttempt.size > 64) this.lastAttempt.delete(this.lastAttempt.keys().next().value!);
+    }
     pending.finish(reading);
   }
 
   disconnect() {
-    for (const engine of this.pending.keys()) this.finish(engine, this.offline(engine));
+    for (const [key, {request}] of this.pending) this.finish(key, this.offline(request.engine, request.profileId));
   }
 }

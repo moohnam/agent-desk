@@ -1660,7 +1660,7 @@ test('a delayed account response from before context reset cannot replace the ne
   assert.deepEqual(x.selected,['personal']);x.h.unmount();
 });
 
-test('CLI usage stays hidden after context reset until the new session account is known',()=>{
+test('thread usage waits for the new session account and then passes that profile to the meter',()=>{
   const x=threadTitleHarness(),old={...x.task('same'),engine:'claude',reply_session_id:'old'},next={...old,reply_session_id:'new'};
   const account=(tree:any)=>x.find(tree,n=>n.type==='TaskAccountProfile');
   const usage=(tree:any)=>x.find(tree,n=>n.type==='ThreadUsage');
@@ -1668,9 +1668,11 @@ test('CLI usage stays hidden after context reset until the new session account i
   assert.ok(usage(x.render(old)),'the known CLI account has usage');
   assert.equal(usage(x.render(next)),undefined,'old CLI usage must not leak into a new managed session');
   account(x.render(next)).props.onSelected('personal');
-  assert.equal(usage(x.render(next)),undefined);
+  assert.equal(usage(x.render(next)).props.profileId,'personal');
+  account(x.render(next)).props.onSelected(undefined);
+  assert.equal(usage(x.render(next)),undefined,'an uncertain account hides the last meter');
   account(x.render(next)).props.onSelected(null);
-  assert.ok(usage(x.render(next)));x.h.unmount();
+  assert.equal(usage(x.render(next)).props.profileId,undefined);x.h.unmount();
 });
 
 

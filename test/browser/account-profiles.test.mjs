@@ -12,6 +12,7 @@ test('Claude account selection persists on reload; unsupported engines omit swit
  let engine='claude',selectedId=null,sessionId='original-session',holdSelection=false,onHeld;const writes=[],reports=new Map(),streams=new Set();
  const profiles=[{id:'11111111-1111-1111-1111-111111111111',name:'업무 계정',number:0,priority:1,status:'ready',recovery:{until:Date.now()+3600000,estimated:false}},{id:'33333333-3333-3333-3333-333333333333',name:'개인 계정',number:0,priority:2,status:'ready',recovery:{until:Date.now()+7200000,estimated:true}}];
  let autoSwitch=false,shortRecovery=false,rankedDefault=true;
+ let holdUsage=false,legacyUsage=false; const heldUsage=[];
  const view=()=>({...(rankedDefault&&{rankedDefault:true}),profiles:shortRecovery?profiles.map((p,i)=>i===0?{...p,recovery:{until:Date.now()+1500,estimated:false}}:p):profiles,defaultId:null,selectedId,autoSwitch,cliRecovery:{until:Date.now()+(shortRecovery?1500:1800000),estimated:true}});
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -21,7 +22,11 @@ test('Claude account selection persists on reload; unsupported engines omit swit
    if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,engine,source:'app',runner_id:'test',runner_connected:true,reply_session_id:sessionId}))};
    if(url.pathname==='/api/updates')body={...body,targets:[]};
    if(/\/tasks\/[^/]+\/events$/.test(url.pathname))body={events:[{id:999,task_id:'t0',session_id:sessionId,kind:'status',ts:'2026-11-25T00:00:00Z',payload:{state:'started',detail:{model:'claude-sonnet-4-6'}}}],more:false};
-   if(url.pathname==='/api/runner-usage')body=url.searchParams.has('engine')?{status:'ready',value:{engine:'claude',plan:null,fetchedAt:new Date().toISOString(),windows:[{label:'5시간',usedPercent:20,resetsAt:null,applicability:'all'}]}}:[{id:'local',runnerId:'test',label:'test'}];
+   if(url.pathname==='/api/runner-usage')body=url.searchParams.has('engine')?{status:'ready',...(url.searchParams.has('profile')?{profileId:url.searchParams.get('profile')}:{}),value:{engine:'claude',plan:null,fetchedAt:new Date().toISOString(),windows:[{label:'5시간',usedPercent:url.searchParams.get('profile')===profiles[0].id?40:url.searchParams.get('profile')===profiles[1].id?70:20,resetsAt:null,applicability:'all'}]}}:[{id:'local',runnerId:'test',label:'test'}];
+   if(url.pathname==='/api/runner-usage'&&url.searchParams.has('profile')){
+    if(legacyUsage)delete body.profileId;
+    if(holdUsage){heldUsage.push({res,body});return;}
+   }
    if(url.pathname.endsWith('/account-profiles')&&req.method==='POST'){
     let raw='';for await(const c of req)raw+=c;const input=JSON.parse(raw);writes.push(input);
     if(input.action==='select'){selectedId=input.id||null;if(holdSelection){onHeld();return;}}
@@ -59,11 +64,25 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   await page.waitForFunction(()=>document.body.textContent.includes('계정을 변경했습니다'));
   assert.equal(writes.filter(w=>w.action==='select').length,1);
   await open();await menu();await current('업무 계정');
+  await page.waitForFunction(()=>document.querySelector('.thread-usage')?.textContent==='60% 남음');
   const emit=packet=>{for(const stream of streams)stream.write(`data: ${JSON.stringify({source:'',...packet})}\n\n`);};
-  selectedId='33333333-3333-3333-3333-333333333333';
-  emit({message:{type:'event',event:{id:1000,task_id:'t0',session_id:sessionId,kind:'status',ts:new Date().toISOString(),payload:{state:'account_changed'}}}});
+  const changed=()=>emit({message:{type:'event',event:{id:1000,task_id:'t0',session_id:sessionId,kind:'status',ts:new Date().toISOString(),payload:{state:'account_changed'}}}});
+  selectedId=profiles[1].id;holdUsage=true;changed();
   await current('개인 계정');
-  assert.equal(await page.$('.thread-usage'),null,'managed profiles cannot show the CLI account usage');
+  for(let n=0;!heldUsage.length&&n<100;n++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(heldUsage.length,1);
+  assert.equal(await page.$('.thread-usage'),null,'a changed account cannot show the previous reading while loading');
+  selectedId=null;holdUsage=false;changed();await current('기존 CLI 로그인');
+  await page.waitForFunction(()=>document.querySelector('.thread-usage')?.textContent==='80% 남음');
+  for(const {res,body} of heldUsage)res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await page.$eval('.thread-usage',e=>e.textContent),'80% 남음','a late account reply cannot replace the CLI reading');
+  selectedId=profiles[1].id;legacyUsage=true;changed();await current('개인 계정');
+  await page.waitForNetworkIdle({idleTime:100});
+  assert.equal(await page.$('.thread-usage'),null,'legacy replies without account identity are not displayed');
+  legacyUsage=false;selectedId=null;changed();await current('기존 CLI 로그인');
+  selectedId=profiles[1].id;changed();await current('개인 계정');
+  await page.waitForFunction(()=>document.querySelector('.thread-usage')?.textContent==='30% 남음');
   emit({connected:false});
   await current('계정 확인 중');
   selectedId=null;emit({connected:true});
@@ -74,12 +93,16 @@ test('Claude account selection persists on reload; unsupported engines omit swit
    const schedule=window.setTimeout;
    window.setTimeout=(fn,ms,...args)=>{const id=schedule(fn,ms,...args);if(ms===45000)window.expireProfileRequest=()=>{clearTimeout(id);fn(...args);};return id;};
   });
+  selectedId=profiles[0].id;changed();await current('업무 계정');
+  await page.waitForFunction(()=>document.querySelector('.thread-usage')?.textContent==='60% 남음');await choices();
   const held=new Promise(resolve=>{onHeld=resolve;});holdSelection=true;
   const beforeSelection=writes.filter(w=>w.action==='select').length;
   await choose('개인 계정');await held;
+  assert.equal(selectedId,profiles[1].id,'the server has already selected the next account');
+  assert.equal(await page.$('.thread-usage'),null,'selection in flight hides the previous account meter');
   await page.evaluate(()=>window.expireProfileRequest());
   await page.waitForFunction(()=>document.querySelector('.account-choices [role="alert"]')?.textContent.includes('초과'));
-  assert.equal(await page.$('.thread-usage'),null,'uncertain selection hides the former CLI usage');
+  assert.equal(await page.$('.thread-usage'),null,'uncertain selection hides the former account usage');
   await current('계정 확인 중');
   holdSelection=false;
   await page.$$eval('.account-choices button',bs=>bs.find(b=>b.textContent==='계정 다시 조회').click());
