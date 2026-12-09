@@ -54,10 +54,13 @@ export function usePathCompletion(token:PathToken|null,base:string|undefined,sou
   const current=state.key===key?state:undefined;
   const items=(current?.result?.entries??[]).filter(e=>!token.route||!/[\s"'`]/.test(e.name)).map(e=>{
     const path=query.insertPrefix+e.name+(e.directory?'/':'');
-    const needsQuote=!!token.quote||/[\s"'`]/.test(path);
-    const quote=needsQuote?([token.quote,'"',"'",'`'].find(q=>q&&!path.includes(q))??''):'';
+    // Compose interprets whitespace-prefixed tags even inside ordinary quotes.
+    // A closed code span also protects a directory while its next segment is typed.
+    const literalCode=/\s#/.test(path);
+    const needsQuote=literalCode||!!token.quote||/[\s"'`]/.test(path);
+    const quote=needsQuote?((literalCode?['`']:[token.quote,'"',"'",'`']).find(q=>q&&!path.includes(q))??''):'';
     const representable=!needsQuote||!!quote;
-    return {key:path,insert:quote+path+(!e.directory||token.closedQuote?quote:''),caretOffset:e.directory?(quote+path).length:undefined,label:e.name+(e.directory?'/':''),desc:e.directory?'폴더':'파일',space:!e.directory,representable};
+    return {key:path,insert:quote+path+(!e.directory||token.closedQuote||literalCode?quote:''),caretOffset:e.directory?(quote+path).length:undefined,label:e.name+(e.directory?'/':''),desc:e.directory?'폴더':'파일',space:!e.directory,representable};
   }).filter(e=>e.representable);
   return {start:token.start,end:token.end,items:items.slice(0,50),total:current?.result?.truncated?101:items.length,
     notice:current?.error??(!current?'경로 조회 중…':!items.length?'일치하는 경로가 없습니다':undefined)};

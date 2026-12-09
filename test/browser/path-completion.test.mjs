@@ -17,7 +17,7 @@ test('composer completes project folders and body paths using the runner filesys
  mkdirSync(join(root,"it's dir"));writeFileSync(join(root,"it's dir",'nested.ts'),'x');
  mkdirSync(join(root,'second'));writeFileSync(join(root,'second','second-only.ts'),'x');
  mkdirSync(join(root,'worktree'));writeFileSync(join(root,'worktree','only-here.ts'),'x');
- for(const name of ['hello #new notes','hello #custom-skill notes'])writeFileSync(join(root,'worktree',name),'x');
+ for(const name of ['hello #new notes','hello #custom-skill notes','hello #new `unsafe` notes'])writeFileSync(join(root,'worktree',name),'x');
  mkdirSync(join(root,'worktree','tagged #new folder'));writeFileSync(join(root,'worktree','tagged #new folder','nested.ts'),'x');
  const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});runtime.exchange();
  const timer=setInterval(()=>runtime.exchange(),10);
@@ -96,6 +96,7 @@ test('composer completes project folders and body paths using the runner filesys
    ['hello #new notes','./hel'],
    ['hello #custom-skill notes','./hel'],
    ['hello #new notes','"./hel'],
+   ['hello #new notes',"'./hel"],
   ])await t.test(`selected path ${name} from ${prefix} stays literal through compose parsing`,async()=>{
    await fill('@측정 수정 '+prefix);await options(name);
    await page.$$eval('.compose [role=option]',(els,name)=>els.find(el=>el.textContent.startsWith(name)).click(),name);
@@ -104,11 +105,16 @@ test('composer completes project folders and body paths using the runner filesys
    assert.deepEqual(parsed.skills,[]);
    assert.equal(parsed.body,'수정 `./'+name+'`');
   });
+  await t.test('tagged paths containing backticks are excluded when they cannot be safely represented',async()=>{
+   await fill('@측정 수정 ./hel');await options('hello #new notes');
+   assert.equal(await page.$$eval('.compose [role=option]',els=>els.some(el=>el.textContent.includes('unsafe'))),false);
+  });
   await t.test('tagged folder keeps a closed code span and task cwd for nested completion',async()=>{
    await fill('@측정 수정 ./tag');await options('tagged #new folder/');await page.keyboard.press('Tab');
    const text=await page.$eval('.compose textarea',el=>el.value),parsed=parseCompose(text);
    assert.equal(parsed.delivery,undefined,JSON.stringify({text,parsed}));
    assert.equal(text,'@측정 수정 `./tagged #new folder/`');
+   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart===document.querySelector('.compose textarea').value.length-1);
    await page.keyboard.type('nes');await options('nested.ts');
    assert.equal(requests.at(-1).directory,join(root,'worktree')+'/./tagged #new folder/');
    await page.keyboard.press('Tab');
