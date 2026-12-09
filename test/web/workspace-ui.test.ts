@@ -1153,6 +1153,46 @@ test('SSE connects after a snapshot starts always recovers changes missed before
 });
 
 
+test('idle thread schedules middle and trailing markers and keeps malformed drafts', async () => {
+  const h = hooks();
+  const calls: string[] = [];
+  const jsx = (type: any, props: any) => ({type, props});
+  const module = load('Compose.tsx', {
+    react: h.react, 'react/jsx-runtime': {jsx, jsxs: jsx}, 'lucide-react': {},
+    '../../shared/compose.ts': compose, './api.ts': {workspaceOperationId: () => 'op', api: {
+      scheduleReply: async (_id: string, body: string, at: string) => {
+        assert.ok(Math.abs(Date.parse(at) - Date.now() - 300_000) < 2000);
+        calls.push(body);
+        return {task_id: 'task'};
+      },
+      send: () => assert.fail('scheduled input reached immediate delivery'),
+    }},
+    './workspace.ts': {}, './drafts.ts': {getDraft() {}, setDraft() {}, useDraftSync() {}},
+    './files.ts': {}, './projects.ts': {}, './settings.ts': {}, './skills.ts': {useSkills: () => []},
+    './Modal.tsx': {}, './queuedShortcut.ts': {QueuedShortcut: class { reset() {} }},
+  });
+  const render = () => h.render(() => module.ReplyBox({task: {id:'task', engine:'claude', status:'done'},
+    projects: [], tasks: [], inputRef: {current:null}, onError: assert.fail})).props.children.at(-1).props;
+  try {
+    for (const [input, action] of [['진행 #later {+5m} 상황','onSubmit'], ['진행 상황 #later {+5m}','onSendClick']]) {
+      render().onChange(input);
+      const editor = render();
+      assert.equal(editor.submitLabel, '예약');
+      assert.equal(editor.submitDisabled, false);
+      editor[action]();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    for (const input of ['진행 #later {+5} 상황', '진행 #later {+5m} 상황 #later {+2m}']) {
+      render().onChange(input);
+      const editor = render();
+      assert.equal(editor.submitDisabled, true);
+      editor.onSubmit();
+      assert.equal(render().value, input);
+    }
+    assert.deepEqual(calls, ['진행 상황','진행 상황']);
+  } finally { h.unmount(); }
+});
+
 test('editing a durably pending queue deletion preserves text and drafts after leaving the thread', async()=>{
  const h=hooks();let draft:any={text:'existing draft',pick:null};let reject!:(e:Error)=>void;
  class SharedPending extends Error {}

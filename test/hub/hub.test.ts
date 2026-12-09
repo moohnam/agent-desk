@@ -85,10 +85,15 @@ test('scheduled reply syntax resolves on the authoring device and validates the 
     text: 'continue', at: new Date(clock + 120_000).toISOString(), relativeMinutes: 2,
   });
   assert.equal(parseScheduledReply('#later continue', clock), undefined);
-  assert.equal(parseScheduledReply('예시: #later {+2m}', clock), undefined);
+  for (const text of ['#later {+5m} 진행 상황', '진행 #later {+5m} 상황', '진행 상황 #later {+5m}']) {
+    assert.deepEqual(parseScheduledReply(text, clock), { text: '진행 상황', at: new Date(clock + 300_000).toISOString(), relativeMinutes: 5 });
+  }
+  for (const text of ['예시: `#later {+2m}`', '```\n#later {+2m}\n```', '    #later {+2m}']) {
+    assert.equal(parseScheduledReply(text, clock), undefined);
+  }
   for (const text of ['#later {2026-02-30 16:43} continue', '#later {2026-11-18 16:40} continue', '#later {+0m} continue',
-    '#later {+2m}', '#later {+2m continue', '#now #later {+2m} continue',
-    '#now\n#later {+2m} continue', '#later\n{+2m} continue']) {
+    '#later {+2m}', '#later {+2m continue', '앞 #later {+2m} 뒤 #later {+5m}',
+    '앞 #later {+5} 뒤', '#later\n{+2m} continue']) {
     assert.ok('error' in (parseScheduledReply(text, clock) ?? {}), text);
   }
 });
@@ -129,7 +134,9 @@ test('scheduled replies support cancel and send now without changing plain later
   assert.throws(() => hub.scheduleReply(taskId, 'invalid', new Date(Date.now()).toISOString()), /지났습니다/);
   assert.throws(() => hub.scheduleReply(taskId, 'invalid', '+010000-01-01T00:00:00.000Z'), /형식/);
   assert.throws(() => hub.scheduleReply(taskId, 'invalid', at, undefined, 'replaced'), /세션이 바뀌었습니다/);
-  assert.throws(() => hub.sendMessage(taskId, '#later {+2m} continue'), /예약으로/);
+  for (const text of ['#later {+2m} continue', '진행 #later {+5m} 상황', '진행 상황 #later {+5}']) {
+    assert.throws(() => hub.sendMessage(taskId, text), /예약으로/);
+  }
   hub.cancelQueued(taskId, cancelled.queued_id);
   hub.sendQueuedNow(taskId, immediate.queued_id);
   assert.equal(runner.last('send')?.text, 'immediate');
