@@ -1,7 +1,7 @@
-import { codeMask } from './tag-syntax.ts';
+import { codeMask, normalizeTagInput } from './tag-syntax.ts';
 import { InputLimitError } from './input-limits.ts';
 
-const scheduleStart = /(?<!\S)#later\s+\{/i;
+const scheduleStart = /(?<!\S)#later\s*\{/i;
 
 export const hasScheduledReply = (text: string) => scheduleStart.test(text) && scheduleStart.test(codeMask(text));
 export const scheduledReplyHint = '#later {시각}은 스레드 답글에서 예약으로 보내세요';
@@ -17,6 +17,7 @@ export function scheduledReplyInstant(value: unknown) {
 export function parseScheduledReply(text: string, now = Date.now()):
   { text: string; at: string; relativeMinutes?: number } | { error: string } | undefined {
   if (!scheduleStart.test(text)) return undefined;
+  text = normalizeTagInput(text);
   let mask: string;
   try { mask = codeMask(text); }
   catch (error) {
@@ -26,14 +27,17 @@ export function parseScheduledReply(text: string, now = Date.now()):
   const start = scheduleStart.exec(mask);
   if (!start) return undefined;
   const tail = mask.slice(start.index);
-  if (scheduleStart.test(tail.slice(start[0].length))) return { error: '예약 시각을 하나만 지정해 주세요' };
   const input = /^#later[^\S\r\n]+\{([^{}\r\n]*)\}(?=\s|$)/i.exec(tail);
   if (!input) return { error: '#later {+5m} 또는 #later {YYYY-MM-DD HH:mm} 형식으로 입력해 주세요' };
   const before = text.slice(0, start.index);
   const after = text.slice(start.index + input[0].length);
-  // Remove the extra separator at the join while preserving line breaks in the message.
-  const body = (before.replace(/[^\S\r\n]+$/, '') + after).trim();
-  if (!body) return { error: '예약할 메시지를 입력해 주세요' };
+  // Only consume the separator belonging to the marker. Leading spaces can be Markdown code.
+  const body = !before.trim() ? after.replace(/^[^\S\n]*\n|^[^\S\n]/, '')
+    : !after.trim() ? before.trimEnd()
+    : before.replace(/[^\S\n]+$/, '') + after;
+  if (scheduleStart.test(tail.slice(input[0].length)) && (before.trim() || hasScheduledReply(body)))
+    return { error: '예약 시각을 하나만 지정해 주세요' };
+  if (!body.trim()) return { error: '예약할 메시지를 입력해 주세요' };
   const relative = /^\+([1-9]\d{0,5})m$/i.exec(input[1]);
   if (relative) {
     const minutes = Number(relative[1]);

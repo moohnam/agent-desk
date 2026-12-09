@@ -667,7 +667,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const scheduled = schedule && 'at' in schedule ? schedule : undefined;
   const c = parseCompose(scheduled?.text ?? text, skillNames(skills), false,modelTags);
   const scheduleError = schedule && (answerTarget ? '질문에 답하는 동안에는 메시지를 예약할 수 없습니다'
-    : 'error' in schedule ? schedule.error : c.body !== schedule.text ? scheduledReplyPlainText : null);
+    : 'error' in schedule ? schedule.error : c.body !== schedule.text.trim() ? scheduledReplyPlainText : null);
   const name = engineName(task.engine);
   const delivery = schedule ? 'later' : c.delivery ?? undefined;
   // #new picks its own engine by tag (else this task's); #fork and plain replies stay on this task's.

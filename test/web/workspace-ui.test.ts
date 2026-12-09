@@ -1174,7 +1174,7 @@ test('idle thread schedules middle and trailing markers and keeps malformed draf
   const render = () => h.render(() => module.ReplyBox({task: {id:'task', engine:'claude', status:'done'},
     projects: [], tasks: [], inputRef: {current:null}, onError: assert.fail})).props.children.at(-1).props;
   try {
-    for (const [input, action] of [['진행 #later {+5m} 상황','onSubmit'], ['진행 상황 #later {+5m}','onSendClick']]) {
+    for (const [input, action] of [['진행 #later {+5m} 상황','onSubmit'], ['진행 상황 #later {+5m}','onSendClick'], ['    #later {+2m}\n\n다시 확인 #later {+5m}', 'onSubmit']]) {
       render().onChange(input);
       const editor = render();
       assert.equal(editor.submitLabel, '예약');
@@ -1182,14 +1182,14 @@ test('idle thread schedules middle and trailing markers and keeps malformed draf
       editor[action]();
       await new Promise(resolve => setTimeout(resolve, 0));
     }
-    for (const input of ['진행 #later {+5} 상황', '진행 #later {+5m} 상황 #later {+2m}']) {
+    for (const input of ['진행 #later {+5} 상황', '다시 확인 #later{+5m}', '진행 #later {+5m} 상황 #later {+2m}']) {
       render().onChange(input);
       const editor = render();
       assert.equal(editor.submitDisabled, true);
       editor.onSubmit();
       assert.equal(render().value, input);
     }
-    assert.deepEqual(calls, ['진행 상황','진행 상황']);
+    assert.deepEqual(calls, ['진행 상황','진행 상황','    #later {+2m}\n\n다시 확인']);
   } finally { h.unmount(); }
 });
 

@@ -93,7 +93,7 @@ test('scheduled reply syntax resolves on the authoring device and validates the 
   }
   for (const text of ['#later {2026-02-30 16:43} continue', '#later {2026-11-18 16:40} continue', '#later {+0m} continue',
     '#later {+2m}', '#later {+2m continue', '앞 #later {+2m} 뒤 #later {+5m}',
-    '앞 #later {+5} 뒤', '#later\n{+2m} continue']) {
+    '앞 #later {+5} 뒤', '앞 #later{+5m}', '#later\n{+2m} continue']) {
     assert.ok('error' in (parseScheduledReply(text, clock) ?? {}), text);
   }
 });
@@ -128,6 +128,15 @@ test('scheduled replies support cancel and send now without changing plain later
   const { hub, runner, dir, taskId, sessionId } = started();
   t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
   const at = new Date(Date.now() + 1000).toISOString();
+  const code = '    #later {+2m}\n\n다시 확인';
+  for (const draft of [code + ' #later {+5m}', '#later {+5m}\n' + code]) {
+    const parsed = parseScheduledReply(draft);
+    assert.ok(parsed && 'at' in parsed);
+    assert.equal(parsed.text, code);
+    const receipt = hub.scheduleReply(taskId, parsed.text, parsed.at);
+    assert.equal(hub.taskView(hub.store.getTask(taskId)!).queued.find(q => q.id === receipt.queued_id)?.text, code);
+    hub.cancelQueued(taskId, receipt.queued_id);
+  }
   const cancelled = hub.scheduleReply(taskId, 'cancelled', at);
   const immediate = hub.scheduleReply(taskId, 'immediate', at);
   assert.throws(() => hub.scheduleReply(taskId, '#now invalid', at), /예약할 메시지/);
