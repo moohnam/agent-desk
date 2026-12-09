@@ -195,6 +195,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [insert, setInsert] = useState(true);
+  const pendingSelection = useRef<{value:string;pos:number}|null>(null);
   const list = useRef<HTMLDivElement>(null);
   const skills = useSkills(source);
   const inventory = useModelCatalogs(source);
@@ -225,6 +226,15 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
   useEffect(() => { setIndex(0); }, [sug?.start, sug?.items.length]);
   useEffect(() => { list.current?.querySelector('.opt.on')?.scrollIntoView({ block: 'nearest' }); }, [cur, open]);
+  useLayoutEffect(() => {
+    const selection = pendingSelection.current;
+    pendingSelection.current = null;
+    const input = inputRef.current;
+    if (!selection || selection.value !== value || !input || 'replaceRange' in input || input.value !== value) return;
+    // Restore selection in the same commit as the new value, before another key can arrive.
+    input.focus();
+    input.setSelectionRange(selection.pos, selection.pos);
+  }, [value, inputRef]);
 
   const pick = (o: Option) => {
     if (!sug) return;
@@ -237,9 +247,13 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       input.setSelectionRange(pos, pos);
       input.focus();
     } else {
+      pendingSelection.current = next === value ? null : {value:next,pos};
       onChange(next);
       setCaret(pos);
-      requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(pos, pos); });
+      if (next === value) {
+        input?.focus();
+        input?.setSelectionRange(pos, pos);
+      }
     }
   };
 
