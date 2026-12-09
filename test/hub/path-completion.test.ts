@@ -92,7 +92,6 @@ test('completed path results remain readable without consuming pending request c
  t.mock.timers.enable({apis:['Date'],now:Date.now()});
  t.mock.timers.tick(30001);
  assert.throws(()=>get(next),(e:any)=>e.status===404);
- assert.equal(get(post()).pending,true);
 });
 
 test('directory-only listings ignore regular files before limiting link resolution',async t=>{

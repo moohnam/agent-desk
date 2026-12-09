@@ -96,7 +96,15 @@ export class RemoteRunners implements RunnerPort {
   pathsHello(id:string,supported:boolean){if(supported)this.pathSupport.add(id);else this.pathSupport.delete(id);}
   acceptPaths(report:PathReport,runner='local'){
     const value=this.pathResults.get(report.requestId);
-    if(value?.runner===runner)value.report=report;
+    if(value?.runner!==runner)return;
+    value.report=report;
+    this.pathResults.delete(report.requestId);
+    this.pathResults.set(report.requestId,value);
+    let completed=[...this.pathResults.values()].filter(value=>value.report).length;
+    for(const [id,result] of this.pathResults){
+      if(completed<=100)break;
+      if(result.report){this.pathResults.delete(id);completed--;}
+    }
   }
   pathOperation(directory:string,prefix:string,directoriesOnly:boolean,runnerId?:string){
     const peer=this.forPath(directory);
@@ -108,7 +116,7 @@ export class RemoteRunners implements RunnerPort {
     const request:PathRequest={directory:remoteLocation(directory)?.path??directory,prefix,directoriesOnly};
     if(!validPathRequest(request))throw new HttpError(400,'경로 조회 형식이 잘못되었습니다');
     for(const [id,value] of this.pathResults)if(Date.now()-value.at>30000)this.pathResults.delete(id);
-    if(this.pathResults.size>=100)throw new HttpError(429,'경로 요청이 많습니다. 잠시 뒤 다시 시도하세요');
+    if([...this.pathResults.values()].filter(value=>!value.report).length>=100)throw new HttpError(429,'경로 요청이 많습니다. 잠시 뒤 다시 시도하세요');
     const requestId='paths-'+randomUUID();
     const cmd:HubToRunner={type:'path_completion',sessionId:requestId,request,expiresAt:Date.now()+10000};
     this.pathResults.set(requestId,{runner,at:Date.now()});

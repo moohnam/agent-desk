@@ -25,16 +25,18 @@ export class PathCompletion {
       if(this.cache.size>=100)this.cache.delete(this.cache.keys().next().value!);
       this.cache.set(directory,cached);
     }
-    const candidates=cached.entries.filter(e=>e.name.startsWith(request.prefix)&&(!e.name.startsWith('.')||request.prefix.startsWith('.')));
+    const candidates=cached.entries.filter(e=>e.name.startsWith(request.prefix)&&(!e.name.startsWith('.')||request.prefix.startsWith('.'))&&(!request.directoriesOnly||e.directory||e.link));
     const matches:PathEntry[]=[];
-    for(const entry of candidates.slice(0,1000)){
+    let links=0,truncated=cached.truncated;
+    for(const entry of candidates){
       let isDirectory=entry.directory;
       if(entry.link){
+        if(links++>=1000){truncated=true;continue;}
         try{const target=await stat(join(directory,entry.name));isDirectory=target.isDirectory();if(!isDirectory&&!target.isFile())continue;}catch{continue;}
       }
       if(!request.directoriesOnly||isDirectory)matches.push({name:entry.name,directory:isDirectory});
     }
     matches.sort((a,b)=>Number(b.directory)-Number(a.directory)||a.name.localeCompare(b.name));
-    return {entries:matches.slice(0,100),truncated:cached.truncated||candidates.length>1000||matches.length>100};
+    return {entries:matches.slice(0,100),truncated:truncated||matches.length>100};
   }
 }
