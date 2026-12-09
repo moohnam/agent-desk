@@ -696,3 +696,46 @@ test('delayed selection uses the current pointer and keeps expanded actions clea
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await clear();assert.equal(f.state.sends.length,0);
  }finally{await browser?.close();await f.close();}
 });
+
+
+test('table headers toggle chart columns in Markdown, CSV and TSV without hiding the table', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['headers.csv']='City,Sales,Profit\nA,10,-5\nB,20,12';
+ f.state.texts['headers.tsv']='City\tSales\tProfit\nA\t10\t-5\nB\t20\t12';
+ f.state.texts['headers.md']='| City | **Sales** | [Profit](https://example.com/help) |\n| --- | --- | --- |\n| A | 10 | -5 |\n| B | 20 | 12 |';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  for(const href of ['headers.csv','headers.tsv','headers.md']){
+   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+   const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.querySelectorAll('thead th').length===3),{},href);
+   const header=await card.$('thead th:nth-child(3)');
+   assert.equal(await header.$$eval('button[aria-pressed]',els=>els.length),1,'a numeric header exposes its series toggle');
+   assert.equal(await card.$eval('thead th:first-child button',el=>el.disabled),true,'the X column is not a Y toggle');
+   await header.evaluate(el=>el.click());
+   await page.waitForFunction(el=>el.querySelectorAll('svg[role="img"] rect').length===4,{},card);
+   assert.equal(await card.$$eval('tbody tr',els=>els.length),2,'the source table remains available beside the graph');
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true');
+   const button=await header.$('button[aria-pressed]');await button.focus();await page.keyboard.press('Enter');
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),2);
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'false');
+   await page.keyboard.press('Space');
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),4);
+   await card.evaluate(el=>[...el.querySelectorAll('fieldset input')].at(-1).click());
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'false','checkbox changes also update the header');
+   await header.evaluate(el=>el.click());
+   if(href.endsWith('.md')){
+    assert.equal(await card.$eval('thead th:nth-child(2) strong',el=>el.textContent),'Sales');
+    assert.equal(await header.$eval('a',el=>el.getAttribute('href')),'https://example.com/help');
+    await header.$eval('a',el=>{el.addEventListener('click',event=>event.preventDefault(),{once:true});el.click();});
+    assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true','following a header link must not toggle a series');
+   }
+   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 숨기기').click());
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true');
+   await header.evaluate(el=>el.click());
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),2);
+  }
+ }finally{await browser?.close();await f.close()}
+});
