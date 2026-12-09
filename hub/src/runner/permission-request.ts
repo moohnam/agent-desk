@@ -5,13 +5,18 @@ import {permissionRequest,simpleCommand,validPath,type PermissionRequest,type Pe
 function path(value:unknown):string|undefined{if(!validPath(value))return;try{const actual=realpathSync(value);return actual===value?actual:undefined}catch{try{const parent=realpathSync(dirname(value));return parent===dirname(value)?join(parent,basename(value)):undefined}catch{return;}}}
 export function normalizePermission(engine:string,method:string,p:Record<string,any>,toolUseId?:string):PermissionRequest {
   const base={version:1 as const,engine,method,supported:false,kind:'command' as const,lifetime:'once' as const,...(toolUseId?{toolUseId}:{})};
-  const no=(reason:string,kind:PermissionRequest['kind']='command'):PermissionRequest=>({...base,kind,lifetime:kind==='turn'?'turn':'once',reason});
+  const no=(reason:string,kind:PermissionRequest['kind']='command',reasonCode='unsupported_request'):PermissionRequest=>({...base,kind,lifetime:kind==='turn'?'turn':'once',reason,reasonCode});
   const finish=(q:PermissionRequest)=>permissionRequest(q)??no('승인 요청의 필수 정보가 부족합니다',q.kind);
-  if(p.matchedAskRule||p.defaultToNo)return no('엔진이 직접 사용자 확인을 요구한 요청입니다');
+  if(p.matchedAskRule||p.defaultToNo)return no('엔진이 직접 사용자 확인을 요구한 요청입니다','command','explicit_confirmation');
   if(method==='codex.command'||method==='agy.run_command'||method==='claude.Bash'){
-    if(p.blockedPath||p.suppressAlwaysAllowRule||p.networkApprovalContext||p.environmentId||p.kind&&p.kind!=='command')return no('일반 명령 실행과 다른 승인 요청입니다');
+    if(p.blockedPath)return no('엔진이 제한된 경로 접근에 대한 별도 확인을 요구합니다','command','blocked_path');
+    if(p.suppressAlwaysAllowRule)return no('엔진이 이 요청의 지속 허용 규칙 생성을 제한했습니다','command','persistent_rule_disabled');
+    if(p.networkApprovalContext)return no('명령 실행 외에 네트워크 권한을 함께 요구하므로 직접 확인이 필요합니다','command','network_permission');
+    if(p.environmentId)return no('별도 실행 환경의 권한 요청이므로 현재 작업 폴더 규칙으로 판단할 수 없습니다','command','execution_environment');
+    if(p.kind&&p.kind!=='command')return no('명령 일회 실행과 다른 종류의 승인을 요구합니다','command','non_command_request');
     const command=simpleCommand(p.command),cwd=path(p.cwd);
-    if(!command||!cwd)return no('실제 작업 폴더 또는 단순 명령 인자를 확인할 수 없습니다');
+    if(!command)return no('복합 명령·따옴표·치환 등은 자동 판정하지 않습니다','command','command_syntax');
+    if(!cwd)return no('실제 작업 폴더의 절대 경로를 확인할 수 없습니다','command','unverified_cwd');
     return finish({...base,supported:true,command,cwd});
   }
   if(method==='codex.permissions'){

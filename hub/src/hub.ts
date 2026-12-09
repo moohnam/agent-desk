@@ -1,5 +1,5 @@
-import {permissionRequest,matchingRules,type PermissionProof} from '../../shared/permissions.ts';
-import {readPermissionRules,permissionView,savePermissionRules} from './permissions.ts';
+import {matchingRules,type PermissionProof} from '../../shared/permissions.ts';
+import {readPermissionRules,permissionView,savePermissionRules,migratePermissionInputs,privatePermissionRequest} from './permissions.ts';
 import { checkInputSize } from '../../shared/input-limits.ts';
 import {catalogModelTags, catalogProblem, catalogModel, catalogsForTarget, type ModelCatalogs, type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import type { ConnectorBroker, ConnectorExecutionContext } from './connector-broker.ts';
@@ -195,6 +195,7 @@ export class Hub extends DeskCore {
    */
   constructor(store: Store, opts: { skills?: SkillStore; runner?: RunnerFactory; graceMs?: number; channelOptions?: ChannelOptions; pathAddress?: string } = {}) {
     super(store, opts.skills ?? new SkillStore());
+    migratePermissionInputs(store);
     this.pathAddress = opts.pathAddress;
     this.requests = new AgentRequests(this, {
       dispatch: (sessionId, body, skills, steer, inputEventId) => this.connectorContext.run(null, () => this.dispatch(sessionId, body, skills, steer, undefined, undefined, inputEventId)),
@@ -1450,13 +1451,14 @@ export class Hub extends DeskCore {
       const approval=approvalId?this.store.getApproval(approvalId):undefined;
       if(approvalId&&(!approval||approval.task_id!==taskId||approval.status!=='pending'))throw new HttpError(409,'요청이 이미 처리되었거나 만료됐습니다');
       if(approval) this.assertApprovalReply(approval);
-      const saved=savePermissionRules(this.store,taskId,input);
+      const saved=savePermissionRules(this.store,taskId,input,approval?.permission);
       if(approval){
         const session=this.store.getSession(approval.session_id)!;
         const hits=matchingRules(approval.permission,saved.items,{engine:session.engine,runnerId:session.runner_id,taskId,projectId:saved.projectId});
         if(!hits.length)throw new HttpError(400,'추가한 규칙으로 현재 요청 전체를 허가할 수 없습니다');
         this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{rules:hits,revision:saved.revision,at:now()});
       }
+      this.publish({type:'permission_rules',revision:saved.revision});
       return saved;
     });
   }
@@ -1537,9 +1539,10 @@ export class Hub extends DeskCore {
         this.drain(session.id);
         break;
       case 'approval_request': {
+        const permission=privatePermissionRequest(this.store,m.permission);
         const known=this.store.getApproval(m.approvalId);
         if(known) {
-          if(known.session_id!==session.id||known.tool_name!==m.toolName||JSON.stringify(known.input)!==JSON.stringify(m.input)||JSON.stringify(known.permission)!==JSON.stringify(permissionRequest(m.permission)))break;
+          if(known.session_id!==session.id||known.tool_name!==m.toolName||JSON.stringify(known.input)!==JSON.stringify(m.input)||JSON.stringify(known.permission)!==JSON.stringify(permission))break;
           const decision=this.store.approvalDelivery(m.approvalId,session.id);
           if(decision){this.deliverApproval(decision);break;}
           // Old hubs marked startup silence as denied, without a user decision event.
@@ -1551,7 +1554,7 @@ export class Hub extends DeskCore {
         }
         const approval: Approval = {
           id: m.approvalId, session_id: session.id, task_id: taskId, tool_name: m.toolName,
-          input: m.input, status: 'pending', created_at: now(), ...(permissionRequest(m.permission)?{permission:permissionRequest(m.permission)}:{}),
+          input: m.input, status: 'pending', created_at: now(), ...(permission?{permission}:{}),
         };
         this.store.createApproval(approval);
         if(approval.permission)this.store.setApprovalPermission(approval.id,approval.permission);

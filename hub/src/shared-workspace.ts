@@ -308,9 +308,9 @@ export class SharedWorkspace {
           return json(res, 200, { path });
         }
         if(req.method==='GET'&&url.pathname.startsWith('/v1/receipts/')) {
-          const receipt=this.db.prepare('SELECT result FROM workspace_receipt WHERE id=? AND peer_id=?').get(url.pathname.slice('/v1/receipts/'.length),peer) as {result:string}|undefined;
+          const receipt=this.db.prepare('SELECT result,digest FROM workspace_receipt WHERE id=? AND peer_id=?').get(url.pathname.slice('/v1/receipts/'.length),peer) as {result:string;digest:string}|undefined;
           const result=receipt && JSON.parse(receipt.result);
-          return result && !retryableStatus(result.status)?json(res,200,result):json(res,404,{code:'receipt_not_found',error:'처리 기록이 없습니다'});
+          return result && !retryableStatus(result.status)?json(res,200,{...result,requestDigest:receipt!.digest}):json(res,404,{code:'receipt_not_found',error:'처리 기록이 없습니다'});
         }
         if (url.pathname.startsWith('/v1/connectors/') && this.connectorBroker) {
           if (req.method === 'GET' && url.pathname === '/v1/connectors/poll') return json(res, 200, this.connectorBroker.poll(peer));

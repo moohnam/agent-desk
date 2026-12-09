@@ -9,7 +9,8 @@ import { isNoteInput, needsDefaultInstructions, NOTE_CUT_ROUTE, workspaceRoute }
 import { checkUsageReading, checkUsageTargets, type UsageReading, type UsageTarget } from '../../shared/runner-usage.ts';
 import type { UsageQuery } from './runner/usage-probe.ts';
 import { DEFAULT_INSTRUCTIONS } from './instruction-store.ts';
-import { randomUUID } from 'node:crypto';
+import { randomUUID,randomBytes,createHmac } from 'node:crypto';
+import {permissionRulesContainInput} from '../../shared/permissions.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { once } from 'node:events';
@@ -17,7 +18,7 @@ import type { SharedWorkspaceView, WorkspaceOperation, WorkspaceRemoval, SshConn
 import type { Store } from './db.ts';
 import { HttpError, retryableStatus } from './errors.ts';
 import { canonical, digest, json, operation, connectorUserInput } from './shared-workspace.ts';
-import { executeConnectorJob, type ConnectorAuthority, type ConnectorPolicy } from './connector-authority.ts';
+import { executeConnectorJob, type ConnectorAuthority, type ConnectorPolicy, type ConnectorIdentity } from './connector-authority.ts';
 import { validatePromptInput, connectorInputScopes, type ConnectorScope } from '../../shared/connector-tags.ts';
 import type { ConnectorJob } from './connector-broker.ts';
 import { readBody } from './body.ts';
@@ -89,6 +90,7 @@ export class WorkspaceLinks {
         workspace_id TEXT NOT NULL,name TEXT NOT NULL,key TEXT NOT NULL,remote_id TEXT NOT NULL,status TEXT NOT NULL,expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_ssh_link(link_id TEXT PRIMARY KEY,public_key TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_delivery(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,link_id TEXT NOT NULL,digest TEXT NOT NULL,payload TEXT NOT NULL,prepared_payload TEXT,result TEXT,status INTEGER);
+      CREATE TABLE IF NOT EXISTS workspace_permission_direct(id TEXT PRIMARY KEY,link_id TEXT NOT NULL,binding TEXT NOT NULL,digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_view_index(seq INTEGER PRIMARY KEY AUTOINCREMENT,link_id TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS remote_legacy(runner_id TEXT PRIMARY KEY,link_id TEXT NOT NULL,address TEXT NOT NULL,fingerprint TEXT NOT NULL,legacy_json TEXT NOT NULL);
       INSERT INTO workspace_view_index(link_id) SELECT id FROM workspace_link l WHERE NOT EXISTS (SELECT 1 FROM workspace_view_index v WHERE v.link_id=l.id);
@@ -540,6 +542,7 @@ export class WorkspaceLinks {
     if(this.legacy(id).length)throw new HttpError(409,'이관한 원격 원본 연결은 제거할 수 없습니다');
     if(this.flushing.has(id)||this.list().find(l=>l.id===id)!.pending)throw new HttpError(409,'전달 중이거나 미전달 입력이 있어 연결을 제거할 수 없습니다');
     this.db.prepare('DELETE FROM workspace_delivery WHERE link_id=?').run(id);
+    this.db.prepare('DELETE FROM workspace_permission_direct WHERE link_id=?').run(id);
     this.db.prepare('DELETE FROM workspace_link WHERE id=?').run(id);
     this.db.prepare('DELETE FROM workspace_project_names WHERE link_id=?').run(id);
     this.invalidateRemovals();
@@ -729,10 +732,47 @@ export class WorkspaceLinks {
       .finally(() => this.connectorPolling.delete(id));
     this.connectorPolling.set(id, work); return work;
   }
-  enqueue(id:string,input:unknown) {
-    const link = this.link(id);const op=operation(input),hash=digest(canonical(op));const old=this.result(op.id);
+  /** Only the retry binding is durable; raw tool input remains in the current HTTP call. */
+  private async permissionDirect(id:string,input:unknown,identity?:ConnectorIdentity):Promise<{status:number;body:any}> {
+    const link=this.link(id),op=operation(input),binding=this.linkBinding(link);
+    if(Object.keys(op.body).some(key=>!['rules','approvalId'].includes(key)))throw new HttpError(400,'규칙 저장 요청의 필드가 잘못되었습니다');
+    if(identity)op.body={...op.body,__desk_connector_identity:identity};
+    const enrollment=this.db.prepare("SELECT 1 FROM workspace_ssh_outgoing WHERE link_id=? AND link_binding=? AND status IN ('pending','approved') AND expires>?").get(id,binding,Date.now());
+    if(this.startingEnrollment.has(link.workspace_id)||enrollment)throw new HttpError(409,'SSH 연결 요청을 처리 중입니다. 연결이 갱신된 뒤 다시 보내세요');
+    if(this.result(op.id))throw new HttpError(409,'같은 명령 ID가 기존 전달 기록에 있습니다');
+    let key=this.store.setting('workspace_permission_direct_key_v1');
+    if(!key){key=randomBytes(32).toString('hex');this.store.setSetting('workspace_permission_direct_key_v1',key);}
+    if(!/^[a-f0-9]{64}$/.test(key))throw new HttpError(500,'비영속 전송 비교 키를 확인할 수 없습니다');
+    const serialized=canonical(op),hash=createHmac('sha256',Buffer.from(key,'hex')).update(serialized).digest('hex');
+    const prior=this.db.prepare('SELECT link_id,binding,digest FROM workspace_permission_direct WHERE id=?').get(op.id) as {link_id:string;binding:string;digest:string}|undefined;
+    if(prior&&(prior.link_id!==id||prior.binding!==binding||prior.digest!==hash))throw new HttpError(409,'같은 명령 ID의 내용 또는 대상이 바뀌었습니다');
+    if(!prior)this.db.prepare('INSERT INTO workspace_permission_direct VALUES (?,?,?,?)').run(op.id,id,binding,hash);
+    try{
+      if(prior){
+        const receipt=await this.request(link,'/v1/receipts/'+encodeURIComponent(op.id));
+        if('status' in receipt&&receipt.status===200&&typeof receipt.body?.requestDigest==='string'){
+          if(receipt.body.requestDigest!==digest(serialized))throw new HttpError(409,'같은 명령 ID의 내용이 소유 허브 기록과 다릅니다');
+          if(Number.isInteger(receipt.body.status)&&receipt.body.status>=200&&receipt.body.status<500&&!retryableStatus(receipt.body.status))return {status:receipt.body.status,body:receipt.body.body};
+        }else if('status' in receipt&&receipt.status!==200&&receipt.status!==404)return receipt;
+        // Older owners omit the digest. POST still validates identity and replays their receipt.
+      }
+      const result=await this.request(link,'/v1/operation',{method:'POST',body:JSON.stringify(op)},false,20_000,true);
+      if(!('status' in result))throw Error('잘못된 저장 응답');
+      return result;
+    }catch(error){
+      if(error instanceof HttpError)throw error;
+      return {status:503,body:{error:'연결이 끊겨 저장 결과를 확인하지 못했습니다. 입력 초안을 유지한 채 다시 시도해 주세요',permission_direct:true,operation_id:op.id}};
+    }
+  }
+  enqueue(id:string,input:unknown,permissionIdentity?:ConnectorIdentity) {
+    const link = this.link(id);const op=operation(input);const old=this.result(op.id);
     if('__desk_request_mentions' in op.body||'__desk_instructions' in op.body||'__desk_skill_ref' in op.body||'__desk_skill_bundle' in op.body||'__desk_connector_grant' in op.body||'__desk_connector_selection' in op.body||'__desk_connector_identity' in op.body||'__desk_schedule_accepted_at' in op.body)
       throw new HttpError(400,'내부 지침·스킬 필드는 작업공간 연결에서만 설정합니다');
+    const permissionWrite=workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules';
+    if(permissionWrite&&permissionIdentity)op.body={...op.body,__desk_connector_identity:permissionIdentity};
+    const hash=digest(canonical(op));
+    if(this.db.prepare('SELECT 1 FROM workspace_permission_direct WHERE id=?').get(op.id))throw new HttpError(409,'같은 명령 ID는 비영속 입력 저장에 사용됐습니다');
+    if(workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'&&permissionRulesContainInput(op.body.rules))throw new HttpError(400,'새 도구 입력은 비영속 전송으로 저장하세요');
     if(old&&(old.digest!==hash||old.link_id!==id))throw new HttpError(409,'같은 명령 ID의 내용 또는 대상이 바뀌었습니다');
     if(!old){
       const enrollment=this.db.prepare("SELECT 1 FROM workspace_ssh_outgoing WHERE link_id=? AND link_binding=? AND status IN ('pending','approved') AND expires>?")
@@ -826,6 +866,12 @@ export class WorkspaceLinks {
             failure('receipt_unavailable');
             return 'unavailable';
           };
+          if(workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'&&op.body.approvalId&&canonical(op.body.__desk_connector_identity??null)!==canonical(this.connectorAuthority?.identity()??null)){
+            const state=await receipt();
+            if(state==='unavailable')break;
+            if(state==='missing')await complete(409,{error:'외부 연결 계정이 바뀌었습니다. 현재 계정을 확인하고 다시 저장해 주세요'});
+            continue;
+          }
           const unsupported = async (feature: string, error: string) => {
             const state = await receipt();
             if (state === 'missing') await complete(409,{code:'unsupported_feature',feature,error});
@@ -1016,8 +1062,12 @@ export class WorkspaceLinks {
     }
     const requestId=req.headers['x-desk-operation-id'];
     const limit = workspaceRoute(req.method!,path) === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined;
-    const op={id:typeof requestId==='string'?requestId:randomUUID(),method:req.method!,path,body:(suppliedBody??await readBody(req,limit))??{}};
-    this.enqueue(id,op);
+    const op=operation({id:typeof requestId==='string'?requestId:randomUUID(),method:req.method!,path,body:(suppliedBody??await readBody(req,limit))??{}});
+    const permissionIdentity=workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'?this.connectorAuthority?.identity():undefined;
+    if(workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'&&permissionRulesContainInput(op.body.rules)){
+      const result=await this.permissionDirect(id,op,permissionIdentity);return json(res,result.status,result.body);
+    }
+    this.enqueue(id,op,permissionIdentity);
     let timer:NodeJS.Timeout|undefined;
     try { await Promise.race([this.flush(id),new Promise<void>(resolve=>{timer=setTimeout(resolve,3500);})]); }
     finally {if(timer)clearTimeout(timer);}

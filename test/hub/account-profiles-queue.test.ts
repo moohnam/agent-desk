@@ -82,3 +82,30 @@ test('a late close releases queued input only after an expired selection actuall
  assert.equal(f.starts[1].claudeConfigDir,undefined,'만료된 계정 선택은 늦게 적용하지 않는다');
  assert.equal(f.hub.store.queued({sessionId:f.sid}).length,0);
 });
+
+test('Whitelist survives real account selection while new and forked tasks inherit only wider scopes',async t=>{
+ const f=fixture(t),view=f.hub.permissionRules(f.task.id);
+ const base={id:'thread-rule',scope:'thread' as const,scopeId:f.task.id,engines:'*' as const,kind:'command' as const,runnerId:'fixture',target:'git status',match:'exact' as const,cwd:'/work'};
+ const rules=[base,{...base,id:'project-rule',scope:'project' as const,scopeId:view.projectId,target:'git diff'},{...base,id:'hub-rule',scope:'hub' as const,scopeId:'hub',target:'git log'}];
+ f.hub.savePermissionRules(f.task.id,{...view,items:rules});
+ f.starts[0].emit({type:'engine_session',sessionId:f.sid,engineSessionId:'retained-history'});
+ f.starts[0].emit({type:'busy',sessionId:f.sid,busy:false});await tick();
+ f.select();f.finish(true);await f.completed;await tick();
+ assert.equal(f.profiles.selected(f.sid),f.profile.id);
+ assert.deepEqual(f.hub.permissionRules(f.task.id).items,rules);
+ f.hub.sendMessage(f.task.id,'#ask continue after account change');await tick();
+ const active=f.starts.at(-1)!;
+ assert.equal(active.claudeConfigDir,f.profiles.directory(f.profile.id));
+ const ask=(start:StartOptions,id:string,command:string[])=>start.emit({type:'approval_request',sessionId:start.sessionId,approvalId:id,toolName:'Bash',input:{command:command.join(' ')},permission:{version:1,engine:'claude',method:'claude.Bash',supported:true,kind:'command',lifetime:'once',cwd:'/work',command}});
+ ask(active,'after-account',['git','status']);await tick();
+ assert.equal(f.hub.store.getApproval('after-account')?.status,'allowed');
+ for(const delivery of ['new','fork']){
+  const taskId=f.hub.sendMessage(f.task.id,`#${delivery} #ask independent ${delivery}`);await tick();
+  assert.notEqual(taskId,f.task.id);
+  assert.deepEqual(f.hub.permissionRules(taskId).items.map(r=>r.id),['project-rule','hub-rule']);
+  const child=f.starts.at(-1)!;assert.notEqual(child.sessionId,f.sid);
+  ask(child,delivery+'-thread',['git','status']);await tick();assert.equal(f.hub.store.getApproval(delivery+'-thread')?.status,'pending');
+  ask(child,delivery+'-project',['git','diff']);await tick();assert.equal(f.hub.store.getApproval(delivery+'-project')?.status,'allowed');
+  ask(child,delivery+'-hub',['git','log']);await tick();assert.equal(f.hub.store.getApproval(delivery+'-hub')?.status,'allowed');
+ }
+});

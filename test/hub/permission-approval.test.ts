@@ -89,3 +89,40 @@ test('expired approval prevents both rule save and delivery',t=>{
  assert.throws(()=>f.hub.savePermissionRules(f.taskId,rules,'expires'),/만료/);
  assert.equal(f.hub.permissionRules(f.taskId).items.length,0);assert.equal(f.resolved.length,0);
 });
+
+test('rule revision hint publishes only after commit and never after rollback',t=>{
+ const f=fixture();t.after(()=>f.close());const hints:unknown[]=[];
+ f.hub.bus.on('message',message=>{if(message.type==='permission_rules'){
+   assert.equal(f.hub.permissionRules(f.taskId).revision,message.revision);
+   hints.push(message);
+ }});
+ f.ask('request',q());const rules=rule(f);
+ assert.throws(()=>f.hub.savePermissionRules(f.taskId,{...rules,items:[{...rules.items[0],target:'git diff'}]},'request'));
+ assert.deepEqual(hints,[]);
+ const saved=f.hub.savePermissionRules(f.taskId,rules);
+ assert.deepEqual(hints,[{type:'permission_rules',revision:saved.revision}]);
+ assert.throws(()=>f.hub.savePermissionRules(f.taskId,rules));assert.equal(hints.length,1);
+});
+
+test('tool rules and approval proof keep only hub-keyed digests; clients cannot forge digest-only rules',t=>{
+ const f=fixture();t.after(()=>f.close());
+ const input={secret:'private-rule-token',nested:{z:[1,null],a:true}};
+ const request={version:1 as const,engine:'agy',method:'agy.tool',supported:true,kind:'tool' as const,lifetime:'once' as const,connection:'verified',tool:'lookup',input};
+ f.ask('private',request);
+ const approval=f.store.getApproval('private')!;assert.equal(approval.permission?.input,undefined);assert.ok(approval.permission?.inputDigest);
+ const view=f.hub.permissionRules(f.taskId),base={id:'private-rule',scope:'thread' as const,scopeId:f.taskId,engines:'*' as const,kind:'tool' as const,runnerId:'fixture',target:'lookup',match:'exact' as const,connection:'verified'};
+ assert.throws(()=>f.hub.savePermissionRules(f.taskId,{...view,items:[{...base,inputDigest:approval.permission!.inputDigest}]}),/새 입력/);
+ const saved=f.hub.savePermissionRules(f.taskId,{...view,items:[{...base,inputDigest:approval.permission!.inputDigest}]},'private');
+ assert.equal(f.resolved.length,1);assert.equal(JSON.stringify(saved).includes(input.secret),false);
+ assert.equal(f.store.setting('permission_rules_v1')!.includes(input.secret),false);
+ const proof=f.store.listEvents(f.taskId).find(e=>(e.payload as any).whitelist)!.payload as any;
+ assert.equal(JSON.stringify(proof).includes(input.secret),false);assert.equal(proof.whitelist.rules[0].inputDigest,saved.items[0].inputDigest);
+ const kept=f.hub.savePermissionRules(f.taskId,{...saved,items:[{...saved.items[0],scope:'hub',scopeId:'hub'}]});
+ assert.equal(kept.items[0].inputDigest,saved.items[0].inputDigest);
+ assert.throws(()=>f.hub.savePermissionRules(f.taskId,{...kept,items:[{...kept.items[0],inputDigest:'hmac-sha256:'+'a'.repeat(64)}]}),/새 입력/);
+ const changed=f.hub.savePermissionRules(f.taskId,{...kept,items:[{...kept.items[0],input:{secret:'replacement'}}]});
+ assert.notEqual(changed.items[0].inputDigest,kept.items[0].inputDigest);assert.equal(JSON.stringify(changed).includes('replacement'),false);
+ f.ask('old-input',request);assert.equal(f.store.getApproval('old-input')?.status,'pending');
+ f.ask('new-input',{...request,input:{secret:'replacement'}});assert.equal(f.store.getApproval('new-input')?.status,'allowed');
+ f.hello();assert.equal(f.resolved.length,2,'reconnect compares freshly hashed request with stored digest and never repeats execution');
+});

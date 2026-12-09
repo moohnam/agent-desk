@@ -1,4 +1,4 @@
-import {openPermissionPanel} from './PermissionPanel.tsx';
+import {PermissionApproval, PermissionProofView, permissionAllowLabel} from './PermissionApproval.tsx';
 import { MessageLinkMenu } from './MessageLinkMenu.tsx';
 import { createPortal } from 'react-dom';
 import { imeKey } from './keys.ts';
@@ -225,7 +225,7 @@ function PostViewInner(props: Props) {
         {canEditNote && editing ? <NoteEditor post={post} onClose={() => setEditing(false)} onError={props.onError} /> : post.kind === 'approval' && isAsk(p.toolName) ? (
           <AskCard post={post} approval={approval} onError={props.onError} />
         ) : post.kind === 'approval' ? (
-          <ApprovalCard onError={props.onError} post={post} approval={approval} unsettled={props.unsettled} expanded={expanded} onAllow={props.onAllow} onDeny={props.onDeny} />
+          <ApprovalCard task={task} onError={props.onError} post={post} approval={approval} unsettled={props.unsettled} expanded={expanded} onAllow={props.onAllow} onDeny={props.onDeny} />
         ) : post.kind === 'question' ? (
           <QuestionCard post={post} question={question} full={!!inThread || expanded}
             onToggle={inThread ? undefined : props.onToggle} onError={props.onError} />
@@ -253,9 +253,9 @@ function PostViewInner(props: Props) {
   );
 }
 
-function ApprovalCard({ post, approval, unsettled, expanded, onAllow, onDeny, onError }: {
+function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDeny, onError }: {
   onError?: (message: string) => void;
-  post: Post; approval: Approval | undefined; unsettled?: boolean; expanded: boolean; onAllow: () => void; onDeny: () => void;
+  task?: TaskView; post: Post; approval: Approval | undefined; unsettled?: boolean; expanded: boolean; onAllow: () => void; onDeny: () => void;
 }) {
   const p = post.event.payload;
   const r = post.resolution?.payload;
@@ -272,16 +272,15 @@ function ApprovalCard({ post, approval, unsettled, expanded, onAllow, onDeny, on
         <pre className="mono">{expanded ? JSON.stringify(p.input, null, 2) : toolSummary(p.toolName, p.input)}</pre>
         {!expanded && typeof p.input?.description === 'string' && p.input.command && <div className="desc">{p.input.description}</div>}
       </>)}
-      {approval?.permission?.reason&&<p className="small muted">{approval.permission.reason}</p>}
       <div className="approve-actions">
         {outcome ? (
           <span className={`resolution ${r?.decision === 'allowed' ? 'ok' : 'no'}`}>
-            {outcome}{r?.message ? ` — ${r.message}` : ''}
+            {outcome}{r?.message ? ` — ${r.message}` : ''}{r?.whitelist&&<PermissionProofView proof={r.whitelist}/>}
           </span>
         ) : (
           <>
-            {approval?.permission?.supported&&<button className="btn" onClick={e=>{e.stopPropagation();openPermissionPanel(approval.task_id,approval.id)}}>Whitelist 추가…</button>}
-            <button className="yes" title="승인 (y)" onClick={(e) => { e.stopPropagation(); onAllow(); }}>{approval?.permission?.lifetime==='turn'?'이번 턴에 허가':'허가'} <kbd>y</kbd></button>
+            {approval&&<PermissionApproval approval={approval} task={task}/>}
+            <button className="yes" title="승인 (y)" onClick={(e) => { e.stopPropagation(); onAllow(); }}>{permissionAllowLabel(approval)} <kbd>y</kbd></button>
             <button className="no" title="불허 (n)" onClick={(e) => { e.stopPropagation(); onDeny(); }}>불허 <kbd>n</kbd></button>
           </>
         )}
@@ -461,7 +460,7 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
                   <details>
                     <summary>{grants.has(e.payload.toolUseId)&&<span className="whitelist-mark" title="Whitelist 규칙으로 허가됨 · 실행 성공 여부와 별개" aria-label="Whitelist 허가됨">✓ </span>}<span className="tool mono">{e.payload.name}</span>
                       <span className="sum mono">{toolSummary(e.payload.name, e.payload.input)}{res?.payload.isError ? ' ✕' : ''}</span></summary>
-                    {grants.has(e.payload.toolUseId)&&<details className="whitelist-proof"><summary>허가 근거 보기</summary><p>Whitelist로 허가했습니다. 실행 성공을 뜻하지 않습니다.</p>{grants.get(e.payload.toolUseId)!.rules.map((r:import('../../shared/permissions.ts').PermissionRule)=><p key={r.id}>{r.scope==='thread'?'스레드':r.scope==='project'?'프로젝트':'허브'} · {r.target} · {r.action??r.match}</p>)}</details>}
+                    {grants.has(e.payload.toolUseId)&&<PermissionProofView proof={grants.get(e.payload.toolUseId)!}/>}
                     <pre>{JSON.stringify(e.payload.input, null, 2)}</pre>
                     {res && <pre className="result">{res.payload.text}</pre>}
                     {(e.payload.clipped || res?.payload.clipped) && <p className="clip-note">피드에는 일부만 옵니다. 스레드에서 전체를 볼 수 있습니다.</p>}
@@ -490,7 +489,7 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
             }
             if (e.kind === 'approval') {
               if(e.payload.whitelist&&toolIds.has(e.payload.toolUseId))return null;
-              return <li key={e.id} className="note">{e.payload.toolName} {e.payload.decision === 'allowed' ? '승인함' : e.payload.decision==='cancelled'?(e.payload.reason==='expired'?'만료됨':e.payload.reason==='session_lost'?'세션 유실':'취소됨'):'거절함'}</li>;
+              return <li key={e.id} className="note">{e.payload.toolName} {e.payload.decision === 'allowed' ? '승인함' : e.payload.decision==='cancelled'?(e.payload.reason==='expired'?'만료됨':e.payload.reason==='session_lost'?'세션 유실':'취소됨'):'거절함'}{e.payload.whitelist&&<PermissionProofView proof={e.payload.whitelist}/>}</li>;
             }
             return null;
           })}

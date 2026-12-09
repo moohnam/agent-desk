@@ -1,3 +1,4 @@
+import { isPermissionApproval } from './PermissionApproval.tsx';
 import { SelectionActions } from './SelectionActions.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 import {PermissionPanel,type PermissionLeave} from './PermissionPanel.tsx';
@@ -895,7 +896,9 @@ export function App() {
   };
   const permissionOpenHandler=useRef<(taskId:string,approvalId?:string)=>void>(()=>{});
   permissionOpenHandler.current=(taskId,approvalId)=>{
-    if(!hub.tasks.has(taskId))return;
+    const task=hub.tasks.get(taskId);
+    if(!task||task.source==='external'||task.kind==='note')return;
+    if(approvalId){const approval=hub.approvals.get(approvalId);if(!approval||approval.task_id!==taskId||!approval.permission?.supported||!isPermissionApproval(approval))return;}
     const go=()=>{openThread(taskId);setPermissionContext({taskId,approvalId,opening:crypto.randomUUID()})};
     if(guardPermission(go))return;go();
   };

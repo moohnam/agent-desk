@@ -1,3 +1,4 @@
+import {codexToolPermission} from './codex-tool-permission.ts';
 import {normalizePermission} from './permission-request.ts';
 // Codex engine adapter: drives one `codex app-server` process (JSON-RPC over stdio, one JSON
 // message per line) per session. Unlike `codex exec`, the app server sends approval requests to
@@ -24,9 +25,10 @@ const CODEX_BIN = config.codexBin;
 
 /**
  * #ask: `untrusted` asks before file edits and any command not known to be read-only; the app
- * answers. #auto: `on-request` and this adapter accepts every request itself (MCP tool calls,
- * sandbox escalations included). `never` would have Codex reject anything that needs approval,
- * MCP calls among them, without asking. Approvals always come to this client (`user`), not to a
+ * answers. #auto: `on-request` and this adapter accepts execution approvals itself.
+ * User-input and MCP elicitation requests always need a person; their metadata does not
+ * prove that they are execution approvals. `never` would reject escalations without asking.
+ * Approvals always come to this client (`user`), not to a
  * reviewer the user's Codex config may set (`approvals_reviewer`). Both keep the workspace-write
  * sandbox, so commands run inside the project unless an escalation is approved.
  */
@@ -146,9 +148,9 @@ export const startCodex: StartEngine = (opts) => {
   });
 
   // --- Approvals ---
-  const ask = (requestId: Id, toolName: string, input: unknown, reply: Pending['reply'], permission?: import('../../../shared/permissions.ts').PermissionRequest) => {
+  const ask = (requestId: Id, toolName: string, input: unknown, reply: Pending['reply'], permission?: import('../../../shared/permissions.ts').PermissionRequest,autoAllowed=true) => {
     // #auto approves on the user's behalf, but only the user can answer a question.
-    if (mode === 'auto' && toolName !== ASK_USER) { respond(requestId, reply(true)); return; }
+    if (mode === 'auto' && toolName !== ASK_USER && autoAllowed) { respond(requestId, reply(true)); return; }
     const approvalId = randomUUID();
     pending.set(approvalId, { requestId, reply });
     byRequest.set(String(requestId), approvalId);
@@ -156,6 +158,7 @@ export const startCodex: StartEngine = (opts) => {
   };
 
   const onServerRequest = (id: Id, method: string, p: Json) => {
+    if(closing||closedEmitted)return;
     switch (method) {
       case 'item/commandExecution/requestApproval':
         ask(id, 'Bash', { command: p.command ?? '', cwd: p.cwd, description: p.reason ?? undefined },
@@ -188,10 +191,13 @@ export const startCodex: StartEngine = (opts) => {
         }));
         return;
       }
-      case 'mcpServer/elicitation/request':
-        ask(id, `mcp__${p.serverName}`, { message: p.message, url: p.url },
-          (allow) => ({ action: allow ? 'accept' : 'decline', content: allow && p.mode !== 'url' ? {} : null, _meta: null }));
+      case 'mcpServer/elicitation/request': {
+        const reply=(allow:boolean)=>({action:allow?'accept':'decline',content:allow&&p.mode!=='url'?{}:null,_meta:null});
+        // External MCP forms can forward the same metadata as native approvals. Neither
+        // a tool-looking tag nor an empty schema proves this is an execution permission.
+        ask(id,`mcp__${p.serverName}`,{message:p.message,url:p.url},reply,codexToolPermission(p),false);
         return;
+      }
       // Legacy (v1) approval requests, in case the server still sends them.
       case 'execCommandApproval':
         ask(id, 'Bash', { command: Array.isArray(p.command) ? p.command.join(' ') : p.command, cwd: p.cwd },
@@ -270,7 +276,8 @@ export const startCodex: StartEngine = (opts) => {
   const onNotification = (method: string, p: Json) => {
     activity.notification(method,p);
     subagents?.notification(method,p,threadId??'');
-    if (p.threadId && threadId && p.threadId !== threadId) return; // sub-agent threads
+    // Request IDs are connection-wide; child elicitation cancellation must retire its prompt too.
+    if (p.threadId && threadId && p.threadId !== threadId && method!=='serverRequest/resolved') return;
     switch (method) {
       case 'turn/started': noteTurn(p.turn?.id); break;
       case 'item/started': toolStart(p.item); break;

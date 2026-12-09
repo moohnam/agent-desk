@@ -1,3 +1,4 @@
+import { PermissionApproval, permissionAllowLabel } from './PermissionApproval.tsx';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { ArrowUpRight, ChevronDown, KeyRound, MessageCircleQuestion } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
@@ -133,7 +134,8 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
             : item.kind === 'approval' && !question ? <>
               {decisionPending && <span role="status" className="muted small">{decision === 'sending' ? '전송 중…' : '처리 결과 대기 중…'}</span>}
               {decision === 'failed' && <span role="status" className="error small">전송 실패 · 다시 시도하세요</span>}
-              <button disabled={decisionPending} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval)}>승인</button>
+              <PermissionApproval approval={item.approval} task={task} disabled={decisionPending} tabIndex={detailed ? undefined : -1}/>
+              <button disabled={decisionPending} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval)}>{permissionAllowLabel(item.approval, '승인')}</button>
               <button disabled={decisionPending} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval)}>거절</button>
             </> : <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '스레드에서 답하기 (Enter)' : '스레드에서 답하기'} onClick={() => onOpen(item)}>답하기</button>}
           {item.kind !== 'workspace' && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="icon-btn" title={detailed ? '스레드 (Enter)' : '스레드'} onClick={() => onOpen(item)} aria-label="스레드 열기"><ArrowUpRight /></button>}

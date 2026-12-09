@@ -628,6 +628,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
             });
           }
           return hub.withInputPeer(directPeer, () => hub.atomic(() => {
+            if (route === 'PUT /tasks/:id/permission-rules')
+              return hub.withConnectorIdentity(connectorAuthority.identity(),()=>workspaceApi(hub, req.method!, workspaceUrl, body));
             if (!connectorUserInput(req.method!, workspaceUrl.pathname) || isNoteInput(req.method!, workspaceUrl.pathname, body, hub))
               return workspaceApi(hub, req.method!, workspaceUrl, body);
             const scopes=connectorInputScopes(req.method!,workspaceUrl.pathname,body);
