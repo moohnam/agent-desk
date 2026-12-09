@@ -768,7 +768,7 @@ test('header series identity survives duplicate names, axis changes and large so
   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),100);
   assert.equal(await card.$eval('thead th:last-child button',el=>el.disabled),true);
   const x=await card.$('select');await chooseSelect(page,x,'2');
-  assert.equal(await card.$eval('thead th:nth-child(3) button',el=>el.disabled),true);
+  assert.equal(await card.$eval('thead th:nth-child(3) button',el=>el.disabled),false,'a numeric X column can move to Y');
   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
   assert.ok((await card.evaluate(el=>el.textContent)).includes('Y축에 표시할 숫자 열을 선택하세요.'));
   await card.$eval('thead th:first-child',el=>el.click());
@@ -822,5 +822,22 @@ test('composite X axes follow header right clicks, ordering and axis moves acros
    const titles=await card.$$eval('svg[role="img"] circle title',els=>els.map(e=>e.textContent));
    assert.ok(titles[0].includes('2026')&&titles[0].includes('1분기')&&titles[0].includes('10'));
   }
+ }finally{await browser?.close();await f.close()}
+});
+
+
+test('long composite labels keep bounded ticks and complete accessible values',async()=>{
+ const f=await fixture();let browser;const long='긴이름😀'.repeat(400);
+ f.state.texts['long-axis.csv']=`${'Column'.repeat(30)},분기,매출\n${long},1분기,10\n서울,2분기,20`;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:390,height:844});await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'long-axis.csv'}})));
+  await page.waitForSelector('.document-card thead th');
+  await page.$eval('.document-card thead th:nth-child(2)',el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2})));
+  await page.waitForSelector('.document-card svg[role="img"]');
+  const axis=await page.$eval('.document-card svg[role="img"]',svg=>({height:svg.viewBox.baseVal.height,tspans:[...svg.querySelectorAll('text')].map(t=>t.querySelectorAll('tspan').length),label:svg.querySelector('text').getAttribute('aria-label'),title:svg.querySelector('rect title').textContent}));
+  assert.ok(axis.height<=211);assert.ok(axis.tspans.every(n=>n<=3));assert.equal(axis.label,long+' · 1분기');assert.ok(axis.title.includes(long));
+  assert.ok(await page.$eval('.chart-axis-selects',el=>{const b=el.getBoundingClientRect();return [...el.querySelectorAll('.select-trigger')].every(t=>t.getBoundingClientRect().right<=b.right+1);}), 'long column names keep X selectors inside the mobile controls');
  }finally{await browser?.close();await f.close()}
 });
