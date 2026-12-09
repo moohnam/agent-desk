@@ -21,7 +21,7 @@ export function startCodeOpening(taskId: string, href?: string) {
             : Promise.resolve({...listing, path:file.path, diff:firstPreview.diff, binary:firstPreview.binary});
         } else {
           result = api.codeView(taskId, file.path, controller.signal, kind,
-            undefined, { worktree: listing.registeredWorktree ? listing.root : null });
+            undefined, { ...(file.status==='unchanged'?{sourceView:true}:{}), worktree: listing.registeredWorktree ? listing.root : null });
         }
         first = { path: file.path, kind, result };
         void result.catch(() => {}); // The panel may still be loading.
