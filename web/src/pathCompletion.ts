@@ -13,7 +13,7 @@ export function pathToken(text:string,caret:number,route:boolean):PathToken|null
     if(text[caret]&&!/\s/.test(text[caret]))return null;
     return {start:caret-path.length,end:caret,path,route:true,quote:'',closedQuote:false};
   }
-  const match=/(?:^|[\s(])(?:(["'`])((?:\.\.?\/|~\/|\/|[\p{L}\p{N}_.-]+\/)[^"'`\r\n]*)|((?:\.\.?\/|~\/|\/|[\p{L}\p{N}_.-]+\/)[^\s"'`]*))$/u.exec(before);
+  const match=/(?:^|[\s(])(?:(["'`])((?:\.\.?\/|~\/|\/|[\p{L}\p{N}_.-]+\/)(?:(?!\1)[^\r\n])*)|((?:\.\.?\/|~\/|\/|[\p{L}\p{N}_.-]+\/)[^\s"'`]*))$/u.exec(before);
   if(!match)return null;
   const quote=match[1]??'',path=match[2]??match[3];
   if(quote?path.includes(quote):/[\s"'`]/.test(path))return null;
@@ -54,8 +54,9 @@ export function usePathCompletion(token:PathToken|null,base:string|undefined,sou
   const current=state.key===key?state:undefined;
   const items=(current?.result?.entries??[]).filter(e=>!token.route||!/[\s"'`]/.test(e.name)).map(e=>{
     const path=query.insertPrefix+e.name+(e.directory?'/':'');
-    const quote=token.quote||(/[\s"'`]/.test(path)?(path.includes('"')?"'":'"'):'');
-    const representable=!quote||!path.includes(quote);
+    const needsQuote=!!token.quote||/[\s"'`]/.test(path);
+    const quote=needsQuote?([token.quote,'"',"'",'`'].find(q=>q&&!path.includes(q))??''):'';
+    const representable=!needsQuote||!!quote;
     return {key:path,insert:quote+path+(!e.directory||token.closedQuote?quote:''),caretOffset:e.directory?(quote+path).length:undefined,label:e.name+(e.directory?'/':''),desc:e.directory?'폴더':'파일',space:!e.directory,representable};
   }).filter(e=>e.representable);
   return {start:token.start,end:token.end,items:items.slice(0,50),total:current?.result?.truncated?101:items.length,
