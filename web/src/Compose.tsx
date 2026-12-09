@@ -1,3 +1,4 @@
+import {pathToken,usePathCompletion} from './pathCompletion.ts';
 import { Select } from './Select.tsx';
 import { imeKey } from './keys.ts';
 import { EditorInput, editorText, inputElement, type DeskInput } from './EditorInput.tsx';
@@ -178,13 +179,13 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, resizeFrom = 'top', onBeforeResize, emojiEnabled = true }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, resizeFrom = 'top', onBeforeResize, emojiEnabled = true }: {
   value: string; onChange: (v: string) => void; onSubmit: () => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
   onBlur?: () => void;
   inputRef: RefObject<DeskInput | null>;
-  projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string;
+  projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView;
   resizeFrom?: 'top' | 'bottom';
   onBeforeResize?: () => (() => void) | undefined;
   emojiEnabled?: boolean;
@@ -202,8 +203,20 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     const project = mention && projects.find(p=>p.name.toLowerCase()===mention.name.toLowerCase());
     return catalogModelTags(catalogsForTarget(inventory.runners,{runnerId,rootPath:mention?.path ?? project?.root_path}),skillNames(skills));
   },[inventory.runners,source,runnerId,value,projects,mentions,skills]);
-  const sug = useMemo(() => suggest(value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled),
+  const regular = useMemo(() => suggest(value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled),
     [value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled]);
+  const pathCompose=mentions==='route'?parseCompose(value,skillNames(skills),true,modelTags):undefined;
+  const route=pathCompose?.mention;
+  const project=route?projects.find(p=>p.name.toLowerCase()===route.name.toLowerCase()):projects.find(p=>p.id===completionTask?.project_id);
+  let targetTask=completionTask;
+  if(!targetTask&&route&&!route.path&&pathCompose?.delivery!=='new'){
+    targetTask=route.no?tasks.find(t=>t.project_id===project?.id&&t.seq===route.no):tasks.filter(t=>t.project_id===project?.id&&t.kind!=='note').sort((a,b)=>b.updated_at.localeCompare(a.updated_at))[0];
+    const want=pathCompose&&wantedEngine(pathCompose);
+    if(!route.no&&want&&want!==(targetTask?.engine??DEFAULT_ENGINE))targetTask=undefined;
+  }
+  const token=pathToken(value,caret,mentions==='route');
+  const paths=usePathCompletion(token,targetTask?.cwd??route?.path??project?.root_path,source,targetTask?.runner_id??runnerId);
+  const sug: {start:number;end?:number;items:Option[];total:number}|null=paths?.items.length?paths:regular;
   const open = insert && !dismissed && !!sug?.items.length;
   const cur = Math.min(index, (sug?.items.length ?? 1) - 1);
   const app = useDeskApp();
@@ -216,11 +229,11 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const pick = (o: Option) => {
     if (!sug) return;
     const ins = o.insert + (o.space ? ' ' : '');
-    const next = value.slice(0, sug.start) + ins + value.slice(caret);
+    const next = value.slice(0, sug.start) + ins + value.slice(sug.end ?? caret);
     const pos = sug.start + ins.length;
     const input = inputRef.current;
     if (input && 'replaceRange' in input) {
-      input.replaceRange(sug.start, caret, ins);
+      input.replaceRange(sug.start, sug.end ?? caret, ins);
       input.focus();
     } else {
       onChange(next);
@@ -270,6 +283,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
             onChange={(e) => { void files.upload([...(e.target.files ?? [])]); e.target.value = ''; }} />
         </>
       )}
+      {insert && !dismissed && paths?.notice && <div className="small muted" role="status">{paths.notice}</div>}
       {files.over && <div className="drop-hint">{app ? '놓으면 파일 경로를 넣습니다' : '놓으면 파일을 올리고 경로를 넣습니다'}</div>}
       {(files.uploading > 0 || files.error) && (
         <div className={`upload-note${files.error ? ' warn' : ''}`}>{files.uploading > 0 ? `파일 ${files.uploading}개 올리는 중…` : files.error}</div>
@@ -743,7 +757,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       <AnswerDestination taskId={task.id} />
       <div className="to"><b>@{name}</b>에게 답글 · {task.project_name}#{task.seq}</div>
       <ComposeField value={text} onChange={(v) => { edited(); setText(v); setSent(null); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} rows={2} onBeforeResize={onBeforeResize}
-        projects={projects} tasks={tasks} mentions="refer" source={splitId(task.id)[0]} runnerId={task.runner_id}
+        projects={projects} tasks={tasks} mentions="refer" source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'} />
       {note && <div className={`reply-note${note.warn ? ' warn' : ''}`}>{note.text}</div>}
       <div className="reply-tools">

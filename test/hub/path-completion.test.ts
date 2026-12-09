@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,unlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {PathCompletion} from '../../hub/src/runner/path-completion.ts';
+import {SharedRuntime} from '../../hub/src/runner/shared-runtime.ts';
+import {workspaceApi} from '../../hub/src/workspace-api.ts';
+import {setTimeout as delay} from 'node:timers/promises';
+import {checkHubToRunner,checkRunnerToHub} from '../../shared/protocol.ts';
+
+test('path listing filters directories, keeps names, and refreshes changed directory cache',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-paths-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ mkdirSync(join(root,'src'));writeFileSync(join(root,'sample file.ts'),'x');writeFileSync(join(root,'.env'),'secret');
+ const paths=new PathCompletion();
+ const request={directory:root+'/',prefix:'s',directoriesOnly:false};
+ assert.deepEqual((await paths.read(request)).entries,[{name:'src',directory:true},{name:'sample file.ts',directory:false}]);
+ assert.deepEqual((await paths.read({...request,directoriesOnly:true})).entries,[{name:'src',directory:true}]);
+ assert.deepEqual((await paths.read({...request,prefix:'.'})).entries,[{name:'.env',directory:false}]);
+ writeFileSync(join(root,'second.ts'),'y');
+ assert.ok((await paths.read(request)).entries.some(e=>e.name==='second.ts'));
+ await assert.rejects(paths.read({...request,directory:'relative'}));
+ assert.equal(typeof checkHubToRunner({type:'path_completion',sessionId:'r',request,expiresAt:Date.now()+1000}),'object');
+ assert.equal(typeof checkRunnerToHub({type:'path_completion',sessionId:'r',report:{requestId:'r',entries:[{name:'../escape',directory:true}]}}),'string');
+});
+
+test('shared runner lists its filesystem through workspace API and result polling', {timeout:15000},async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-shared-paths-'));
+ const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});
+ t.after(()=>{runtime.close();rmSync(root,{recursive:true,force:true});});
+ mkdirSync(join(root,'folder'));runtime.exchange();
+ for(const directory of [root+'/',`test@paths:${root}/`]){
+  const accepted=workspaceApi(runtime.hub,'POST',new URL('http://fixture/path-completions'),{directory,prefix:'fol',directoriesOnly:true});
+  runtime.hub.remotes.acceptPaths({requestId:accepted.body.requestId,entries:[{name:"wrong-peer",directory:true}]},"another-runner");
+  assert.ok("pending" in runtime.hub.remotes.pathResult(accepted.body.requestId));
+  let report;
+  for(let n=0;n<100;n++){
+   runtime.exchange();
+   report=workspaceApi(runtime.hub,'GET',new URL(`http://fixture/path-completions/${accepted.body.requestId}`)).body;
+   if(!report.pending)break;
+   await delay(5);
+  }
+  assert.equal(report.error,undefined);
+  assert.deepEqual(report.entries,[{name:'folder',directory:true}]);
+ }
+ runtime.hub.remotes.pathsHello(runtime.hub.remotes.list()[0].id,false);
+ assert.throws(()=>workspaceApi(runtime.hub,'POST',new URL('http://fixture/path-completions'),{directory:root,prefix:'',directoriesOnly:true}),/업데이트/);
+});
+
+
+test('cached symbolic links follow target changes and listings remain bounded',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-path-links-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const target=join(root,'target'),listing=join(root,'listing');mkdirSync(listing);mkdirSync(target);
+ symlinkSync(target,join(listing,'link'));
+ const paths=new PathCompletion(),request={directory:listing,prefix:'',directoriesOnly:true};
+ assert.deepEqual((await paths.read(request)).entries,[{name:'link',directory:true}]);
+ rmSync(target,{recursive:true});writeFileSync(target,'file');
+ assert.deepEqual((await paths.read(request)).entries,[]);
+ assert.deepEqual((await paths.read({...request,directoriesOnly:false})).entries,[{name:'link',directory:false}]);
+ unlinkSync(target);
+ assert.deepEqual((await paths.read({...request,directoriesOnly:false})).entries,[]);
+ for(let i=0;i<105;i++)writeFileSync(join(listing,`file-${i}`),'');
+ const result=await paths.read({...request,directoriesOnly:false});
+ assert.equal(result.entries.length,100);assert.equal(result.truncated,true);
+});

@@ -1,3 +1,4 @@
+import {validPathRequest,type PathRequest,type PathReport} from '../../../shared/path-completion.ts';
 import {validProfileAction,type ProfileAction,type ProfileReport} from '../../../shared/account-profiles.ts';
 import {modelReference, type EngineName} from '../../../shared/compose.ts';
 import {checkModelCatalogs, type ModelCatalogs} from '../../../shared/model-catalog.ts';
@@ -25,9 +26,10 @@ const integer = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
 const ALIVE_MS = 15_000;
 const UPDATE_RUNNER = '러너를 업데이트한 뒤 스레드에서 필요한 요청을 다시 보내세요.';
 
-function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean; autoSwitch?:boolean; priority?:boolean; agySteering?:boolean; agyFork?:boolean }) {
+function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean; autoSwitch?:boolean; priority?:boolean; paths?:boolean; agySteering?:boolean; agyFork?:boolean }) {
   if(command.type==='start' && command.engine==='agy' && command.fork && !caps.agyFork)return 'AGY 대화 복제(#fork)';
   if(command.type==='send' && command.requiresAgySteering && !caps.agySteering)return 'AGY 현재 턴 전달';
+  if(command.type==='path_completion'&&!caps.paths)return '경로 자동완성';
   if(command.type==='account_profiles'&&!caps.accounts)return '계정 프로필';
   if(command.type==='account_profiles' && command.request.action==='priority' && !caps.priority)return '계정 우선순위';
   if(command.type==='account_profiles' && command.request.action==='autoSwitch' && !caps.autoSwitch)return '계정 자동 전환';
@@ -88,6 +90,37 @@ export class RemoteRunners implements RunnerPort {
   private localUsageSupported = false;
   private remoteUsage = new Map<string, UsageProbe>();
   private usageSupported = new Set<string>();
+
+  private pathSupport=new Set<string>();
+  private pathResults=new Map<string,{runner:string;at:number;report?:PathReport}>();
+  pathsHello(id:string,supported:boolean){if(supported)this.pathSupport.add(id);else this.pathSupport.delete(id);}
+  acceptPaths(report:PathReport,runner='local'){
+    const value=this.pathResults.get(report.requestId);
+    if(value?.runner===runner)value.report=report;
+  }
+  pathOperation(directory:string,prefix:string,directoriesOnly:boolean,runnerId?:string){
+    const peer=this.forPath(directory);
+    const runner=peer?.id ?? (runnerId && runnerId!==this.local.id ? runnerId : 'local');
+    const target=runner==='local'?undefined:this.peer(runner);
+    if(runner!=='local'&&!target)throw new HttpError(404,'등록되지 않은 러너입니다');
+    if(!(target?this.online(target):this.local.connected))throw new HttpError(409,'러너가 연결된 뒤 다시 시도하세요');
+    if(!this.pathSupport.has(runner))throw new HttpError(409,'경로 자동완성을 사용하려면 러너를 업데이트하세요');
+    const request:PathRequest={directory:remoteLocation(directory)?.path??directory,prefix,directoriesOnly};
+    if(!validPathRequest(request))throw new HttpError(400,'경로 조회 형식이 잘못되었습니다');
+    for(const [id,value] of this.pathResults)if(Date.now()-value.at>30000)this.pathResults.delete(id);
+    if(this.pathResults.size>=100)throw new HttpError(429,'경로 요청이 많습니다. 잠시 뒤 다시 시도하세요');
+    const requestId='paths-'+randomUUID();
+    const cmd:HubToRunner={type:'path_completion',sessionId:requestId,request,expiresAt:Date.now()+10000};
+    this.pathResults.set(requestId,{runner,at:Date.now()});
+    if(target)this.db.prepare('INSERT INTO remote_command (runner_id,session_id,kind,payload) VALUES (?,?,?,?)').run(target.id,requestId,cmd.type,JSON.stringify(cmd));
+    else this.local.handle(cmd);
+    return {requestId};
+  }
+  pathResult(id:string){
+    const value=this.pathResults.get(id);
+    if(!value||Date.now()-value.at>30000)throw new HttpError(404,'경로 요청이 만료되었습니다');
+    return value.report??{requestId:id,pending:true};
+  }
 
   private profileSupport=new Set<string>();
   private profileResults=new Map<string,{runner:string;at:number;report?:ProfileReport}>();
@@ -349,8 +382,8 @@ export class RemoteRunners implements RunnerPort {
     let rejected = false;
     let uncertainThrough = 0;
     const live = new Map(input.sessions.map(session => [session.sessionId, session]));
-    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true };
-    if (caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts && caps.autoSwitch && caps.priority && caps.agySteering && caps.agyFork) return false;
+    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, paths:input.pathCompletion,accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true };
+    if (caps.paths && caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts && caps.autoSwitch && caps.priority && caps.agySteering && caps.agyFork) return false;
     for (const row of this.commandBatch(peer.id)) {
       const command = JSON.parse(row.payload) as StoredCommand;
       const feature = unsupported(command, caps);
@@ -367,7 +400,8 @@ export class RemoteRunners implements RunnerPort {
       const session = live.get(command.sessionId);
       const uncertain = offered !== undefined;
       const message = `원격 러너가 ${feature} 기능을 지원하지 않아 이 요청${removed.length > 1 ? '과 같은 세션의 후속 요청' : ''}의 전달을 중단했습니다. ${uncertain ? '이미 전송을 시도한 요청은 실행 여부를 먼저 확인하세요. ' : ''}${command.type==='account_profiles'?'러너를 업데이트한 뒤 계정 목록을 다시 조회하세요.':UPDATE_RUNNER}`;
-      if(command.type==='account_profiles')this.acceptProfiles({requestId:command.sessionId,error:message},peer.id);
+      if(command.type==='path_completion')this.acceptPaths({requestId:command.sessionId,error:message},peer.id);
+      else if(command.type==='account_profiles')this.acceptProfiles({requestId:command.sessionId,error:message},peer.id);
       else this.onRejected(command.sessionId, { message, sequences, uncertain, busy: !!(pending || session?.busy || session?.approvals.length),
         invalidatesQueue: command.type !== 'send', previousModel: command.previousModel });
     }
@@ -421,9 +455,11 @@ export class RemoteRunners implements RunnerPort {
       this.db.prepare('DELETE FROM remote_command WHERE runner_id = ? AND seq <= ?').run(id, input.commandAck);
       for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) {
         const value=validated.get(item.seq)!;
-        if(value.type==='account_profiles')this.acceptProfiles(value.report,id);
+        if(value.type==='path_completion')this.acceptPaths(value.report,id);
+        else if(value.type==='account_profiles')this.acceptProfiles(value.report,id);
         else this.onMessage(value,item.created_at);
       }
+      this.pathsHello(id,input.pathCompletion===true);
       this.profilesHello(id,input.accountProfiles===true,input.accountAutoSwitch===true,input.accountPriority===true);
       this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ?, agy_steering = ?, agy_fork = ? WHERE id = ?')
         .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, input.agySteering === true ? 1 : 0, input.agyFork === true ? 1 : 0, id);
@@ -440,7 +476,7 @@ export class RemoteRunners implements RunnerPort {
       if (!input.more) for (const row of this.commandBatch(id)) {
         const { previousModel: _, ...value } = JSON.parse(row.payload) as StoredCommand;
         // A batch may reveal more commands after pruning. Leave an incompatible sequence for the next exchange.
-        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true })) break;
+        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, paths:input.pathCompletion,accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true })) break;
         bytes += Buffer.byteLength(row.payload);
         if (bytes > 8 * 1024 * 1024) break;
         commands.push({ seq: row.seq, value });
