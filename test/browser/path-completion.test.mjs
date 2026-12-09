@@ -92,6 +92,33 @@ test('composer completes project folders and body paths using the runner filesys
    await page.keyboard.press('Tab');
    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/nested.ts" ');
   });
+  await t.test('typing after folder completion survives a delayed animation frame',async()=>{
+   await fill('@측정 #new 수정 ./it');await options("it's dir/");
+   // Delay every newly requested frame, without depending on completion internals.
+   await page.evaluate(()=>{
+    const request=window.requestAnimationFrame,cancel=window.cancelAnimationFrame;
+    const pending=new Map();let nextId=-1;
+    window.requestAnimationFrame=callback=>{const id=nextId--;pending.set(id,callback);return id;};
+    window.cancelAnimationFrame=id=>{if(!pending.delete(id))cancel.call(window,id);};
+    window.releaseCompletionFrames=()=>{
+     window.requestAnimationFrame=request;window.cancelAnimationFrame=cancel;
+     const timestamp=performance.now();
+     for(const callback of pending.values())callback(timestamp);
+     pending.clear();delete window.releaseCompletionFrames;
+    };
+   });
+   try{
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('n');
+    await page.evaluate(()=>window.releaseCompletionFrames());
+    await page.keyboard.type('es');
+    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/nes');
+    await options('nested.ts');
+    assert.equal(requests.at(-1).directory,root+"/./it's dir/");
+    await page.keyboard.press('Tab');
+    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/nested.ts" ');
+   }finally{await page.evaluate(()=>window.releaseCompletionFrames?.());}
+  });
   for(const [name,prefix] of [
    ['hello #new notes','./hel'],
    ['hello #custom-skill notes','./hel'],
