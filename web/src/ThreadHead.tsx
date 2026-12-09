@@ -14,10 +14,11 @@ import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+  phone?: boolean; menuOpen?: boolean;
   accountMenuSlot?:HTMLDivElement|null; onAccountChosen?:()=>void;
   task: TaskView | undefined; project: Project | undefined; model: string | undefined; events: HubEvent[];
-  now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (r: DOMRect) => void;
+  now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (button: HTMLButtonElement) => void;
   onNotice: (message: string) => void; onRenamed: (taskId: string, title: string, revision: number) => void;
   projects?: Project[]; onMoved?: () => void;
   /** Context reset: its panel is open, or closed with work kept; null: none. */
@@ -176,15 +177,17 @@ export function ThreadHead({ accountMenuSlot, onAccountChosen, task, project, pr
         {task && subagents && <button className="icon-btn" aria-label="서브 에이전트 창" aria-pressed={subagents.open}
           title={`서브 에이전트·백그라운드 창 열기 / 닫기 (b)${subagents.running ? ` · 실행 중 ${subagents.running}개` : ''}`} onClick={onSubagents}>
           <Bot />{subagents.running > 0 && <span>{subagents.running}</span>}</button>}
-        {references && <button className="icon-btn" aria-label="고정한 글 창" aria-pressed={references.open}
+        {references && <button className="icon-btn phone-thread-action" aria-label="고정한 글 창" aria-pressed={references.open}
           title="고정 글·문서 창 열기 / 닫기 (Ctrl ;) · 현재 스레드의 선택을 기억합니다" onClick={onReferences}><PanelLeft />{references.count > 0 && <span>{references.count}</span>}</button>}
         {task?.source === 'app' && !isNote && (
-          <button className={`icon-btn${handoff === 'kept' ? ' kept' : ''}`} aria-pressed={handoff === 'open'}
+          <button className={`icon-btn phone-thread-action${handoff === 'kept' ? ' kept' : ''}`} aria-pressed={handoff === 'open'}
             title={handoff === 'kept' ? '컨텍스트 재구성 이어서 하기 (X) · 쓰던 정리본이 있습니다' : handoff === 'open' ? '컨텍스트 재구성 패널 닫기 (X)' : '컨텍스트 재구성: 글을 골라 정리본을 만들고 새 세션으로 넘기기 (X)'}
-            aria-label="컨텍스트 재구성" onClick={onHandoff}><ListRestart /></button>
+            aria-label={phone ? "컴팩션" : "컨텍스트 재구성"} onClick={onHandoff}><ListRestart /></button>
         )}
         {task && <button className="icon-btn" title="컬럼으로 고정 (p)" aria-label="컬럼으로 고정" onClick={onPin}><Pin /></button>}
-        <button className="icon-btn" title="컬럼 메뉴" aria-label="컬럼 메뉴" onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}><Ellipsis /></button>
+        <button className="icon-btn phone-thread-action" title={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-label={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-haspopup="menu" aria-expanded={menuOpen}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
+          onClick={event => onMenu(event.currentTarget)}><Ellipsis /></button>
     </ThreadHeader>
   );
 }
