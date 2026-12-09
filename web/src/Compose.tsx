@@ -544,13 +544,9 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
         <button className="icon-btn" title="닫기" aria-label="닫기" onClick={onClose}><X /></button>
       </header>
       <div className="cmp-body">
-        {showTargetSelector&&<label>새 지시의 실행 대상<Select className="input" aria-label="새 지시의 실행 대상" value={target} onChange={e=>{revision.current++;setTarget(e.target.value);}}>
-          {target&&target!=='auto'&&!sources.some(s=>s.id===target)&&<option value={target}>연결되지 않은 공유 실행 대상</option>}
-          <option value="auto">프로젝트에 따라 자동 선택</option><option value="">이 허브 · 로컬/원격 러너</option>
-          {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
-        </Select></label>}
+
         <div className="drawer-editor">
-          <ComposeField value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={6} resizeFrom="bottom"
+          <ComposeField value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
             projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
               : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일'} />
@@ -563,9 +559,14 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
         <Preview ok={hint.ok} rows={hint.rows} />
         {error && <p className="error">{error}</p>}
         <div className="cmp-actions">
-          <span><kbd>⌘</kbd><kbd>↵</kbd> 보내기</span>
+          {showTargetSelector&&<div className="cmp-target"><Select className="input" aria-label="새 지시의 실행 대상" value={target} onChange={e=>{revision.current++;setTarget(e.target.value);}}>
+            {target&&target!=='auto'&&!sources.some(s=>s.id===target)&&<option value={target}>연결되지 않은 공유 실행 대상</option>}
+            <option value="auto">새 지시의 실행 대상 (자동)</option><option value="">이 허브 · 로컬/원격 러너</option>
+            {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
+          </Select></div>}
           <span className="spacer" />
           <button className="btn primary" disabled={!hint.ok || busy} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
+          <span className="cmp-shortcut" aria-label="Command Enter로 보내기"><kbd>⌘</kbd><kbd>↵</kbd></span>
         </div>
         <div className="examples">
           <span className="lbl">예시 넣기</span>

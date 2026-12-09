@@ -74,7 +74,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
         if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const next=Math.max(0,Math.min(results.length-1,at+(e.key==='ArrowDown'?1:-1)));if(results[next])setSelected(results[next]);}
         if(e.key==='Enter'&&!e.repeat&&results[at]){e.preventDefault();choose(results[at]);}
       }}/>
-    <div className="finder-list code-source-results">
+    <div className="finder-list select-options code-source-results">
       {results.map((item,i)=><Fragment key={item.kind+item.value}>
         {results[i-1]?.kind!==item.kind&&<small>{groupNames[item.kind]}</small>}
         <button ref={item.kind==='pr'?trackPrButton:undefined} onFocus={()=>setSelected(item)} id={'code-source-option-'+i} className={i===at?'on':''} data-source={item.kind} data-value={item.value} onClick={()=>choose(item)}>{item.label}</button>
