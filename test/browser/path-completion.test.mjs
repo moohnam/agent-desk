@@ -10,9 +10,10 @@ import {interactionData} from '../../perf-bench/interaction-data.mjs';
 import {SharedRuntime} from '../../hub/src/runner/shared-runtime.ts';
 import {workspaceApi} from '../../hub/src/workspace-api.ts';
 
-test('composer completes project folders and body paths using the runner filesystem', {timeout:45000},async()=>{
+test('composer completes project folders and body paths using the runner filesystem', {timeout:45000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'ad-path-ui-'));
  mkdirSync(join(root,'source'));writeFileSync(join(root,'source','hello world.ts'),'x');writeFileSync(join(root,'source','hello.ts'),'x');
+ mkdirSync(join(root,'second'));writeFileSync(join(root,'second','second-only.ts'),'x');
  mkdirSync(join(root,'worktree'));writeFileSync(join(root,'worktree','only-here.ts'),'x');
  const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});runtime.exchange();
  const timer=setInterval(()=>runtime.exchange(),10);
@@ -31,6 +32,12 @@ test('composer completes project folders and body paths using the runner filesys
   if(url.pathname.startsWith('/api/')){
    let body=data(url)??[];
    if(url.pathname==='/api/state')body={...body,projects:body.projects.map(p=>({...p,root_path:root})),tasks:body.tasks.map(t=>({...t,cwd:join(root,'worktree'),runner_id:runtime.runnerId}))};
+   if(req.headers['x-probe']==='channel'){
+    const channel={id:'news',name:'테스트 채널',source:'push',enabled:true,read_through_id:0,latest_entry_id:1,unread_count:1};
+    if(url.pathname==='/api/state'){body.channels=[channel];body.projects.push({...body.projects[0],id:'second',name:'두번째',root_path:join(root,'second')});}
+    if(url.pathname==='/api/channels')body=[channel];
+    if(url.pathname==='/api/channels/news/entries')body={entries:[],more:false,total:0};
+   }
    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
   }
   try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
@@ -55,5 +62,40 @@ test('composer completes project folders and body paths using the runner filesys
   assert.ok(requests.some(r=>r.directory===join(root,'worktree')+'/./'));
   await fill(`@새프로젝트:test@paths:${root}/sou`);await options('source/');
   assert.ok(requests.some(r=>r.directory.startsWith('test@paths:')));
+  await t.test('closed quoted folder completion preserves its quote, suffix and caret',async()=>{
+   const text='@측정 #new 수정 "./sou" 이후 설명';
+   await fill(text);
+   for(let i=0;i<7;i++)await page.keyboard.press('ArrowLeft');
+   await options('source/');await page.keyboard.press('Tab');
+   assert.deepEqual(await page.$eval('.compose textarea',el=>({text:el.value,caret:el.selectionStart})),{text:'@측정 #new 수정 "./source/" 이후 설명',caret:'@측정 #new 수정 "./source/'.length});
+   await page.keyboard.type('hel');await options('hello.ts');
+  });
+  await t.test('reply new uses project root and default runner while reply and fork retain task cwd',async()=>{
+   await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+   await page.waitForSelector('[data-post]');await page.keyboard.press('r');await page.waitForSelector('.reply-box textarea');
+   const reply=async text=>{await page.$eval('.reply-box textarea',(el,text)=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,text);el.setSelectionRange(text.length,text.length);el.dispatchEvent(new Event('input',{bubbles:true}));},text);await page.focus('.reply-box textarea');};
+   for(const prefix of ['', '#fork ']){
+    await reply(prefix+'수정 ./only');await page.waitForFunction(()=>[...document.querySelectorAll('.reply-box [role=option]')].some(e=>e.textContent.includes('only-here.ts')));
+    assert.equal(requests.at(-1).directory,join(root,'worktree')+'/./');assert.equal(requests.at(-1).runnerId,runtime.runnerId);
+   }
+   const prior=requests.length;await reply('#new 수정 ./source/hel');
+   await page.waitForFunction(()=>[...document.querySelectorAll('.reply-box [role=option]')].some(e=>e.textContent.includes('hello.ts')));
+   assert.ok(requests.length>prior);assert.equal(requests.at(-1).directory,root+'/./source/');assert.equal(requests.at(-1).runnerId,undefined);
+  });
+  await t.test('first channel conversation completes relative paths in the selected project and updates on project change',async()=>{
+   await page.setExtraHTTPHeaders({'x-probe':'channel'});
+   await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([{id:'news-col',title:'테스트 채널',filter:{},channelId:'news'}])));
+   await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+   await page.waitForSelector('section[data-col="news-col"] button[role="tab"]');await page.click('section[data-col="news-col"] header');await page.keyboard.press('r');
+   await page.waitForSelector('.channel-chat-compose textarea');
+   await page.select('.channel-project select','p');
+   await page.type('.channel-chat-compose textarea','수정 ./');
+   await page.waitForFunction(()=>[...document.querySelectorAll('.channel-chat-compose [role=option]')].some(e=>e.textContent.includes('source/')));
+   assert.equal(requests.at(-1).directory,root+'/./');
+   await page.select('.channel-project select','second');
+   await page.waitForFunction(()=>[...document.querySelectorAll('.channel-chat-compose [role=option]')].some(e=>e.textContent.includes('second-only.ts')));
+   assert.equal(requests.at(-1).directory,join(root,'second')+'/./');
+   assert.equal(await page.$$eval('.channel-chat-compose [role=option]',els=>els.some(e=>e.textContent.includes('source/'))),false);
+  });
  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));clearInterval(timer);runtime.close();rmSync(root,{recursive:true,force:true});}
 });
