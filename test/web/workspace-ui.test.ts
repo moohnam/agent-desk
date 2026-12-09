@@ -26,7 +26,8 @@ import * as searchQuery from '../../shared/search-query.ts';
 
 // Execute the real browser modules with deterministic hooks and browser boundaries.
 function load(file: string, imports: Record<string, unknown>, globals: Record<string, unknown> = {}, extra = ''): any {
-  if (file === 'ThreadUsage.tsx') { globals = {document:{body:{}},...globals}; imports = {'react-dom':{createPortal:(node:any)=>node},...imports}; }
+  if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
+  imports = {'react-dom':{createPortal:(node:unknown)=>node},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
   imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
@@ -71,7 +72,7 @@ function hooks() {
       effects.push(() => { old?.cleanup?.(); slots[i] = { deps, cleanup: fn() }; });
     },
   };
-  return { react, render<T>(fn: () => T): T {
+  return { react: {...react, useLayoutEffect:react.useEffect}, render<T>(fn: () => T): T {
     cursor = 0; const value = fn(); const pending = effects; effects = []; pending.forEach(f => f()); return value;
   }, unmount() { slots.forEach(slot => slot?.cleanup?.()); } };
 }
