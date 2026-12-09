@@ -85,6 +85,11 @@ test('scheduled reply syntax resolves on the authoring device and validates the 
     text: 'continue', at: new Date(clock + 120_000).toISOString(), relativeMinutes: 2,
   });
   assert.equal(parseScheduledReply('#later continue', clock), undefined);
+  const nested = '#later {+2m} ' + '> '.repeat(40) + 'text #later {+2m}';
+  assert.ok('error' in (parseScheduledReply(nested, clock) ?? {}));
+  assert.deepEqual(parseScheduledReply('시작\n\n#later {+5m}\n    #later {+2m}\n\n끝', clock), {
+    text: '시작\n\n\n    #later {+2m}\n\n끝', at: new Date(clock + 300_000).toISOString(), relativeMinutes: 5,
+  });
   for (const text of ['#later {+5m} 진행 상황', '진행 #later {+5m} 상황', '진행 상황 #later {+5m}']) {
     assert.deepEqual(parseScheduledReply(text, clock), { text: '진행 상황', at: new Date(clock + 300_000).toISOString(), relativeMinutes: 5 });
   }

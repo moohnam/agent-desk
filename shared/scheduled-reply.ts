@@ -18,12 +18,15 @@ export function parseScheduledReply(text: string, now = Date.now()):
   { text: string; at: string; relativeMinutes?: number } | { error: string } | undefined {
   if (!scheduleStart.test(text)) return undefined;
   text = normalizeTagInput(text);
-  let mask: string;
-  try { mask = codeMask(text); }
+  try { return parseMarkedReply(text, now); }
   catch (error) {
     if (error instanceof InputLimitError) return { error: error.message };
     throw error;
   }
+}
+
+function parseMarkedReply(text: string, now: number) {
+  const mask = codeMask(text);
   const start = scheduleStart.exec(mask);
   if (!start) return undefined;
   const tail = mask.slice(start.index);
@@ -35,7 +38,7 @@ export function parseScheduledReply(text: string, now = Date.now()):
   const body = !before.trim() ? after.replace(/^[^\S\n]*\n|^[^\S\n]/, '')
     : !after.trim() ? before.trimEnd()
     : before.replace(/[^\S\n]+$/, '') + after;
-  if (scheduleStart.test(tail.slice(input[0].length)) && (before.trim() || hasScheduledReply(body)))
+  if (hasScheduledReply(body))
     return { error: '예약 시각을 하나만 지정해 주세요' };
   if (!body.trim()) return { error: '예약할 메시지를 입력해 주세요' };
   const relative = /^\+([1-9]\d{0,5})m$/i.exec(input[1]);
