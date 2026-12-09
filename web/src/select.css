@@ -14,4 +14,5 @@
 .menu .item{padding:9px 10px}.menu .item:focus-visible,.ac .opt:focus-visible,.finder-list>li:focus-visible,.code-source-results button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
 .select-control>select[hidden]{display:none!important}
-.ac .opt{padding:9px 10px}.ac .opt.on,.finder-list>li.on,.code-source-results button.on{background:var(--sel)}
+.ac .opt{padding:9px 10px}.ac .opt.on{color:var(--text)}
+.ac .opt.on,.finder-list>li.on,.code-source-results button.on{background:var(--sel)}

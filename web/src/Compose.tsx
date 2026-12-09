@@ -87,7 +87,7 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     const modelOptions: Option[] = Object.entries(models).map(([tag,model]) => ({key:`model:${tag}`,insert:tag,label:`#${tag}`,desc:`${ENGINE_LABEL[modelEngine(model)]} · ${modelLabel(model)}`,space:true}));
     const noteOption: Option[] = creatingNote ? [{ key: 'create:note', insert: 'note', label: '#note', desc: '등록된 프로젝트에 메모 작업 만들기', space: true }] : [];
     const items = [...noteOption, ...TAG_OPTIONS, ...modelOptions, ...skillOptions].filter((t) => t.insert.startsWith(q) && t.insert !== q);
-    return { start: caret - q.length, items, total: items.length };
+    return { tag: true, start: caret - q.length, items, total: items.length };
   }
   return null;
 }
@@ -179,7 +179,7 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, horizontalTags = false }: {
   value: string; onChange: (v: string) => void; onSubmit: () => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
@@ -188,7 +188,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView; completionProject?:Project;
   resizeFrom?: 'top' | 'bottom';
   onBeforeResize?: () => (() => void) | undefined;
-  emojiEnabled?: boolean;
+  emojiEnabled?: boolean; horizontalTags?: boolean;
 }) {
   const value = editorText(draft);
   const [caret, setCaret] = useState(0);
@@ -218,6 +218,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const token=pathToken(value,caret,mentions==='route');
   const paths=usePathCompletion(token,targetTask?.cwd??route?.path??project?.root_path,source,pathCompose.delivery==='new'?undefined:targetTask?.runner_id??runnerId);
   const sug: {start:number;end?:number;items:Option[];total:number}|null=paths?.items.length?paths:regular;
+  const horizontal = horizontalTags && !!sug && 'tag' in sug;
   const open = insert && !dismissed && !!sug?.items.length;
   const cur = Math.min(index, (sug?.items.length ?? 1) - 1);
   const app = useDeskApp();
@@ -225,7 +226,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => { setIndex(0); }, [sug?.start, sug?.items.length]);
-  useEffect(() => { list.current?.querySelector('.opt.on')?.scrollIntoView({ block: 'nearest' }); }, [cur, open]);
+  useEffect(() => { list.current?.querySelector('.opt.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [cur, open]);
   useLayoutEffect(() => {
     const selection = pendingSelection.current;
     pendingSelection.current = null;
@@ -283,8 +284,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
           if (e.key === 'Escape' && e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!e.repeat) onSubmit(); return; }
           if (mode.insert && open && sug) {
-            if (e.key === 'ArrowDown') { e.preventDefault(); setIndex((cur + 1) % sug.items.length); return; }
-            if (e.key === 'ArrowUp') { e.preventDefault(); setIndex((cur - 1 + sug.items.length) % sug.items.length); return; }
+            if (e.key === 'ArrowDown' || (horizontal && e.key === 'ArrowRight' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) { e.preventDefault(); setIndex((cur + 1) % sug.items.length); return; }
+            if (e.key === 'ArrowUp' || (horizontal && e.key === 'ArrowLeft' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) { e.preventDefault(); setIndex((cur - 1 + sug.items.length) % sug.items.length); return; }
             if ((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') { e.preventDefault(); pick(sug.items[cur]); return; }
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDismissed(true); return; }
           }
@@ -304,11 +305,11 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
         <div className={`upload-note${files.error ? ' warn' : ''}`}>{files.uploading > 0 ? `파일 ${files.uploading}개 올리는 중…` : files.error}</div>
       )}
       {open && sug && (
-        <div className="ac" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+        <div className={horizontal ? "ac tag-strip" : "ac"} role="listbox" aria-orientation={horizontal ? "horizontal" : "vertical"} onMouseDown={(e) => e.preventDefault()}>
           <div className="opts" ref={list}>
             {sug.items.map((o, i) => (
               <div key={o.key} role="option" aria-selected={i === cur} className={`opt${i === cur ? ' on' : ''}`}
-                onMouseEnter={() => setIndex(i)} onClick={() => pick(o)}>
+                onMouseEnter={horizontal ? undefined : () => setIndex(i)} onClick={() => pick(o)}>
                 {o.color && <span className="pdot" style={{ background: o.color }} />}
                 <span className="k">{o.label}</span>
                 {o.desc && <span className="d">{o.desc}</span>}
@@ -317,7 +318,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
             ))}
           </div>
           <div className="foot">
-            ↑↓ 이동 · Tab/Enter 선택 · Esc 닫기{sug.total > MAX_OPTIONS ? ` · ${sug.total}개 중 ${MAX_OPTIONS}개, 더 입력해 좁히기` : ''}
+            {horizontal ? "←→" : "↑↓"} 이동 · Tab/Enter 선택 · Esc 닫기{sug.total > sug.items.length ? ` · ${sug.total}개 중 ${sug.items.length}개, 더 입력해 좁히기` : ''}
           </div>
         </div>
       )}
@@ -576,12 +577,31 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
 
 // ── 스레드 답글 상자 ──
 
-/**
- * Inline reply at the bottom of the thread column; the #auto toggle switches the task's mode.
- * While the task works, the #later/#now buttons pick what happens to the reply; #new and #fork
- * send it to a new task instead (a tag typed in the text wins). Waiting replies are listed above the
- * box and can be cancelled.
- */
+export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, ...input }:
+  Omit<Parameters<typeof ComposeField>[0], 'horizontalTags' | 'mentions' | 'rows'> & {
+    submitLabel: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
+    stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode;
+  }) {
+  return <>
+    <ComposeField {...input} horizontalTags mentions="refer" rows={2} />
+    {children}
+    <div className="reply-tools">
+      <span className="spacer" />
+      <span><kbd>⌘</kbd><kbd>↵</kbd></span>
+      {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={onStop}><Square /> <kbd>s</kbd></button>}
+      <button className="btn primary" disabled={submitDisabled} onClick={onSendClick}>{submitLabel}</button>
+    </div>
+  </>;
+}
+
+type ReplyDraft = { text: string; pick?: Delivery | null };
+function replyDraftText(draft: ReplyDraft | undefined | null) {
+  const text = draft?.text ?? '';
+  // Older clients stored the delivery button separately. Make that choice editable as a tag.
+  return draft?.pick && text.trim() && !parseScheduledReply(text) && !parseCompose(text, [], false).delivery
+    ? `#${draft.pick}\n${text}` : text;
+}
+
 export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
   task: TaskView; inputRef: RefObject<DeskInput | null>; onError: (msg: string) => void;
   /** For @mentions: naming another project or task lets this task's agent ask it (desk_request) without a card. */
@@ -601,9 +621,10 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     return () => window.removeEventListener(ANSWER_COMPOSE, focus);
   }, [answerTarget, inputRef, task.id]);
   const draftKey = `reply:${task.id}`;
-  const [text, setText] = useState(() => getDraft<{ text: string }>(draftKey)?.text ?? '');
+  const [draft, updateDraft] = useState<ReplyDraft>(() => getDraft<ReplyDraft>(draftKey) ?? { text: '' });
+  const text = answerTarget ? draft.text : replyDraftText(draft);
+  const setText = (value: string) => updateDraft({ text: value });
   const [busy, setBusy] = useState(false);
-  const [pick, setPick] = useState<Delivery | null>(() => getDraft<{ pick: Delivery | null }>(draftKey)?.pick ?? null);
   const [sent, setSent] = useState<string | null>(null);
   const shortcut = useRef(new QueuedShortcut());
   const revision = useRef(0);
@@ -614,8 +635,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     mounted.current = true;
     return () => { mounted.current = false; shortcut.current.reset(); };
   }, []);
-  useEffect(() => { setDraft(draftKey, { text, pick }, { taskId: task.id, empty: !text.trim() }); }, [draftKey, text, pick, task.id]);
-  useDraftSync<{ text: string; pick: Delivery | null }>(draftKey, (v) => { edited(); setText(v?.text ?? ''); setPick(v?.pick ?? null); });
+  useEffect(() => { setDraft(draftKey, draft, { taskId: task.id, empty: !draft.text.trim() }); }, [draftKey, draft, task.id]);
+  useDraftSync<ReplyDraft>(draftKey, (v) => { edited(); updateDraft(v ?? { text: '' }); });
   const skills = useSkills(splitId(task.id)[0]);
   const inventory = useModelCatalogs(splitId(task.id)[0]);
   const modelTags = catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:task.runner_id}),skillNames(skills));
@@ -625,7 +646,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const scheduleError = schedule && (answerTarget ? '질문에 답하는 동안에는 메시지를 예약할 수 없습니다'
     : 'error' in schedule ? schedule.error : c.body !== schedule.text ? scheduledReplyPlainText : null);
   const name = engineName(task.engine);
-  const delivery = schedule ? 'later' : c.delivery ?? pick ?? undefined;
+  const delivery = schedule ? 'later' : c.delivery ?? undefined;
   // #new picks its own engine by tag (else this task's); #fork and plain replies stay on this task's.
   const fresh = delivery === 'new';
   const branch = fresh || delivery === 'fork';
@@ -634,7 +655,6 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const modelTag = !!(c.model || c.effort);
   const problem = c.problem ?? modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
   const content = !!(c.body || c.skills.length);
-  const auto = task.permission_mode === 'auto';
   const running = isRunning(task);
   const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length) && !(branch && !content);
 
@@ -665,7 +685,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       try {
         const receipt = await submitAnswer(answerTarget, text);
         if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submitted)) {
-          setDraft(draftKey, null, { empty: true }); setText(''); setPick(null);
+          setDraft(draftKey, null, { empty: true }); setText('');
         }
         setSent(['답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.', receipt?.notice].filter(Boolean).join(' '));
       } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
@@ -683,13 +703,13 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     const submittedDraft = getDraft(draftKey);
     if (!reservation) onSend?.();
     const attempt = reservation ? scheduledAttempt.current ??= { at: reservation.at, operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
-    const r = reservation ? await send(reservation.text, attempt) : await send(!c.delivery && pick ? `#${pick}\n${text}` : text);
+    const r = reservation ? await send(reservation.text, attempt) : await send(text);
     if (!r) { if (request !== null) shortcut.current.finish(request); return; }
     // A closed box can clear its own draft, but must not erase one written after re-entering it.
     if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submittedDraft)) {
       setDraft(draftKey, null, { empty: true });
       scheduledAttempt.current = undefined;
-      setText(''); setPick(null);
+      setText('');
     }
     setSent([r.shared_pending ? (reservation ? '허브에 예약 요청을 보관했습니다. 공유 러너가 받으면 예약이 확정됩니다.' : new SharedPending().message) : r.task_id !== task.id ? `${delivery === 'fork' ? '포크한 ' : ''}새 작업을 시작했습니다. 피드에서 이어 볼 수 있습니다.`
       : attempt ? `${scheduledTime.format(new Date(attempt.at))}에 전송을 예약했습니다.`
@@ -706,7 +726,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     // Preserve the original before any durable DELETE, including thread switches and timeouts.
     const message = q.scheduled_at ? scheduledReplyDraft(q.scheduled_at, q.text) : q.text;
     const next = text.trim() ? `${message}\n${text}` : message;
-    setDraft(draftKey, { text: next, pick }, { taskId: task.id, empty: false });
+    setDraft(draftKey, { text: next }, { taskId: task.id, empty: false });
     const input = inputRef.current;
     if (input && 'replaceRange' in input) input.replaceRange(0, editorText(text).length, next);
     else setText(next);
@@ -738,7 +758,6 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     : c.skills.length ? { warn: false, text: `이 답글에 스킬 ${c.skills.map((k) => `#${k}`).join(' ')}을 씁니다.` }
     : sent ? { warn: false, text: sent }
     : null;
-  const choices: Delivery[] = running ? ['later', 'now', 'new', 'fork'] : ['new', 'fork'];
   const waitingCount = task.queued?.filter(q => !q.scheduled_at).length ?? 0;
 
   return (
@@ -771,27 +790,14 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       )}
       <AnswerDestination taskId={task.id} />
       <div className="to"><b>@{name}</b>에게 답글 · {task.project_name}#{task.seq}</div>
-      <ComposeField value={text} onChange={(v) => { edited(); setText(v); setSent(null); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} rows={2} onBeforeResize={onBeforeResize}
-        projects={projects} tasks={tasks} mentions="refer" source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
-        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'} />
-      {note && <div className={`reply-note${note.warn ? ' warn' : ''}`}>{note.text}</div>}
-      <div className="reply-tools">
-        {!answerTarget && task.source !== 'external' && <>
-        <button className="toggle" aria-pressed={auto} disabled={busy}
-          title={auto ? (task.engine === 'agy' ? '#ask 요청 · agy 설정에 따라 확인' : '#ask 요청 · 매번 확인')
-            : (task.engine === 'agy' ? '#auto 요청 · 안전한 작업은 자동 허용하고 필요할 때 확인' : '#auto 요청 · 자동 승인')}
-          onClick={() => { shortcut.current.reset(); setSent(null); void send(auto ? '#ask' : '#auto'); }}>#auto</button>
-        {choices.map((d) => (
-          <button key={d} className="toggle" aria-pressed={delivery === d} disabled={!!c.delivery || !!schedule}
-            title={c.delivery ? '본문의 태그를 따릅니다' : `이 답글을 #${d}: ${DELIVERY_LABEL[d]}`}
-            onClick={() => { edited(); setPick(pick === d ? null : d); }}>#{d}</button>
-        ))}
-        {running && <button className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={() => api.interrupt(task.id).catch((e) => onError(e.message))}><Square /> <kbd>s</kbd></button>}
-        </>}
-        <span className="spacer" />
-        <span><kbd>⌘</kbd><kbd>↵</kbd></span>
-        <button className="btn primary" disabled={busy || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)} onClick={() => void submit()}>{answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}</button>
-      </div>
+      <ReplyComposer value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); setSent(null); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+        projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
+        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
+        submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}
+        submitDisabled={busy || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
+        onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
+        {note && <div className={`reply-note${note.warn ? ' warn' : ''}`}>{note.text}</div>}
+      </ReplyComposer>
     </div>
   );
 }

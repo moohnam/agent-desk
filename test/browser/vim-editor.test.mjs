@@ -115,6 +115,10 @@ function fixtureServer() {
           body.tasks = body.tasks.map(task => ({ ...task, pending_ask: { event_id: 300, text: '에이전트의 질문', ts: '2026-01-01T00:00:00Z' }, pending_asks: [{ event_id: 300, text: '에이전트의 질문', ts: '2026-01-01T00:00:00Z' }] }));
         if (layout === 'channel' || layout === 'feed-channel') {
           const channel = { id: 'news', name: '테스트 채널', source: layout === 'feed-channel' ? 'feed' : 'push', enabled: true, read_through_id: 0, latest_entry_id: 1, unread_count: 1 };
+          if (request.headers['x-running-channel']) {
+            channel.conversation_task_id='t0';
+            if (url.pathname==='/api/state') body.tasks=body.tasks.map(task=>task.id==='t0'?{...task,status:'running'}:task);
+          }
           if (url.pathname === '/api/state') body.channels = [channel];
           if (url.pathname === '/api/channels') body = [channel];
           if (url.pathname === '/api/channels/news/entries') body = { entries: [], more: false, total: 0 };
@@ -306,6 +310,24 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.keyboard.press('r');
       await page.waitForSelector('.thread[data-task="t0"] .reply-box [data-desk-input]');
     }));
+
+    await t.test('RSS replies share tag completion and stop the linked task', () => withPage(async page => {
+      await page.setExtraHTTPHeaders({'x-desk-fixture':'feed-channel','x-running-channel':'1'});
+      await page.evaluateOnNewDocument(() => localStorage.setItem('agent-desk.columns.v2',
+        JSON.stringify([{id:'news-col',title:'RSS',filter:{},channelId:'news'}])));
+      await page.goto(origin,{waitUntil:'domcontentloaded'});
+      await page.waitForSelector('[data-col="news-col"] [role="tab"]');
+      await page.click('[data-col="news-col"] [role="tab"]:nth-of-type(2)');
+      const box='.channel-chat-compose';
+      await page.waitForSelector(box+' textarea');
+      await page.type(box+' textarea','#lat');
+      await page.waitForSelector(box+' .tag-strip .on');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.$eval(box+' textarea',el=>el.value),'#later ');
+      assert.equal(await page.$eval(box+' .stop-btn + .primary',el=>el.textContent),'대기');
+      await page.focus(box+' .stop-btn');
+      await Promise.all([page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/tasks/t0/interrupt')),page.keyboard.press('s')]);
+    }, false, 'emacs'));
 
     await t.test('off-location pending requests stay actionable from the queue and their thread', () => withPage(async page => {
       await page.evaluateOnNewDocument(() => localStorage.setItem('agent-desk.location', 'local'));

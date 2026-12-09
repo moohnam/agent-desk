@@ -35,6 +35,7 @@ export function ChannelColumn({ def, channel, active, keyboardEnabled, width, sy
   const [newer, setNewer] = useState(false);
   const [drawn, setDrawn] = useState(40);
   const [chatOpen, setChatOpen] = useState(false);
+  const stopButton = useRef<HTMLButtonElement>(null);
   const reply = useRef<DeskInput>(null);
   useLayoutEffect(() => {
     if (!chatOpen) return;
@@ -152,6 +153,10 @@ export function ChannelColumn({ def, channel, active, keyboardEnabled, width, sy
       const pressed = latinKey(event);
       if (chatOpen) {
         if (pressed === 'r') { event.preventDefault(); event.stopImmediatePropagation(); reply.current?.focus(); }
+        else if (pressed === 's' && stopButton.current && !event.isComposing) {
+          event.preventDefault(); event.stopImmediatePropagation();
+          if (!event.repeat) stopButton.current.click();
+        }
         else if (pressed === 'q' || pressed === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); setChatOpen(false); }
         else if (pressed === '/') { event.preventDefault(); event.stopImmediatePropagation(); startSearch(); }
         return;
@@ -219,7 +224,7 @@ export function ChannelColumn({ def, channel, active, keyboardEnabled, width, sy
         {!loading && !more && drawn >= entries.length && entries.length > 0 && <p className="channel-end muted small">{query ? `검색 결과 ${total}개를 모두 불러왔습니다.` : `저장된 글 ${total}개를 모두 불러왔습니다.`}{!query && channel?.source === 'feed' && ' RSS가 제공하는 최근 글부터 수집하며, 구독 후 새 글을 계속 누적합니다. 사이트의 전체 과거 글과 다를 수 있습니다.'}</p>}
       </div>
       {chatOpen && <ChannelConversation {...chat} channel={channel} channelId={id} synced={synced} onError={onError}
-        sources={picked} sourceRevision={sourceRevision} inputRef={reply} onBrowse={() => setChatOpen(false)}
+        sources={picked} sourceRevision={sourceRevision} inputRef={reply} stopRef={stopButton} onBrowse={() => setChatOpen(false)}
         onRemoveSource={(entryId) => { setSourceRevision((n) => n + 1); setPicked((prev) => { const next = new Map(prev); next.delete(entryId); return next; }); }}
         onSourcesSent={(ids) => setPicked((prev) => { const next = new Map(prev); ids.forEach((entryId) => next.delete(entryId)); return next; })} />}
       <ResizeHandle width={width} onResize={onResize} />

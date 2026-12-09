@@ -198,7 +198,43 @@ test('a follow-up waiting for an unanswered question shows its reason', {timeout
 });
 
 
-test('mode request receipt is shown and cleared when the toggle is used', {timeout:30000}, async()=>{
+test('running replies keep stop beside queue and offer delivery tags below the input', {timeout:30000}, async()=>{
+  const f=await fixture();
+  f.taskPatch.t0={status:'running'};
+  try {
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    const input='.reply-box textarea';
+    await f.page.waitForSelector(input);
+    await f.page.type(input,'다음 작업');
+    assert.equal(await f.page.$eval('.reply-tools .stop-btn + .primary',button=>button.textContent),'대기');
+    assert.equal(await f.page.$('.reply-box .tag-strip'),null);
+    await f.page.type(input,' #');
+    for (const theme of ['light','dark']) {
+      await f.page.emulateMediaFeatures([{name:'prefers-color-scheme',value:theme}]);
+      await f.page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,{},theme);
+      const colors=await f.page.$eval('.tag-strip .opt.on',row=>[
+        getComputedStyle(document.body).color,
+        getComputedStyle(row.querySelector('.k')).color,
+        getComputedStyle(row.querySelector('.d')).color,
+      ]);
+      assert.deepEqual(colors.slice(1),[colors[0],colors[0]],theme);
+    }
+    await f.page.hover('.tag-strip .opt:first-child');
+    const last=await f.page.$eval('.tag-strip .opt:last-child .k',el=>el.textContent);
+    await f.page.keyboard.press('ArrowLeft');
+    await f.page.waitForFunction(()=>document.querySelector('.tag-strip .opts').scrollLeft>0);
+    await f.page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await f.page.$eval('.tag-strip .on .k',el=>el.textContent),last);
+    await f.page.keyboard.type('no');
+    await f.page.waitForSelector('.reply-box .tag-strip [role="option"]');
+    assert.ok(await f.page.$eval('.reply-box .tag-strip',strip=>strip.getBoundingClientRect().top>=document.querySelector('.reply-box textarea').getBoundingClientRect().bottom));
+    await f.page.keyboard.press('Tab');
+    assert.equal(await f.page.$eval(input,field=>field.value),'다음 작업 #now ');
+    assert.equal(f.sends.length,0);
+  } finally {await f.close();}
+});
+
+test('mode request receipt is shown and cleared when a new tag is chosen', {timeout:30000}, async()=>{
   const notice='자동 승인 모드 적용을 요청했습니다.';
   const f=await fixture({receipt:{notice}});
   try{
@@ -210,7 +246,12 @@ test('mode request receipt is shown and cleared when the toggle is used', {timeo
     assert.equal(await f.page.$eval('.reply-box textarea',e=>e.value),'');
     assert.equal(f.sends.length,1);
     assert.equal(f.sends[0].text,'#auto');
-    await f.page.click('.reply-tools button.toggle');
+    assert.equal(await f.page.$('.reply-tools button.toggle'),null);
+    await f.page.type('.reply-box textarea','#as');
+    await f.page.waitForSelector('.tag-strip[aria-orientation="horizontal"] [role="option"]');
+    await f.page.keyboard.press('Enter');
+    assert.equal(await f.page.$eval('.reply-box textarea',e=>e.value),'#ask ');
+    assert.equal(f.sends.length,1);
     await f.page.waitForFunction(text=>document.querySelector('.reply-note')?.textContent!==text,{},notice);
   }finally{await f.close();}
 });
@@ -243,9 +284,31 @@ test('answer-target composer preserves the async answer receipt notice', {timeou
   await f.page.waitForSelector('.thread-content [data-post="44"] .ask-card .link');
   await f.page.click('.thread-content [data-post="44"] .ask-card .link');
   await f.page.type('.reply-box textarea','- 답변입니다');
+  await f.page.goto('about:blank');
+  // Reload an older client's saved delivery choice while answering a question.
+  await f.page.evaluateOnNewDocument(() => {
+    for (const key of Object.keys(localStorage).filter(key => key.includes('agent-desk.drafts.v1'))) {
+      const drafts=JSON.parse(localStorage.getItem(key));
+      if (!drafts['reply:t0']) continue;
+      drafts['reply:t0'].value.pick='fork';
+      window.seededOldReply=true;
+      localStorage.setItem(key,JSON.stringify(drafts));
+    }
+  });
+  await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
+  await f.page.waitForSelector('.reply-box textarea');
+  assert.ok(await f.page.evaluate(()=>window.seededOldReply));
+  assert.equal(await f.page.$eval('.reply-box textarea',el=>el.value),'- 답변입니다');
+  await f.page.focus('.reply-box textarea');
+  await f.page.keyboard.press('End');
+  await f.page.keyboard.type('!');
+  await f.page.$eval('.reply-box [role="status"] button',button=>button.click());
+  await f.page.waitForSelector('.reply-box [role="status"] button',{hidden:true});
+  assert.equal(await f.page.$eval('.reply-box textarea',el=>el.value),'#fork\n- 답변입니다!');
+  await f.page.click('.thread-content [data-post="44"] .ask-card .link');
   await f.page.click('.reply-box .btn.primary');
   await f.page.waitForFunction(notice=>[...document.querySelectorAll('.reply-note')].some(e=>e.textContent.includes('답변을 반영했습니다')&&e.textContent.includes(notice)),{},notice);
   assert.equal(f.sends.length,1);
-  assert.equal(f.sends[0].text,'#now\n\n- 답변입니다');
+  assert.equal(f.sends[0].text,'#now\n\n- 답변입니다!');
  }finally{await f.close();}
 });

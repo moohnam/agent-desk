@@ -514,6 +514,12 @@ textarea.input { resize: none; }
 .option-workdir { flex-basis: 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .col-workdir, .thread-head .workdir, .option-workdir { white-space: pre-wrap; }
 .opt.on .option-workdir { color: inherit; }
+.ac.tag-strip { position: static; box-shadow: none; }
+.ac.tag-strip .opts { display: flex; overflow: auto hidden; scrollbar-width: thin; }
+.tag-strip .opt { flex: none; display: grid; gap: 1px; max-width: 16em; }
+.tag-strip .opt:hover:not(.on) { background: var(--hover); }
+.tag-strip .opt .k { max-width: none; }
+.tag-strip .opt .d { margin-left: 0; }
 .ac .foot { font-size: 11px; color: var(--faint); padding: 3px 8px 1px; }
 .preview { margin: 0; border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font-size: 12.5px; display: grid;
   grid-template-columns: 54px 1fr; gap: 4px 8px; background: var(--col-head); }
