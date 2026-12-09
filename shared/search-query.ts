@@ -60,28 +60,56 @@ export function parseSearchQuery(query: string): SearchQuery {
   return groups.length || empty || !query.trim() ? groups : [[{ mode: 'exact', text: query.trim(), negate: false }]];
 }
 
-function fuzzyLine(line: string, text: string): boolean {
-  let at = 0;
-  for (const char of text) {
-    if (/\s/.test(char)) continue;
-    at = line.indexOf(char, at);
-    if (at < 0) return false;
-    at += char.length;
+function lineMatchPosition(mode: SearchTerm['mode'], line: string, needle: string): number {
+  if (mode === 'fuzzy') {
+    let first = -1, at = 0;
+    for (const char of needle) {
+      if (/\s/.test(char)) continue;
+      at = line.indexOf(char, at);
+      if (at < 0) return -1;
+      if (first < 0) first = at;
+      at += char.length;
+    }
+    return Math.max(0, first);
   }
-  return true;
+  const head = /^\s/.test(needle) ? line : line.trimStart();
+  const tail = /\s$/.test(needle) ? line : line.trimEnd();
+  if (mode === 'suffix') return tail.endsWith(needle) ? tail.length - needle.length : -1;
+  if (mode === 'line' && (/\s$/.test(needle) ? head : head.trimEnd()) !== needle) return -1;
+  return head.startsWith(needle) ? line.length - head.length : -1;
 }
 
 function termMatches(t: SearchTerm, text: string, lines: string[]): boolean {
   const needle = t.text.toLowerCase();
-  // Spaces around a line count only when the term itself starts or ends with one, as in fzf.
-  const head = (line: string) => /^\s/.test(needle) ? line : line.trimStart();
-  const tail = (line: string) => /\s$/.test(needle) ? line : line.trimEnd();
   const found = t.mode === 'exact' ? text.includes(needle)
-    : t.mode === 'fuzzy' ? lines.some(line => fuzzyLine(line, needle))
-    : t.mode === 'prefix' ? lines.some(line => head(line).startsWith(needle))
-    : t.mode === 'suffix' ? lines.some(line => tail(line).endsWith(needle))
-    : lines.some(line => tail(head(line)) === needle);
+    : lines.some(line => lineMatchPosition(t.mode, line, needle) >= 0);
   return found !== t.negate;
+}
+
+/** Anchor an excerpt at the first positive query term that actually matched. */
+export function searchExcerptPosition(query: SearchQuery, text: string): number {
+  const folded = text.toLowerCase();
+  for (const group of query) for (const term of group) {
+    if (term.negate) continue;
+    const needle = term.text.toLowerCase();
+    let at = -1;
+    if (term.mode === 'exact') at = folded.indexOf(needle);
+    else for (const line of folded.matchAll(/[^\r\n]+/g)) {
+      const column = lineMatchPosition(term.mode, line[0], needle);
+      if (column >= 0) { at = line.index + column; break; }
+    }
+    if (at < 0) continue;
+    if (folded.length === text.length) return at;
+    // Some characters expand in lower case (e.g. İ). Return an offset in the original text.
+    let original = 0, lower = 0;
+    for (const char of text) {
+      lower += char.toLowerCase().length;
+      if (lower > at) break;
+      original += char.length;
+    }
+    return original;
+  }
+  return 0;
 }
 
 /** Whether a post's text matches the query. An empty query matches everything. */

@@ -72,6 +72,26 @@ export function feedEvent(e: Event): Event {
 /** How an imported event's payload starts (importEvents). */
 const IMPORTED = '{"imported":true';
 const TEXT_KINDS = ['user', 'assistant', 'update', 'question', 'approval', 'status'];
+export const conversationKinds: readonly EventKind[] = ['user', 'assistant', 'update'];
+const conversationKindsSql = conversationKinds.map(kind => `'${kind}'`).join(',');
+function conversationTime(column: string) {
+  // SQLite rounds fractional seconds to milliseconds. Convert only whole seconds to UTC,
+  // then append the original fraction (without trailing zeros) for exact text ordering.
+  const tail = `substr(${column},21)`;
+  const zone = `ltrim(${tail}, '0123456789')`;
+  const zoneStart = `CASE WHEN substr(${column},17,1) IN ('+', '-') THEN 17 ELSE 20 END`;
+  const head = `substr(${column},1,10) || upper(substr(${column},11,1)) || substr(${column},12,(${zoneStart})-12)`;
+  const suffix = `CASE WHEN substr(${column},20,1)='.' THEN ${zone} ELSE substr(${column},${zoneStart}) END`;
+  const offset = `CASE WHEN ${suffix} GLOB '[-+][0-9][0-9][0-9][0-9]' THEN substr(${column},-5,3) || ':' || substr(${column},-2) ELSE ${suffix} END`;
+  const whole = `${head} || ${offset}`;
+  const digits = `substr(${tail},1,length(${tail})-length(${zone}))`;
+  const fraction = `CASE WHEN substr(${column},20,1)='.' THEN rtrim(${digits}, '0') ELSE '' END`;
+  // Invalid legacy values sort last, in ID order. Only SQLite built-ins enter the index.
+  return `coalesce(strftime('%Y-%m-%dT%H:%M:%S', CASE WHEN ${column} GLOB '????-??-??*' AND (substr(${column},20,1) <> '.' OR (length(${digits}) > 0 AND ${zone} NOT GLOB '.*')) THEN ${whole} END) || '.' || ${fraction}, '')`;
+}
+interface ConversationRow {
+  task_id: string; task_title: string; event_id: number; kind: EventKind; ts: string; text: string;
+}
 /** The text a post shows (web postText), so a search does not match JSON keys or other fields. */
 const VALID_PAYLOAD = `CASE WHEN json_valid(e.payload_json) THEN json_type(e.payload_json)='object' ELSE 0 END`;
 const POST_TEXT = `CASE WHEN (${VALID_PAYLOAD}) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END`;
@@ -174,6 +194,14 @@ CREATE TABLE IF NOT EXISTS event (
   ts TEXT NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, edited_at TEXT);
 CREATE INDEX IF NOT EXISTS event_task ON event(task_id, id);
 CREATE INDEX IF NOT EXISTS event_time ON event(ts, id);
+DROP INDEX IF EXISTS event_conversation_time;
+DROP INDEX IF EXISTS event_task_conversation_time;
+DROP INDEX IF EXISTS event_conversation_utc;
+DROP INDEX IF EXISTS event_task_conversation_utc;
+CREATE INDEX IF NOT EXISTS event_conversation_utc_v2 ON event(${conversationTime('ts')}, id)
+  WHERE kind IN (${conversationKindsSql});
+CREATE INDEX IF NOT EXISTS event_task_conversation_utc_v2 ON event(task_id, ${conversationTime('ts')}, id)
+  WHERE kind IN (${conversationKindsSql});
 CREATE INDEX IF NOT EXISTS event_assistant_stream ON event(session_id, json_extract(payload_json, '$.streamId'))
   WHERE kind='assistant' AND json_valid(payload_json) AND json_extract(payload_json, '$.streamId') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS event_turn_input ON event(task_id, session_id, id DESC)
@@ -736,6 +764,35 @@ export class Store {
          ORDER BY e.id DESC LIMIT ?) ORDER BY id`,
     ).all(beforeId, ...args, limit) as unknown as EventRow[];
     return rows.map(readEventRow);
+  }
+  conversationMatches(query: string, limit: number, task?: string, project?: string, before?: {ts: string; id: number}): ConversationRow[] {
+    const time = conversationTime('e.ts');
+    const body = "json_extract(e.payload_json, '$.text')";
+    const predicates = [
+      `e.kind IN (${conversationKindsSql})`,
+      `CASE WHEN json_valid(e.payload_json) THEN json_type(e.payload_json, '$.text') = 'text' END`,
+    ];
+    const params: Record<string, string | number> = { query, limit };
+    if (task) { predicates.push('e.task_id = :task'); params.task = task; }
+    if (project) params.project = project;
+    if (before) {
+      const boundary = conversationTime(':beforeTs');
+      // The scalar bound lets SQLite seek into the expression index before checking the ID tie-breaker.
+      predicates.push(`${time} <= ${boundary}`, `(${time}, e.id) < (${boundary}, :beforeId)`);
+      params.beforeTs = before.ts;
+      params.beforeId = before.id;
+    }
+    const order = `ORDER BY ${time} DESC, e.id DESC LIMIT :limit`;
+    predicates.push(`${SEARCH_MATCH}(${body}, :query)`);
+    const matches = predicates.join(' AND ');
+    // Only each task's newest matching page can contribute to the project's newest page.
+    const from = project && !task
+      ? `task t CROSS JOIN event e ON e.id IN (
+          SELECT e.id FROM event e WHERE e.task_id = t.id AND ${matches} ${order}
+        ) WHERE t.project_id = :project`
+      : `event e JOIN task t ON t.id = e.task_id WHERE ${matches}${project ? ' AND t.project_id = :project' : ''}`;
+    return this.db.prepare(`SELECT e.task_id, t.title AS task_title, e.id AS event_id, e.kind, e.ts, ${body} AS text
+      FROM ${from} ${order}`).all(params) as unknown as ConversationRow[];
   }
   /**
    * How many posts (web buildPosts) a feed column has in all, and in how many tasks: the events
