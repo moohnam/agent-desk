@@ -89,8 +89,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     }else await git(['rev-parse','--show-toplevel']);
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & {stderr?:string};
-    if (!options.linkLookup && path===undefined && !commit && !options.base && !options.target && !options.worktree &&
-        (failure.code==='ENOENT' || failure.stderr?.startsWith('fatal: not a git repository (or any ')))
+    if (!options.linkLookup && path===undefined && !commit && !options.base && !options.target && !options.worktree)
     {
       if (failure.code!=='ENOENT') {
         for(let dir=root;;dir=dirname(dir)) {
@@ -102,7 +101,8 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
           if(dirname(dir)===dir)break;
         }
       }
-      return listSourceFolder(root, options.directory ?? '').catch(error=>{
+      if (failure.code==='ENOENT' || failure.stderr?.startsWith('fatal: not a git repository (or any '))
+        return listSourceFolder(root, options.directory ?? '').catch(error=>{
         const code=(error as NodeJS.ErrnoException).code;
         if(code==='ENOENT'||code==='ENOTDIR')throw new HttpError(404,'폴더가 이동되거나 삭제됐습니다. 목록을 새로고침해 주세요');
         if(code==='EACCES'||code==='EPERM')throw new HttpError(403,'이 폴더를 읽을 권한이 없습니다');
