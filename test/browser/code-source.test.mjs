@@ -108,8 +108,8 @@ test('pinned posts and bare filename line links reveal the same source as the th
   await page.waitForSelector(post+' a.local-link');
   await page.$eval(post,node=>node.click());
   const thread='.thread-content '+post;
-  await page.waitForSelector(thread+' [aria-label="이 글을 왼쪽에 고정"]');
-  await page.$eval(thread+' [aria-label="이 글을 왼쪽에 고정"]',node=>node.click());
+  await page.waitForSelector(thread+' [aria-label="이 글 고정"]');
+  await page.$eval(thread+' [aria-label="이 글 고정"]',node=>node.click());
   const links=await page.$$eval(thread+' a',els=>els.filter(link=>link.textContent==='행 링크').map(link=>new URL(link.href).searchParams.get('documentPath')));
   assert.deepEqual(links.map(path=>path&&decodeURIComponent(path)),['./a_b.ts:2','./1.ts:2','./.env:2','./한글.ts:2','./My File.ts:2']);
   const pinned='.reference-card[data-reference="20"]';

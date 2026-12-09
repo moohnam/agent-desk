@@ -1,5 +1,13 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 
+export function focusMenuItem(root: HTMLElement | null, target: EventTarget | null, key: string) {
+  const items = Array.from(root?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+  const index = items.indexOf(target as HTMLButtonElement);
+  const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
+    : (index + (key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+  items[next]?.focus();
+}
+
 /**
  * A pointer-positioned menu shared by right-click menus. It closes on an outside press, scroll or
  * resize, on Escape and on Tab, and moves between its enabled buttons with the arrow keys.
@@ -39,11 +47,7 @@ export function ContextMenu({ x, y, label, width, height, rootRef, navigation = 
       else if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) event.stopPropagation();
       else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) && navigation) {
         event.preventDefault(); event.stopPropagation();
-        const items = Array.from(root.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
-        const index = items.indexOf(event.target as HTMLButtonElement);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-          : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
-        items[next]?.focus();
+        focusMenuItem(root.current, event.target, event.key);
       }
       // While the menu is open, other plain keys must not reach the deck shortcuts (y would approve).
       // Inputs inside the menu keep their own keys; the deck already ignores them.
