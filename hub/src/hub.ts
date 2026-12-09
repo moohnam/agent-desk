@@ -17,6 +17,7 @@ import {
 import type { Approval, ChannelMessageInput, MessageReceipt, NoteContext, Settings, TaskView } from '../../shared/api.ts';
 import type { UserPayload } from '../../shared/events.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
+import { normalizeTagInput } from '../../shared/tag-syntax.ts';
 import { hasScheduledReply, scheduledReplyHint, scheduledReplyInstant, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { channelContext, channelPrompt } from './channel-context.ts';
 import { DeskCore, OWNER } from './core.ts';
@@ -833,8 +834,8 @@ export class Hub extends DeskCore {
     if (expectedSession !== undefined && expectedSession !== session.id)
       throw new HttpError(409, '스레드의 세션이 바뀌었습니다. 현재 대화를 확인한 뒤 새로 예약해 주세요');
     checkInputSize(text);
-    const body = text.trim();
-    if (!body || hasScheduledReply(body) || this.parse(body, false, { runnerId: session.runner_id }).body !== body)
+    const body = normalizeTagInput(text);
+    if (!body.trim() || hasScheduledReply(body) || this.parse(body, false, { runnerId: session.runner_id }).body !== body.trim())
       throw new HttpError(400, scheduledReplyPlainText);
     if (this.remotes.canQueue(session.id) && body.includes(config.uploadsDir + '/'))
       throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에서 읽을 수 있는 경로를 입력하세요');

@@ -1,6 +1,9 @@
-const withTags = /^\s*(?:#[a-z0-9][a-z0-9-]*\s+)*#later\s+\{/i;
+import { codeMask, normalizeTagInput } from './tag-syntax.ts';
+import { InputLimitError } from './input-limits.ts';
 
-export const hasScheduledReply = (text: string) => withTags.test(text);
+const scheduleStart = /(?<!\S)#later\s*\{/i;
+
+export const hasScheduledReply = (text: string) => scheduleStart.test(text) && scheduleStart.test(codeMask(text));
 export const scheduledReplyHint = '#later {시각}은 스레드 답글에서 예약으로 보내세요';
 export const scheduledReplyPlainText = '예약할 메시지는 본문으로 작성해 주세요. 스킬·외부 조회·실행 설정 태그는 일반 답글에서 사용할 수 있습니다';
 
@@ -13,11 +16,31 @@ export function scheduledReplyInstant(value: unknown) {
 /** Resolve a typed schedule only on the authoring device. Servers receive the UTC instant. */
 export function parseScheduledReply(text: string, now = Date.now()):
   { text: string; at: string; relativeMinutes?: number } | { error: string } | undefined {
-  if (!hasScheduledReply(text)) return undefined;
-  const input = /^\s*#later[^\S\r\n]+\{([^{}\r\n]*)\}(?=\s|$)([\s\S]*)$/i.exec(text);
-  if (!input) return { error: '답글 맨 앞에 #later {YYYY-MM-DD HH:mm} 또는 #later {+2m}을 입력해 주세요' };
-  const body = input[2].trim();
-  if (!body) return { error: '예약할 메시지를 입력해 주세요' };
+  if (!scheduleStart.test(text)) return undefined;
+  text = normalizeTagInput(text);
+  try { return parseMarkedReply(text, now); }
+  catch (error) {
+    if (error instanceof InputLimitError) return { error: error.message };
+    throw error;
+  }
+}
+
+function parseMarkedReply(text: string, now: number) {
+  const mask = codeMask(text);
+  const start = scheduleStart.exec(mask);
+  if (!start) return undefined;
+  const tail = mask.slice(start.index);
+  const input = /^#later[^\S\r\n]+\{([^{}\r\n]*)\}(?=\s|$)/i.exec(tail);
+  if (!input) return { error: '#later {+5m} 또는 #later {YYYY-MM-DD HH:mm} 형식으로 입력해 주세요' };
+  const before = text.slice(0, start.index);
+  const after = text.slice(start.index + input[0].length);
+  // Only consume the separator belonging to the marker. Leading spaces can be Markdown code.
+  const body = !before.trim() ? after.replace(/^[^\S\n]*\n|^[^\S\n]/, '')
+    : !after.trim() ? before.trimEnd()
+    : before.replace(/[^\S\n]+$/, '') + after;
+  if (hasScheduledReply(body))
+    return { error: '예약 시각을 하나만 지정해 주세요' };
+  if (!body.trim()) return { error: '예약할 메시지를 입력해 주세요' };
   const relative = /^\+([1-9]\d{0,5})m$/i.exec(input[1]);
   if (relative) {
     const minutes = Number(relative[1]);
