@@ -1,3 +1,4 @@
+import {PathCompletion} from './path-completion.ts';
 import {homedir} from 'node:os';
 import {AccountProfiles} from './account-profiles.ts';
 import type {ProfileAction} from '../../../shared/account-profiles.ts';
@@ -47,6 +48,7 @@ const idle = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChan
 
 /** Runs engine sessions on this machine. Talks to the hub only through protocol messages. */
 export class Runner {
+  private paths = new PathCompletion();
   readonly id: string;
   private emit: (m: RunnerToHub) => void;
   // One entry per session; a replaced or closed adapter's later messages are dropped by identity.
@@ -148,7 +150,7 @@ export class Runner {
   }
 
   /** `close`: understands the close command (older runners ignore it). */
-  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
+  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, pathCompletion:true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
 
   usageReports() {
     return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []);
@@ -441,6 +443,11 @@ export class Runner {
       if (!inserted.changes) return;
     }
     switch (cmd.type) {
+      case 'path_completion': {
+        if(Date.now()>cmd.expiresAt){this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'경로 요청이 만료되었습니다'}});break;}
+        void this.paths.read(cmd.request).then(result=>this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,...result}}),()=>this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'폴더를 읽을 수 없습니다. 경로와 접근 권한을 확인하세요.'}}));
+        break;
+      }
       case 'account_profiles': {
         if(cmd.expiresAt!==undefined&&Date.now()>cmd.expiresAt){this.emit({type:'account_profiles',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'계정 요청이 만료되어 적용하지 않았습니다. 다시 시도하세요.'}});break;}
         if(!this.profileRequests.has(cmd.sessionId)){

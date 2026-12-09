@@ -17,9 +17,12 @@ const chunk=(text,messageId)=>console.log(JSON.stringify({jsonrpc:'2.0',method:'
 let original;
 for await(const line of createInterface({input:process.stdin})){
   const r=JSON.parse(line);
+  if(r.id==='text-ready' && r.error?.code===-32601){writeFileSync('ready','');continue;}
   if(r.method!=='session/prompt'){reply(r.id,r.method==='session/new'?{sessionId:'native'}:{protocolVersion:1});continue;}
   if(!original){
-    original=r.id; chunk('검토를 ','one'); chunk('시작','one'); writeFileSync('ready','');
+    original=r.id; chunk('검토를 ','one'); chunk('시작','one');
+    // The reply proves the adapter consumed the preceding chunks before steering flushes them.
+    console.log(JSON.stringify({jsonrpc:'2.0',id:'text-ready',method:'test/text-ready'}));
     ${streaming ? "setTimeout(()=>chunk('했습니다.','one'),650);" : ''}
   } else if(r.params.prompt[0].text==='next'){
     chunk('다음 ','four');
