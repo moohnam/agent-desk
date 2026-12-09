@@ -71,7 +71,7 @@ export class RemoteAgent {
           this.runner.handle({type:'send',sessionId:checked.sessionId,text:checked.prompt,requestInputId:checked.requestInputId,skills:checked.skills,skillSnapshot:checked.skillSnapshot});
         } else {
           if (checked.type === 'close' && !live) { this.journal.dispatched(item.seq); continue; }
-          if (checked.type !== 'start' && checked.type !== 'account_profiles' && !live) throw new Error('대상 세션이 종료되어 명령을 적용하지 못했습니다');
+          if (checked.type !== 'start' && checked.type !== 'account_profiles' && checked.type !== 'path_completion' && !live) throw new Error('대상 세션이 종료되어 명령을 적용하지 못했습니다');
           if (checked.type === 'approval_result' && !live?.approvals.some(a=>a.approvalId===checked.approvalId)) throw new Error('이미 끝난 승인 요청이라 적용하지 않았습니다');
           this.runner.handle(checked);
         }

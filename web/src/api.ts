@@ -291,6 +291,16 @@ async function accountRequest(path:string,body:unknown,source='') {
 }
 
 export const api = {
+  completePath:(directory:string,prefix:string,directoriesOnly:boolean,source:string,runnerId:string|undefined,signal:AbortSignal)=>requestWithTimeout(async bounded=>{
+    const {requestId}=await call<{requestId:string}>('POST','/path-completions',{directory,prefix,directoriesOnly,runnerId},bounded,source);
+    if(typeof requestId!=='string')throw Error('경로 자동완성을 사용하려면 허브와 러너를 업데이트하세요');
+    while(!bounded.aborted){
+      const result=await call<import('../../shared/path-completion.ts').PathReport & {pending?:boolean}>('GET',`/path-completions/${encodeURIComponent(requestId)}`,undefined,bounded,source);
+      if(!result.pending){if(result.error)throw Error(result.error);return result;}
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+    throw bounded.reason;
+  },signal,'GET',12000),
   accountProfiles:(runner:string,request:import('../../shared/account-profiles.ts').ProfileAction)=>accountRequest('/account-profiles',{runner,request}),
   taskAccountProfiles:(task:string,action:'list'|'select',id?:string)=>accountRequest(`/tasks/${encodeURIComponent(task)}/account-profiles`,{action,id},splitId(task)[0]),
   permissionRules: (taskId:string,rules?:import('../../shared/permissions.ts').PermissionRules,approvalId?:string,signal?:AbortSignal,operationId?:string)=>{

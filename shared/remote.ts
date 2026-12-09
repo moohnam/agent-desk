@@ -20,6 +20,7 @@ export interface RemoteExchange {
   engines: string[];
   modelCatalogs?: import('./model-catalog.ts').ModelCatalogs;
   /** An empty array also advertises support. Results wait for a successful exchange. */
+  pathCompletion?:true;
   accountProfiles?:true;
   accountAutoSwitch?:true;
   accountPriority?:true;

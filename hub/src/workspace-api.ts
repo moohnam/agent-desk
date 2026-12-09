@@ -58,6 +58,8 @@ const routes = [
   'PUT /prompt-templates',
   'GET /settings',
   'GET /models',
+  'POST /path-completions',
+  'GET /path-completions/:id',
   'POST /account-profiles',
   'GET /account-profiles/:id',
   'POST /tasks/:id/account-profiles',
@@ -171,6 +173,11 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
   switch (route) {
         case 'GET /tasks/:id/permission-rules':return reply(200,hub.permissionRules(id));
         case 'PUT /tasks/:id/permission-rules':{if(body.approvalId!==undefined&&typeof body.approvalId!=='string')throw new HttpError(400,'승인 ID가 잘못되었습니다');return reply(200,hub.savePermissionRules(id,body.rules,body.approvalId));}
+        case 'GET /path-completions/:id':return reply(200,hub.remotes.pathResult(id));
+        case 'POST /path-completions':{
+          if(typeof body.directory!=='string'||typeof body.prefix!=='string'||typeof body.directoriesOnly!=='boolean'||(body.runnerId!==undefined&&typeof body.runnerId!=='string'))throw new HttpError(400,'경로 조회 형식이 잘못되었습니다');
+          return reply(202,hub.remotes.pathOperation(body.directory,body.prefix,body.directoriesOnly,body.runnerId??hub.connectorRuntimeId));
+        }
         case 'GET /account-profiles/:id':return reply(200,hub.remotes.profileResult(id));
         case 'POST /account-profiles':{
           if(typeof body.runner!=='string'||body.request?.action==='select'||body.request?.session!==undefined)throw new HttpError(400,'러너 계정 관리 요청이 잘못되었습니다');

@@ -158,6 +158,15 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   await verifyExpiry(area,'기존 CLI 로그인 · 한도 회복 추정:');
   await open();await menu();await choices();
   await verifyExpiry('.account-choices','기존 CLI 로그인한도 회복 추정:');
+  await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+  await page.goto(`http://127.0.0.1:${server.address().port}`);
+  const phonePost='[data-col="phone"] [data-post]';
+  await page.waitForSelector(phonePost);await page.tap(phonePost);
+  await page.tap('[aria-label="컴팩션"]');await page.waitForSelector('.reply-box.handoff',{visible:true});
+  await page.tap('[aria-label="컴팩션"]');
+  await page.tap('[aria-label="스레드 더보기"]');
+  await page.tap('.account-menu >button');
+  await page.waitForSelector('.account-choices [role="menuitemradio"]',{visible:true});
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });

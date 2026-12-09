@@ -214,7 +214,7 @@ function PostViewInner(props: Props) {
               onClick={event => props.onCutNote?.(event.currentTarget)}><Trash2 /></button>}
           </>}
           {props.referenced !== undefined && <button className="icon-btn reference-button" aria-pressed={props.referenced}
-            title={props.referenced ? '왼쪽 고정 해제' : '이 글을 왼쪽에 고정'} aria-label={props.referenced ? '왼쪽 고정 해제' : '이 글을 왼쪽에 고정'}
+            title={props.referenced ? '고정 해제' : '이 글 고정'} aria-label={props.referenced ? '고정 해제' : '이 글 고정'}
             onClick={(e) => { e.stopPropagation(); props.onReference?.(); }}><Bookmark /></button>}
         </div>
         {replyTo && <div className="replying">↳ <b>@{replyTo}</b>에게 답글</div>}

@@ -1,5 +1,6 @@
 import { Plus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { focusMenuItem } from './ContextMenu.tsx';
 import { WIDTH_PRESETS } from './columns.ts';
 import type { ColumnDef } from './types.ts';
 import { SORT_LABEL, type View, type ViewSort } from './views.ts';
@@ -8,7 +9,8 @@ import { SORT_LABEL, type View, type ViewSort } from './views.ts';
 export const AUTO_ORDER: Partial<Record<View, string>> = { project: '최근 만든 작업순' };
 
 /** The ⋯ menu: width presets plus column actions, anchored under its button. */
-export function ColumnMenu({ accountMenuRef, x, y, width, thread, floating, onFloat, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+export function ColumnMenu({ trigger, mobileThreadActions, accountMenuRef, x, y, width, thread, floating, onFloat, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+  mobileThreadActions?: ReactNode; trigger?: HTMLButtonElement;
   accountMenuRef?:(el:HTMLDivElement|null)=>void;
   x: number; y: number; width: number; thread: boolean; canLeft: boolean;
   /** Thread: whether it takes the right half beside the deck; `onFloat` toggles that (not on a phone). */
@@ -36,14 +38,33 @@ export function ColumnMenu({ accountMenuRef, x, y, width, thread, floating, onFl
       {confirmRemove ? '한 번 더 누르면 영구 삭제' : remove.label}
     </button>
   );
+  const mobile = !!mobileThreadActions;
   useEffect(() => {
-    const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } };
+    if (mobile) ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }, [mobile]);
+  useEffect(() => {
+    const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node) && !trigger?.contains(e.target as Node)) onClose(); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || (mobile && e.key === 'Tab')) {
+        if (e.key === 'Escape') e.preventDefault();
+        trigger?.focus({ preventScroll: true });
+        onClose();
+      } else if (mobile && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault();
+        focusMenuItem(ref.current, e.target, e.key);
+      }
+    };
     window.addEventListener('mousedown', down);
     window.addEventListener('keydown', key);
     return () => { window.removeEventListener('mousedown', down); window.removeEventListener('keydown', key); };
-  }, [onClose]);
+  }, [onClose, mobile, trigger]);
   const left = Math.max(8, Math.min(x - 236, window.innerWidth - 244));
+  if (mobileThreadActions) return (
+    <div ref={ref} className="menu mobile-thread-menu" role="menu" aria-label="스레드 더보기" style={{ left, top: y + 4 }}>
+      {mobileThreadActions}
+      <div ref={accountMenuRef} />
+    </div>
+  );
   return (
     <div ref={ref} className="menu" role="menu" style={{ left, top: y + 4 }}>
       <div className="lbl"><span>컬럼 폭</span><span className="mono">{width}px</span></div>

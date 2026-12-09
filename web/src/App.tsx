@@ -162,7 +162,7 @@ export function App() {
   const denyingFromQueue = useRef(false);
   const [columnDialog, setColumnDialog] = useState<{ column?: ColumnDef } | null>(null);
   const [accountMenuSlot,setAccountMenuSlot]=useState<HTMLDivElement|null>(null);
-  const [menu, setMenu] = useState<{ colId: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ colId: string; x: number; y: number; trigger?: HTMLButtonElement } | null>(null);
   /** The column whose name is being edited in its header. */
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -644,7 +644,8 @@ export function App() {
   const paneCover = workspaceWidth - paneWidth < DECK_MIN_PX;
   const canReference = floatThread && !paneCover;
   const codeVisible = !!codeTask && codeTask === threadTask && hub.tasks.has(codeTask);
-  const documentOverlay = !canReference && (!!references.files?.length || codeVisible);
+  const canPinPosts = canReference || phone;
+  const documentOverlay = !canReference && (phone || !!references.files?.length || codeVisible);
   const canRead = canReference || documentOverlay;
   const referencesVisible = !codeVisible && canRead && references.open && !!threadTask && hub.tasks.has(threadTask);
   // The subagent pane takes the same place: opening the pinned posts or the code view closes it.
@@ -1525,6 +1526,10 @@ export function App() {
   const toggleReferences = () => {
     if (codeVisible) { closeCode(); references.show(true); return; }
     if (!canRead || !threadTask) return;
+    if (phone && !references.ids.length && !references.files?.length) {
+      setToast('고정한 항목이 없습니다. 글의 고정 버튼을 누르거나 파일 링크를 여세요.');
+      return;
+    }
     if (!references.open) { setDrawer(false); setActive(threadSlot(threadAfter)); }
     references.show(!references.open);
   };
@@ -1544,7 +1549,7 @@ export function App() {
     if (canReference) setSubagentReveal(r => ({ key: subagentKey(s), n: (r?.n ?? 0) + 1 }));
   };
   const togglePostReference = (post: Post) => {
-    if (!canReference || threadTask !== post.taskId) return;
+    if (!canPinPosts || threadTask !== post.taskId) return;
     if (!references.ids.includes(post.id)) setDrawer(false);
     closeCode(); references.toggle(post.id);
   };
@@ -1602,7 +1607,7 @@ export function App() {
       toggleSubagents: subagentsShown ? toggleSubagents : undefined,
       subagentPane: subagentsVisible ? subagentKeys : undefined,
       setWidth, widthOf, toggleReferences: codeVisible ? closeCode : canRead ? toggleReferences : undefined,
-      togglePostReference: canReference ? togglePostReference : undefined,
+      togglePostReference: canPinPosts ? togglePostReference : undefined,
     };
     const onKey = (ev: KeyboardEvent) => onDeckKey(ev, keys);
     window.addEventListener('keydown', onKey);
@@ -1694,6 +1699,15 @@ export function App() {
 
   const threadIdx = deck.findIndex((c) => c.id === THREAD);
   const searchIdx = deck.findIndex((c) => c.id === SEARCH);
+  const togglePermissions = threadTaskView && threadTaskView.source !== 'external' && threadTaskView.kind !== 'note'
+    ? () => {
+        if (permissionContext) permissionLeave.current(() => {});
+        else setPermissionContext({taskId: threadTaskView.id, opening: crypto.randomUUID()});
+      } : undefined;
+  const toggleThreadCode = () => {
+    if (codeVisible) closeCode();
+    else if (threadTask) setCodeRequest(startCodeOpening(threadTask));
+  };
   const searchCovered = codeVisible || referencesVisible || subagentsVisible || (activeCol?.id === THREAD && (!floatThread || paneCover));
   /** One deck column; the thread is drawn outside the deck when it floats. */
   const renderColumn = (col: DeckColumn, i: number) => {
@@ -1730,7 +1744,7 @@ export function App() {
       <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className={`thread${permissionContext?.taskId===threadTask?' permission-open':''}`}
         focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && projectColor(threadTaskView.project_id)}
         onMouseDown={() => { press(); setActive(i); setQueueActive(false); }}>
-        <ThreadHead accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
+        <ThreadHead phone={phone} menuOpen={menu?.colId === col.id} accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
           onMoved={() => { if (threadTaskView) void hub.refresh(true, splitId(threadTaskView.id)[0]).catch(e => setToast(String(e))); }}
           model={threadTask ? models.get(threadTask) : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
           onClose={closeThread} onPin={() => threadTask && pinTask(threadTask)}
@@ -1740,9 +1754,12 @@ export function App() {
           subagents={threadTaskView && subagentsShown ? { open: subagentsVisible,
             running: subagents.length ? subagents.filter(s => isCommand(s) ? isCurrentCommand(s) : isActive(s)).length : backgroundRunningCount(threadTaskView.background) } : undefined}
           onSubagents={toggleSubagents}
-          permissionOpen={permissionContext?.taskId===threadTask} onPermissions={threadTaskView?.source!=='external'&&threadTaskView?.kind!=='note'?()=>{if(permissionContext)permissionLeave.current(()=>{});else if(threadTask)setPermissionContext({taskId:threadTask,opening:crypto.randomUUID()})}:undefined}
-          codeOpen={codeTask===threadTask} onCode={()=>{if(codeTask===threadTask)closeCode();else if(threadTask)setCodeRequest(startCodeOpening(threadTask));}}
-          onMenu={(r) => setMenu({ colId: col.id, x: r.right, y: r.bottom })} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
+          permissionOpen={permissionContext?.taskId===threadTask} onPermissions={phone ? undefined : togglePermissions}
+          codeOpen={codeTask===threadTask} onCode={phone ? undefined : toggleThreadCode}
+          onMenu={button => {
+            const r = button.getBoundingClientRect();
+            setMenu(current => phone && current?.colId === col.id ? null : { colId: col.id, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
+          }} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
           onPointerDown={() => { threadInteracted.current = true; }}
           onTouchStart={() => { threadInteracted.current = true; }}
@@ -1767,7 +1784,7 @@ export function App() {
               target={selection[THREAD] ?? threadFocus ?? (!threadInteracted.current ? threadPosts.at(-1)?.id : undefined)}
               onPostsMounted={tryFocusQuestion}
               selected={i === activeIdx ? selection[col.id] : undefined} flash={flash} expanded={expanded}
-              picked={handoff?.open ? handoff.picked : undefined} referenced={canReference ? referencedIds : undefined}
+              picked={handoff?.open ? handoff.picked : undefined} referenced={canPinPosts ? referencedIds : undefined}
               taskId={threadTask} actions={threadActions} onError={setToast} subagents={subagentsByPost} />
             {messageWindow && <div className="older-posts">
               {messageWindow.newer && <button disabled={messageNavigation.state.status === 'loading' || messageNavigation.state.status === 'ready' && messageNavigation.state.paging !== null}
@@ -1897,7 +1914,10 @@ export function App() {
           visible={referencesVisible}
           ids={references.ids} files={references.files} order={references.order} fileFocus={references.fileFocus} onMove={references.move} onResolveFile={references.resolveFile}
           onRemoveFile={references.removeFile} events={threadEvents} reload={hub.synced} onRemove={references.toggle} onClear={references.clear}
-          onClose={() => references.show(false)} onReveal={(id) => openThread(threadTaskView.id, { post: id })} onError={setToast} />}
+          onClose={() => references.show(false)} onReveal={(id) => {
+            if (documentOverlay) references.show(false);
+            openThread(threadTaskView.id, { post: id });
+          }} onError={setToast} />}
         {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeCode}>
           <DeferredCodePanel key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeCode}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
@@ -1943,7 +1963,10 @@ export function App() {
       {hub.local && !accessOpen && hub.access && <AccessRequests requests={hub.access.requests} onError={setToast} />}
 
       {menu && menuCol >= 0 && (
-        <ColumnMenu accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
+        <ColumnMenu trigger={menu.trigger} mobileThreadActions={phone && menu.colId === THREAD ? <>
+          {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
+          <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드 변경 보기</button>
+        </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
           fixed={!editable} reorderable={reorderable}
           sort={editable || !reorderable ? undefined : typeof viewOrder[view] === 'string' ? viewOrder[view] as ViewSort : null}
           autoOrder={!editable && reorderable && AUTO_ORDER[view] ? { label: AUTO_ORDER[view]!, on: viewOrder[view] === undefined } : undefined}
