@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CodeActions } from './CodeActions.tsx';
 import { messageLink } from './messageLinks.ts';
@@ -11,28 +11,32 @@ type Pick={taskId:string;text:string;source:string;quote:string;x:number;y:numbe
 const element=(node:Node|null)=>node instanceof Element?node:node?.parentElement;
 export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(task:string)=>boolean;title:(task:string)=>string;onQuote:(task:string,text:string)=>void;onSend:(task:string,text:string)=>Promise<CodeSendResult|undefined>}) {
   const [pick,setPick]=useState<Pick>();const [visible,setVisible]=useState(false);const root=useRef<HTMLDivElement>(null),generation=useRef(0);
+  const pointerPosition=useRef<{x:number;y:number}|undefined>(undefined);
+  const [position,setPosition]=useState<{key:number;left:number;top:number;maxHeight:number}>();
   const latest=useRef({canSelect,title});latest.current={canSelect,title};
   useEffect(()=>{
     let alive=true;
-    const capture=async(text:string,taskId:string,source:string,x:number,y:number,eventId?:number)=>{
+    const capture=async(text:string,taskId:string,source:string,x:number,y:number,eventId?:number,fromPointer=false)=>{
       const key=++generation.current;
       if(!text.trim()||text.length>100_000||!latest.current.canSelect(taskId))return;
       if(eventId!==undefined){try{source=await messageLink(taskId,eventId);}catch{source='메시지 '+eventId+' · '+latest.current.title(taskId);}}
       if(!alive||key!==generation.current||!latest.current.canSelect(taskId))return;
       // A code fence keeps quoted tags from becoming new execution instructions.
       const fence='`'.repeat(Math.max(3,...Array.from(text.matchAll(/`+/g),m=>m[0].length+1)));
+      if(fromPointer&&pointerPosition.current)({x,y}=pointerPosition.current);
       setVisible(true);setPick({taskId,text,source,quote:fence+'text\n'+text+'\n'+fence,x,y,key});
     };
-    const select=()=>{
+    const select=(point?:{x:number;y:number})=>{
       const selection=getSelection();if(!selection||selection.isCollapsed)return;
       const first=element(selection.anchorNode),last=element(selection.focusNode),container=first?.closest<HTMLElement>('[data-selection-task]');
       if(!first||!container||last?.closest('[data-selection-task]')!==container||first?.closest('input,textarea,[contenteditable=true]'))return;
       const body=first.closest('.body,.textLayer');if(!body||!body.contains(selection.focusNode))return;
       const rect=selection.getRangeAt(0).getBoundingClientRect();
       const page=first.closest<HTMLElement>('[data-pdf-page]')?.dataset.pdfPage;
-      void capture(selection.toString(),container.dataset.selectionTask!,container.dataset.selectionSource+(page?' · '+page+'쪽':''),rect.left,rect.bottom+8,container.dataset.selectionEvent?Number(container.dataset.selectionEvent):undefined);
+      void capture(selection.toString(),container.dataset.selectionTask!,container.dataset.selectionSource+(page?' · '+page+'쪽':''),point?.x??rect.left,point?.y??rect.bottom,container.dataset.selectionEvent?Number(container.dataset.selectionEvent):undefined,!!point);
     };
-    const pointer=(e:PointerEvent)=>{if(e.button===0&&e.target instanceof Element&&e.target.closest('[data-selection-task]')&&e.target.closest('.body,.textLayer')&&!e.target.closest('button,input,textarea,select,[contenteditable=true]'))select();};
+    const trackPointer=(e:PointerEvent)=>{pointerPosition.current={x:e.clientX,y:e.clientY};};
+    const pointer=(e:PointerEvent)=>{trackPointer(e);if(e.button===0&&e.target instanceof Element&&e.target.closest('[data-selection-task]')&&e.target.closest('.body,.textLayer')&&!e.target.closest('button,input,textarea,select,[contenteditable=true]'))select(pointerPosition.current);};
     const keyboard=(e:KeyboardEvent)=>{if(e.shiftKey&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))select();};
     const frame=(e:MessageEvent)=>{
       const data=e.data;if(!data||!['desk-document-selection','desk-document-selection-clear'].includes(data.type))return;
@@ -45,8 +49,8 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
     };
     const cancelPending=()=>{generation.current++;};
     const cancelKey=(e:KeyboardEvent)=>{if(e.key==='Escape')cancelPending();};
-    document.addEventListener('keydown',cancelKey);document.addEventListener('pointerdown',cancelPending);document.addEventListener('pointerup',pointer);document.addEventListener('keyup',keyboard);window.addEventListener('message',frame);
-    return()=>{alive=false;generation.current++;document.removeEventListener('keydown',cancelKey);document.removeEventListener('pointerdown',cancelPending);document.removeEventListener('pointerup',pointer);document.removeEventListener('keyup',keyboard);window.removeEventListener('message',frame);};
+    document.addEventListener('pointermove',trackPointer);document.addEventListener('keydown',cancelKey);document.addEventListener('pointerdown',cancelPending);document.addEventListener('pointerup',pointer);document.addEventListener('keyup',keyboard);window.addEventListener('message',frame);
+    return()=>{alive=false;generation.current++;document.removeEventListener('pointermove',trackPointer);document.removeEventListener('keydown',cancelKey);document.removeEventListener('pointerdown',cancelPending);document.removeEventListener('pointerup',pointer);document.removeEventListener('keyup',keyboard);window.removeEventListener('message',frame);};
   },[]);
   useEffect(()=>{
     if(!pick||!visible)return;
@@ -59,9 +63,25 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
     document.addEventListener('pointerdown',close);window.addEventListener('resize',close);document.addEventListener('scroll',close,true);document.addEventListener('keydown',key);
     return()=>{document.removeEventListener('pointerdown',close);window.removeEventListener('resize',close);document.removeEventListener('scroll',close,true);document.removeEventListener('keydown',key);};
   },[pick?.key,visible]);
+  useLayoutEffect(()=>{
+    const node=root.current;if(!node||!pick||!visible)return;
+    const place=()=>{
+      const edge=8,gap=12,y=Math.max(0,Math.min(pick.y,innerHeight));
+      const below=Math.max(0,innerHeight-y-gap-edge),above=Math.max(0,y-gap-edge);
+      const height=node.scrollHeight+node.offsetHeight-node.clientHeight;
+      const down=height<=below||below>=above,maxHeight=down?below:above;
+      const top=down?y+gap:y-gap-Math.min(height,maxHeight);
+      const left=Math.max(edge,Math.min(pick.x,innerWidth-node.getBoundingClientRect().width-edge));
+      const next={key:pick.key,left,top,maxHeight};
+      setPosition(old=>old&&Object.keys(next).every(k=>old[k as keyof typeof next]===next[k as keyof typeof next])?old:next);
+    };
+    place();
+    const observer=new ResizeObserver(place);observer.observe(node);if(node.firstElementChild)observer.observe(node.firstElementChild);
+    return()=>observer.disconnect();
+  },[pick?.key,visible]);
   if(!pick||!canSelect(pick.taskId))return null;
-  const top=Math.max(8,Math.min(pick.y,innerHeight-390));
-  return createPortal(<div className={visible?"selection-actions":"selection-actions-hidden"} ref={root} style={{left:Math.max(8,Math.min(pick.x,innerWidth-346)),top,maxHeight:`calc(100dvh - ${top+8}px)`}}>
+  const placed=position?.key===pick.key?position:undefined;
+  return createPortal(<div className={visible?"selection-actions":"selection-actions-hidden"} ref={root} style={{left:placed?.left??0,top:placed?.top??0,maxHeight:placed?.maxHeight,visibility:placed?'visible':'hidden'}}>
     <CodeActions key={pick.taskId} taskId={pick.taskId} quote={visible?pick.quote:undefined} source={pick.source} anchor={pick.key} count={pick.text.split('\n').length} range={title(pick.taskId)} compact
       onQuote={text=>{onQuote(pick.taskId,text);setVisible(false);}} onSend={text=>onSend(pick.taskId,text)} onCopy={control=>copyText(pick.text,control)} onClear={()=>setVisible(false)}/>
   </div>,document.body);

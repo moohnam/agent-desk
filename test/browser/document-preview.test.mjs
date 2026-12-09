@@ -651,3 +651,48 @@ test('모바일에서 문서를 닫은 뒤 고정창 버튼으로 다시 읽는�
  await p.waitForFunction(id=>document.querySelector('.thread [data-post].selected')?.dataset.post===id,{},originalId);
  }finally{await browser?.close();await f.close()}
 });
+
+test('selection menu stays away from the pointer during repeated word selection',{timeout:30000},async()=>{
+ const f=await fixture('인용할문장 선택을 반복해도 전송하지 않습니다.');let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  for(const width of [1440,390]){
+   await page.setViewport({width,height:700});await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+   if(await page.$('.compose'))await page.click('.compose button[aria-label="닫기"]');
+   await page.click('.post.assistant .body');await page.waitForSelector('.column.thread .post.assistant .body');await page.waitForNetworkIdle({idleTime:100});
+   const point=await page.$$eval('.column.thread .post.assistant .body',elements=>{
+    const el=elements.find(el=>{const r=el.getBoundingClientRect();return r.top>350&&r.top<600&&r.left>=0&&r.right<=innerWidth;});
+    if(!el)throw Error('No visible lower message '+JSON.stringify(elements.map(el=>{const r=el.getBoundingClientRect();return [r.left,r.top,r.width,r.height];})));
+    const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);const node=walker.nextNode();
+    const range=document.createRange();range.setStart(node,0);range.setEnd(node,Math.min(5,node.textContent.length));const r=range.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};
+   });
+   await page.mouse.click(point.x,point.y,{count:2});await page.waitForSelector('.selection-actions',{visible:true});
+   const assertOutside=async()=>assert.equal(await page.$eval('.selection-actions',(el,p)=>{const r=el.getBoundingClientRect();return p.x>=r.left&&p.x<=r.right&&p.y>=r.top&&p.y<=r.bottom;},point),false,'the opened menu must not cover the selection click');
+   await assertOutside();
+   await page.mouse.click(point.x,point.y,{count:2});await page.waitForSelector('.selection-actions',{visible:true});await assertOutside();
+   assert.equal(f.state.sends.length,0);
+   await page.click('.selection-actions .send-code');await page.waitForFunction(()=>document.querySelector('.selection-actions [role="status"]')?.textContent.includes('전송했습니다'));
+   assert.equal(f.state.sends.length,1);f.state.sends.length=0;
+  }
+ }finally{await browser?.close();await f.close();}
+});
+
+test('delayed selection uses the current pointer and keeps expanded actions clear of it',{timeout:15000},async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:700});
+  await page.setRequestInterception(true);let delayed,requestedResolve;const requested=new Promise(r=>requestedResolve=r);
+  page.on('request',request=>{if(request.url().endsWith('/api/message-sources')){delayed=request;requestedResolve();}else void request.continue();});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+  await page.$eval('.post.assistant .body',el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:500,clientY:400}));});
+  await requested;const point={x:800,y:675};await page.mouse.move(point.x,point.y);
+  await delayed.respond({status:200,contentType:'application/json',body:JSON.stringify([{sourceId:'',workspaceId:'fixture'}])});
+  await page.waitForSelector('.selection-actions',{visible:true});
+  const clear=async()=>assert.ok(await page.$eval('.selection-actions',(el,p)=>{const r=el.getBoundingClientRect();return r.bottom<=p.y-10&&r.top>=8&&r.right<=innerWidth-8;},point));
+  await clear();
+  await page.$eval('.selection-actions details',el=>{el.open=true;});
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await clear();assert.equal(f.state.sends.length,0);
+ }finally{await browser?.close();await f.close();}
+});

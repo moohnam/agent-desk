@@ -7,12 +7,15 @@ export function normalizePermission(engine:string,method:string,p:Record<string,
   const base={version:1 as const,engine,method,supported:false,kind:'command' as const,lifetime:'once' as const,...(toolUseId?{toolUseId}:{})};
   const no=(reason:string,kind:PermissionRequest['kind']='command',reasonCode='unsupported_request'):PermissionRequest=>({...base,kind,lifetime:kind==='turn'?'turn':'once',reason,reasonCode});
   const finish=(q:PermissionRequest)=>permissionRequest(q)??no('승인 요청의 필수 정보가 부족합니다',q.kind);
+  // Codex 0.174 reserves `local` for its own executor; configured remote IDs cannot use it.
+  const otherEnvironment=p.environmentId!=null&&!(engine==='codex'&&p.environmentId==='local');
   if(p.matchedAskRule||p.defaultToNo)return no('엔진이 직접 사용자 확인을 요구한 요청입니다','command','explicit_confirmation');
   if(method==='codex.command'||method==='agy.run_command'||method==='claude.Bash'){
     if(p.blockedPath)return no('엔진이 제한된 경로 접근에 대한 별도 확인을 요구합니다','command','blocked_path');
     if(p.suppressAlwaysAllowRule)return no('엔진이 이 요청의 지속 허용 규칙 생성을 제한했습니다','command','persistent_rule_disabled');
+    if(method==='codex.command'&&p.additionalPermissions!=null)return no('명령에 추가 권한이 포함되어 있어 직접 확인이 필요합니다','command','additional_permissions');
     if(p.networkApprovalContext)return no('명령 실행 외에 네트워크 권한을 함께 요구하므로 직접 확인이 필요합니다','command','network_permission');
-    if(p.environmentId)return no('별도 실행 환경의 권한 요청이므로 현재 작업 폴더 규칙으로 판단할 수 없습니다','command','execution_environment');
+    if(otherEnvironment)return no('러너의 로컬 실행 환경으로 확인되지 않아 작업 폴더 규칙으로 자동 판단하지 않습니다','command','execution_environment');
     if(p.kind&&p.kind!=='command')return no('명령 일회 실행과 다른 종류의 승인을 요구합니다','command','non_command_request');
     const command=simpleCommand(p.command),cwd=path(p.cwd);
     if(!command)return no('복합 명령·따옴표·치환 등은 자동 판정하지 않습니다','command','command_syntax');
@@ -22,7 +25,8 @@ export function normalizePermission(engine:string,method:string,p:Record<string,
   if(method==='codex.permissions'){
     // Only the installed app-server's explicit read/write profile. Unknown extensions ask a human.
     const v=p.permissions,fs=v?.fileSystem;
-    if(p.environmentId||!v||Object.keys(v).some(k=>!['network','fileSystem'].includes(k))||v.network!=null&&Object.keys(v.network).some(k=>k!=='enabled')||v.network?.enabled||!fs||Object.keys(fs).some(k=>!['read','write'].includes(k)))return no('권한 프로필 전체를 정확히 비교할 수 없습니다','turn');
+    if(otherEnvironment)return no('러너의 로컬 실행 환경으로 확인되지 않아 작업 폴더 규칙으로 자동 판단하지 않습니다','turn','execution_environment');
+    if(!v||Object.keys(v).some(k=>!['network','fileSystem'].includes(k))||v.network!=null&&Object.keys(v.network).some(k=>k!=='enabled')||v.network?.enabled||!fs||Object.keys(fs).some(k=>!['read','write'].includes(k)))return no('권한 프로필 전체를 정확히 비교할 수 없습니다','turn');
     const targets:PermissionTarget[]=[];
     for(const action of ['read','write'] as const){const values=fs[action];if(values!=null&&!Array.isArray(values))return no('파일 권한 목록이 아닙니다','turn');for(const value of values??[]){const resolved=path(value);if(!resolved)return no('권한 대상 경로를 확인할 수 없습니다','turn');targets.push({path:resolved,action,tree:true});if(action==='write')targets.push({path:resolved,action:'read',tree:true},{path:resolved,action:'delete',tree:true});}}
     return finish({...base,kind:'turn',lifetime:'turn',supported:true,targets});

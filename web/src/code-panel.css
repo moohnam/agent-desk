@@ -5,7 +5,7 @@
 .code-panel header button{padding:4px;display:flex}
 .code-panel p{padding:8px;font-size:12px;margin:0}.code-panel [role=alert]{color:var(--bad)}
 .code-panel .add{color:var(--good);font-weight:600}.code-panel .del{color:var(--bad);font-weight:600}
-.code-panel .select-trigger{min-width:0;max-width:100%;text-overflow:ellipsis;padding:4px 6px;background:var(--col);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12.5px}
+.code-scope-bar .select-trigger{min-width:0;max-width:100%;text-overflow:ellipsis;padding:4px 6px;background:var(--col);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12.5px}
 
 /* What is compared: the basis, branch comparison and the totals in one row; the folder and base under it. */
 .code-scope-bar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap}
@@ -68,7 +68,7 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 .code-actions .spacer{flex:1 1 0}
 /* A fixed width: the template list loading in must not rewrap the bar under the pointer. */
 
-.code-actions button{padding:4px 8px;white-space:nowrap}.code-actions button.icon{display:inline-flex;padding:4px}
+.code-actions .row>button{padding:4px 8px;white-space:nowrap}.code-actions button.icon{display:inline-flex;padding:4px}
 .code-actions .send-code:not(:disabled){background:var(--accent);border-color:var(--accent);color:#fff}
 .code-actions pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}
 .code-actions details{margin-top:4px}.code-actions p{padding:4px 0;margin:0}
@@ -81,7 +81,7 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 .code-github section small{color:var(--muted)}
 .code-source-trigger{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--border);background:var(--col-head);border-radius:6px;padding:4px 8px;color:var(--text)}
 .code-source-results small{display:block;padding:6px 10px;color:var(--muted)}
-.code-source-results button{display:block;width:100%;text-align:left;overflow-wrap:anywhere;padding:6px 10px}
+.code-source-results button{overflow-wrap:anywhere}
 .code-source-results button.on{background:var(--sel)}
 .code-pr-pane{min-height:0;overflow:auto}
 .code-pr-diff{margin:0;padding:10px;font:12px/1.6 var(--mono)}
