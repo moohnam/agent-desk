@@ -778,3 +778,49 @@ test('header series identity survives duplicate names, axis changes and large so
   assert.ok(gap<600,'large tables keep the chart near its column headers: '+gap);
  }finally{await browser?.close();await f.close()}
 });
+
+
+test('composite X axes follow header right clicks, ordering and axis moves across file formats', {timeout:45_000},async()=>{
+ const f=await fixture();let browser;
+ const rows=[['2026','1분기','10','4'],['2026','2분기','20','8'],['2027','','30','12'],['2026','1분기','15','6']];
+ f.state.texts['composite.csv']=[['연도','분기','매출','이익'],...rows].map(r=>r.join(',')).join('\n');
+ f.state.texts['composite.tsv']=[['연도','분기','매출','이익'],...rows].map(r=>r.join('\t')).join('\n');
+ f.state.texts['composite.md']='| 연도 | [분기](https://example.com/quarter) | 매출 | 이익 |\n| --- | --- | --- | --- |\n'+rows.map(r=>'| '+r.join(' | ')+' |').join('\n');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  for(const href of ['composite.csv','composite.tsv','composite.md']){
+   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+   const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.querySelectorAll('thead th').length===4),{},href);
+   const right=async n=>{const head=await card.$(`thead th:nth-child(${n})`);const b=await head.boundingBox();await page.mouse.click(b.x+3,b.y+3,{button:'right'});};
+   const labels=()=>card.$$eval('svg[role="img"] text',els=>els.map(e=>e.textContent));
+   await right(2);
+   await page.waitForFunction(el=>el.querySelectorAll('svg[role="img"] rect').length===4,{},card);
+   assert.deepEqual(await labels(),['2026 · 1분기','2026 · 2분기','2027 · (빈 값)','2026 · 1분기'],href);
+   assert.ok(await card.$eval('thead th:nth-child(2)',el=>el.textContent.includes('X2')));
+   const move=await card.$('button[aria-label*="2열"][aria-label*="앞으로"]');assert.ok(move,'X ordering has a keyboard-accessible control');
+   await move.focus();await page.keyboard.press('Enter');
+   assert.deepEqual(await labels(),['1분기 · 2026','2분기 · 2026','(빈 값) · 2027','1분기 · 2026']);
+   if(href.endsWith('.md')){
+    assert.equal(await card.$eval('thead a',el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}))),true,'link context menu remains native');
+    assert.deepEqual(await labels(),['1분기 · 2026','2분기 · 2026','(빈 값) · 2027','1분기 · 2026']);
+   }
+   await right(3);
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0,'moving a Y column to X removes its Y series');
+   await card.$eval('thead th:nth-child(3)',el=>el.click());
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),4,'left click moves the numeric column back to Y');
+   for(let i=0;i<2;i++){
+    const remove=await card.$('button[aria-label*="X축"][aria-label*="제외"]');assert.ok(remove);await remove.click();
+   }
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
+   assert.ok((await card.evaluate(el=>el.textContent)).includes('X축'));
+   const selectors=await card.$$('select');await chooseSelect(page,selectors[0],'0');await chooseSelect(page,selectors[1],'1');
+   assert.deepEqual(await labels(),['2026 · 1분기','2026 · 2분기','2027 · (빈 값)','2026 · 1분기']);
+   const types=await card.$$('select');await chooseSelect(page,types.at(-1),'line');
+   const coordinates=await card.$$eval('svg[role="img"] circle',els=>els.map(e=>Number(e.getAttribute('cx'))));
+   assert.equal(coordinates.length,4);assert.ok(coordinates.every((x,i)=>i===0||x>coordinates[i-1]),'composite lines preserve source row order instead of sorting or aggregating');
+   const titles=await card.$$eval('svg[role="img"] circle title',els=>els.map(e=>e.textContent));
+   assert.ok(titles[0].includes('2026')&&titles[0].includes('1분기')&&titles[0].includes('10'));
+  }
+ }finally{await browser?.close();await f.close()}
+});
