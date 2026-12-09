@@ -18,6 +18,7 @@ test('composer completes project folders and body paths using the runner filesys
  mkdirSync(join(root,'second'));writeFileSync(join(root,'second','second-only.ts'),'x');
  mkdirSync(join(root,'worktree'));writeFileSync(join(root,'worktree','only-here.ts'),'x');
  for(const name of ['hello.ts','hello`tick.ts','hello #new notes','hello #custom-skill notes','hello #new `unsafe` notes'])writeFileSync(join(root,'worktree',name),'x');
+ for(const name of ['directory','dir space',"dir's",'dir"quote'])mkdirSync(join(root,'worktree',name));
  mkdirSync(join(root,'worktree','tick`dir'));writeFileSync(join(root,'worktree','tick`dir','hello.ts'),'x');
  mkdirSync(join(root,'worktree','tagged #new folder'));writeFileSync(join(root,'worktree','tagged #new folder','nested.ts'),'x');
  const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});runtime.exchange();
@@ -60,38 +61,38 @@ test('composer completes project folders and body paths using the runner filesys
   assert.equal(requests[0].directoriesOnly,true);
   await fill('@측정 #new 수정 ./source/hello');await options('hello world.ts');
   await page.$$eval('.compose [role=option]',els=>els.find(e=>e.textContent.includes('hello world.ts')).click());
-  assert.equal(await page.$eval('.compose textarea',e=>e.value),'@측정 #new 수정 "./source/hello world.ts" ');
+  assert.equal(await page.$eval('.compose textarea',e=>e.value),'@측정 #new 수정 `./source/hello world.ts` ');
   await fill('@측정 #new 수정 source/hel');await options('hello.ts');
   await page.keyboard.press('Escape');assert.equal(await page.$('.compose [role=listbox]'),null);
   await fill('@측정 수정 ./only');await options('only-here.ts');
   assert.ok(requests.some(r=>r.directory===join(root,'worktree')+'/./'));
   await fill(`@새프로젝트:test@paths:${root}/sou`);await options('source/');
   assert.ok(requests.some(r=>r.directory.startsWith('test@paths:')));
-  await t.test('closed quoted folder completion preserves its quote, suffix and caret',async()=>{
+  await t.test('quoted folder completion uses closed code and preserves its suffix and caret',async()=>{
    const text='@측정 #new 수정 "./sou" 이후 설명';
    await fill(text);
    for(let i=0;i<7;i++)await page.keyboard.press('ArrowLeft');
    await options('source/');await page.keyboard.press('Tab');
-   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart==='@측정 #new 수정 "./source/'.length);
-   assert.deepEqual(await page.$eval('.compose textarea',el=>({text:el.value,caret:el.selectionStart})),{text:'@측정 #new 수정 "./source/" 이후 설명',caret:'@측정 #new 수정 "./source/'.length});
+   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart==='@측정 #new 수정 `./source/'.length);
+   assert.deepEqual(await page.$eval('.compose textarea',el=>({text:el.value,caret:el.selectionStart})),{text:'@측정 #new 수정 `./source/` 이후 설명',caret:'@측정 #new 수정 `./source/'.length});
    await page.keyboard.type('hel');await options('hello.ts');
   });
-  await t.test('open quoted folder completion stays open until a file is selected',async()=>{
+  await t.test('open quoted folder completion closes code while keeping the caret inside',async()=>{
    await fill('@측정 #new 수정 "./sou');await options('source/');await page.keyboard.press('Tab');
-   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart==='@측정 #new 수정 "./source/'.length);
-   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./source/');
+   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart==='@측정 #new 수정 `./source/'.length);
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./source/`');
    await page.keyboard.type('hel');await options('hello.ts');
    await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello.ts')).click());
-   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./source/hello.ts" ');
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./source/hello.ts` ');
   });
   await t.test('folder names containing an apostrophe and space keep their full path for nested file completion',async()=>{
    await fill('@측정 #new 수정 ./it');await options("it's dir/");await page.keyboard.press('Tab');
-   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/');
-   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart===document.querySelector('.compose textarea').value.length);
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./it\'s dir/`');
+   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart===document.querySelector('.compose textarea').value.length-1);
    await page.keyboard.type('nes');await options('nested.ts');
    assert.equal(requests.at(-1).directory,root+"/./it's dir/");
    await page.keyboard.press('Tab');
-   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/nested.ts" ');
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./it\'s dir/nested.ts` ');
   });
   await t.test('typing after folder completion survives a delayed animation frame',async()=>{
    await fill('@측정 #new 수정 ./it');await options("it's dir/");
@@ -113,11 +114,11 @@ test('composer completes project folders and body paths using the runner filesys
     await page.keyboard.type('n');
     await page.evaluate(()=>window.releaseCompletionFrames());
     await page.keyboard.type('es');
-    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/nes');
+    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./it\'s dir/nes`');
     await options('nested.ts');
     assert.equal(requests.at(-1).directory,root+"/./it's dir/");
     await page.keyboard.press('Tab');
-    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/nested.ts" ');
+    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./it\'s dir/nested.ts` ');
    }finally{await page.evaluate(()=>window.releaseCompletionFrames?.());}
   });
   for(const [name,prefix] of [
@@ -156,13 +157,22 @@ test('composer completes project folders and body paths using the runner filesys
    assert.equal(parseCompose(text).delivery,undefined);
    assert.ok(parseCompose(text).body.includes('#new 이후 설명'));
   });
-  await t.test('unclosed preceding backticks exclude tagged paths while keeping ordinary files',async()=>{
-   await fill('@측정 수정 `참고 ./hel');await options('hello.ts');
-   assert.equal(await page.$$eval('.compose [role=option]',els=>els.some(el=>el.textContent.includes('#'))),false);
-   await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello.ts')).click());
-   const text=await page.$eval('.compose textarea',el=>el.value);
-   assert.equal(text,'@측정 수정 `참고 ./hello.ts ');
-   assert.equal(parseCompose(text).delivery,undefined);
+  for(const [prefix,suffix] of [
+   ['@측정 수정 `참고 ./di',' 뒤`'],
+   ['@측정 수정\n```\n./di','\n```'],
+   ['@측정 수정\n\n    ./di','\n'],
+  ])await t.test('existing code excludes folders that cannot retain their full token: '+JSON.stringify(prefix),async()=>{
+   await fill(prefix+suffix);
+   for(let i=0;i<suffix.length;i++)await page.keyboard.press('ArrowLeft');
+   await options('directory/');
+   const labels=await page.$$eval('.compose [role=option] .k',els=>els.map(el=>el.textContent));
+   assert.deepEqual(labels,['directory/']);
+  });
+  await t.test('unclosed preceding backticks exclude all unsafe body path completions',async()=>{
+   await fill('@측정 수정 `참고 ./hel');
+   await page.waitForFunction(()=>document.querySelector('.compose [role=status]')?.textContent.includes('일치하는 경로가 없습니다'));
+   assert.equal(await page.$$eval('.compose [role=option]',els=>els.length),0);
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 수정 `참고 ./hel');
   });
   for(const prefix of ['@측정 수정 `참고` ', '@측정 수정\n```text\n참고\n```\n'])await t.test('closed code context preserves tagged path completion: '+JSON.stringify(prefix),async()=>{
    await fill(prefix+'./hel');await options('hello #new notes');
@@ -233,10 +243,10 @@ test('composer completes project folders and body paths using the runner filesys
     for(let i=0;i<7;i++)await vim.keyboard.press('ArrowLeft');
     await vim.waitForFunction(()=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes('source/')));
     await vim.keyboard.press('Tab');
-    await vim.waitForFunction(()=>document.querySelector('.compose [data-desk-input]').textContent==='@측정 #new 수정 "./source/" 이후 설명');
+    await vim.waitForFunction(()=>document.querySelector('.compose [data-desk-input]').textContent==='@측정 #new 수정 `./source/` 이후 설명');
     await vim.keyboard.type('hel');
     await vim.waitForFunction(()=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes('hello.ts')));
-    assert.equal(await vim.$eval('.compose [data-desk-input]',el=>el.textContent),'@측정 #new 수정 "./source/hel" 이후 설명');
+    assert.equal(await vim.$eval('.compose [data-desk-input]',el=>el.textContent),'@측정 #new 수정 `./source/hel` 이후 설명');
    }finally{await context.close();}
   });
  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));clearInterval(timer);runtime.close();rmSync(root,{recursive:true,force:true});}
