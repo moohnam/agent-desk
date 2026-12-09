@@ -25,7 +25,8 @@ export class PathCompletion {
       if(this.cache.size>=100)this.cache.delete(this.cache.keys().next().value!);
       this.cache.set(directory,cached);
     }
-    const candidates=cached.entries.filter(e=>e.name.startsWith(request.prefix)&&(!e.name.startsWith('.')||request.prefix.startsWith('.'))&&(!request.directoriesOnly||e.directory||e.link));
+    const prefix=request.prefix.normalize('NFC');
+    const candidates=cached.entries.filter(e=>e.name.normalize('NFC').startsWith(prefix)&&(!e.name.startsWith('.')||prefix.startsWith('.'))&&(!request.directoriesOnly||e.directory||e.link));
     const matches:PathEntry[]=[];
     let links=0,truncated=cached.truncated;
     for(const entry of candidates){
