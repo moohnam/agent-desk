@@ -2,6 +2,7 @@ import {canonicalInput} from '../../../shared/permissions.ts';
 import {normalizePermission} from './permission-request.ts';
 import {claudeToolPermission} from './permission-tool.ts';
 import {profileEnvironment} from './account-profiles.ts';
+import {profileMcpServers} from './profile-mcp.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
 import { randomUUID } from 'node:crypto';
@@ -273,6 +274,14 @@ export const startClaude: StartEngine = (opts) => {
   const permissionContexts=new Map<string,{name:string;input:string;cwd:string;agent?:string}>();
   const managedMcp=claudeMcpOptions(opts.mcp,opts.connectorMcp);
   const mcpEnvironment=opts.claudeConfigDir?profileEnvironment(opts.claudeConfigDir,managedMcp.env):managedMcp.env;
+  let inheritedMcp:ReturnType<typeof profileMcpServers>={};
+  if(opts.claudeConfigDir){
+    try{inheritedMcp=profileMcpServers(opts.claudeConfigDir,opts.cwd);}
+    catch{emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{
+      message:'기본 Claude MCP 설정을 읽지 못해 공유 도구 연결을 생략했습니다. 설정을 확인한 뒤 세션을 다시 시작해 주세요.',
+      reason:'profile_mcp_unavailable',
+    }}});}
+  }
   const q = query({
     prompt: prompts,
     options: {
@@ -286,6 +295,7 @@ export const startClaude: StartEngine = (opts) => {
       ...(opts.subagents && { forwardSubagentText: true }),
       plugins: opts.skillsHome ? [{ type: 'local', path: opts.skillsHome }] : undefined,
       ...managedMcp,
+      mcpServers:{...inheritedMcp,...managedMcp.mcpServers},
       env:mcpEnvironment,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: deskInstructions(opts.skillsHome, opts.instructions) },
       hooks:{PreToolUse:[{hooks:[async input=>{
