@@ -38,7 +38,10 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   await page.$eval('.thread-feed',e=>{e.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));e.scrollTop=100;e.dispatchEvent(new Event('scroll',{bubbles:true}));window.__scrollBefore=e.scrollTop});
   const before=await page.$eval('.thread-feed',e=>{window.__originalThread=e;return e.getBoundingClientRect().width});
-  const clickText=async(selector,text)=>{await page.$$eval(selector,(es,text)=>{const el=es.find(e=>e.textContent.includes(text));if(!el)throw Error('missing '+text);el.click()},text)};
+  const clickText=async(selector,text)=>{
+   const button=await page.waitForFunction((selector,text)=>[...document.querySelectorAll(selector)].find(el=>el instanceof HTMLButtonElement&&el.textContent.includes(text)&&!el.matches(':disabled')&&el.checkVisibility({visibilityProperty:true})),{},selector,text);
+   try{await button.asElement().click()}finally{await button.dispose()}
+  };
   await page.click('[aria-label="Whitelist"]');await page.waitForSelector('.permission-panel');
   await page.waitForFunction(()=>!document.querySelector('.permission-panel').textContent.includes('불러오는 중'));
   if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:'tmp/whitelist-desktop.png'});

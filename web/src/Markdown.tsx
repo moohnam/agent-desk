@@ -13,7 +13,7 @@ import { CopyButton } from './CopyButton.tsx';
 import { CONVERSATION_REMARK_PLUGINS, MARKDOWN_REHYPE_PLUGINS, MARKDOWN_REMARK_PLUGINS } from './markdownMath.ts';
 import { codeBlockText, prepareMarkdown } from './markdownSource.ts';
 import type { Element, ElementContent } from 'hast';
-import { TableChart } from './TableChart.tsx';
+import { ChartHeader, TableChart } from './TableChart.tsx';
 import { MarkdownImage } from './MarkdownImage.tsx';
 
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
@@ -72,14 +72,23 @@ function cellText(node: ElementContent): string {
 function elementChildren(node: Element | undefined, tag:string) {
   return node?.children.filter((child):child is Element=>child.type==='element' && child.tagName===tag) ?? [];
 }
+const DocumentColumns = createContext<ReadonlyMap<Element, number> | null>(null);
+
+function DocumentHeader({node, ...props}:ComponentProps<'th'> & ExtraProps) {
+  const columns = useContext(DocumentColumns);
+  return <ChartHeader {...props} column={node ? columns?.get(node) : undefined}/>;
+}
+
 function DocumentTable(props:ComponentProps<'table'> & ExtraProps) {
   const values=useMemo(()=>{
     const head=elementChildren(elementChildren(props.node,'thead')[0],'tr')[0];
-    const heads=elementChildren(head,'th').map(cellText);
+    const cells=elementChildren(head,'th');
+    const heads=cells.map(cellText);
+    const columns=new Map(cells.map((cell,i)=>[cell,i]));
     const rows=elementChildren(elementChildren(props.node,'tbody')[0],'tr').map(tr=>elementChildren(tr,'td').map(cellText));
-    return {heads,rows};
+    return {heads,rows,columns};
   },[props.node]);
-  return <TableChart {...values}><Table {...props}/></TableChart>;
+  return <DocumentColumns.Provider value={values.columns}><TableChart heads={values.heads} rows={values.rows}><Table {...props}/></TableChart></DocumentColumns.Provider>;
 }
 
 /**
@@ -97,6 +106,7 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
   const components = useMemo<Components>(() => ({
         pre: CodeBlock,
         table: resourceBase ? DocumentTable : Table,
+        th: DocumentHeader,
         img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={resourceBase}/>,
         a: ({ node: _, ...props }) => {
           // A malformed app link is plain text, not a link that opens the desk itself in a new tab.

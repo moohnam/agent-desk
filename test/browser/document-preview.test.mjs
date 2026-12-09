@@ -374,7 +374,7 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'sample.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');
-  assert.equal(await page.$eval(panel+' th:last-child',el=>el.innerText),'day  one\nnext');
+  assert.equal(await page.$eval(panel+' th:last-child',el=>el.firstChild.textContent),'day  one\nnext');
   assert.deepEqual(await page.$$eval(panel+' tbody tr:first-child td',els=>els.map(e=>e.textContent)),['007','hello,\r\nworld']);
   await page.click(panel+' input');
   assert.equal(await page.$eval(panel+' tbody td',el=>el.textContent),'id');
@@ -402,7 +402,7 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
    assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),4);
    assert.deepEqual(await card.evaluate(el=>[...el.querySelectorAll('svg[role="img"] rect title')].map(t=>t.textContent)),
     ['A · 2024 · 10','B · 2024 · 20','A · 2025 · -5','B · 2025 · 12']);
-   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='표 보기').click());
+   await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 숨기기').click());
    assert.equal(await card.evaluate(el=>el.querySelector('tbody td')?.textContent),'A');
   }
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'scores.tsv'}})));
@@ -695,4 +695,149 @@ test('delayed selection uses the current pointer and keeps expanded actions clea
   await page.$eval('.selection-actions details',el=>{el.open=true;});
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await clear();assert.equal(f.state.sends.length,0);
  }finally{await browser?.close();await f.close();}
+});
+
+
+test('table headers toggle chart columns in Markdown, CSV and TSV without hiding the table', {timeout:45_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['headers.csv']='City,Sales,Profit\nA,10,-5\nB,20,12';
+ f.state.texts['headers.tsv']='City\tSales\tProfit\nA\t10\t-5\nB\t20\t12';
+ f.state.texts['headers.md']='| City | **Sales** | [Profit](https://example.com/help) |\n| --- | --- | --- |\n| A | 10 | -5 |\n| B | 20 | 12 |';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  for(const href of ['headers.csv','headers.tsv','headers.md']){
+   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+   const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.querySelectorAll('thead th').length===3),{},href);
+   const header=await card.$('thead th:nth-child(3)');
+   assert.equal(await header.$$eval('button[aria-pressed]',els=>els.length),1,'a numeric header exposes its series toggle');
+   assert.equal(await card.$eval('thead th:first-child button',el=>el.disabled),true,'the X column is not a Y toggle');
+   await header.evaluate(el=>el.click());
+   await page.waitForFunction(el=>el.querySelectorAll('svg[role="img"] rect').length===4,{},card);
+   assert.equal(await card.$$eval('tbody tr',els=>els.length),2,'the source table remains available beside the graph');
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true');
+   const button=await header.$('button[aria-pressed]');await button.focus();await page.keyboard.press('Enter');
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),2);
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'false');
+   await page.keyboard.press('Space');
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),4);
+   await card.evaluate(el=>[...el.querySelectorAll('fieldset input')].at(-1).click());
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'false','checkbox changes also update the header');
+   await header.evaluate(el=>el.click());
+   if(href.endsWith('.md')){
+    assert.equal(await card.$eval('thead th:nth-child(2) strong',el=>el.textContent),'Sales');
+    assert.equal(await header.$eval('a',el=>el.getAttribute('href')),'https://example.com/help');
+    await header.$eval('a',el=>{el.addEventListener('click',event=>event.preventDefault(),{once:true});el.click();});
+    assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true','following a header link must not toggle a series');
+   }
+   const hide=await card.$('button[aria-pressed]');await hide.focus();await page.keyboard.press('Enter');
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
+   assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'true');
+   await header.evaluate(el=>el.click());
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),2);
+   const first=await card.$('thead th:nth-child(2) button');
+   await first.focus();await page.keyboard.press('Space');
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0,'last selected column can be removed using Space');
+   assert.equal(await card.$$eval('fieldset input:checked',els=>els.length),0);
+   for(const label of ['그래프 숨기기','그래프 보기']) await card.evaluate((el,label)=>[...el.querySelectorAll('button')].find(b=>b.textContent===label).click(),label);
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0,'empty selection survives hiding and showing');
+   assert.equal(await card.$$eval('fieldset input:checked',els=>els.length),0);
+   await first.focus();await page.keyboard.press('Enter');
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),2,'Enter restores a selected column from empty');
+  }
+ }finally{await browser?.close();await f.close()}
+});
+
+
+test('header series identity survives duplicate names, axis changes and large source tables', {timeout:30_000}, async()=>{
+ const f=await fixture();let browser;
+ f.state.texts['duplicate.csv']='Year,Value,Value,Note\n'+Array.from({length:100},(_,i)=>`${2000+i},${i+1},${i+2},note`).join('\n');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'duplicate.csv'}})));
+  const card=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent==='duplicate.csv'&&el.querySelectorAll('thead th').length===4));
+  await card.$eval('thead th:nth-child(3)',el=>el.click());
+  const selected=()=>card.$$eval('thead th button[aria-pressed]',els=>els.map(el=>el.getAttribute('aria-pressed')));
+  assert.deepEqual(await selected(),['false','true','true','false']);
+  assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),200);
+  await card.$eval('thead th:nth-child(2)',el=>el.click());
+  assert.deepEqual(await selected(),['false','false','true','false']);
+  assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),100);
+  assert.equal(await card.$eval('thead th:last-child button',el=>el.disabled),true);
+  const x=await card.$('select');await chooseSelect(page,x,'2');
+  assert.equal(await card.$eval('thead th:nth-child(3) button',el=>el.disabled),false,'a numeric X column can move to Y');
+  assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
+  assert.ok((await card.evaluate(el=>el.textContent)).includes('Y축에 표시할 숫자 열을 선택하세요.'));
+  await card.$eval('thead th:first-child',el=>el.click());
+  assert.deepEqual(await selected(),['true','false','false','false']);
+  assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),100);
+  const gap=await card.evaluate(el=>el.querySelector('svg[role="img"]').getBoundingClientRect().top-el.querySelector('thead').getBoundingClientRect().top);
+  assert.ok(gap<600,'large tables keep the chart near its column headers: '+gap);
+ }finally{await browser?.close();await f.close()}
+});
+
+
+test('composite X axes follow header right clicks, ordering and axis moves across file formats', {timeout:45_000},async()=>{
+ const f=await fixture();let browser;
+ const rows=[['2026','1분기','10','4'],['2026','2분기','20','8'],['2027','','30','12'],['2026','1분기','15','6']];
+ f.state.texts['composite.csv']=[['연도','분기','매출','이익'],...rows].map(r=>r.join(',')).join('\n');
+ f.state.texts['composite.tsv']=[['연도','분기','매출','이익'],...rows].map(r=>r.join('\t')).join('\n');
+ f.state.texts['composite.md']='| 연도 | [분기](https://example.com/quarter) | 매출 | 이익 |\n| --- | --- | --- | --- |\n'+rows.map(r=>'| '+r.join(' | ')+' |').join('\n');
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  for(const href of ['composite.csv','composite.tsv','composite.md']){
+   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+   const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.querySelectorAll('thead th').length===4),{},href);
+   const right=async n=>{const head=await card.$(`thead th:nth-child(${n})`);const b=await head.boundingBox();await page.mouse.click(b.x+3,b.y+3,{button:'right'});};
+   const labels=()=>card.$$eval('svg[role="img"] text',els=>els.map(e=>e.textContent));
+   await right(2);
+   await page.waitForFunction(el=>el.querySelectorAll('svg[role="img"] rect').length===4,{},card);
+   assert.deepEqual(await labels(),['2026 · 1분기','2026 · 2분기','2027 · (빈 값)','2026 · 1분기'],href);
+   assert.ok(await card.$eval('thead th:nth-child(2)',el=>el.textContent.includes('X2')));
+   const move=await card.$('button[aria-label*="2열"][aria-label*="앞으로"]');assert.ok(move,'X ordering has a keyboard-accessible control');
+   await move.focus();await page.keyboard.press('Enter');
+   assert.deepEqual(await labels(),['1분기 · 2026','2분기 · 2026','(빈 값) · 2027','1분기 · 2026']);
+   if(href.endsWith('.md')){
+    assert.equal(await card.$eval('thead a',el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}))),true,'link context menu remains native');
+    assert.deepEqual(await labels(),['1분기 · 2026','2분기 · 2026','(빈 값) · 2027','1분기 · 2026']);
+   }
+   await right(3);
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0,'moving a Y column to X removes its Y series');
+   await card.$eval('thead th:nth-child(3)',el=>el.click());
+   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),4,'left click moves the numeric column back to Y');
+   for(let i=0;i<2;i++){
+    const remove=await card.$('button[aria-label*="X축"][aria-label*="제외"]');assert.ok(remove);await remove.click();
+   }
+   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
+   assert.ok((await card.evaluate(el=>el.textContent)).includes('X축'));
+   const selectors=await card.$$('select');await chooseSelect(page,selectors[0],'0');await chooseSelect(page,selectors[1],'1');
+   assert.deepEqual(await labels(),['2026 · 1분기','2026 · 2분기','2027 · (빈 값)','2026 · 1분기']);
+   const types=await card.$$('select');await chooseSelect(page,types.at(-1),'line');
+   const coordinates=await card.$$eval('svg[role="img"] circle',els=>els.map(e=>Number(e.getAttribute('cx'))));
+   assert.equal(coordinates.length,4);assert.ok(coordinates.every((x,i)=>i===0||x>coordinates[i-1]),'composite lines preserve source row order instead of sorting or aggregating');
+   const titles=await card.$$eval('svg[role="img"] circle title',els=>els.map(e=>e.textContent));
+   assert.ok(titles[0].includes('2026')&&titles[0].includes('1분기')&&titles[0].includes('10'));
+  }
+ }finally{await browser?.close();await f.close()}
+});
+
+
+test('long composite labels keep bounded ticks and complete accessible values',async()=>{
+ const f=await fixture();let browser;const long='긴이름😀'.repeat(400);
+ f.state.texts['long-axis.csv']=`${'Column'.repeat(30)},분기,매출\n${long},1분기,10\n서울,2분기,20`;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:390,height:844});await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'long-axis.csv'}})));
+  await page.waitForSelector('.document-card thead th');
+  await page.$eval('.document-card thead th:nth-child(2)',el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2})));
+  await page.waitForSelector('.document-card svg[role="img"]');
+  const axis=await page.$eval('.document-card svg[role="img"]',svg=>({height:svg.viewBox.baseVal.height,tspans:[...svg.querySelectorAll('text')].map(t=>t.querySelectorAll('tspan').length),label:svg.querySelector('text').getAttribute('aria-label'),title:svg.querySelector('rect title').textContent}));
+  assert.ok(axis.height<=211);assert.ok(axis.tspans.every(n=>n<=3));assert.equal(axis.label,long+' · 1분기');assert.ok(axis.title.includes(long));
+  assert.ok(await page.$eval('.chart-axis-selects',el=>{const b=el.getBoundingClientRect();return [...el.querySelectorAll('.select-trigger')].every(t=>t.getBoundingClientRect().right<=b.right+1);}), 'long column names keep X selectors inside the mobile controls');
+ }finally{await browser?.close();await f.close()}
 });
