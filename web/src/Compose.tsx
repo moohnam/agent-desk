@@ -648,7 +648,6 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const text = answerTarget ? draft.text : replyDraftText(draft);
   const setText = (value: string) => updateDraft({ text: value });
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState<string | null>(null);
   const shortcut = useRef(new QueuedShortcut());
   const revision = useRef(0);
   const mounted = useRef(true);
@@ -695,7 +694,6 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     setBusy(true);
     try {
       await api.sendQueuedNow(target.taskId, target.queuedId);
-      setSent('방금 대기열에 넣은 메시지를 바로 보냈습니다.');
     } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
@@ -706,11 +704,10 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       answerBusy.current = true; setBusy(true); shortcut.current.reset();
       const unchanged = revision.current, submitted = getDraft(draftKey);
       try {
-        const receipt = await submitAnswer(answerTarget, text);
+        await submitAnswer(answerTarget, text);
         if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submitted)) {
           setDraft(draftKey, null, { empty: true }); setText('');
         }
-        setSent(['답변을 반영했습니다. 여러 질문은 모든 답을 모아 보냅니다.', receipt?.notice].filter(Boolean).join(' '));
       } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
       finally { answerBusy.current = false; setBusy(false); }
       return;
@@ -734,12 +731,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       scheduledAttempt.current = undefined;
       setText('');
     }
-    setSent([r.shared_pending ? (reservation ? '허브에 예약 요청을 보관했습니다. 공유 러너가 받으면 예약이 확정됩니다.' : new SharedPending().message) : r.task_id !== task.id ? `${delivery === 'fork' ? '포크한 ' : ''}새 작업을 시작했습니다. 피드에서 이어 볼 수 있습니다.`
-      : attempt ? `${scheduledTime.format(new Date(attempt.at))}에 전송을 예약했습니다.`
-      : r.answered ? '에이전트의 질문에 이 답글로 답했습니다.'
-      : r.queued_id && task.runner_id?.startsWith('remote-') && task.runner_connected === false ? '메시지를 보관했습니다. 러너 재연결 후 순서대로 전달합니다.'
-      : r.queued_id ? `대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.${fromShortcut ? ' 입력을 바꾸지 않고 ⌘Enter를 한 번 더 누르면 지금 보냅니다.' : ''}`
-      : running && delivery !== 'now' && content ? '대기열에 넣었습니다. 지금 턴이 끝나면 보냅니다.' : null, r.notice].filter(Boolean).join(' ') || null);
+
     if (request !== null) await promote(shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined));
   };
 
@@ -753,7 +745,6 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     const input = inputRef.current;
     if (input && 'replaceRange' in input) input.replaceRange(0, editorText(text).length, next);
     else setText(next);
-    setSent(null);
     requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(message.length, message.length); });
     try { await api.cancelQueued(task.id, q.id); }
     catch (e) {
@@ -763,25 +754,10 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     }
   };
 
-  const how = content ? deliveryText(task, delivery) : null;
-  const emptyHint = !text.trim() && !answerTarget && task.source !== 'external' ? deliveryText(task, undefined) : null;
-  const newMode = delivery === 'new' ? ` · 새 작업 승인 ${MODE_LABEL[c.mode ?? DEFAULT_MODE]}` : '';
-  // A #new or #fork reply carries its tags into the new task instead of switching this task.
-  const switches = branch ? '' : [c.mode && MODE_LABEL[c.mode], c.model && modelLabel(c.model), c.effort && `effort ${c.effort}`]
-    .filter(Boolean).join(' · ');
-  const note = c.problem ? {warn:true,text:c.problem}
-    : scheduleError ? { warn: true, text: scheduleError }
-    : scheduled ? { warn: false, text: scheduled.relativeMinutes
-      ? `보낸 시각에서 ${scheduled.relativeMinutes}분 뒤에 전송을 예약합니다.`
-      : `${scheduledTime.format(new Date(scheduled.at))}에 전송을 예약합니다.` }
-    : otherEngine ? { warn: true, text: `이 작업은 ${name}로 진행 중입니다. 엔진은 새 작업에서만 고를 수 있습니다.` }
-    : problem ? { warn: true, text: `${problem}.` }
-    : branch && !content ? { warn: true, text: `#${delivery}로 맡길 지시를 함께 쓰세요.` }
-    : switches ? { warn: false, text: `보내면 ${switches}로 전환${content ? '하고 이어서 지시합니다' : '만 합니다'}${modelTag && running ? ' (모델·effort는 다음 턴부터)' : ''}${how ? ` · ${how}` : ''}.` }
-    : how ? { warn: false, text: `${how}${newMode}${c.skills.length ? ` · 스킬 ${c.skills.map((k) => `#${k}`).join(' ')}` : ''}` }
-    : c.skills.length ? { warn: false, text: `이 답글에 스킬 ${c.skills.map((k) => `#${k}`).join(' ')}을 씁니다.` }
-    : sent ? { warn: false, text: sent }
-    : emptyHint ? { warn: false, text: emptyHint } : null;
+  const warning = c.problem ?? scheduleError
+    ?? (otherEngine ? `이 작업은 ${name}로 진행 중입니다. 엔진은 새 작업에서만 고를 수 있습니다.`
+      : problem ? `${problem}.`
+      : branch && !content ? `#${delivery}로 맡길 지시를 함께 쓰세요.` : null);
   const waitingCount = task.queued?.filter(q => !q.scheduled_at).length ?? 0;
 
   return (
@@ -814,13 +790,13 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       )}
       <AnswerDestination taskId={task.id} />
       <div className="to"><b>@{name}</b>에게 답글 · {task.project_name}#{task.seq}</div>
-      <ReplyComposer value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); setSent(null); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+      <ReplyComposer value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}
         submitDisabled={busy || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
-        {note && <div className={`reply-note${note.warn ? ' warn' : ''}`}>{note.text}</div>}
+        {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>
   );
