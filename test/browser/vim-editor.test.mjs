@@ -379,12 +379,13 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('[role="dialog"][aria-label="거절 사유"]');
       await page.keyboard.press('Escape');
       await page.click(post);
-      await page.evaluate(() => {window.__approvalResponseAt=performance.now();});
       await Promise.all([
         page.waitForRequest(req => req.url().endsWith('/api/approvals/ap2') && req.method() === 'POST'),
         page.keyboard.press('y'),
       ]);
       assert.equal(approvals,1);
+      // Start the interval after the observed POST, once the app has armed its guard.
+      await page.evaluate(() => {window.__approvalResponseAt=performance.now();});
       await page.keyboard.press('a');
       const push = message => page.evaluate(async message => {
         await fetch('/__fixture/subagent-message', {method:'POST',body:JSON.stringify(message)});
