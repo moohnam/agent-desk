@@ -1,5 +1,6 @@
 import {canonicalInput} from '../../../shared/permissions.ts';
 import {normalizePermission} from './permission-request.ts';
+import {claudeToolPermission} from './permission-tool.ts';
 import {profileEnvironment} from './account-profiles.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
@@ -270,6 +271,8 @@ export const startClaude: StartEngine = (opts) => {
 
   // Tool-specific hook context, never the parent session's guessed working directory.
   const permissionContexts=new Map<string,{name:string;input:string;cwd:string;agent?:string}>();
+  const managedMcp=claudeMcpOptions(opts.mcp,opts.connectorMcp);
+  const mcpEnvironment=opts.claudeConfigDir?profileEnvironment(opts.claudeConfigDir,managedMcp.env):managedMcp.env;
   const q = query({
     prompt: prompts,
     options: {
@@ -282,8 +285,8 @@ export const startClaude: StartEngine = (opts) => {
       // Subagents' own words, not just their tool calls (subagentTracker).
       ...(opts.subagents && { forwardSubagentText: true }),
       plugins: opts.skillsHome ? [{ type: 'local', path: opts.skillsHome }] : undefined,
-      ...claudeMcpOptions(opts.mcp, opts.connectorMcp),
-      ...(opts.claudeConfigDir && {env:profileEnvironment(opts.claudeConfigDir,claudeMcpOptions(opts.mcp, opts.connectorMcp).env)}),
+      ...managedMcp,
+      env:mcpEnvironment,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: deskInstructions(opts.skillsHome, opts.instructions) },
       hooks:{PreToolUse:[{hooks:[async input=>{
         if(input.hook_event_name==='PreToolUse'){
@@ -293,7 +296,8 @@ export const startClaude: StartEngine = (opts) => {
         }
         return {};
       }]}]},
-      canUseTool: (toolName, input, { signal, toolUseID, blockedPath, suppressAlwaysAllowRule, matchedAskRule, defaultToNo, agentID }) => new Promise<PermissionResult>((resolve) => {
+      canUseTool: (toolName, input, { signal, toolUseID, blockedPath, suppressAlwaysAllowRule, matchedAskRule, defaultToNo, agentID, mcpServer }) => new Promise<PermissionResult>((resolve) => {
+        if(signal.aborted){resolve({behavior:'deny',message:'Request aborted'});return;}
         const approvalId = randomUUID();
         pending.set(approvalId, { resolve, input });
         signal.addEventListener('abort', () => {
@@ -305,7 +309,16 @@ export const startClaude: StartEngine = (opts) => {
         const context=permissionContexts.get(toolUseID);permissionContexts.delete(toolUseID);
         let cwd: string|undefined;
         try{if(context?.name===toolName&&context.agent===agentID&&context.input===canonicalInput(input))cwd=context.cwd;}catch{/* Keep manual. */}
-        emit({ type: 'approval_request', sessionId, approvalId, toolName, input, permission:normalizePermission('claude','claude.'+toolName,{...input,cwd,blockedPath,suppressAlwaysAllowRule,matchedAskRule,defaultToNo},toolUseID) });
+        const publish=(permission:import('../../../shared/permissions.ts').PermissionRequest)=>{
+          // Inventory lookup may finish after cancellation or engine shutdown.
+          if(pending.has(approvalId)&&!signal.aborted)emit({type:'approval_request',sessionId,approvalId,toolName,input,permission});
+        };
+        if(toolName.startsWith('mcp__')||mcpServer){
+          void claudeToolPermission({toolName,input,toolUseId:toolUseID,mcpServer,agentID,contextVerified:cwd!==undefined,signal,
+            blockedPath,suppressAlwaysAllowRule,matchedAskRule,defaultToNo},()=>q.mcpServerStatus(),
+            {excludedUrls:[opts.mcp?.url,opts.connectorMcp?.url].filter((u):u is string=>!!u)})
+            .then(publish).catch(()=>publish({version:1,engine:'claude',method:'claude.'+toolName,kind:'tool',lifetime:'once',toolUseId:toolUseID,supported:false,reasonCode:'tool_inventory_unavailable',reason:'MCP 승인 정보를 확인하지 못했습니다'}));
+        }else publish(normalizePermission('claude','claude.'+toolName,{...input,cwd,blockedPath,suppressAlwaysAllowRule,matchedAskRule,defaultToNo},toolUseID));
       }),
     },
   });

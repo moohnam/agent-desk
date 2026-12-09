@@ -39,3 +39,13 @@ test('a slow consumer closes without retaining unbounded data; late opens cannot
  res.writableLength=8*1024*1024;send({type:'runner',connected:true});assert.equal(res.destroyed,true);assert.equal(signal?.aborted,true);
  const count=res.frames.length;opened();assert.equal(res.frames.length,count);
 });
+
+test('permission revision hints traverse source SSE without an approval or runner outbox contract',()=>{
+ const res=new Response();let send:(m:any)=>void=()=>{};
+ multiplexStream(res as unknown as ServerResponse,{allowed:()=>true,sources:()=>[],access:()=>()=>{},local:receive=>{send=receive;return()=>{};},stream:async()=>{}});
+ try{
+  send({type:'permission_rules',revision:'revision-only'});
+  send({type:'runner',connected:true});
+  assert.deepEqual(res.packets().filter(p=>p.message).map(p=>p.message),[{type:'permission_rules',revision:'revision-only'},{type:'runner',connected:true}]);
+ }finally{res.destroy();}
+});

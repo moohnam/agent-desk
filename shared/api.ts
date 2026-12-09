@@ -163,6 +163,7 @@ export type HubMessage<E = WireEvent, A = Approval> =
   | { type: 'subagent_event'; event: SubagentEvent }
   | { type: 'approval'; approval: A }
   | { type: 'question'; question: Question }
+  | { type: 'permission_rules'; revision: string }
   | { type: 'runner'; connected: boolean; problem?: RunnerConnectionProblem }
   | { type: 'runners'; runners: import('./remote.ts').RemoteRunnerView[] }
   | { type: 'channel'; channel: Channel }

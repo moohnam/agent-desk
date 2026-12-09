@@ -1132,3 +1132,83 @@ test('legacy oversized delivery settles without blocking following work or repla
   }
  }finally{await links.close();store.database.close();await stop(server);f.close();}
 });
+
+test('shared Whitelist GET PUT authenticates, rolls back incomplete grants, and replays atomic approval once',async()=>{
+ const f=fixture(),authority=f.runtime.workspace.server(),url=await listen(authority);
+ const peer=f.runtime.workspace.grant('whitelist-owner');
+ const headers={'content-type':'application/json',authorization:`Bearer ${peer.token}`,'x-workspace-id':f.runtime.workspace.id};
+ const execute=(method:string,path:string,body:Record<string,unknown>,id=randomUUID())=>fetch(url+'/v1/operation',{method:'POST',headers,body:JSON.stringify({id,method,path,body})});
+ try{
+  const created=await execute('POST','/compose',{text:`@whitelist:shared@worker:${f.project} #claude #ask initial`});assert.equal(created.status,201);
+  const task=await created.json() as any;f.runtime.exchange();
+  const path=`/tasks/${task.id}/permission-rules`,readUrl=url+'/v1/read?path='+encodeURIComponent(path);
+  assert.equal((await fetch(readUrl)).status,401);
+  assert.equal((await fetch(readUrl,{headers:{...headers,'x-workspace-id':'wrong'}})).status,409);
+  const read=async()=>{const response=await fetch(readUrl,{headers});assert.equal(response.status,200);return await response.json() as any;};
+  const initial=await read();assert.deepEqual(initial.items,[]);
+  const rule={id:'shared-rule',scope:'thread',scopeId:task.id,engines:'*',kind:'command',runnerId:initial.runnerId,target:'git status',match:'exact',cwd:f.project};
+  const start=f.starts[0];
+  const ask=(id:string)=>{start.emit({type:'approval_request',sessionId:start.sessionId,approvalId:id,toolName:'Bash',input:{command:'git status'},permission:{version:1,engine:'claude',method:'claude.Bash',supported:true,kind:'command',lifetime:'once',cwd:f.project,command:['git','status']}});f.runtime.exchange();};
+  ask('shared-request');ask('other-pending');
+  const failed=await execute('PUT',path,{rules:{...initial,items:[{...rule,target:'git diff'}]},approvalId:'shared-request'});
+  assert.equal(failed.status,400);assert.deepEqual((await read()).items,[]);f.runtime.exchange();assert.deepEqual(f.approved,[]);
+  const operationId=randomUUID(),body={rules:{...initial,items:[rule]},approvalId:'shared-request'};
+  const saved=await execute('PUT',path,body,operationId);assert.equal(saved.status,200);const result=await saved.json();
+  f.runtime.exchange();assert.deepEqual(f.approved,['shared-request']);
+  assert.equal(f.runtime.hub.store.getApproval('other-pending')?.status,'pending');
+  assert.deepEqual(await (await execute('PUT',path,body,operationId)).json(),result);f.runtime.exchange();assert.deepEqual(f.approved,['shared-request']);
+  const current=await read();assert.deepEqual(current.items,[rule]);
+  assert.equal((await execute('PUT',path,{rules:{...initial,items:[]}})).status,409);
+  const forbidden={...rule,id:'wrong-owner',scope:'thread',scopeId:'another-task'};
+  assert.equal((await execute('PUT',path,{rules:{...current,items:[forbidden]}})).status,400);
+  assert.deepEqual((await read()).items,[rule]);
+  ask('later-request');f.runtime.exchange();assert.deepEqual(f.approved,['shared-request','later-request']);
+ }finally{await stop(authority);f.close();}
+});
+
+test('shared raw tool input uses nonpersistent delivery and owner receipts across failure and restart',async()=>{
+ const f=fixture(),authority=f.runtime.workspace.server(),url=await listen(authority);
+ const peer=f.runtime.workspace.grant('private-input'),store=new Store(join(f.dir,'private-gateway.db'));let links=new WorkspaceLinks(store);
+ const link=await links.attach({name:'private-input',url,token:peer.token});
+ const gateway=createServer((req,res)=>{void links.proxy(link.id,req.url!,req,res).catch(error=>{res.writeHead(error.status??500,{'content-type':'application/json'}).end(JSON.stringify({error:error.message}));});});
+ const gatewayUrl=await listen(gateway);
+ try{
+  const task=f.runtime.workspace.execute(peer.id,{id:randomUUID(),method:'POST',path:'/compose',body:{text:`@private:shared@worker:${f.project} #claude #ask original`}}).body;f.runtime.exchange();
+  const path=`/tasks/${task.id}/permission-rules`,view=f.runtime.hub.permissionRules(task.id);
+  const rule={id:'secret-rule',scope:'thread',scopeId:task.id,engines:'*',kind:'tool',runnerId:view.runnerId,target:'lookup',connection:'verified',match:'exact',input:{token:'never-persist-this-tool-input'}};
+  const body={rules:{...view,items:[rule]}},id=randomUUID();
+  const put=(body:unknown,operationId=id)=>fetch(gatewayUrl+path,{method:'PUT',headers:{'content-type':'application/json','x-desk-operation-id':operationId},body:JSON.stringify(body)});
+  const assertPrivate=()=>{
+   assert.equal((store.database.prepare('SELECT count(*) n FROM workspace_delivery').get() as any).n,0);
+   for(const row of store.database.prepare('SELECT * FROM workspace_permission_direct').all())assert.equal(JSON.stringify(row).includes('never-persist'),false);
+  };
+  const original=(links as any).request.bind(links);let lost=true;
+  (links as any).request=async(...args:any[])=>{const result=await original(...args);if(args[1]==='/v1/operation'&&lost){lost=false;throw Error('response lost after owner commit');}return result;};
+  assert.equal((await put(body)).status,503);assertPrivate();
+  const saved=f.runtime.hub.permissionRules(task.id);assert.equal(saved.items.length,1);assert.equal(saved.items[0].input,undefined);
+  const ownerReceipt=f.runtime.hub.store.database.prepare('SELECT result FROM workspace_receipt WHERE id=?').get(id);assert.equal(JSON.stringify(ownerReceipt).includes('never-persist'),false);
+  await links.close();links=new WorkspaceLinks(store);
+  const replay=await put(body);assert.equal(replay.status,200);assert.deepEqual(await replay.json(),saved);assertPrivate();
+  assert.equal((await put({rules:{...view,items:[{...rule,target:'different'}]}})).status,409);assertPrivate();
+  const stale=await put(body,randomUUID());assert.equal(stale.status,409);assertPrivate();
+  const invalid=await put({rules:{...saved,items:[{...rule,scopeId:'other-task'}]}},randomUUID());assert.equal(invalid.status,400);assertPrivate();
+  const notReceived=randomUUID(),current=f.runtime.hub.permissionRules(task.id),newBody={rules:{...current,items:[{...rule,input:{token:'never-persist-retry'}}]}};
+  const active=(links as any).request.bind(links);let offline=true;
+  (links as any).request=(...args:any[])=>{if(offline)throw Error('offline before delivery');return active(...args);};
+  assert.equal((await put(newBody,notReceived)).status,503);assertPrivate();offline=false;
+  assert.equal((await put(newBody,notReceived)).status,200);assertPrivate();
+  const digestOnly=f.runtime.hub.permissionRules(task.id);
+  assert.equal((await put({rules:digestOnly},randomUUID())).status,200);
+  assert.equal((store.database.prepare('SELECT count(*) n FROM workspace_delivery').get() as any).n,1,'digest-only writes keep existing durable delivery');
+  assert.throws(()=>links.enqueue(link.id,{id:randomUUID(),method:'PUT',path,body}),/비영속/);
+  const wider={rules:{...f.runtime.hub.permissionRules(task.id),items:[{...rule,match:'inputs'}]}};
+  assert.equal((await put(wider,randomUUID())).status,200);
+  assert.equal((store.database.prepare('SELECT count(*) n FROM workspace_delivery').get() as any).n,1,'unused broad-rule input also bypasses the queue');
+  store.database.prepare('UPDATE workspace_link SET workspace_id=? WHERE id=?').run('wrong-owner',link.id);
+  assert.equal((await put(wider,randomUUID())).status,409);
+  store.database.prepare('UPDATE workspace_link SET workspace_id=? WHERE id=?').run(f.runtime.workspace.id,link.id);
+  f.runtime.workspace.revoke(peer.id);assert.equal((await put(wider,randomUUID())).status,401);
+  assert.equal(JSON.stringify(store.database.prepare('SELECT * FROM workspace_delivery').all()).includes('never-persist'),false);
+  assert.equal(JSON.stringify(store.database.prepare('SELECT * FROM workspace_permission_direct').all()).includes('never-persist'),false);
+ }finally{await stop(gateway);await links.close();store.database.close();await stop(authority);f.close();}
+});

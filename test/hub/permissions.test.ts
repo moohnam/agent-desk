@@ -1,3 +1,5 @@
+import {Store} from '../../hub/src/db.ts';
+import {permissionInputDigest,privatePermissionRequest,readPermissionRules,migratePermissionInputs} from '../../hub/src/permissions.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,symlinkSync,rmSync,realpathSync} from 'node:fs';
@@ -31,12 +33,13 @@ test('files require every action and target, turn permissions cannot use one-cal
  assert.equal(matchingRules({...q,targets:[{path:'/workspace',action:'write'}]},[r],context).length,0);
  assert.equal(matchingRules(q,[{...r,match:'exact'}],context).length,0);
 });
-test('tool input is structural, connection-specific, and cannot satisfy command requests',()=>{
- const q:PermissionRequest={...command,kind:'tool',connection:'verified-connection',tool:'search',input:{b:2,a:1}};
- const r:PermissionRule={...rule,kind:'tool',target:'search',connection:'verified-connection',input:{a:1,b:2}};
+test('tool input is structural, connection-specific, and cannot satisfy command requests',t=>{
+ const store=new Store(':memory:');t.after(()=>store.database.close());
+ const q:PermissionRequest={...command,kind:'tool',connection:'verified-connection',tool:'search',inputDigest:permissionInputDigest(store,{b:2,a:1})};
+ const r:PermissionRule={...rule,kind:'tool',target:'search',connection:'verified-connection',inputDigest:permissionInputDigest(store,{a:1,b:2})};
  assert.equal(matchingRules(q,[r],context).length,1);
  assert.equal(matchingRules({...q,connection:'other'},[r],context).length,0);
- assert.equal(matchingRules({...q,input:{a:'1',b:2}},[r],context).length,0);
+ assert.equal(matchingRules({...q,inputDigest:permissionInputDigest(store,{a:'1',b:2})},[r],context).length,0);
  assert.equal(matchingRules(command,[{...r,match:'connection'}],context).length,0);
  assert.equal(canonicalInput({b:2,a:1}),canonicalInput({a:1,b:2}));
  assert.throws(()=>validateRule({...rule,id:123}));
@@ -53,4 +56,36 @@ test('actual host paths, missing targets, native scope widening and unknown prof
  assert.equal(turn.supported,true);assert.deepEqual(turn.targets?.map(t=>t.action),['write','read','delete']);
  for(const permissions of [{network:{enabled:true},fileSystem:{read:[dir]}},{fileSystem:{read:[dir],entries:[]}}])assert.equal(normalizePermission('codex','codex.permissions',{permissions}).supported,false);
  for(const engine of ['claude','codex','agy'])assert.equal(normalizePermission(engine,engine+'.AskUserQuestion',{}).supported,false);
+});
+
+test('manual command diagnostics preserve the reason without copying restricted context',()=>{
+ const fields={blockedPath:'blocked_path',suppressAlwaysAllowRule:'persistent_rule_disabled',networkApprovalContext:'network_permission',environmentId:'execution_environment',kind:'non_command_request'};
+ for(const [field,code] of Object.entries(fields)){
+  const result=normalizePermission('codex','codex.command',{command:'git status',cwd:process.cwd(),[field]:'secret-context'});
+  assert.equal(result.supported,false);assert.equal(result.reasonCode,code);assert.equal(JSON.stringify(result).includes('secret-context'),false);
+ }
+ assert.equal(normalizePermission('codex','codex.command',{command:'git status && echo yes',cwd:process.cwd()}).reasonCode,'command_syntax');
+ assert.equal(normalizePermission('codex','codex.command',{command:'git status'}).reasonCode,'unverified_cwd');
+});
+
+test('legacy rules and proof inputs migrate once without rewriting original approval records',t=>{
+ const store=new Store(':memory:');t.after(()=>store.database.close());
+ const input={token:'legacy-private-token',order:[1,null,'1']};
+ const legacy={...rule,kind:'tool' as const,connection:'connection',target:'tool',input};
+ store.setSetting('permission_rules_v1',JSON.stringify({revision:'legacy',items:[legacy]}));
+ store.database.prepare("INSERT INTO event(session_id,task_id,ts,kind,payload_json) VALUES ('session','thread','now','approval',?)").run(JSON.stringify({input,whitelist:{rules:[legacy],revision:'legacy',at:'now'}}));
+ store.database.prepare("INSERT INTO approval VALUES ('approval','session','thread','tool',?,'pending','now')").run(JSON.stringify(input));
+ store.setApprovalPermission('approval',{version:1,engine:'codex',method:'codex.tool',supported:true,kind:'tool',lifetime:'once',connection:'connection',tool:'tool',input});
+ const migrated=readPermissionRules(store);assert.equal(migrated.revision,'legacy');
+ assert.equal(JSON.stringify(migrated).includes('legacy-private-token'),false);
+ assert.equal(migrated.items[0].inputDigest,permissionInputDigest(store,input));
+ const event=store.database.prepare('SELECT payload_json FROM event').get() as {payload_json:string};const payload=JSON.parse(event.payload_json);
+ assert.deepEqual(payload.input,input);assert.equal(JSON.stringify(payload.whitelist).includes('legacy-private-token'),false);
+ assert.deepEqual(store.getApproval('approval')?.input,input);
+ assert.equal(store.approvalPermission('approval')?.input,undefined);
+ assert.equal(store.approvalPermission('approval')?.inputDigest,migrated.items[0].inputDigest);
+ const key=store.setting('permission_input_hmac_v1');migratePermissionInputs(store);assert.equal(store.setting('permission_input_hmac_v1'),key);
+ const other=new Store(':memory:');try{assert.notEqual(permissionInputDigest(other,input),migrated.items[0].inputDigest);}finally{other.database.close();}
+ assert.equal(privatePermissionRequest(store,{...store.approvalPermission('approval')})?.supported,false,'runner cannot substitute a digest for original input');
+ store.setSetting('permission_input_hmac_v1','corrupt');assert.throws(()=>permissionInputDigest(store,input),/비교 키/);
 });

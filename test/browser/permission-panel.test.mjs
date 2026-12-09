@@ -1,3 +1,4 @@
+import {chooseSelect} from './select-control.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
@@ -8,7 +9,7 @@ import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 test('Whitelist panel preserves thread geometry/draft and guards dirty navigation and save failure',{timeout:60000},async()=>{
  const data=interactionData(24,'long'),dist=resolve(import.meta.dirname,'../../web/dist');
- let rules={revision:'initial',items:[]},fail=false,puts=0;const streams=new Set();let holdNext=false,releaseRead,readStarted;
+ let rules={revision:'initial',items:[]},fail=false,puts=0,lastSubmitted;const streams=new Set();let holdNext=false,releaseRead,readStarted;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   if(url.pathname==='/api/streams'){streams.add(res);req.on('close',()=>streams.delete(res));res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
@@ -16,7 +17,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
    let body=data(url)??[];
    if(/\/tasks\/t[0-9]+\/events$/.test(url.pathname)){const index=Number(url.pathname.split('/')[3].slice(1));body={events:data.data[index],more:false};}
    if(url.pathname.endsWith('/permission-rules')){
-    if(req.method==='PUT'){puts++;let raw='';for await(const chunk of req)raw+=chunk;if(fail==='pending'){fail=true;res.writeHead(202,{'content-type':'application/json'}).end(JSON.stringify({shared_pending:true,operation_id:req.headers['x-desk-operation-id']}));return;}if(fail){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'다른 화면에서 변경됐습니다'}));return;}rules={...JSON.parse(raw).rules,revision:'saved'+puts};}
+    if(req.method==='PUT'){puts++;let raw='';for await(const chunk of req)raw+=chunk;if(fail==='pending'){fail=true;res.writeHead(202,{'content-type':'application/json'}).end(JSON.stringify({shared_pending:true,operation_id:req.headers['x-desk-operation-id']}));return;}if(fail&&fail!=='truncated'){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'다른 화면에서 변경됐습니다'}));return;}lastSubmitted=JSON.parse(raw).rules;rules={...lastSubmitted,items:lastSubmitted.items.map(r=>{if(r.kind!=='tool'||r.match!=='exact'||!Object.hasOwn(r,'input'))return r;const {input,...rest}=r;return {...rest,inputDigest:'hmac-sha256:'+'b'.repeat(64)}}),revision:'saved'+puts};if(fail==='truncated'){res.writeHead(200,{'content-type':'application/json'}).end('{');return;}}
     body={...rules,taskId:url.pathname.split('/')[3],projectId:'project',runnerId:'runner',cwd:'/work'};
     if(req.method==='GET'&&holdNext){holdNext=false;const snapshot=JSON.stringify(body);res.writeHead(200,{'content-type':'application/json','cache-control':'no-store','x-fixture-delayed':'1'});res.flushHeaders();releaseRead=()=>res.end(snapshot);readStarted();return;}
    }
@@ -46,6 +47,14 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await page.type('.permission-editor label input','git status');
   await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('[aria-modal=true]');
   await clickText('[aria-modal=true] button','계속 편집');assert.ok(await page.$('.permission-editor'));
+  fail='truncated';await page.click('.permission-body > .form-actions .primary');
+  await page.waitForFunction(()=>document.querySelector('[role=alert]')?.textContent.includes('응답을 확인하지 못했습니다'));
+  assert.equal(rules.items.length,1,'서버 저장이 끝난 후 응답만 잘립니다');
+  assert.equal(puts,1,'잘린 응답 때문에 저장을 자동 재전송하지 않습니다');
+  assert.equal(await page.$eval('.permission-editor label input',e=>e.value),'git status');
+  assert.equal(await page.$eval('.thread .reply-box textarea',e=>e.value),'보존할 초안');
+  assert.deepEqual(errors,[]);
+  rules={revision:'initial',items:[]};puts=0;
   fail='pending';await page.click('[aria-label="Whitelist 닫기"]');await clickText('[aria-modal=true] button','저장하고 이동');
   await page.waitForFunction(()=>document.querySelector('[role=alert]')?.textContent.includes('보관했습니다'));
   await clickText('[aria-modal=true] button','저장하고 이동');
@@ -74,17 +83,83 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   releaseRead();await(await delayedResponse).text();
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   assert.equal(await page.$eval('.permission-rule strong',e=>e.textContent),'git status --short');
+  const pushRules=()=>{for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'permission_rules',revision:rules.revision}})+'\n\n')};
+  rules={...rules,revision:'external-clean',items:rules.items.map(r=>({...r,target:'git diff'}))};pushRules();
+  await page.waitForFunction(()=>document.querySelector('.permission-rule strong')?.textContent==='git diff');
+  await clickText('.permission-rule button','수정');
+  rules={...rules,revision:'external-dirty',items:rules.items.map(r=>({...r,target:'git log'}))};pushRules();
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await page.$eval('.permission-editor label input',e=>e.value),'git diff');
+  await clickText('.permission-editor button','편집 취소');
+  await page.waitForFunction(()=>document.querySelector('.permission-rule strong')?.textContent==='git log');
+  rules={...rules,revision:'reconnected',items:rules.items.map(r=>({...r,target:'git status'}))};
+  for(const stream of streams){stream.write('data: '+JSON.stringify({source:'',connected:false})+'\n\n');stream.write('data: '+JSON.stringify({source:'',connected:true})+'\n\n');}
+  await page.waitForFunction(()=>document.querySelector('.permission-rule strong')?.textContent==='git status');
   await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('.permission-panel',{hidden:true});
   // The approval ID remains pinned even when another window cancels it over SSE.
   const taskId=await page.$eval('.thread',e=>e.dataset.task);
   const approval={id:'fixture-approval',task_id:taskId,session_id:'session',tool_name:'Bash',input:{command:'git diff'},status:'pending',created_at:new Date().toISOString(),permission:{version:1,engine:'claude',method:'claude.Bash',kind:'command',lifetime:'once',supported:true,command:['git','diff'],cwd:'/work'}};
-  for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'approval',approval}})+'\n\n');
-  await page.evaluate(({taskId,approvalId})=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId,approvalId}})),{taskId,approvalId:approval.id});
+  const pushApproval=value=>{for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'approval',approval:value}})+'\n\n')};
+  let eventId=90000;
+  const pushCard=value=>{const event={id:++eventId,task_id:taskId,session_id:'session',kind:'approval',ts:new Date().toISOString(),payload:{approvalId:value.id,toolName:value.tool_name,input:value.input,decision:'pending'}};for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'event',event}})+'\n\n');return eventId};
+  // Missing metadata and unsupported contracts remain visible but cannot register rules.
+  for(const [id,permission,reason] of [
+    ['legacy',undefined,'권한 정보가 없어'],
+    ['unsupported',{...approval.permission,supported:false,reason:'복합 명령은 수동 승인이 필요합니다'},'복합 명령은 수동 승인이 필요합니다'],
+  ]){
+    const value={...approval,id,permission};pushApproval(value);const cardId=pushCard(value);
+    await page.waitForSelector(`[data-post="${cardId}"] .permission-approval button`);
+    assert.equal(await page.$eval(`[data-post="${cardId}"] .permission-approval button`,e=>e.disabled),true);
+    assert.match(await page.$eval(`[data-post="${cardId}"] .permission-approval-note`,e=>e.textContent),new RegExp(reason));
+    await page.waitForFunction(reason=>document.querySelector('.queue-row .permission-approval-note')?.textContent.includes(reason),{},reason);
+    assert.equal(await page.$eval('.queue-row .permission-approval button',e=>e.disabled),true);
+    pushApproval({...approval,id,status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
+  }
+  pushApproval({...approval,id:'input-request',permission:{...approval.permission,supported:false,reasonCode:'user_input',reason:'사용자 입력이 필요합니다'}});
+  await page.waitForSelector('.queue-row');assert.equal(await page.$('.queue-row .permission-approval'),null);
+  assert.match(await page.$eval('.queue-row',e=>e.textContent),/사용자 입력이 필요합니다/);
+  pushApproval({...approval,id:'input-request',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
+  pushApproval({...approval,id:'desk-question',tool_name:'desk_request'});
+  await page.waitForSelector('.queue-row');assert.equal(await page.$('.queue-row .permission-approval'),null);
+  pushApproval({...approval,id:'desk-question',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
+  pushApproval({...approval,id:'turn-request',permission:{...approval.permission,kind:'turn',lifetime:'turn',targets:[{path:'/work',action:'write',tree:true}]}});
+  await page.waitForFunction(()=>document.querySelector('.queue-row .yes')?.textContent==='이번 턴에 허가');
+  assert.match(await page.$eval('.queue-row .permission-approval-note',e=>e.textContent),/현재 턴/);
+  await page.click('.queue-row .permission-approval button');await page.waitForSelector('.permission-editor');
+  assert.equal(await page.$eval('.permission-body > .form-actions .primary',e=>e.textContent),'규칙 저장하고 이번 턴에 허가');
+  await page.click('[aria-label="Whitelist 닫기"]');await clickText('[aria-modal=true] button','버리고 이동');await page.waitForSelector('.permission-panel',{hidden:true});
+  pushApproval({...approval,id:'turn-request',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
+  pushApproval(approval);
+  await page.waitForSelector('.queue-row .permission-approval button:not(:disabled)');
+  await page.click('.queue-row .permission-approval button');
   await page.waitForSelector('.permission-editor');
   for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'approval',approval:{...approval,status:'cancelled'}}})+'\n\n');
   await page.waitForFunction(()=>document.querySelector('.permission-panel')?.textContent.includes('요청이 종료'));
   assert.equal(await page.$eval('.permission-body > .form-actions .primary',e=>e.disabled),true);assert.equal(puts,4);
   await page.click('[aria-label="Whitelist 닫기"]');await clickText('[aria-modal=true] button','버리고 이동');await page.waitForSelector('.permission-panel',{hidden:true});
+  // A persisted tool input is never reconstructed as {}, and unrelated edits preserve its digest.
+  rules={revision:'digest-rule',items:[{id:'tool-rule',scope:'thread',scopeId:taskId,engines:'*',kind:'tool',runnerId:'runner',target:'lookup',match:'exact',connection:'verified-connection',inputDigest:'hmac-sha256:'+'a'.repeat(64)}]};
+  await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),taskId);
+  await page.waitForFunction(()=>document.querySelector('.permission-rule strong')?.textContent==='lookup');
+  await clickText('.permission-rule button','수정');
+  await page.waitForSelector('.permission-input-preserved');
+  assert.equal(await page.$('.permission-editor textarea'),null);
+  assert.match(await page.$eval('.permission-input-preserved',e=>e.textContent),/원문 미보관/);
+  const scopeSelect=await page.evaluateHandle(()=>[...document.querySelectorAll('.permission-editor label')].find(e=>e.textContent.startsWith('규칙 범위')).querySelector('select'));await chooseSelect(page,scopeSelect,'project');
+  await clickText('.permission-body > .form-actions button','변경 저장');await page.waitForSelector('.permission-editor',{hidden:true});
+  assert.equal(lastSubmitted.items[0].inputDigest,'hmac-sha256:'+'a'.repeat(64));assert.equal(Object.hasOwn(lastSubmitted.items[0],'input'),false);
+  assert.equal(lastSubmitted.items[0].scope,'project');
+  await clickText('.permission-rule button','출처로 이동');await clickText('.permission-rule button','수정');
+  await clickText('.permission-input-preserved button','입력 조건 변경');
+  await page.waitForSelector('.permission-editor textarea');assert.equal(await page.$eval('.permission-editor textarea',e=>e.value),'');
+  await clickText('.permission-body > .form-actions button','변경 저장');assert.match(await page.$eval('[role=alert]',e=>e.textContent),/새 입력/);
+  await page.type('.permission-editor textarea',JSON.stringify({token:'new-secret-fixture'}));
+  await clickText('.permission-body > .form-actions button','변경 저장');await page.waitForSelector('.permission-editor',{hidden:true});
+  assert.deepEqual(lastSubmitted.items[0].input,{token:'new-secret-fixture'});assert.equal(Object.hasOwn(lastSubmitted.items[0],'inputDigest'),false);
+  assert.equal(Object.hasOwn(rules.items[0],'input'),false);assert.equal(rules.items[0].inputDigest,'hmac-sha256:'+'b'.repeat(64));
+  await clickText('.permission-rule button','수정');await page.waitForSelector('.permission-input-preserved');
+  assert.equal(await page.$('.permission-editor textarea'),null);assert.equal(await page.$eval('.permission-panel',e=>e.textContent.includes('new-secret-fixture')),false);
+  await clickText('.permission-editor button','편집 취소');await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('.permission-panel',{hidden:true});
   await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
   await page.waitForSelector('[data-post]');
   await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),taskId);await page.waitForSelector('.permission-panel');

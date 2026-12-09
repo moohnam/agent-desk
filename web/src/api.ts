@@ -1,3 +1,4 @@
+import { validateRule, permissionRulesContainInput, type PermissionView } from '../../shared/permissions.ts';
 import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
 import { feedParams, type FeedFilter } from '../../shared/api.ts';
 import type { AccessView, ChannelMessageInput, MessageReceipt, NoteContext, Subagent } from '../../shared/api.ts';
@@ -26,6 +27,22 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+function permissionView(value: unknown, taskId: string): PermissionView {
+  const invalid = () => new Error('허용 규칙 응답을 확인하지 못했습니다. 입력을 유지한 채 다시 확인해 주세요');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
+  const view = value as Record<string, unknown>;
+  if (typeof view.revision !== 'string' || !view.revision || !Array.isArray(view.items) ||
+      view.taskId !== taskId || typeof view.projectId !== 'string' || !view.projectId ||
+      !(view.runnerId === null || typeof view.runnerId === 'string' && !!view.runnerId) ||
+      !(view.cwd === null || typeof view.cwd === 'string') || permissionRulesContainInput(view)) throw invalid();
+  try {
+    const items = view.items.map(validateRule);
+    if (new Set(items.map(rule => rule.id)).size !== items.length) throw invalid();
+    return { revision: view.revision, items, taskId, projectId: view.projectId,
+      runnerId: view.runnerId as string | null, cwd: view.cwd as string | null };
+  } catch { throw invalid(); }
 }
 
 async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, target?:string, operationId?: string, explicitLocal = false): Promise<T> {
@@ -83,6 +100,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
       throw new CodeSendRejected(data.error);
     throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`);
   }
+  if ((method === 'GET' || method === 'PUT') && /^\/tasks\/[^/]+\/permission-rules$/.test(route) && data?.shared_pending !== true)
+    return permissionView(data, decodeURIComponent(url.pathname.split('/')[2])) as T;
   if (data.shared_pending) throw new SharedPending(data.operation_id);
   if(source && method==='POST' && /^\/tasks\/[^/]+\/move$/.test(route))
     return mapTask(source,sourceIndex(source),data) as T;
