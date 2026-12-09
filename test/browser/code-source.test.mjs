@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {chmod,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {taskCodeView} from '../../hub/src/code-view.ts';
 import {workspaceDocumentPath,workspaceFile} from '../../hub/src/shared-files.ts';
 import {createServer} from 'node:http';
 import {extname,resolve,sep} from 'node:path';
@@ -10,7 +11,7 @@ import puppeteer from 'puppeteer-core';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 const dist=resolve(import.meta.dirname,'../../web/dist');
-async function fixture(deleted=false){
+async function fixture(deleted=false, browse=false){
  const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
  const data=interactionData(2,'short');
  data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [상대 위치](a.ts:350:1) · [설정 열기](${project}/settings.json)`;
@@ -33,7 +34,7 @@ async function fixture(deleted=false){
     if(url.pathname==='/api/tasks/t9/events')body={events:data.data[9],more:false};
     if(url.pathname==='/api/code-view'){
      calls.push(input);assert.equal(typeof input.source,'string','runner source must survive source-view options');
-     body=deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
+     body=browse?await taskCodeView(hub,input):deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
       :input.href||input.sourceView?{...base,path:'a.ts',source,line:350}
       :input.path?{...base,path:'a.ts',diff}:base;
     }
@@ -50,7 +51,7 @@ async function fixture(deleted=false){
    const path=resolve(dist,'.'+(url.pathname==='/'?'/index.html':url.pathname));
    if(!path.startsWith(dist+sep))throw Error('path');
    res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.css':'text/css'})[extname(path)]??'application/octet-stream'});res.end(await readFile(path));
-  }catch(error){res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:error.message}))}
+  }catch(error){res.writeHead(error.status??500,{'content-type':'application/json'});res.end(JSON.stringify({error:error.message}))}
  });
  await new Promise(done=>server.listen(0,'127.0.0.1',done));origin=`http://127.0.0.1:${server.address().port}`;
  return {origin,calls,downloads,opens,sourceHref,project,close:async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));await rm(project,{recursive:true,force:true})}};
@@ -455,4 +456,46 @@ for(const focus of ['검색창','PR 버튼']) test(`목록에서 선택한 PR이
     await page.keyboard.press('Enter');
     await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('#19'));
   }finally{await browser?.close();await f.close();}
+});
+
+test('코드 창에서 Git 없는 작업 폴더의 하위 파일 원문을 연다', {timeout:30_000}, async()=>{
+ const f=await fixture(false,true);let browser;
+ try{
+  await mkdir(join(f.project,'src'));
+  await writeFile(join(f.project,'Dockerfile.dev#L2'),'FROM selected-image');
+  await writeFile(join(f.project,'Dockerfile.dev'),'FROM other-image');
+  await writeFile(join(f.project,'src','50% 예제.ts'),'export const example = 50;');
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('[data-post="20"]');await page.$eval('[data-post="20"]',el=>el.click());
+  await page.waitForSelector('button.code-view-toggle');await page.click('button.code-view-toggle');
+  const nav='nav[aria-label="작업 폴더 파일"]';
+  await page.waitForSelector(nav+' [title="src"]');
+  await page.click(nav+' [title="Dockerfile.dev#L2"]');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='FROM selected-image');
+  await page.click(nav+' [title="src"]');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='export const example = 50;');
+  await page.click(nav+' button:first-child');
+  await page.waitForSelector(nav+' [title="settings.json"]');await page.click(nav+' [title="settings.json"]');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
+  await rm(join(f.project,'src'),{recursive:true});
+  await page.click(nav+' [title="src"]');await page.waitForSelector('.code-panel [role="alert"]');
+  await writeFile(join(f.project,'new.ts'),'export const fresh = true;');
+  await page.waitForSelector('[aria-label="코드 새로고침"]:enabled');
+  await page.click('[aria-label="코드 새로고침"]');
+  await page.waitForSelector(nav+' [title="new.ts"]');
+  assert.equal(await page.$(nav+' [title="src"]'),null);
+  const requestSource=async path=>{
+    const response=await fetch(f.origin+'/api/code-view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:'',task_id:'t9',path,sourceView:true})});
+    return response.status;
+  };
+  if(process.getuid?.()!==0){
+    await chmod(join(f.project,'new.ts'),0);
+    assert.equal(await requestSource('new.ts'),403);
+  }
+  await rm(join(f.project,'new.ts'));
+  assert.equal(await requestSource('new.ts'),404);
+  assert.equal(f.calls.some(input=>input.href),false);
+ }finally{await browser?.close();await f.close();}
 });
