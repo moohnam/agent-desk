@@ -13,6 +13,7 @@ import {workspaceApi} from '../../hub/src/workspace-api.ts';
 test('composer completes project folders and body paths using the runner filesystem', {timeout:45000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'ad-path-ui-'));
  mkdirSync(join(root,'source'));writeFileSync(join(root,'source','hello world.ts'),'x');writeFileSync(join(root,'source','hello.ts'),'x');
+ mkdirSync(join(root,"it's dir"));writeFileSync(join(root,"it's dir",'nested.ts'),'x');
  mkdirSync(join(root,'second'));writeFileSync(join(root,'second','second-only.ts'),'x');
  mkdirSync(join(root,'worktree'));writeFileSync(join(root,'worktree','only-here.ts'),'x');
  const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});runtime.exchange();
@@ -78,6 +79,14 @@ test('composer completes project folders and body paths using the runner filesys
    await page.keyboard.type('hel');await options('hello.ts');
    await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello.ts')).click());
    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./source/hello.ts" ');
+  });
+  await t.test('folder names containing an apostrophe and space keep their full path for nested file completion',async()=>{
+   await fill('@측정 #new 수정 ./it');await options("it's dir/");await page.keyboard.press('Tab');
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/');
+   await page.keyboard.type('nes');await options('nested.ts');
+   assert.equal(requests.at(-1).directory,root+"/./it's dir/");
+   await page.keyboard.press('Tab');
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./it\'s dir/nested.ts" ');
   });
   await t.test('reply new uses project root and default runner while reply and fork retain task cwd',async()=>{
    await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});

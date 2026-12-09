@@ -30,3 +30,26 @@ test('quoted path tokens retain the closing delimiter only when it exists at the
   assert.equal(open?.end,prefix.length);
  }
 });
+
+for(const quote of ['"', "'", '`']){
+ test(`quoted path tokens preserve other quote characters inside ${quote} delimiters`,()=>{
+  const inner=['"', "'", '`'].filter(value=>value!==quote).join('');
+  const path=`./it${inner}s dir/nes`,prefix='@측정 #new 수정 ';
+  const text=prefix+quote+path;
+  for(const suffix of ['', ' 이후 설명', quote+' 이후 설명']){
+   const closedQuote=suffix.startsWith(quote);
+   assert.deepEqual(pathToken(text+suffix,text.length,false),{
+    start:prefix.length,end:text.length+(closedQuote?1:0),path,route:false,quote,closedQuote,
+   });
+  }
+ });
+}
+
+test('closed quote boundaries, following whitespace and URLs do not become path tokens',()=>{
+ for(const quote of ['"', "'", '`']){
+  for(const text of [`inspect ${quote}./space dir/file${quote}`,`inspect ${quote}./space dir/file${quote} `,`inspect ${quote}./space dir/file${quote} afterwards`,`inspect ${quote}https://example.com/file`]){
+   assert.equal(pathToken(text,text.length,false),null,text);
+  }
+ }
+ for(const text of ['inspect ./file ','https://example.com/file'])assert.equal(pathToken(text,text.length,false),null);
+});
