@@ -25,6 +25,24 @@ test('path listing filters directories, keeps names, and refreshes changed direc
  assert.equal(typeof checkRunnerToHub({type:'path_completion',sessionId:'r',report:{requestId:'r',entries:[{name:'../escape',directory:true}]}}),'string');
 });
 
+test('Unicode prefixes match canonical equivalents and preserve filesystem names',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-path-unicode-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const paths=new PathCompletion();
+ for(const form of ['NFD','NFC'] as const){
+  await t.test(`${form} names with ${form==='NFD'?'NFC':'NFD'} prefixes`,async()=>{
+   const listing=join(root,form);mkdirSync(listing);
+   mkdirSync(join(listing,'한글폴더'.normalize(form)));
+   writeFileSync(join(listing,'한글파일.txt'.normalize(form)),'x');
+   const expected=[];
+   for await(const entry of await opendir(listing))expected.push({name:entry.name,directory:entry.isDirectory()});
+   expected.sort((a,b)=>Number(b.directory)-Number(a.directory)||a.name.localeCompare(b.name));
+   const request={directory:listing,prefix:'한'.normalize(form==='NFD'?'NFC':'NFD'),directoriesOnly:false};
+   assert.deepEqual((await paths.read(request)).entries,expected);
+   assert.deepEqual((await paths.read({...request,directoriesOnly:true})).entries,expected.filter(entry=>entry.directory));
+  });
+ }
+});
+
 test('shared runner lists its filesystem through workspace API and result polling', {timeout:15000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'ad-shared-paths-'));
  const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});
