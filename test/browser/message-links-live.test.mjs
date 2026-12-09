@@ -205,6 +205,7 @@ test('running replies keep stop beside queue and offer delivery tags below the i
     await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
     const input='.reply-box textarea';
     await f.page.waitForSelector(input);
+    assert.equal(await f.page.$('.reply-box .reply-note'),null,'an empty running reply has no delivery hint');
     const initialTop=await f.page.$eval(input,el=>el.getBoundingClientRect().top);
     await f.page.type(input,'#');
     await f.page.waitForSelector('.reply-box .tag-strip .on');
@@ -244,7 +245,7 @@ test('running replies keep stop beside queue and offer delivery tags below the i
   } finally {await f.close();}
 });
 
-test('tag suggestions leave the delivery hint and reply actions visible', async()=>{
+test('tag suggestions leave reply actions visible', async()=>{
   const f=await fixture();
   try {
     await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
@@ -253,7 +254,7 @@ test('tag suggestions leave the delivery hint and reply actions visible', async(
     await f.page.waitForSelector('.reply-box .tag-strip .on');
     assert.ok(await f.page.$eval('.reply-box',box=>{
       const strip=box.querySelector('.tag-strip').getBoundingClientRect();
-      return ['.reply-note','.primary'].every(selector=>{
+      return ['.primary'].every(selector=>{
         const rect=box.querySelector(selector).getBoundingClientRect();
         return strip.bottom<=rect.top || rect.bottom<=strip.top || strip.right<=rect.left || rect.right<=strip.left;
       });
@@ -261,7 +262,7 @@ test('tag suggestions leave the delivery hint and reply actions visible', async(
   } finally {await f.close();}
 });
 
-test('mode request receipt is shown and cleared when a new tag is chosen', {timeout:30000}, async()=>{
+test('mode request receipts do not add an input notice', {timeout:30000}, async()=>{
   const notice='자동 승인 모드 적용을 요청했습니다.';
   const f=await fixture({receipt:{notice}});
   try{
@@ -269,7 +270,8 @@ test('mode request receipt is shown and cleared when a new tag is chosen', {time
     await f.page.waitForSelector('.reply-box textarea');
     await f.page.type('.reply-box textarea','#auto');
     await f.page.click('.reply-box .btn.primary');
-    await f.page.waitForFunction(text=>document.querySelector('.reply-note')?.textContent===text,{},notice);
+    await f.page.waitForFunction(()=>document.querySelector('.reply-box textarea')?.value==='');
+    assert.equal(await f.page.$('.reply-note'),null);
     assert.equal(await f.page.$eval('.reply-box textarea',e=>e.value),'');
     assert.equal(f.sends.length,1);
     assert.equal(f.sends[0].text,'#auto');
@@ -284,7 +286,7 @@ test('mode request receipt is shown and cleared when a new tag is chosen', {time
 });
 
 
-for(const result of [{queued_id:'queued'}, {answered:true}]) test(`mode retry notice preserves ${result.answered?'answer':'queue'} acknowledgement`,{timeout:30000},async()=>{
+for(const result of [{queued_id:'queued'}, {answered:true}]) test(`${result.answered?'answer':'queue'} receipts do not add confirmation text`,{timeout:30000},async()=>{
   const notice='승인·질문 대기 또는 다른 계정의 작업 중이므로 같은 모드 재적용은 생략했습니다.';
   const f=await fixture({receipt:{notice,...result}});
   try {
@@ -292,16 +294,14 @@ for(const result of [{queued_id:'queued'}, {answered:true}]) test(`mode retry no
     await f.page.waitForSelector('.reply-box textarea');
     await f.page.type('.reply-box textarea','#auto 3번으로');
     await f.page.click('.reply-box .btn.primary');
-    const expected=result.answered?'이 답글로 답했습니다':'대기열에 넣었습니다';
-    await f.page.waitForFunction((notice,expected)=>{
-      const text=document.querySelector('.reply-note')?.textContent??'';
-      return text.includes(notice)&&text.includes(expected);
-    },{},notice,expected);
+    await f.page.waitForFunction(()=>document.querySelector('.reply-box textarea')?.value==='');
+    assert.equal(await f.page.$('.reply-note'),null);
+    assert.equal(f.sends.length,1);
   } finally {await f.close();}
 });
 
 
-test('answer-target composer preserves the async answer receipt notice', {timeout:30000},async()=>{
+test('answer-target composer submits without a confirmation notice', {timeout:30000},async()=>{
  const notice='자동 승인 모드 적용을 요청했습니다.';
  const f=await fixture({receipt:{answered:true,notice}});
  try {
@@ -334,7 +334,8 @@ test('answer-target composer preserves the async answer receipt notice', {timeou
   assert.equal(await f.page.$eval('.reply-box textarea',el=>el.value),'#fork\n- 답변입니다!');
   await f.page.click('.thread-content [data-post="44"] .ask-card .link');
   await f.page.click('.reply-box .btn.primary');
-  await f.page.waitForFunction(notice=>[...document.querySelectorAll('.reply-note')].some(e=>e.textContent.includes('답변을 반영했습니다')&&e.textContent.includes(notice)),{},notice);
+  await f.page.waitForFunction(()=>document.querySelector('.reply-box textarea')?.value==='');
+  assert.equal(await f.page.$('.reply-note'),null);
   assert.equal(f.sends.length,1);
   assert.equal(f.sends[0].text,'#now\n\n- 답변입니다!');
  }finally{await f.close();}
