@@ -56,9 +56,76 @@ test('composer completes project folders and body paths using the runner filesys
   await page.waitForSelector('[aria-label="새 작업"]');await page.click('[aria-label="새 작업"]');await page.waitForSelector('.compose textarea');
   const fill=async text=>{await page.$eval('.compose textarea',(el,text)=>{const set=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;set.call(el,text);el.setSelectionRange(text.length,text.length);el.dispatchEvent(new Event('input',{bubbles:true}));},text);await page.focus('.compose textarea');};
   const options=async label=>page.waitForFunction(label=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes(label)),{},label);
-  await fill(`@새프로젝트:${root}/sou`);await options('source/');await page.keyboard.press('Tab');
+  await t.test('scrolling the drawer keeps side suggestions with the editor',async()=>{
+   const original=page.viewport();
+   try {
+    await page.setViewport({width:1280,height:300});
+    await fill('#lat');await options('#later');
+    const probe=()=>page.evaluate(()=>{
+     const field=document.querySelector('.drawer-editor').getBoundingClientRect();
+     const strip=document.querySelector('.compose [role=listbox]').getBoundingClientRect();
+     const body=document.querySelector('.cmp-body');
+     return {delta:strip.top-field.top,scroll:body.scrollTop};
+    });
+    const before=await probe();
+    await page.$eval('.cmp-body',el=>{el.scrollTop+=8;});
+    await page.waitForFunction(before=>{
+     const drawer=document.querySelector('.compose');
+     const delta=drawer.querySelector('[role=listbox]').getBoundingClientRect().top-drawer.querySelector('.drawer-editor').getBoundingClientRect().top;
+     return drawer.querySelector('.cmp-body').scrollTop>before.scroll && Math.abs(delta-before.delta)<=1;
+    },{},before);
+    const after=await probe();
+    assert.ok(Math.abs(after.delta-before.delta)<=1,JSON.stringify({before,after}));
+   } finally {await page.$eval('.cmp-body',el=>{el.scrollTop=0;});await page.setViewport(original);}
+  });
+  await t.test('a side selection stays visible when the drawer switches to phone layout',async()=>{
+   const original=page.viewport();
+   try {
+    await page.setViewport({width:1200,height:500});
+    await fill('#');await options('#later');
+    for(let i=0;i<12;i++)await page.keyboard.press('ArrowRight');
+    const selector='.compose [role=option][aria-selected=true]';
+    const selected=await page.$eval(selector,el=>el.textContent);
+    await page.setViewport({width:320,height:500});
+    await page.waitForFunction(selector=>{
+     const option=document.querySelector(selector),box=option.getBoundingClientRect();
+     return option.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+    },{},selector);
+    assert.equal(await page.$eval(selector,el=>el.textContent),selected);
+   } finally {await page.setViewport(original);}
+  });
+  await t.test('drawer tag and path strips stay accessible beside the drawer or below the phone grip',async()=>{
+   const original=page.viewport();
+   try {
+    for(const width of [1280,800,390]){
+     await page.setViewport({width,height:800});
+     for(const [draft,label] of [['#lat','#later'],['@측정 수정 ./only','only-here.ts']]){
+      await fill('');
+      const top=await page.$eval('.compose textarea',el=>el.getBoundingClientRect().top);
+      await fill(draft);await options(label);
+      const layout=await page.evaluate(()=>{
+       const drawer=document.querySelector('.compose'),menu=drawer.querySelector('[role=listbox]'),option=menu.querySelector('[role=option]');
+       const box=menu.getBoundingClientRect(),row=option.getBoundingClientRect(),grip=drawer.querySelector('.compose-height-grip').getBoundingClientRect();
+       return {right:box.right,left:box.left,top:box.top,drawerRight:drawer.getBoundingClientRect().right,gripBottom:grip.bottom,
+        input:drawer.querySelector('textarea').getBoundingClientRect().top,
+        clickable:option.contains(document.elementFromPoint(row.left+4,row.top+4))};
+      });
+      assert.equal(layout.input,top);
+      assert.ok(layout.clickable,JSON.stringify(layout));
+      assert.ok(layout.right<=width);
+      assert.ok(width===390?layout.top>=layout.gripBottom:layout.left>=layout.drawerRight);
+      if(width===390)assert.ok(await page.$eval('.compose',drawer=>drawer.querySelector('[role=listbox]').getBoundingClientRect().bottom<=drawer.querySelector('.preview').getBoundingClientRect().top));
+      await page.click('.compose [role=option]');
+      assert.ok((await page.$eval('.compose textarea',el=>el.value)).includes(label));
+     }
+    }
+   } finally {await page.setViewport(original);}
+  });
+  await fill(`@새프로젝트:${root}/sou`);await options('source/');
+  assert.equal(await page.$eval('.compose [role=listbox]',el=>el.getAttribute('aria-orientation')),'horizontal');
+  await page.keyboard.press('Tab');
   assert.equal(await page.$eval('.compose textarea',e=>e.value),`@새프로젝트:${root}/source/`);
-  assert.equal(requests[0].directoriesOnly,true);
+  assert.equal(requests.at(-1).directoriesOnly,true);
   await fill('@측정 #new 수정 ./source/hello');await options('hello world.ts');
   await page.$$eval('.compose [role=option]',els=>els.find(e=>e.textContent.includes('hello world.ts')).click());
   assert.equal(await page.$eval('.compose textarea',e=>e.value),'@측정 #new 수정 `./source/hello world.ts` ');
@@ -68,6 +135,18 @@ test('composer completes project folders and body paths using the runner filesys
   assert.ok(requests.some(r=>r.directory===join(root,'worktree')+'/./'));
   await fill(`@새프로젝트:test@paths:${root}/sou`);await options('source/');
   assert.ok(requests.some(r=>r.directory.startsWith('test@paths:')));
+  await t.test('control tags inside a quoted path never become completion candidates', async()=>{
+   const draft='@측정 수정 "./hello #n';
+   await fill(draft);
+   await page.waitForFunction(()=>document.querySelector('.completion-notice')?.textContent.includes('조회 중'));
+   assert.equal(await page.$('.compose [role=listbox]'),null);
+   await options('hello #new notes');
+   await page.keyboard.press('Tab');
+   assert.equal(parseCompose(await page.$eval('.compose textarea',el=>el.value)).delivery,undefined);
+   await fill('@측정 수정 "./missing #n');
+   await page.waitForFunction(()=>document.querySelector('.completion-notice')?.textContent.includes('일치하는 경로가 없습니다'));
+   assert.equal(await page.$('.compose [role=listbox]'),null);
+  });
   await t.test('quoted folder completion uses closed code and preserves its suffix and caret',async()=>{
    const text='@측정 #new 수정 "./sou" 이후 설명';
    await fill(text);

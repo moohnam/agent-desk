@@ -205,10 +205,20 @@ test('running replies keep stop beside queue and offer delivery tags below the i
     await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
     const input='.reply-box textarea';
     await f.page.waitForSelector(input);
+    const initialTop=await f.page.$eval(input,el=>el.getBoundingClientRect().top);
+    await f.page.type(input,'#');
+    await f.page.waitForSelector('.reply-box .tag-strip .on');
+    assert.equal(await f.page.$eval(input,el=>el.getBoundingClientRect().top),initialTop);
+    await f.page.keyboard.press('Backspace');
     await f.page.type(input,'다음 작업');
     assert.equal(await f.page.$eval('.reply-tools .stop-btn + .primary',button=>button.textContent),'대기');
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
+    const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
+    const before=await editorTop();
     await f.page.type(input,' #');
+    await f.page.waitForSelector('.tag-strip .on');
+    assert.equal(await editorTop(),before);
+    assert.ok(await f.page.$eval('.tag-strip',el=>el.getBoundingClientRect().height<=34));
     for (const theme of ['light','dark']) {
       await f.page.emulateMediaFeatures([{name:'prefers-color-scheme',value:theme}]);
       await f.page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,{},theme);
@@ -231,6 +241,23 @@ test('running replies keep stop beside queue and offer delivery tags below the i
     await f.page.keyboard.press('Tab');
     assert.equal(await f.page.$eval(input,field=>field.value),'다음 작업 #now ');
     assert.equal(f.sends.length,0);
+  } finally {await f.close();}
+});
+
+test('tag suggestions leave the delivery hint and reply actions visible', async()=>{
+  const f=await fixture();
+  try {
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.reply-box textarea');
+    await f.page.type('.reply-box textarea','#new 작업 #');
+    await f.page.waitForSelector('.reply-box .tag-strip .on');
+    assert.ok(await f.page.$eval('.reply-box',box=>{
+      const strip=box.querySelector('.tag-strip').getBoundingClientRect();
+      return ['.reply-note','.primary'].every(selector=>{
+        const rect=box.querySelector(selector).getBoundingClientRect();
+        return strip.bottom<=rect.top || rect.bottom<=strip.top || strip.right<=rect.left || rect.right<=strip.left;
+      });
+    }));
   } finally {await f.close();}
 });
 

@@ -6,6 +6,7 @@ import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
 import { ArrowDown, ArrowUp, Paperclip, Square, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from 'react';
 import {
   DEFAULT_ENGINE, DEFAULT_MODE, DELIVERY_LABEL, ENGINE_INFO, ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, TAG_HELP, effortNote, modelEngine,
@@ -78,7 +79,7 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     return { start: caret - q.length, items, total: ranked.length };
   }
   const hash = /(^|\s)#([a-z0-9-]*)$/i.exec(before);
-  if (hash) {
+  if (hash && !inDraftCode(before)) {
     const q = hash[2].toLowerCase();
     const creatingNote = mentions === 'route' && /^\s*(?:@[^\s:@#]+\s+)?$/.test(before.slice(0, hash.index + hash[1].length));
     const skillOptions: Option[] = skills.filter(k => !creatingNote || k.name !== 'note').map((k) => ({
@@ -179,7 +180,7 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, horizontalTags = false }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, completionSlot }: {
   value: string; onChange: (v: string) => void; onSubmit: () => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
@@ -188,7 +189,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView; completionProject?:Project;
   resizeFrom?: 'top' | 'bottom';
   onBeforeResize?: () => (() => void) | undefined;
-  emojiEnabled?: boolean; horizontalTags?: boolean;
+  emojiEnabled?: boolean; completionSlot?: HTMLDivElement | null;
 }) {
   const value = editorText(draft);
   const [caret, setCaret] = useState(0);
@@ -217,8 +218,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   }
   const token=pathToken(value,caret,mentions==='route');
   const paths=usePathCompletion(token,targetTask?.cwd??route?.path??project?.root_path,source,pathCompose.delivery==='new'?undefined:targetTask?.runner_id??runnerId);
-  const sug: {start:number;end?:number;items:Option[];total:number}|null=paths?.items.length?paths:regular;
-  const horizontal = horizontalTags && !!sug && 'tag' in sug;
+  const sug: {start:number;end?:number;items:Option[];total:number}|null=token ? paths : regular;
+  const horizontal = !!sug && (sug === paths || 'tag' in sug);
   const open = insert && !dismissed && !!sug?.items.length;
   const cur = Math.min(index, (sug?.items.length ?? 1) - 1);
   const app = useDeskApp();
@@ -226,7 +227,21 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => { setIndex(0); }, [sug?.start, sug?.items.length]);
-  useEffect(() => { list.current?.querySelector('.opt.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [cur, open]);
+  useLayoutEffect(() => {
+    const options = list.current;
+    const active = options?.querySelector<HTMLElement>('.opt.on');
+    if (!options || !active) return;
+    if (!horizontal) { active.scrollIntoView({block:'nearest'}); return; }
+    const reveal = () => {
+      const item = active.getBoundingClientRect(), bounds = options.getBoundingClientRect();
+      if (item.left < bounds.left) options.scrollLeft += item.left - bounds.left;
+      else if (item.right > bounds.right) options.scrollLeft += item.right - bounds.right;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(options);
+    return () => observer.disconnect();
+  }, [cur, open, horizontal, sug?.items[cur]?.key]);
   useLayoutEffect(() => {
     const selection = pendingSelection.current;
     pendingSelection.current = null;
@@ -236,6 +251,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     input.focus();
     input.setSelectionRange(selection.pos, selection.pos);
   }, [value, inputRef]);
+
+  const placeCompletion = (element: ReactNode, compact: boolean) => compact && completionSlot ? createPortal(element, completionSlot) : element;
 
   const pick = (o: Option) => {
     if (!sug) return;
@@ -299,16 +316,17 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
             onChange={(e) => { void files.upload([...(e.target.files ?? [])]); e.target.value = ''; }} />
         </>
       )}
-      {insert && !dismissed && paths?.notice && <div className="small muted" role="status">{paths.notice}</div>}
+      {insert && !dismissed && paths?.notice && placeCompletion(<div className="ac completion-notice small muted" role="status">{paths.notice}</div>, true)}
       {files.over && <div className="drop-hint">{app ? '놓으면 파일 경로를 넣습니다' : '놓으면 파일을 올리고 경로를 넣습니다'}</div>}
       {(files.uploading > 0 || files.error) && (
         <div className={`upload-note${files.error ? ' warn' : ''}`}>{files.uploading > 0 ? `파일 ${files.uploading}개 올리는 중…` : files.error}</div>
       )}
-      {open && sug && (
+      {open && sug && placeCompletion(
         <div className={horizontal ? "ac tag-strip" : "ac"} role="listbox" aria-orientation={horizontal ? "horizontal" : "vertical"} onMouseDown={(e) => e.preventDefault()}>
           <div className="opts" ref={list}>
             {sug.items.map((o, i) => (
               <div key={o.key} role="option" aria-selected={i === cur} className={`opt${i === cur ? ' on' : ''}`}
+                title={horizontal ? [o.label, o.desc].filter(Boolean).join(" · ") : undefined}
                 onMouseEnter={horizontal ? undefined : () => setIndex(i)} onClick={() => pick(o)}>
                 {o.color && <span className="pdot" style={{ background: o.color }} />}
                 <span className="k">{o.label}</span>
@@ -317,10 +335,10 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
               </div>
             ))}
           </div>
-          <div className="foot">
-            {horizontal ? "←→" : "↑↓"} 이동 · Tab/Enter 선택 · Esc 닫기{sug.total > sug.items.length ? ` · ${sug.total}개 중 ${sug.items.length}개, 더 입력해 좁히기` : ''}
-          </div>
-        </div>
+          {!horizontal && <div className="foot">
+            ↑↓ 이동 · Tab/Enter 선택 · Esc 닫기{sug.total > sug.items.length ? ` · ${sug.total}개 중 ${sug.items.length}개, 더 입력해 좁히기` : ''}
+          </div>}
+        </div>, horizontal
       )}
     </div>
     )}</ResizableEditor>
@@ -453,8 +471,29 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
   onClose: () => void; onSent: (task: TaskView) => void;
   noteAttachment?: NoteContext[number]; onClearNoteAttachment?: (attachment: NoteContext[number]) => void;
 }) {
+  const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const sources=useSources();
   const [target,setTarget]=useState(()=>getDraft<string>('drawer-target')??'auto');
+  const showTargetSelector = !!sources.length || (!!target && target !== 'auto');
+  useLayoutEffect(() => {
+    if (!completionSlot) return;
+    const editor = completionSlot.parentElement!;
+    const body = editor.parentElement!;
+    const drawer = body.parentElement!;
+    const position = () => {
+      const field = editor.getBoundingClientRect(), view = body.getBoundingClientRect();
+      completionSlot.style.setProperty('--drawer-strip-y', `${Math.max(field.top,view.top)-drawer.getBoundingClientRect().top}px`);
+      completionSlot.style.setProperty('--drawer-strip-visibility', field.bottom <= view.top || field.top >= view.bottom ? 'hidden' : 'visible');
+    };
+    position();
+    body.addEventListener('scroll',position,{passive:true});
+    const observer = new ResizeObserver(position);
+    observer.observe(editor);
+    observer.observe(body);
+    // The optional runner selector can move the editor without resizing it.
+    if (editor.previousElementSibling) observer.observe(editor.previousElementSibling);
+    return () => { body.removeEventListener('scroll',position); observer.disconnect(); };
+  },[completionSlot,showTargetSelector]);
   useEffect(()=>{setDraft('drawer-target',target,{empty:target==='auto'});},[target]);
   useDraftSync<string>('drawer-target',v=>{revision.current++;setTarget(v??'auto');});
   const projects=target==='auto'?allProjects:allProjects.filter(p=>splitId(p.id)[0]===target);
@@ -525,15 +564,18 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
         <button className="icon-btn" title="닫기" aria-label="닫기" onClick={onClose}><X /></button>
       </header>
       <div className="cmp-body">
-        {(!!sources.length||(target&&target!=='auto'))&&<label>새 지시의 실행 대상<Select className="input" aria-label="새 지시의 실행 대상" value={target} onChange={e=>{revision.current++;setTarget(e.target.value);}}>
+        {showTargetSelector&&<label>새 지시의 실행 대상<Select className="input" aria-label="새 지시의 실행 대상" value={target} onChange={e=>{revision.current++;setTarget(e.target.value);}}>
           {target&&target!=='auto'&&!sources.some(s=>s.id===target)&&<option value={target}>연결되지 않은 공유 실행 대상</option>}
           <option value="auto">프로젝트에 따라 자동 선택</option><option value="">이 허브 · 로컬/원격 러너</option>
           {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
         </Select></label>}
-        <ComposeField value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={6} resizeFrom="bottom"
-          projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote}
-          placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
-            : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일'} />
+        <div className="drawer-editor">
+          <ComposeField completionSlot={completionSlot} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={6} resizeFrom="bottom"
+            projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote}
+            placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
+              : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일'} />
+          <div className="drawer-completion-slot" ref={setCompletionSlot} />
+        </div>
         {noteAttachment && <div className="note-attachment">
           <NotePreview note={noteAttachment} />
           <button type="button" className="icon-btn" title="메모 첨부 해제" aria-label="메모 첨부 해제" disabled={busy}
@@ -578,18 +620,19 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
 // ── 스레드 답글 상자 ──
 
 export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, ...input }:
-  Omit<Parameters<typeof ComposeField>[0], 'horizontalTags' | 'mentions' | 'rows'> & {
+  Omit<Parameters<typeof ComposeField>[0], 'mentions' | 'rows' | 'completionSlot'> & {
     submitLabel: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
     stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode;
   }) {
+  const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   return <>
-    <ComposeField {...input} horizontalTags mentions="refer" rows={2} />
+    <ComposeField {...input} completionSlot={completionSlot} mentions="refer" rows={2} />
     {children}
     <div className="reply-tools">
-      <span className="spacer" />
-      <span><kbd>⌘</kbd><kbd>↵</kbd></span>
+      <div className="spacer completion-slot" ref={setCompletionSlot} />
       {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={onStop}><Square /> <kbd>s</kbd></button>}
       <button className="btn primary" disabled={submitDisabled} onClick={onSendClick}>{submitLabel}</button>
+      <span><kbd>⌘</kbd><kbd>↵</kbd></span>
     </div>
   </>;
 }
@@ -741,6 +784,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   };
 
   const how = content ? deliveryText(task, delivery) : null;
+  const emptyHint = !text.trim() && !answerTarget && task.source !== 'external' ? deliveryText(task, undefined) : null;
   const newMode = delivery === 'new' ? ` · 새 작업 승인 ${MODE_LABEL[c.mode ?? DEFAULT_MODE]}` : '';
   // A #new or #fork reply carries its tags into the new task instead of switching this task.
   const switches = branch ? '' : [c.mode && MODE_LABEL[c.mode], c.model && modelLabel(c.model), c.effort && `effort ${c.effort}`]
@@ -757,7 +801,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     : how ? { warn: false, text: `${how}${newMode}${c.skills.length ? ` · 스킬 ${c.skills.map((k) => `#${k}`).join(' ')}` : ''}` }
     : c.skills.length ? { warn: false, text: `이 답글에 스킬 ${c.skills.map((k) => `#${k}`).join(' ')}을 씁니다.` }
     : sent ? { warn: false, text: sent }
-    : null;
+    : emptyHint ? { warn: false, text: emptyHint } : null;
   const waitingCount = task.queued?.filter(q => !q.scheduled_at).length ?? 0;
 
   return (

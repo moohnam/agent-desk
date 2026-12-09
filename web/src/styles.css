@@ -197,7 +197,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
   background: var(--border); opacity: 0; transition: opacity .15s; }
 .split-resize:hover::after, .split-resize.dragging::after { opacity: 1; }
 .split-resize.dragging::after { background: var(--accent); top: 0; height: 100%; margin-top: 0; }
-.compose { flex: none; width: 300px; border-right: 1px solid var(--border); background: var(--col); display: flex; flex-direction: column; min-height: 0; }
+.compose { position: relative; flex: none; width: 300px; border-right: 1px solid var(--border); background: var(--col); display: flex; flex-direction: column; min-height: 0; }
 /* Wide screens: no snapping, so the deck glides to opened columns without a snap-back afterwards. */
 .deck, .sa-cols { position: relative; flex: 1; min-width: 0; display: flex; gap: 8px; padding: 8px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
 
@@ -514,12 +514,22 @@ textarea.input { resize: none; }
 .option-workdir { flex-basis: 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .col-workdir, .thread-head .workdir, .option-workdir { white-space: pre-wrap; }
 .opt.on .option-workdir { color: inherit; }
-.ac.tag-strip { position: static; box-shadow: none; }
+.ac.tag-strip, .ac.completion-notice { width: max-content; max-width: 100%; right: auto; padding: 2px; }
+.completion-slot { position: relative; min-width: 0; }
+.completion-slot > .ac { top: 50%; transform: translateY(-50%); margin: 0; }
+.completion-notice { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.drawer-editor { display: flex; flex-direction: column; }
+.drawer-completion-slot { order: -1; }
+.drawer-completion-slot > .ac { visibility: var(--drawer-strip-visibility, visible); top: var(--drawer-strip-y, auto); left: calc(100% + 6px); max-width: min(28rem, calc(100vw - 100% - 14px)); margin: 0; }
+@media (max-width: 760px) {
+  .drawer-completion-slot { position: relative; order: 1; }
+  .drawer-completion-slot > .ac { position: static; visibility: visible; max-width: 100%; margin-top: 2px; }
+}
 .ac.tag-strip .opts { display: flex; overflow: auto hidden; scrollbar-width: thin; }
-.tag-strip .opt { flex: none; display: grid; gap: 1px; max-width: 16em; }
+.ac.tag-strip .opt { flex: none; max-width: 16em; padding: 2px 6px; font-size: 12px; line-height: 18px; }
 .tag-strip .opt:hover:not(.on) { background: var(--hover); }
-.tag-strip .opt .k { max-width: none; }
-.tag-strip .opt .d { margin-left: 0; }
+.tag-strip .opt .k { max-width: 100%; }
+.tag-strip .opt .d { display: none; }
 .ac .foot { font-size: 11px; color: var(--faint); padding: 3px 8px 1px; }
 .preview { margin: 0; border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font-size: 12.5px; display: grid;
   grid-template-columns: 54px 1fr; gap: 4px 8px; background: var(--col-head); }
