@@ -17,7 +17,7 @@ import { composeSource, splitId } from './federation.ts';
 import { useSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
-import { hasScheduledReply, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 import { useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
@@ -401,7 +401,7 @@ function interpretNew(text: string, projects: Project[], tasks: TaskView[], skil
     rows.push(note?.title ? { label: '제목', value: note.title } : { label: '제목', value: '메모 제목을 입력하세요', tone: 'bad' });
     return { ok: !!valid && !!note?.title && !noteAttachment, rows, createsNote: true };
   }
-  if (hasScheduledReply(route.text)) return { ok: false, rows: [{ label: '예약', value: scheduledReplyHint, tone: 'bad' }] };
+  if (parseScheduledReply(route.text)) return { ok: false, rows: [{ label: '예약', value: scheduledReplyHint, tone: 'bad' }] };
   const modelTags = catalogModelTags(catalogsForTarget(runners,{rootPath:mention?.path ?? project?.root_path}),skillNames(skills));
   const c = parseCompose(text, skillNames(skills),true,modelTags);
   if(c.problem)return {ok:false,rows:[{label:'입력 제한',value:c.problem,tone:'bad'}]};
@@ -667,7 +667,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const scheduled = schedule && 'at' in schedule ? schedule : undefined;
   const c = parseCompose(scheduled?.text ?? text, skillNames(skills), false,modelTags);
   const scheduleError = schedule && (answerTarget ? '질문에 답하는 동안에는 메시지를 예약할 수 없습니다'
-    : 'error' in schedule ? schedule.error : c.body !== schedule.text ? scheduledReplyPlainText : null);
+    : 'error' in schedule ? schedule.error : c.body !== schedule.text.trim() ? scheduledReplyPlainText : null);
   const name = engineName(task.engine);
   const delivery = schedule ? 'later' : c.delivery ?? undefined;
   // #new picks its own engine by tag (else this task's); #fork and plain replies stay on this task's.
