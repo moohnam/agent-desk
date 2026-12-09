@@ -17,7 +17,8 @@ test('composer completes project folders and body paths using the runner filesys
  mkdirSync(join(root,"it's dir"));writeFileSync(join(root,"it's dir",'nested.ts'),'x');
  mkdirSync(join(root,'second'));writeFileSync(join(root,'second','second-only.ts'),'x');
  mkdirSync(join(root,'worktree'));writeFileSync(join(root,'worktree','only-here.ts'),'x');
- for(const name of ['hello.ts','hello #new notes','hello #custom-skill notes','hello #new `unsafe` notes'])writeFileSync(join(root,'worktree',name),'x');
+ for(const name of ['hello.ts','hello`tick.ts','hello #new notes','hello #custom-skill notes','hello #new `unsafe` notes'])writeFileSync(join(root,'worktree',name),'x');
+ mkdirSync(join(root,'worktree','tick`dir'));writeFileSync(join(root,'worktree','tick`dir','hello.ts'),'x');
  mkdirSync(join(root,'worktree','tagged #new folder'));writeFileSync(join(root,'worktree','tagged #new folder','nested.ts'),'x');
  const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});runtime.exchange();
  const timer=setInterval(()=>runtime.exchange(),10);
@@ -135,6 +136,25 @@ test('composer completes project folders and body paths using the runner filesys
   await t.test('tagged paths containing backticks are excluded when they cannot be safely represented',async()=>{
    await fill('@측정 수정 ./hel');await options('hello #new notes');
    assert.equal(await page.$$eval('.compose [role=option]',els=>els.some(el=>el.textContent.includes('unsafe'))),false);
+  });
+  await t.test('backticks anywhere in the full body path exclude completion candidates',async()=>{
+   await fill('@측정 수정 ./hel');await options('hello.ts');
+   assert.equal(await page.$$eval('.compose [role=option]',els=>els.some(el=>el.textContent.includes('hello`tick.ts'))),false);
+   await fill('@측정 수정 "./tick`dir/hel');
+   await page.waitForFunction(()=>document.querySelector('.compose [role=status]')?.textContent.includes('일치하는 경로가 없습니다'));
+   assert.equal(await page.$$eval('.compose [role=option]',els=>els.length),0);
+  });
+  await t.test('completion inside existing code never exposes a suffix control tag',async()=>{
+   const prefix='@측정 수정 `참고 ./hel',suffix=' #new 이후 설명`';
+   await fill(prefix+suffix);
+   for(let i=0;i<suffix.length;i++)await page.keyboard.press('ArrowLeft');
+   await options('hello.ts');
+   assert.equal(await page.$$eval('.compose [role=option]',els=>els.some(el=>el.textContent.includes('hello`tick.ts'))),false);
+   await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello.ts')).click());
+   const text=await page.$eval('.compose textarea',el=>el.value);
+   assert.equal(text,'@측정 수정 `참고 ./hello.ts '+suffix);
+   assert.equal(parseCompose(text).delivery,undefined);
+   assert.ok(parseCompose(text).body.includes('#new 이후 설명'));
   });
   await t.test('unclosed preceding backticks exclude tagged paths while keeping ordinary files',async()=>{
    await fill('@측정 수정 `참고 ./hel');await options('hello.ts');
