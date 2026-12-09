@@ -34,7 +34,7 @@ const scheduledTime = new Intl.DateTimeFormat('ko-KR', {
   month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
 });
 
-interface Option { key: string; insert: string; label: string; desc?: string; workdir?: string; color?: string; space?: boolean }
+interface Option { key: string; insert: string; label: string; desc?: string; workdir?: string; color?: string; space?: boolean; caretOffset?: number }
 /** Rows rendered in the @ list; typing narrows it further. */
 const MAX_OPTIONS = 50;
 
@@ -179,13 +179,13 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, resizeFrom = 'top', onBeforeResize, emojiEnabled = true }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true }: {
   value: string; onChange: (v: string) => void; onSubmit: () => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
   onBlur?: () => void;
   inputRef: RefObject<DeskInput | null>;
-  projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView;
+  projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView; completionProject?:Project;
   resizeFrom?: 'top' | 'bottom';
   onBeforeResize?: () => (() => void) | undefined;
   emojiEnabled?: boolean;
@@ -205,17 +205,17 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   },[inventory.runners,source,runnerId,value,projects,mentions,skills]);
   const regular = useMemo(() => suggest(value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled),
     [value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled]);
-  const pathCompose=mentions==='route'?parseCompose(value,skillNames(skills),true,modelTags):undefined;
+  const pathCompose=parseCompose(value,skillNames(skills),mentions==='route',modelTags);
   const route=pathCompose?.mention;
-  const project=route?projects.find(p=>p.name.toLowerCase()===route.name.toLowerCase()):projects.find(p=>p.id===completionTask?.project_id);
-  let targetTask=completionTask;
+  const project=route?projects.find(p=>p.name.toLowerCase()===route.name.toLowerCase()):projects.find(p=>p.id===completionTask?.project_id)??completionProject;
+  let targetTask=pathCompose.delivery==='new'?undefined:completionTask;
   if(!targetTask&&route&&!route.path&&pathCompose?.delivery!=='new'){
     targetTask=route.no?tasks.find(t=>t.project_id===project?.id&&t.seq===route.no):tasks.filter(t=>t.project_id===project?.id&&t.kind!=='note').sort((a,b)=>b.updated_at.localeCompare(a.updated_at))[0];
     const want=pathCompose&&wantedEngine(pathCompose);
     if(!route.no&&want&&want!==(targetTask?.engine??DEFAULT_ENGINE))targetTask=undefined;
   }
   const token=pathToken(value,caret,mentions==='route');
-  const paths=usePathCompletion(token,targetTask?.cwd??route?.path??project?.root_path,source,targetTask?.runner_id??runnerId);
+  const paths=usePathCompletion(token,targetTask?.cwd??route?.path??project?.root_path,source,pathCompose.delivery==='new'?undefined:targetTask?.runner_id??runnerId);
   const sug: {start:number;end?:number;items:Option[];total:number}|null=paths?.items.length?paths:regular;
   const open = insert && !dismissed && !!sug?.items.length;
   const cur = Math.min(index, (sug?.items.length ?? 1) - 1);
@@ -230,10 +230,11 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     if (!sug) return;
     const ins = o.insert + (o.space ? ' ' : '');
     const next = value.slice(0, sug.start) + ins + value.slice(sug.end ?? caret);
-    const pos = sug.start + ins.length;
+    const pos = sug.start + (o.caretOffset ?? ins.length);
     const input = inputRef.current;
     if (input && 'replaceRange' in input) {
       input.replaceRange(sug.start, sug.end ?? caret, ins);
+      input.setSelectionRange(pos, pos);
       input.focus();
     } else {
       onChange(next);

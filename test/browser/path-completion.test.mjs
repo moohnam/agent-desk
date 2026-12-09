@@ -67,8 +67,17 @@ test('composer completes project folders and body paths using the runner filesys
    await fill(text);
    for(let i=0;i<7;i++)await page.keyboard.press('ArrowLeft');
    await options('source/');await page.keyboard.press('Tab');
+   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart==='@측정 #new 수정 "./source/'.length);
    assert.deepEqual(await page.$eval('.compose textarea',el=>({text:el.value,caret:el.selectionStart})),{text:'@측정 #new 수정 "./source/" 이후 설명',caret:'@측정 #new 수정 "./source/'.length});
    await page.keyboard.type('hel');await options('hello.ts');
+  });
+  await t.test('open quoted folder completion stays open until a file is selected',async()=>{
+   await fill('@측정 #new 수정 "./sou');await options('source/');await page.keyboard.press('Tab');
+   await page.waitForFunction(()=>document.querySelector('.compose textarea').selectionStart==='@측정 #new 수정 "./source/'.length);
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./source/');
+   await page.keyboard.type('hel');await options('hello.ts');
+   await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello.ts')).click());
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 "./source/hello.ts" ');
   });
   await t.test('reply new uses project root and default runner while reply and fork retain task cwd',async()=>{
    await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
@@ -96,6 +105,24 @@ test('composer completes project folders and body paths using the runner filesys
    await page.waitForFunction(()=>[...document.querySelectorAll('.channel-chat-compose [role=option]')].some(e=>e.textContent.includes('second-only.ts')));
    assert.equal(requests.at(-1).directory,join(root,'second')+'/./');
    assert.equal(await page.$$eval('.channel-chat-compose [role=option]',els=>els.some(e=>e.textContent.includes('source/'))),false);
+  });
+  await t.test('Vim quoted folder completion keeps the caret inside the closing quote',async()=>{
+   const context=await browser.createBrowserContext();
+   try{
+    const vim=await context.newPage();vim.setDefaultTimeout(8000);
+    await vim.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.editor-mode','vim'));
+    await vim.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+    await vim.waitForSelector('[aria-label="새 작업"]');await vim.click('[aria-label="새 작업"]');
+    await vim.waitForSelector('.compose [data-desk-input]');await vim.focus('.compose [data-desk-input]');
+    await vim.keyboard.type('@측정 #new 수정 "./sou" 이후 설명');
+    for(let i=0;i<7;i++)await vim.keyboard.press('ArrowLeft');
+    await vim.waitForFunction(()=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes('source/')));
+    await vim.keyboard.press('Tab');
+    await vim.waitForFunction(()=>document.querySelector('.compose [data-desk-input]').textContent==='@측정 #new 수정 "./source/" 이후 설명');
+    await vim.keyboard.type('hel');
+    await vim.waitForFunction(()=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes('hello.ts')));
+    assert.equal(await vim.$eval('.compose [data-desk-input]',el=>el.textContent),'@측정 #new 수정 "./source/hel" 이후 설명');
+   }finally{await context.close();}
   });
  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));clearInterval(timer);runtime.close();rmSync(root,{recursive:true,force:true});}
 });

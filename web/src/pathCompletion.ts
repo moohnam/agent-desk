@@ -3,7 +3,7 @@ import {api} from './api.ts';
 import {remoteLocation} from '../../shared/remote.ts';
 import type {PathReport} from '../../shared/path-completion.ts';
 
-export interface PathToken {start:number;end:number;path:string;route:boolean;quote:string}
+export interface PathToken {start:number;end:number;path:string;route:boolean;quote:string;closedQuote:boolean}
 export function pathToken(text:string,caret:number,route:boolean):PathToken|null {
   const before=text.slice(0,caret);
   const target=route?/^\s*(?:#[\w-]+\s+)*@[^\s:@#]+:([^\s]*)$/.exec(before):null;
@@ -11,14 +11,14 @@ export function pathToken(text:string,caret:number,route:boolean):PathToken|null
     const path=target[1];
     try{if(!/^(\/|~\/)/.test(path)&&!remoteLocation(path))return null;}catch{return null;}
     if(text[caret]&&!/\s/.test(text[caret]))return null;
-    return {start:caret-path.length,end:caret,path,route:true,quote:''};
+    return {start:caret-path.length,end:caret,path,route:true,quote:'',closedQuote:false};
   }
   const match=/(?:^|[\s(])(?:(["'`])((?:\.\.?\/|~\/|\/|[\p{L}\p{N}_.-]+\/)[^"'`\r\n]*)|((?:\.\.?\/|~\/|\/|[\p{L}\p{N}_.-]+\/)[^\s"'`]*))$/u.exec(before);
   if(!match)return null;
   const quote=match[1]??'',path=match[2]??match[3];
   if(quote?path.includes(quote):/[\s"'`]/.test(path))return null;
   if(text[caret]&&!/\s|[)\]}`,"']/.test(text[caret]))return null;
-  return {start:caret-path.length-quote.length,end:caret+(quote&&text[caret]===quote?1:0),path,route:false,quote};
+  return {start:caret-path.length-quote.length,end:caret+(quote&&text[caret]===quote?1:0),path,route:false,quote,closedQuote:!!quote&&text[caret]===quote};
 }
 export function pathDirectory(path:string,base?:string) {
   let host='',value=path;
@@ -56,7 +56,7 @@ export function usePathCompletion(token:PathToken|null,base:string|undefined,sou
     const path=query.insertPrefix+e.name+(e.directory?'/':'');
     const quote=token.quote||(/[\s"'`]/.test(path)?(path.includes('"')?"'":'"'):'');
     const representable=!quote||!path.includes(quote);
-    return {key:path,insert:quote+path+(e.directory?'':quote),label:e.name+(e.directory?'/':''),desc:e.directory?'폴더':'파일',space:!e.directory,representable};
+    return {key:path,insert:quote+path+(!e.directory||token.closedQuote?quote:''),caretOffset:e.directory?(quote+path).length:undefined,label:e.name+(e.directory?'/':''),desc:e.directory?'폴더':'파일',space:!e.directory,representable};
   }).filter(e=>e.representable);
   return {start:token.start,end:token.end,items:items.slice(0,50),total:current?.result?.truncated?101:items.length,
     notice:current?.error??(!current?'경로 조회 중…':!items.length?'일치하는 경로가 없습니다':undefined)};

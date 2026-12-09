@@ -16,3 +16,17 @@ test('path tokens distinguish the routing folder and body paths at the caret',()
  assert.equal(pathDirectory('./src/fi'),null);
  assert.equal(pathDirectory('/usr/lo','host:~/project')?.directory,'host:/usr/');
 });
+
+
+test('quoted path tokens retain the closing delimiter only when it exists at the caret',()=>{
+ for(const quote of ['"', "'", '`']){
+  const prefix='inspect '+quote+'./sou';
+  const closed=pathToken(prefix+quote+' afterwards',prefix.length,false);
+  assert.equal(closed?.closedQuote,true);
+  assert.equal(closed?.end,prefix.length+1);
+  assert.equal(closed?.path,'./sou');
+  const open=pathToken(prefix,prefix.length,false);
+  assert.equal(open?.closedQuote,false);
+  assert.equal(open?.end,prefix.length);
+ }
+});
