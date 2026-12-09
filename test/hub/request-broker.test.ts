@@ -419,7 +419,7 @@ test('closing the broker releases an active long MCP wait before its database cl
   } finally { await closeRequestBroker(links); gateway.database.close(); from.close(); to.close(); }
 });
 
-test('HTTP gateway sends a cross-source MCP request through authenticated workspaces and returns its explicit reply', async () => {
+test('HTTP gateway sends a cross-source MCP request through authenticated workspaces and returns its explicit reply', async t => {
   const from = owner('http-origin'), to = owner('http-target'), offline = owner('http-offline');
   to.store.updateSession(to.session.id, { engine_session_id: 'http-target-engine' });
   const gatewayDir = mkdtempSync(join(tmpdir(), 'desk-broker-gateway-'));
@@ -451,10 +451,37 @@ test('HTTP gateway sends a cross-source MCP request through authenticated worksp
     gatewayServer = createHttpServer(gatewayHub, new Access(join(gatewayDir, 'access-token'), 4317),
       join(gatewayDir, 'uploads'), { workspaces: links, localAuthorityId: localId });
     const gatewayUrl = await listen(gatewayServer);
-    const tool = (id: number, name: string, args: Record<string, unknown>, credential?:string) => fetch(`${gatewayUrl}/mcp`, {
-      method: 'POST', headers: { 'content-type': 'application/json', ...(credential && {'x-desk-session':credential}) },
-      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
-    }).then(async response => ({ status: response.status, body: await response.json() as any }));
+    const endpoint = (url: string, headers: Record<string, string> = {}) =>
+      (id: number, name: string, args: Record<string, unknown>, credential?: string) => fetch(url, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...headers, ...(credential && {'x-desk-session':credential}) },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+      }).then(async response => ({ status: response.status, body: await response.json() as any }));
+    const tool = endpoint(`${gatewayUrl}/mcp`);
+    await t.test('conversation search and read stay in the workspace serving each MCP endpoint', async () => {
+      const runtime = targetWorkspace.grant('agent-desk-runtime', true);
+      const sharedTool = endpoint(`${targetUrl}/v1/mcp`, {
+        authorization: `Bearer ${runtime.token}`, 'x-workspace-id': targetWorkspace.id,
+      });
+      const query = '작업공간별 원문 확인';
+      const cases = [
+        {owner: from, call: tool, text: `로컬 대화 · ${query}`},
+        {owner: to, call: sharedTool, text: `공유 대화 · ${query}`},
+      ];
+      const events = cases.map(({owner, text}) => owner.store.addEvent(owner.session.id, owner.task.id, 'assistant', {text}));
+      for (const [index, {owner, call, text}] of cases.entries()) {
+        const search = await call(1, 'desk_search_messages', {query});
+        assert.equal(search.status, 200);
+        const page = JSON.parse(search.body.result.content[0].text);
+        assert.equal(page.results.length, 1);
+        assert.equal(page.next_before, null);
+        const {task_id, event_id} = page.results[0];
+        assert.equal(task_id, owner.task.id);
+        assert.equal(event_id, events[index].id);
+        const read = await call(2, 'desk_read_message', {task_id, event_id});
+        assert.equal(read.status, 200);
+        assert.equal(JSON.parse(read.body.result.content[0].text).text, text);
+      }
+    });
     const asked = await tool(1, 'desk_request', { to: '@http-target#1', question: 'HTTP로 물어봅니다', task_id: from.task.id, timeout_sec: 1 });
     assert.equal(asked.status, 200);
     const id = /question_id: "([^"]+)"/.exec(asked.body.result.content[0].text)![1];

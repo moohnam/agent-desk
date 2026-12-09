@@ -97,8 +97,8 @@ test('managed credential reaches only its authenticated workspace MCP route', as
     const port = (server.address() as { port: number }).port;
     const mcp = sharedRunnerMcp(workspace, dir, port);
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
-    const post = (headers: Record<string, string>) => fetch(mcp.url, {
-      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body,
+    const post = (headers: Record<string, string>, request = body) => fetch(mcp.url, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: request,
     });
     assert.equal((await post({})).status, 401);
     assert.equal((await post({ authorization: `Bearer ${mcp.token}` })).status, 409);
@@ -106,6 +106,61 @@ test('managed credential reaches only its authenticated workspace MCP route', as
     assert.equal(reply.status, 200);
     const result = await reply.json() as { result: { tools: { name: string }[] } };
     assert.equal(result.result.tools.some(tool => tool.name === 'desk_reply'), true);
+    for (const name of ['desk_search_messages','desk_read_message'])
+      assert.ok(result.result.tools.some(tool => tool.name === name));
+    const headers = { authorization: `Bearer ${mcp.token}`, 'x-workspace-id': mcp.workspaceId! };
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const response = await post(headers, JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:args}}));
+      assert.equal(response.status,200);
+      return (await response.json() as any).result;
+    };
+    const task = hub.external.attachExternal({title:'검색 대상',summary:'시작',cwd:dir});
+    const session = store.latestSession(task.id)!;
+    const contents = '가'.repeat(7999) + '🔍검색 대상';
+    const first = store.addEvent(session.id,task.id,'assistant',{text:contents});
+    const second = store.addEvent(session.id,task.id,'user',{text:'검색 대상 후속'});
+    const toolEvent = store.addEvent(session.id,task.id,'tool_result',{text:'검색 대상 비공개 도구 결과'});
+    const search = async (extra: Record<string,unknown>) => JSON.parse((await call('desk_search_messages',{query:'검색 대상',limit:1,...extra})).content[0].text);
+    const latest = await search({});
+    assert.equal(latest.results[0].event_id,second.id);
+    const older = await search({before:latest.next_before,task_id:task.id});
+    assert.equal(older.results[0].event_id,first.id);
+    assert.match(older.results[0].excerpt,/검색 대상/);
+    assert.equal(older.next_before,null);
+    assert.deepEqual((await search({project_id:'elsewhere'})).results,[]);
+    const read = (extra: Record<string,unknown>) => call('desk_read_message',{task_id:task.id,event_id:first.id,...extra});
+    const part = JSON.parse((await read({})).content[0].text);
+    assert.equal((await read({offset:part.next_offset})).isError,true);
+    const rest = JSON.parse((await read({offset:part.next_offset,message_version:part.message_version})).content[0].text);
+    assert.equal(part.text.length,7999);
+    assert.equal(part.text+rest.text,contents);
+    assert.equal(rest.message_version,part.message_version);
+    assert.equal(rest.next_offset,null);
+    store.updateAssistantEvent(first.id,{text:'수정된 원문'});
+    const changed = await read({offset:part.next_offset,message_version:part.message_version});
+    assert.equal(changed.isError,true);
+    assert.match(changed.content[0].text,/원문이 변경.*처음부터 다시 읽으세요/);
+    const restarted = JSON.parse((await read({offset:0})).content[0].text);
+    assert.equal(restarted.text,'수정된 원문');
+    assert.notEqual(restarted.message_version,part.message_version);
+    store.importEvents(session.id,task.id,[{kind:'user',ts:first.ts,payload:{text:'인계된 과거 기록'}}]);
+    assert.equal((await search({query:'인계된 과거'})).results[0].task_id,task.id);
+    assert.equal(store.listFeed(10,undefined,{q:'인계된 과거'}).length,0);
+    const stamp = '2026-12-01T00:00:00.000Z';
+    const eventA = store.addEvent(session.id,task.id,'user',{text:'시간순 A'},stamp);
+    const eventB = store.addEvent(session.id,task.id,'user',{text:'시간순 B'},stamp);
+    store.importEvents(session.id,task.id,[{kind:'user',ts:'2020-01-01T00:00:00.000Z',payload:{text:'시간순 과거'}}]);
+    const firstPage = await search({query:'시간순'});
+    assert.equal(firstPage.results[0].event_id,eventB.id);
+    store.deleteUserEvent(task.id,eventB.id);
+    const nextPage = await search({query:'시간순',before:firstPage.next_before});
+    assert.equal(nextPage.results[0].event_id,eventA.id);
+    const finalPage = await search({query:'시간순',before:nextPage.next_before});
+    assert.equal(finalPage.results[0].excerpt,'시간순 과거');
+    assert.equal(finalPage.next_before,null);
+    assert.equal((await read({task_id:'other-task'})).isError,true);
+    assert.equal((await read({event_id:toolEvent.id})).isError,true);
+    assert.equal((await call('desk_search_messages',{query:' '})).isError,true);
   } finally {
     server.closeAllConnections();
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));

@@ -1,3 +1,4 @@
+import { readMessage, searchMessages } from './conversation-tools.ts';
 import { codeContext } from './code-context.ts';
 import { MAX_PROMPT_TEMPLATES_BODY, readPromptTemplates, savePromptTemplates } from './prompt-templates.ts';
 import { signRequest, toolFields } from './request-proof.ts';
@@ -141,6 +142,24 @@ const TOOLS = [
     },
   },
   {
+    name: 'desk_search_messages',
+    description: '연결된 작업공간의 사용자·에이전트 대화와 진행 보고 본문을 검색합니다. 최신순 발췌와 원문 조회용 ID를 반환합니다. 데스크로 인계해 저장한 대화도 포함합니다.',
+    inputSchema: {type: 'object', required: ['query'], properties: {
+      query: str('검색창과 같은 본문 검색어 (최대 500자)'), project_id: str('프로젝트 ID로 제한'),
+      task_id: str('작업 ID로 제한'), limit: {type:'integer', minimum:1, maximum:50, default:10},
+      before: {type:'object', required:['ts','event_id'], properties:{ts:{type:'string'},event_id:{type:'integer',minimum:1}},
+        description:'다음 페이지에는 직전 결과의 next_before를 그대로 사용하세요'},
+    }},
+  },
+  {
+    name: 'desk_read_message',
+    description: '검색 결과의 task_id와 event_id로 같은 작업공간의 대화 원문을 읽습니다. next_offset이 있으면 offset과 직전 응답의 message_version을 함께 넘겨 이어 읽습니다. 원문 변경 오류가 나면 읽던 내용을 버리고 offset=0으로 message_version 없이 처음부터 다시 읽으세요.',
+    inputSchema: {type:'object', required:['task_id','event_id'], properties:{
+      task_id: str('검색 결과의 작업 ID'), event_id: {type:'integer',minimum:1}, offset:{type:'integer',minimum:0},
+      message_version: {...str('이어 읽을 때 필수: 직전 응답의 message_version'), pattern:'^[a-f0-9]{64}$'},
+    }, allOf:[{if:{required:['offset'],properties:{offset:{minimum:1}}},then:{required:['message_version']}}]},
+  },
+  {
     name: 'desk_list_tasks',
     description: '데스크의 작업 목록을 봅니다. cwd를 주면 그 디렉터리를 포함하는 프로젝트의 작업만 보여 줍니다. 이전 작업에 다시 붙을 task_id를 찾을 때 씁니다.',
     inputSchema: { type: 'object', properties: { cwd: str('작업 디렉터리 절대 경로') } },
@@ -242,6 +261,12 @@ async function callTool(hub: Hub, name: string, a: Record<string, any>, signal: 
       if (r.already) return text(`이미 데스크가 이어 가는 세션입니다. task_id: ${r.task.id} (@${r.task.project_name} › ${r.task.title})`);
       return text(`데스크로 넘겼습니다. task_id: ${r.task.id} (@${r.task.project_name} › ${r.task.title}), 세션 ${r.sessionId}, 기록 ${r.imported}건. 이제 데스크에서 이 대화를 이어 갑니다. 사용자에게 이 터미널 세션을 종료하라고 알리고, 더 진행하지 마세요.`);
     }
+    case 'desk_search_messages':
+      authorize?.();
+      return text(JSON.stringify(searchMessages(hub.store, a)));
+    case 'desk_read_message':
+      authorize?.();
+      return text(JSON.stringify(readMessage(hub.store, a)));
     case 'desk_list_tasks': {
       const projects = a.cwd ? new Set(hub.store.projectsContaining(resolve(expandHome(String(a.cwd)))).map((p) => p.id)) : null;
       const tasks = hub.state().tasks.filter((t) => !projects || projects.has(t.project_id)).slice(0, 50);
