@@ -17,7 +17,7 @@ test('composer completes project folders and body paths using the runner filesys
  mkdirSync(join(root,"it's dir"));writeFileSync(join(root,"it's dir",'nested.ts'),'x');
  mkdirSync(join(root,'second'));writeFileSync(join(root,'second','second-only.ts'),'x');
  mkdirSync(join(root,'worktree'));writeFileSync(join(root,'worktree','only-here.ts'),'x');
- for(const name of ['hello #new notes','hello #custom-skill notes','hello #new `unsafe` notes'])writeFileSync(join(root,'worktree',name),'x');
+ for(const name of ['hello.ts','hello #new notes','hello #custom-skill notes','hello #new `unsafe` notes'])writeFileSync(join(root,'worktree',name),'x');
  mkdirSync(join(root,'worktree','tagged #new folder'));writeFileSync(join(root,'worktree','tagged #new folder','nested.ts'),'x');
  const runtime=new SharedRuntime(join(root,'runtime'),'test@paths',{autoStart:false});runtime.exchange();
  const timer=setInterval(()=>runtime.exchange(),10);
@@ -108,6 +108,31 @@ test('composer completes project folders and body paths using the runner filesys
   await t.test('tagged paths containing backticks are excluded when they cannot be safely represented',async()=>{
    await fill('@측정 수정 ./hel');await options('hello #new notes');
    assert.equal(await page.$$eval('.compose [role=option]',els=>els.some(el=>el.textContent.includes('unsafe'))),false);
+  });
+  await t.test('unclosed preceding backticks exclude tagged paths while keeping ordinary files',async()=>{
+   await fill('@측정 수정 `참고 ./hel');await options('hello.ts');
+   assert.equal(await page.$$eval('.compose [role=option]',els=>els.some(el=>el.textContent.includes('#'))),false);
+   await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello.ts')).click());
+   const text=await page.$eval('.compose textarea',el=>el.value);
+   assert.equal(text,'@측정 수정 `참고 ./hello.ts ');
+   assert.equal(parseCompose(text).delivery,undefined);
+  });
+  for(const prefix of ['@측정 수정 `참고` ', '@측정 수정\n```text\n참고\n```\n'])await t.test('closed code context preserves tagged path completion: '+JSON.stringify(prefix),async()=>{
+   await fill(prefix+'./hel');await options('hello #new notes');
+   await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello #new notes')).click());
+   const text=await page.$eval('.compose textarea',el=>el.value);
+   assert.equal(text,prefix+'`./hello #new notes` ');
+   assert.equal(parseCompose(text).delivery,undefined);
+  });
+  for(const quote of ['"', "'", '`'])await t.test('fully quoted path preserves its suffix when replaced with literal code: '+quote,async()=>{
+   const prefix='@측정 수정 '+quote+'./hel';
+   await fill(prefix+quote+' 이후 설명');
+   for(let i=0;i<7;i++)await page.keyboard.press('ArrowLeft');
+   await options('hello #new notes');
+   await page.$$eval('.compose [role=option]',els=>els.find(el=>el.textContent.startsWith('hello #new notes')).click());
+   const text=await page.$eval('.compose textarea',el=>el.value);
+   assert.equal(text,'@측정 수정 `./hello #new notes`  이후 설명');
+   assert.equal(parseCompose(text).delivery,undefined);
   });
   await t.test('tagged folder keeps a closed code span and task cwd for nested completion',async()=>{
    await fill('@측정 수정 ./tag');await options('tagged #new folder/');await page.keyboard.press('Tab');

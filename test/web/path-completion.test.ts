@@ -39,7 +39,7 @@ for(const quote of ['"', "'", '`']){
   for(const suffix of ['', ' 이후 설명', quote+' 이후 설명']){
    const closedQuote=suffix.startsWith(quote);
    assert.deepEqual(pathToken(text+suffix,text.length,false),{
-    start:prefix.length,end:text.length+(closedQuote?1:0),path,route:false,quote,closedQuote,
+    start:prefix.length,end:text.length+(closedQuote?1:0),path,route:false,quote,closedQuote,literalCodeSafe:true,
    });
   }
  });
@@ -52,4 +52,20 @@ test('closed quote boundaries, following whitespace and URLs do not become path 
   }
  }
  for(const text of ['inspect ./file ','https://example.com/file'])assert.equal(pathToken(text,text.length,false),null);
+});
+
+test('literal code candidates use the shared code grammar at the replacement range',()=>{
+ for(const prefix of ['@측정 수정 `참고 ', '@측정 수정 `참고\n']){
+  const text=prefix+'./hel';
+  assert.equal(pathToken(text,text.length,false)?.literalCodeSafe,false,text);
+ }
+ for(const prefix of ['@측정 수정 ', '@측정 수정 `참고` ', '@측정 수정\n```text\n참고\n```\n']){
+  const text=prefix+'./hel';
+  assert.equal(pathToken(text,text.length,false)?.literalCodeSafe,true,text);
+ }
+ for(const quote of ['"', "'", '`']){
+  const text='@측정 수정 '+quote+'./hel'+quote+' 이후 설명';
+  const caret=text.indexOf('./hel')+'./hel'.length;
+  assert.equal(pathToken(text,caret,false)?.literalCodeSafe,true,text);
+ }
 });
