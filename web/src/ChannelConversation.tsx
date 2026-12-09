@@ -3,7 +3,7 @@ import type { DeskInput } from './EditorInput.tsx';
 import { AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { api } from './api.ts';
-import { ComposeField } from './Compose.tsx';
+import { ReplyComposer } from './Compose.tsx';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 import { observeThreadSize, firstPostBelow } from './layout.ts';
 import { buildPosts, placeThread } from './posts.ts';
@@ -23,9 +23,9 @@ export interface ChannelConversationProps {
 
 /** Same task/runner/history as ordinary conversations, shown inside the source column. */
 export function ChannelConversation({ channel, channelId, projects, tasks, approvals, questions, synced, onEvent, onError, onOpenTask, onApproval,
-  sources, sourceRevision, onSourcesSent, onRemoveSource, onBrowse, inputRef }: ChannelConversationProps & {
+  sources, sourceRevision, onSourcesSent, onRemoveSource, onBrowse, inputRef, stopRef }: ChannelConversationProps & {
   sources: Map<number, string>; sourceRevision: number; onSourcesSent: (ids: number[]) => void;
-  onRemoveSource: (id: number) => void; onBrowse: () => void; inputRef: RefObject<DeskInput | null>;
+  onRemoveSource: (id: number) => void; onBrowse: () => void; stopRef: RefObject<HTMLButtonElement | null>; inputRef: RefObject<DeskInput | null>;
 }) {
   const draftKey = `channel-chat:${channelId}`;
   const draft = getDraft<{ text: string; project: string }>(draftKey);
@@ -141,21 +141,22 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
         <button className="link" onClick={onBrowse}>알림에서 자료 선택</button>
         {[...sources].map(([id, title]) => <button key={id} className="channel-source-chip" title={`${title || `글 #${id}`} · 누르면 자료에서 제외`} onClick={() => onRemoveSource(id)}>{title || `글 #${id}`} <span aria-hidden="true">×</span></button>)}
       </div>
-      {(task?.queued.length ?? 0) > 0 && <ol className="queued" aria-label="대기 중인 채널 질문">{task!.queued.map((q, i) => <li key={q.id}>
+      {(task?.queued?.length ?? 0) > 0 && <ol className="queued" aria-label="대기 중인 채널 질문">{task!.queued.map((q, i) => <li key={q.id}>
         <span className="n">대기 {i + 1}</span><span className="t" title={q.text}>{q.text}</span>
         {q.channel_entry_count !== undefined && <span className="small">자료 {q.channel_entry_count}개</span>}
         <button className="link" onClick={() => void promote({ taskId: task!.id, queuedId: q.id })}>지금 보내기</button>
         <button className="link" onClick={() => { shortcut.current.reset(); void api.cancelQueued(task!.id, q.id).catch((error) => onError(error.message)); }}>취소</button>
       </li>)}</ol>}
-      <ComposeField value={text} onChange={(value) => { edited(); setText(value); }} onSubmit={() => void submit(true)} onEscape={onBrowse} onBlur={() => shortcut.current.reset()}
-        inputRef={inputRef} projects={projects} tasks={[...tasks.values()]} mentions="refer" rows={2} completionTask={task??undefined} completionProject={projects.find(p=>p.id===projectId)}
-        placeholder={answerTarget ? '선택한 질문에 답하세요…' : sources.size ? '선택한 글에 대해 질문하거나 정리를 요청하세요…' : '이전 대화에 이어 질문하세요…'} />
-      {note && <p className="reply-note" role="status">{note}</p>}
-      {!projects.length && !task && <p className="muted small">일반 작성창에서 프로젝트를 먼저 등록해 주세요.</p>}
-      <div className="reply-tools">
-        {task?.status === 'running' && <button className="link" onClick={() => void api.interrupt(task.id).catch((error) => onError(error.message))}>중단</button>}
-        <span className="spacer" /><button className="btn primary" disabled={busy || !channel || !text.trim() || (!task && !projects.some((p) => p.id === projectId))} onClick={() => void submit()}>{busy ? '보내는 중…' : answerTarget ? '답변 반영' : task?.status === 'running' ? '대기열에 보내기' : '보내기'}</button>
-      </div>
+      <ReplyComposer value={text} onChange={(value) => { edited(); setText(value); }} onSubmit={() => void submit(true)} onEscape={onBrowse} onBlur={() => shortcut.current.reset()}
+        inputRef={inputRef} projects={projects} tasks={[...tasks.values()]} completionTask={task??undefined} completionProject={projects.find(p=>p.id===projectId)}
+        placeholder={answerTarget ? '선택한 질문에 답하세요…' : sources.size ? '선택한 글에 대해 질문하거나 정리를 요청하세요…' : '이전 대화에 이어 질문하세요…'}
+        submitLabel={busy ? '보내는 중…' : answerTarget ? '답변 반영' : task?.status === 'running' ? '대기' : '보내기'}
+        submitDisabled={busy || !channel || !text.trim() || (!task && !projects.some(p => p.id === projectId))}
+        onSendClick={() => void submit()} stopRef={stopRef}
+        onStop={task?.status === 'running' ? () => void api.interrupt(task.id).catch(error => onError(error.message)) : undefined}>
+        {note && <p className="reply-note" role="status">{note}</p>}
+        {!projects.length && !task && <p className="muted small">일반 작성창에서 프로젝트를 먼저 등록해 주세요.</p>}
+      </ReplyComposer>
     </div>
   </>;
 }
