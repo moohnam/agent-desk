@@ -910,3 +910,35 @@ test('Markdown table boundaries and code-only whitespace survive native and menu
   assert.equal(await page.evaluate(()=>window.copiedSelection),list.text);
  }finally{await browser?.close();await f.close();}
 });
+
+test('unit-valued Y columns can be selected before or after X by clicking the headers', {timeout:45000}, async()=>{
+ const f=await fixture(); let browser;
+ f.state.texts['units.csv']='Day,Memory,CPU,Mixed,Mass\nA,"1,024 KB",12.5%,2 ms,2 kg\nB,512kB,80 %,4 ms,3kg\nC,,,1 min,';
+ f.state.texts['units.md']='| Day | Memory | CPU | Mixed | Mass |\n|---|---|---|---|---|\n| A | 1,024 KB | 12.5% | 2 ms | 2 kg |\n| B | 512kB | 80 % | 4 ms | 3kg |\n| C | | | 1 min | |';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  for(const href of ['units.csv','units.md']){
+   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+   const card=await page.waitForFunction(h=>[...document.querySelectorAll('.document-card')].find(c=>c.querySelector('strong')?.textContent===h && c.querySelector('.chart-header')),{},href);
+   const day=await card.$('th:first-child'), memory=await card.$('th:nth-child(2) button'), cpu=await card.$('th:nth-child(3) button');
+   if(href.endsWith('.csv')){await memory.click();await day.click({button:'right'});}
+   else {await day.click({button:'right'});await memory.click();}
+   const graph=await card.$('svg[aria-label="Memory 그래프 · Y축 KB"]');
+   assert.ok(graph,'one click per axis is sufficient in either order');
+   assert.equal(await graph.$eval('text',e=>e.textContent),'Y축 (KB)');
+   const heights=await graph.$$eval('rect',rs=>rs.map(r=>Number(r.getAttribute('height'))));
+   assert.deepEqual(heights,[140,70]);
+   await cpu.click();
+   assert.equal(await card.$$eval('svg[role="img"]',gs=>gs.length),2,'different units have separate scales');
+   assert.match(await card.evaluate(c=>c.textContent),/범위 0 ~ 80 %/);
+   assert.equal(await card.$eval('th:nth-child(4) button',b=>b.disabled),true);
+   await (await card.$('th:nth-child(5) button')).click();
+   assert.ok(await card.$('svg[aria-label="Mass 그래프 · Y축 kg"]'));
+   await cpu.click({button:'right'});
+   assert.equal(await card.$eval('th:nth-child(3) .chart-header-x-badge',b=>b.textContent),'X2');
+   assert.equal(await cpu.evaluate(b=>b.getAttribute('aria-pressed')),'false');
+  }
+ }finally{await browser?.close();await f.close()}
+});

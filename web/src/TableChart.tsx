@@ -3,28 +3,31 @@ import { createContext, useContext, useMemo, useState, type ComponentProps, type
 
 type AxisSelection = {x: number[]; y: number[]};
 const ChartColumns = createContext<{
-  numeric: number[]; x: number[]; ys: number[]; toggle: (axis: 'x' | 'y', column: number) => void;
+  numeric: number[]; mixed: boolean[]; confirmed: {x:boolean; y:boolean}; x: number[]; ys: number[]; toggle: (axis: 'x' | 'y', column: number) => void;
 } | null>(null);
 
 function interactiveTarget(target: EventTarget | null, header: HTMLTableCellElement) {
   const interactive = target instanceof Element ? target.closest('a, button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="textbox"], [role="menuitem"], [tabindex], audio[controls], video[controls], [contenteditable]:not([contenteditable="false"])') : null;
-  return interactive && interactive !== header && header.contains(interactive);
+  return interactive && interactive !== header && header.contains(interactive) ? interactive : null;
 }
 
 export function ChartHeader({column, children, className, onClick, onContextMenu, ...props}: ComponentProps<'th'> & {column?: number}) {
   const chart = useContext(ChartColumns);
   if (!chart || column === undefined) return <th {...props} className={className} onClick={onClick} onContextMenu={onContextMenu}>{children}</th>;
   const selected = chart.ys.includes(column), xOrder = chart.x.indexOf(column);
-  const reason = !chart.numeric.includes(column) ? '숫자 값이 두 행 이상인 열만 Y축으로 선택할 수 있습니다.' : undefined;
-  const hint = `좌클릭: Y축 ${selected ? '제외' : '추가'}, 우클릭: X축 ${xOrder >= 0 ? '제외' : '추가'}`;
-  return <th {...props} title={props.title ?? (reason ? `${reason} 우클릭: X축 ${xOrder >= 0 ? '제외' : '추가'}` : hint)} className={[className, 'chart-header', 'chart-header-selectable', selected && 'chart-header-selected', xOrder >= 0 && 'chart-header-x-selected'].filter(Boolean).join(' ')}
+  const reason = chart.mixed[column] ? '이 열은 단위가 섞여 있어 Y축으로 선택할 수 없습니다.' : !chart.numeric.includes(column) ? '숫자 값이 두 행 이상인 열만 Y축으로 선택할 수 있습니다.' : undefined;
+  const yAction = selected ? chart.confirmed.y ? '제외' : '선택' : '추가';
+  const xAction = xOrder >= 0 ? chart.confirmed.x ? '제외' : '선택' : '추가';
+  const hint = `좌클릭: Y축 ${yAction}, 우클릭: X축 ${xAction}`;
+  return <th {...props} title={props.title ?? (reason ? `${reason} 우클릭: X축 ${xAction}` : hint)} className={[className, 'chart-header', 'chart-header-selectable', selected && 'chart-header-selected', xOrder >= 0 && 'chart-header-x-selected'].filter(Boolean).join(' ')}
     onClick={event => {
       if (interactiveTarget(event.target, event.currentTarget)) return;
       event.stopPropagation();
       onClick?.(event);
       if (!event.defaultPrevented && !reason) chart.toggle('y', column);
     }} onContextMenu={event => {
-      if (interactiveTarget(event.target, event.currentTarget)) return;
+      const control = interactiveTarget(event.target, event.currentTarget);
+      if (control && !control.classList.contains('chart-header-toggle')) return;
       event.stopPropagation();
       onContextMenu?.(event);
       if (event.defaultPrevented) return;
@@ -35,8 +38,8 @@ export function ChartHeader({column, children, className, onClick, onContextMenu
     {xOrder >= 0 && <span className="chart-header-x-badge">X{xOrder + 1}</span>}
     <button type="button" className="chart-header-toggle" disabled={!!reason} aria-pressed={selected}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
-      aria-label={`${column + 1}열 Y축 ${selected ? '제외' : '추가'}${reason ? `: ${reason}` : ''}`}
-      title={reason ?? `Y축 ${selected ? '제외' : '추가'}`} onClick={event => {
+      aria-label={`${column + 1}열 Y축 ${yAction}${reason ? `: ${reason}` : ''}`}
+      title={reason ?? `Y축 ${yAction}`} onClick={event => {
         event.stopPropagation();
         chart.toggle('y', column);
       }}>{reason ? '−' : selected ? '✓' : '+'}</button>
@@ -49,12 +52,19 @@ const SERIES_COLORS = [
   '#39739a', '#9479bb', '#657980',
 ];
 
-function number(value:string|undefined) {
-  const s = value?.trim();
-  if (!s || !/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s)) return undefined;
-  const n = Number(s.replaceAll(',', ''));
-  return Number.isFinite(n) ? n : undefined;
+// Require a whole measurement, so dates, identifiers with trailing digits and prose remain labels.
+function measurement(value: string | undefined) {
+  const match = /^([+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([%‰°℃℉\p{L}][%‰°℃℉\p{L}²³]*(?:\/[\p{L}]+)?)?$/u.exec(value?.trim() ?? '');
+  if (!match) return;
+  const n = Number(match[1].replaceAll(',', ''));
+  if (!Number.isFinite(n)) return;
+  const suffix = (match[2] ?? '').normalize('NFC');
+  const unit = /^(?:µ|μ|u)s$/.test(suffix) ? 'µs' : suffix.replace(/^k(?=[bB](?:\/s)?$)/,'K');
+  return {value:n, unit};
 }
+
+// A suffix shared by category labels (for example 1분기, 2분기) does not make them a numeric series.
+const measurementUnit = /^(?:%|‰|(?:[KMGTPE]i?)?[bB](?:\/s)?|ns|µs|ms|s|min|h|mg|g|kg|mm|cm|m|km|m²|m³|mL|L|Hz|kHz|MHz|GHz|°C|°F|℃|℉|원|건|개|회)$/;
 
 function horizontalAxis(rows: string[][], xs: number[], type: string, labelOf: (row: string[]) => string) {
   const x = xs[0];
@@ -62,7 +72,10 @@ function horizontalAxis(rows: string[][], xs: number[], type: string, labelOf: (
   const step = 580 / Math.max(rows.length, 1);
   const labelEvery = Math.max(1, Math.ceil(rows.length / 6));
   if (type === 'line' && xs.length === 1 && rows.length) {
-    const entries = rows.filter(row => row[x]?.trim()).map(row => ({row, value: number(row[x])}));
+    const entries = rows.filter(row => row[x]?.trim()).map(row => {
+      const cell = measurement(row[x]);
+      return {row, value: cell?.unit === '' ? cell.value : undefined};
+    });
     if (!entries.length) return [];
     if (entries.every((entry): entry is {row: string[]; value: number} => entry.value !== undefined)) {
       entries.sort((a, b) => a.value - b.value);
@@ -84,14 +97,23 @@ function horizontalAxis(rows: string[][], xs: number[], type: string, labelOf: (
   }));
 }
 export function TableChart({heads,rows,children}:{heads:string[];rows:string[][];children:ReactNode}) {
-  const numeric = useMemo(()=>{
+  const {numeric, units, mixed} = useMemo(()=>{
     const counts = new Uint8Array(heads.length);
+    const units: string[] = heads.map(()=>'');
+    const mixed = heads.map(()=>false);
     for (const row of rows) row.forEach((cell,i)=>{
-      if (i<counts.length && counts[i]<2 && number(cell)!==undefined) counts[i]++;
+      if (i>=heads.length || mixed[i]) return;
+      const measure = measurement(cell);
+      if (!measure) return;
+      if (counts[i]<2 && (!measure.unit || measurementUnit.test(measure.unit))) counts[i]++;
+      if (!measure.unit) return;
+      if (units[i] && units[i]!==measure.unit) mixed[i]=true;
+      else units[i]=measure.unit;
     });
-    return heads.map((_,i)=>i).filter(i=>counts[i]===2);
+    return {numeric:heads.map((_,i)=>i).filter(i=>counts[i]===2 && !mixed[i]), units, mixed};
   },[heads,rows]);
   const [show,setShow] = useState(false), [selection,setSelection] = useState<AxisSelection>();
+  const [confirmed,setConfirmed] = useState({x:false,y:false});
   const [type,setType] = useState('bar');
   if (heads.length<2 || !numeric.length) return <>{children}</>;
   const soleNumeric = numeric.length===1 ? numeric[0] : undefined;
@@ -106,13 +128,20 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
     setSelection(current=>normalize(change(normalize(current))));
     setShow(true);
   };
-  const toggle = (axis: 'x' | 'y', column:number) => {
+  const toggle = (axis: 'x' | 'y', column:number, header=false) => {
     if (column<0 || column>=heads.length || (axis==='y' && !numeric.includes(column))) return;
+    setConfirmed(previous=>({...previous,[axis]:true}));
+    if (header && !confirmed[axis] && (axis==='x' ? x : ys).includes(column)) {
+      setSelection({x,y:ys});setShow(true);return;
+    }
     update(current=>axis==='x'
       ? {x:current.x.includes(column) ? current.x.filter(i=>i!==column) : [...current.x,column],y:current.y.filter(i=>i!==column)}
       : {x:current.x.filter(i=>i!==column),y:current.y.includes(column) ? current.y.filter(i=>i!==column) : [...current.y,column]});
   };
-  const firstX = (column:number) => update(current=>({x:[column,...current.x.slice(1).filter(i=>i!==column)],y:current.y.filter(i=>i!==column)}));
+  const firstX = (column:number) => {
+    setConfirmed(previous=>({...previous,x:true}));
+    update(current=>({x:[column,...current.x.slice(1).filter(i=>i!==column)],y:current.y.filter(i=>i!==column)}));
+  };
   const moveX = (column:number, direction:number) => update(current=>{
     const next = [...current.x], index = next.indexOf(column), target = index + direction;
     if (index>=0 && target>=0 && target<next.length) [next[index],next[target]] = [next[target],next[index]];
@@ -137,17 +166,54 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
     return {lines,truncated};
   };
   const axisHeight = Math.max(1,...points.map(point=>labelLines(point.label ?? '').lines.length))*12;
-  let low = 0, high = 0;
-  for (const {row} of points) for (const i of ys) {
-    const v = number(row[i]); if (v!==undefined) { low=Math.min(low,v); high=Math.max(high,v); }
+  const groups = new Map<string,number[]>();
+  for (const i of ys) {
+    const group=groups.get(units[i]);
+    if(group)group.push(i);else groups.set(units[i],[i]);
   }
-  const scale = Math.max(Math.abs(low),Math.abs(high),1);
-  const py = (v:number)=>152-140*((v/scale-low/scale)/((high/scale-low/scale)||1));
   const step = 580/Math.max(data.length,1);
-  return <ChartColumns.Provider value={{numeric,x,ys,toggle}}><div><button type="button" aria-pressed={show} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();setShow(!show);}}>{show?'그래프 숨기기':'그래프 보기'}</button>
+  const plot=(unit:string, columns:number[])=>{
+    let low = 0, high = 0;
+    for (const {row} of points) for (const i of columns) {
+      const v = measurement(row[i])?.value; if (v!==undefined) { low=Math.min(low,v); high=Math.max(high,v); }
+    }
+    const scale = Math.max(Math.abs(low),Math.abs(high),1);
+    const py = (v:number)=>152-140*((v/scale-low/scale)/((high/scale-low/scale)||1));
+    return <div key={unit}>
+        <svg viewBox={`0 ${unit?-18:0} 640 ${Math.max(185,175+axisHeight)+(unit?18:0)}`} role="img" aria-label={columns.map(name).join(', ')+' 그래프'+(unit?' · Y축 '+unit:'')} style={{width:'100%',overflow:'visible'}}>
+          {unit && <g fill="currentColor" fontSize={10}>
+            <text x={40} y={-3}>Y축 ({unit})</text>
+            <path d="M40 12V152" stroke="currentColor"/>
+          </g>}
+          <path d={'M40 '+py(0)+'H620'} stroke="currentColor"/>
+          {columns.map((col,k)=>{
+            const color=seriesColor(col), w=step/(columns.length+1);
+            let line='', move=true;
+            const marks=points.map(({row,cx:p},j)=>{
+              const v=measurement(row[col])?.value; if(v===undefined){ move=true;return null; }
+              const y=py(v);
+              if (type === 'line') {
+                line+=(move?'M':'L')+p+' '+y+' ';
+                move=false;
+              }
+              const title=<title>{titleOf(row)} · {name(col)} · {row[col]}</title>;
+              return type==='line'?<circle key={j} cx={p} cy={y} r={2} fill={color}>{title}</circle>:<rect key={j} x={p-columns.length*w/2+w*k} y={Math.min(y,py(0))} width={w} height={Math.abs(py(0)-y)} fill={color}>{title}</rect>;
+            });
+            return <g key={col}>{type==='line'&&<path d={line} fill="none" stroke={color}/>}{marks}</g>;
+          })}
+          {points.map(({cx,label},i)=>{
+            if (label===undefined) return null;
+            const {lines,truncated}=labelLines(label);
+            return <text key={i} x={cx} y={175} textAnchor="middle" fill="currentColor" fontSize={10} aria-label={label} xmlSpace="preserve">{truncated&&<title>{label}</title>}{lines.map((part,line)=><tspan key={line} x={cx} dy={line===0?0:12}>{part}</tspan>)}</text>;
+          })}
+        </svg>
+        {points.length>0&&<p>{columns.map(col=><span key={col} style={{marginInlineEnd:8}}><span style={{color:seriesColor(col)}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high} {unit}</p>}
+    </div>;
+  };
+  return <ChartColumns.Provider value={{numeric,mixed,confirmed,x,ys,toggle:(axis,column)=>toggle(axis,column,true)}}><div><button type="button" aria-pressed={show} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();setShow(!show);}}>{show?'그래프 숨기기':'그래프 보기'}</button>
     <div className="chart-source" data-chart-visible={show}>{children}</div>
     {show && <div className="table-chart-controls">
-      <p className="muted small">열 제목을 좌클릭하면 Y축, 우클릭하면 X축을 선택하거나 제외합니다. 다른 축의 열을 선택하면 해당 축으로 이동합니다. 여러 X축은 선택 순서대로 묶어 행 순서로 표시합니다.</p>
+      <p className="muted small">열 제목을 우클릭하면 X축, 좌클릭하면 Y축을 선택합니다. 어느 축부터 선택해도 됩니다. 같은 축에서 다시 누르면 제외합니다. 다른 축의 열을 선택하면 해당 축으로 이동합니다. 여러 X축은 선택 순서대로 묶어 행 순서로 표시합니다.</p>
       <div className="chart-axis-selects">
         <label>X축 <Select value={x[0] ?? ''} onChange={e=>{if(e.target.value!=='')firstX(Number(e.target.value));}}><option value="" disabled>X축 열 선택</option>{heads.map((_,i)=><option key={i} value={i}>{name(i)}</option>)}</Select></label>
         <label>X축 추가 <Select value="" disabled={x.length===heads.length} onChange={e=>{if(e.target.value!=='')toggle('x',Number(e.target.value));}}><option value="" disabled>추가할 열 선택</option>{heads.map((_,i)=>!x.includes(i)&&<option key={i} value={i}>{name(i)}</option>)}</Select></label>
@@ -160,30 +226,7 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
       </li>)}</ol>}
       <fieldset><legend>Y축</legend>{numeric.map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={()=>toggle('y',i)}/>{name(i)}</label>)}</fieldset>
       <label>그래프 종류 <Select value={type} onChange={e=>setType(e.target.value)}><option value="bar">막대</option><option value="line">꺾은선</option></Select></label>
-      {x.length===0 ? <p>X축에 표시할 열을 선택하세요.</p> : ys.length===0 ? <p>Y축에 표시할 숫자 열을 선택하세요.</p> : <svg viewBox={`0 0 640 ${Math.max(185,175+axisHeight)}`} role="img" aria-label={ys.map(name).join(', ')+' 그래프'} style={{width:'100%',overflow:'visible'}}>
-        <path d={'M40 '+py(0)+'H620'} stroke="currentColor"/>
-        {ys.map((col,k)=>{
-          const color=seriesColor(col), w=step/(ys.length+1);
-          let line='', move=true;
-          const marks=points.map(({row,cx:p},j)=>{
-            const v=number(row[col]); if(v===undefined){ move=true;return null; }
-            const y=py(v);
-            if (type === 'line') {
-              line+=(move?'M':'L')+p+' '+y+' ';
-              move=false;
-            }
-            const title=<title>{titleOf(row)} · {name(col)} · {row[col]}</title>;
-            return type==='line'?<circle key={j} cx={p} cy={y} r={2} fill={color}>{title}</circle>:<rect key={j} x={p-ys.length*w/2+w*k} y={Math.min(y,py(0))} width={w} height={Math.abs(py(0)-y)} fill={color}>{title}</rect>;
-          });
-          return <g key={col}>{type==='line'&&<path d={line} fill="none" stroke={color}/>}{marks}</g>;
-        })}
-        {points.map(({cx,label},i)=>{
-          if (label===undefined) return null;
-          const {lines,truncated}=labelLines(label);
-          return <text key={i} x={cx} y={175} textAnchor="middle" fill="currentColor" fontSize={10} aria-label={label} xmlSpace="preserve">{truncated&&<title>{label}</title>}{lines.map((part,line)=><tspan key={line} x={cx} dy={line===0?0:12}>{part}</tspan>)}</text>;
-        })}
-      </svg>}
-      {ys.length>0&&points.length>0&&<p>{ys.map(col=><span key={col} style={{marginInlineEnd:8}}><span style={{color:seriesColor(col)}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high}</p>}
+      {x.length===0 ? <p>X축에 표시할 열을 선택하세요.</p> : ys.length===0 ? <p>Y축에 표시할 숫자 열을 선택하세요.</p> : Array.from(groups,([unit,columns])=>plot(unit,columns))}
       {ys.length>0&&missingX>0&&<p>숫자 X축 값이 비어 있는 {missingX}개 행을 제외했습니다.</p>}
       {rows.length>500&&<small>처음 500행을 표시합니다.</small>}
     </div>}
