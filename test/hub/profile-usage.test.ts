@@ -54,9 +54,9 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-const auth=[],queries=[];
+const auth=[],queries=[];let email='first@example.test';
 mock.module('node:child_process',{namedExports:{...cp,execFile(file,args,options,callback){
- if(args.join(' ')==='auth status --json'){auth.push(options.env);callback(null,JSON.stringify({loggedIn:true}));return {};}
+ if(args.join(' ')==='auth status --json'){auth.push(options.env);callback(null,JSON.stringify({loggedIn:true,authMethod:'claude.ai',email}));return {};}
  return cp.execFile(file,args,options,callback);
 }}});
 mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(input){queries.push(input.options.env);return {
@@ -91,9 +91,75 @@ try{
  for(let n=0;runner.usageReports().length<1&&n<100;n++)await new Promise(r=>setTimeout(r,10));
  assert.equal(runner.usageReports().length,1,'more than three accounts are drained in compatible batches');
  runner.exchangeUsage(runner.usageReports(),[]);assert.equal(runner.usageReports().length,0);
+ await profiles.check(second.id);
+ const before=queries.length;
+ email='second@example.test';
+ runner.handle({type:'account_profiles',sessionId:'changed-account',request:{action:'check',id:second.id}});
+ for(let n=0;!messages.some(m=>m.type==='account_profiles')&&n<100;n++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(messages.find(m=>m.type==='account_profiles').report.view.profiles.find(p=>p.id===second.id).account.email,email);
+ send(second.id);
+ for(let n=0;queries.length===before&&n<100;n++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(queries.length,before+1,'login confirmation invalidates the runner account usage cache');
+
 
 }finally{rmSync(root,{recursive:true,force:true});}
 `;
  const result=spawnSync(process.execPath,['--experimental-test-module-mocks','--input-type=module','-e',driver],{cwd:new URL('../../',import.meta.url),env:{...process.env,ANTHROPIC_API_KEY:'test-key',CLAUDE_CODE_OAUTH_TOKEN:'test-token',ANTHROPIC_BASE_URL:'https://example.invalid'},encoding:'utf8',timeout:20000});
+ assert.equal(result.status,0,result.stderr||String(result.error));
+});
+
+
+test('identity changes discard cached readings and supersede pending usage',async()=>{
+ const probe=new UsageProbe();
+ const view=(email:string)=>({profiles:[{id:a,name:'account',status:'ready' as const,account:{email,org:null,plan:null}}],defaultId:a});
+ probe.observeProfiles(view('first@example.test'));
+ const initial=probe.read('claude',false,()=>true,undefined,a);
+ probe.accept({requestId:probe.requests()[0].requestId,profileId:a,value:value(40)});await initial;
+ probe.observeProfiles(view('first@example.test'));
+ assert.equal((await probe.read('claude',true,()=>true,undefined,a)).value?.windows[0].usedPercent,40);
+ assert.equal(probe.requests().length,0,'unchanged identities retain the refresh throttle');
+ probe.observeProfiles(view('second@example.test'));
+ const refresh=probe.read('claude',true,()=>true,undefined,a);
+ assert.equal(probe.requests().length,1,'refresh must bypass even a recent cached reading');
+ assert.equal(probe.offline('claude',a).value,undefined,'old identity is not retained as an offline fallback');
+ const old=probe.requests()[0];
+ probe.observeProfiles(view('third@example.test'));
+ const newer=probe.read('claude',true,()=>true,undefined,a);
+ const next=probe.requests()[0];assert.notEqual(next.requestId,old.requestId);
+ assert.equal((await refresh).value,undefined);
+ probe.accept({requestId:old.requestId,profileId:a,value:value(40)});
+ assert.equal(probe.requests()[0].requestId,next.requestId);
+ probe.accept({requestId:next.requestId,profileId:a,value:value(70)});
+ assert.equal((await newer).value?.windows[0].usedPercent,70);
+});
+
+
+test('runner refresh starts a new identity probe while an old one is pending',()=>{
+ const driver=`
+import assert from 'node:assert/strict';
+import {mock} from 'node:test';
+import * as cp from 'node:child_process';
+const reads=[];
+mock.module('node:child_process',{namedExports:{...cp,execFile(file,args,options,callback){
+ if(args.join(' ')==='auth status --json'){callback(null,JSON.stringify({loggedIn:true}));return {};}
+ return cp.execFile(file,args,options,callback);
+}}});
+mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(){return {
+ usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET:()=>new Promise(resolve=>reads.push(resolve)),close(){}
+};}}});
+const {readEngineUsage,invalidateEngineUsage}=await import('./hub/src/usage.ts');
+const first=readEngineUsage('claude',false);
+for(let n=0;reads.length<1&&n<100;n++)await new Promise(r=>setTimeout(r,10));
+invalidateEngineUsage('claude');
+const second=readEngineUsage('claude',true);
+assert.notEqual(first,second,'refresh cannot reuse the previous identity pending request');
+for(let n=0;reads.length<2&&n<100;n++)await new Promise(r=>setTimeout(r,10));
+assert.equal(reads.length,2);
+const result=n=>({rate_limits_available:true,rate_limits:{five_hour:{utilization:n}}});
+reads[1](result(70));assert.equal((await second).windows[0].usedPercent,70);
+reads[0](result(40));await first;
+assert.equal((await readEngineUsage('claude')).windows[0].usedPercent,70,'late old reading cannot replace the new cache');
+`;
+ const result=spawnSync(process.execPath,['--experimental-test-module-mocks','--input-type=module','-e',driver],{cwd:new URL('../../',import.meta.url),encoding:'utf8',timeout:20000});
  assert.equal(result.status,0,result.stderr||String(result.error));
 });

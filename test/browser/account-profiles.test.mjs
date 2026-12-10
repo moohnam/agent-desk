@@ -117,7 +117,7 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   await current('업무 계정');
   assert.equal(writes.filter(w=>w.action==='list').length,beforeReset+1,'the unchanged task reloads its account for the new session');
   for(const next of ['codex','agy']){engine=next;await open();const before=writes.length;await menu();assert.equal(await page.$('.account-menu'),null);assert.equal(writes.length,before);await page.keyboard.press('Escape');}
-  await page.click('.settings-button');
+  await page.waitForSelector('.settings-button');await page.click('.settings-button');
   await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('러너·세션')).click());
   await page.$$eval('.settings-content[aria-label="러너·세션"] .settings-row',bs=>bs.find(b=>b.textContent.includes('러너 연결 관리')).click());
   const area='.settings-content[aria-label="러너·세션"]';
@@ -132,7 +132,7 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   assert.ok(await page.$eval(area,e=>e.textContent.includes('업무 계정 #0 · 로그인 확인됨')));
   assert.match(await page.$eval(area,e=>e.textContent),/한도 회복 예정:/);
   assert.match(await page.$eval(area,e=>e.textContent),/한도 회복 추정:/);
-  assert.match(await page.$eval(area,e=>e.textContent),/기존 CLI 로그인 · 한도 회복 추정:/);
+  assert.match(await page.$$eval(area+' .field-group > span',es=>es.find(e=>e.textContent.startsWith('기존 CLI 로그인')).parentElement.textContent),/한도 회복 추정:/);
   const priority=area+' select[aria-label="업무 계정 #1 계정 우선순위"]';
   assert.deepEqual(await page.$$eval(priority+' option',options=>options.map(option=>option.value)),['1','2','3']);
   await chooseSelect(page,priority,'1');
@@ -155,7 +155,7 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   await choose('업무 계정 #1 (55555555)');await page.waitForSelector('.account-choices',{hidden:true});
   assert.equal(selectedId,'55555555-5555-5555-5555-555555555555','the disambiguated label selects its own account');
   assert.equal(profiles.find(p=>p.id===selectedId).name,'업무 계정 #1','display aliases preserve the stored name');
-  await page.click('.settings-button');
+  await page.waitForSelector('.settings-button');await page.click('.settings-button');
   await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('러너·세션')).click());
   await page.$$eval(area+' .settings-row',bs=>bs.find(b=>b.textContent.includes('러너 연결 관리')).click());
   await page.waitForSelector(area+' select[aria-label="업무 계정 #1 (55555555) 계정 우선순위"]');
@@ -163,12 +163,12 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   assert.match(await page.$eval(area,e=>e.textContent),/1순위가 기본 계정/);
   const priorityLabels=await page.$$eval(area+' select[aria-label$="계정 우선순위"]',options=>options.map(o=>o.getAttribute('aria-label')));
   assert.equal(new Set(priorityLabels).size,priorityLabels.length,'priority controls have unique account labels');
-  rankedDefault=false;await button('목록 새로고침');
+  rankedDefault=false;await button('목록·사용량 새로고침');
   await page.waitForSelector(area+' select[aria-label="새 세션의 기본 계정"]');
   assert.deepEqual(await page.$$eval(area+' select[aria-label="새 세션의 기본 계정"] option',options=>options.map(o=>o.textContent)),labels);
   rankedDefault=true;
   shortRecovery=true;
-  await button('목록 새로고침');
+  await button('목록·사용량 새로고침');
   const verifyExpiry=async(selector,cli)=>{
    await page.waitForFunction(selector=>document.querySelector(selector)?.textContent.includes('한도 회복 예정:'),{},selector);
    const before=writes.length;
@@ -191,5 +191,67 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   await page.tap('.account-menu >button');
   await page.waitForSelector('.account-choices [role="menuitemradio"]',{visible:true});
   assert.deepEqual(errors,[]);
+ }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
+});
+
+
+test('account settings replace identity usage and preserve legacy default selection', {timeout:45000},async()=>{
+ const data=interactionData(1,'short'),dist=resolve(import.meta.dirname,'../../web/dist');
+ const a='11111111-1111-1111-1111-111111111111',b='22222222-2222-2222-2222-222222222222';
+ let email='first@example.test',hold=false;
+ const reports=new Map(),requests=[],held=[];
+ const identity=()=>({email,org:null,plan:'pro'});
+ const view=()=>({profiles:[{id:a,name:'첫 계정',status:'ready',priority:1,account:identity()},{id:b,name:'기본 계정',status:'ready',priority:2}],defaultId:b,cliAccount:identity()});
+ const server=createServer(async(req,res)=>{
+  const url=new URL(req.url,'http://localhost');
+  if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
+  if(url.pathname.startsWith('/api/')){
+   let body=data(url)??[];
+   if(url.pathname==='/api/updates')body={...body,targets:[]};
+   if(url.pathname==='/api/runner-usage'&&url.searchParams.has('engine')){
+    requests.push(url);
+    body={status:'ready',...(url.searchParams.has('profile')?{profileId:url.searchParams.get('profile')}:{}),value:{engine:'claude',plan:null,fetchedAt:new Date().toISOString(),windows:[{label:'5시간',usedPercent:email==='first@example.test'?40:email==='second@example.test'?70:90,resetsAt:null,applicability:'all'}]}};
+    if(hold){held.push({res,body});return;}
+   }
+   if(url.pathname.endsWith('/account-profiles')&&req.method==='POST'){
+    let raw='';for await(const c of req)raw+=c;const input=JSON.parse(raw);
+    if(input.request?.action==='check')email=email==='first@example.test'?'second@example.test':'third@example.test';
+    const requestId='profiles-'+reports.size;reports.set(requestId,{requestId,view:view()});body={requestId};
+   }
+   if(url.pathname.startsWith('/api/account-profiles/'))body=reports.get(url.pathname.split('/').at(-1));
+   res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
+  }
+  try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(6000);
+  await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('.settings-button');await page.click('.settings-button');
+  await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('러너·세션')).click());
+  const area='.settings-content[aria-label="러너·세션"]';
+  await page.$$eval(area+' .settings-row',bs=>bs.find(b=>b.textContent.includes('러너 연결 관리')).click());
+  await page.waitForFunction(()=>document.querySelector('.account-identity')?.textContent.includes('first@example.test'));
+  await page.waitForFunction(()=>[...document.querySelectorAll('.account-usage')].length===3);
+  const defaults=await page.$$eval(area+' .field-group > span',es=>es.filter(e=>e.textContent.includes('새 스레드 기본')).map(e=>e.textContent));
+  assert.equal(defaults.length,1);
+  hold=true;
+  await page.$$eval(area+' button',bs=>bs.find(b=>b.textContent==='로그인 확인').click());
+  await page.waitForFunction(()=>document.querySelector('.account-identity')?.textContent.includes('second@example.test'));
+  assert.equal(await page.$$eval('.account-identity',es=>es.filter(e=>e.textContent.includes('second@example.test')).some(e=>e.parentElement.textContent.includes('60% 남음'))),false,'new identities immediately hide old meters');
+  await page.waitForFunction(()=>[...document.querySelectorAll('.account-identity')].filter(e=>e.textContent.includes('second@example.test')).every(e=>e.parentElement.textContent.includes('사용량 조회 중')));
+  assert.equal(held.length,2,'both CLI and profile identity changes request fresh usage');
+  assert.equal(requests.filter(url=>url.searchParams.get('profile')===a).length,2,'the changed profile fetches usage again');
+  assert.match(defaults[0],/^기본 계정/);
+  await page.$$eval(area+' button',bs=>bs.find(b=>b.textContent==='로그인 확인'&&!b.disabled).click());
+  await page.waitForFunction(()=>document.querySelector('.account-identity')?.textContent.includes('third@example.test'));
+  for(let n=0;held.length<4&&n<100;n++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(held.length,4);
+  for(const {res,body} of held.splice(0,2))res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await page.$$eval('.account-identity',es=>es.filter(e=>e.textContent.includes('third@example.test')).some(e=>e.parentElement.textContent.includes('30% 남음'))),false,'late replies from an old identity cannot replace the loading state');
+  for(const {res,body} of held.splice(0))res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));
+  await page.waitForFunction(()=>[...document.querySelectorAll('.account-identity')].filter(e=>e.textContent.includes('third@example.test')).every(e=>e.parentElement.textContent.includes('10% 남음')));
  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });

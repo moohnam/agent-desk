@@ -3,10 +3,9 @@ import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
 import { Bot, ShieldCheck, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, modelMatches, effortNote, engineOf, modelTagsOf } from '../../shared/compose.ts';
 import { modelShort, projectColor } from './projects.ts';
-import { appliedEffort } from './layout.ts';
 import type { HubEvent, Project, TaskView } from './types.ts';
 import { DraftBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { api } from './api.ts';
@@ -15,10 +14,10 @@ import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, defaultEffort, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
   phone?: boolean; menuOpen?: boolean;
   accountMenuSlot?:HTMLDivElement|null; onAccountChosen?:()=>void;
-  task: TaskView | undefined; project: Project | undefined; model: string | undefined; events: HubEvent[];
+  task: TaskView | undefined; project: Project | undefined; model: string | undefined; defaultEffort?: string; events: HubEvent[];
   now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (button: HTMLButtonElement) => void;
   onNotice: (message: string) => void; onRenamed: (taskId: string, title: string, revision: number) => void;
   projects?: Project[]; onMoved?: () => void;
@@ -35,7 +34,6 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
   const isNote = task?.kind === 'note';
   const workdir = task?.cwd ?? project?.root_path;
   const turns = events.filter((e) => e.kind === 'status' && e.payload.state === 'turn_done').length;
-  const defaultEffort = useMemo(() => appliedEffort(events), [events]);
   const [titleEdit, setTitleEdit] = useState<TitleEdit>();
   const [move, setMove] = useState<{ projectId: string; saving?: boolean; error?: string }>();
   const moving = useRef(false);

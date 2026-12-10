@@ -1666,7 +1666,7 @@ export function App() {
       for (const id of col.def?.filter.taskIds ?? []) addTask(id);
       for (const p of col.posts) {
         addTask(p.taskId);
-        const m = models.get(p.taskId);
+        const m = models.get(p.taskId)?.model;
         if (m) c.models.set(p.taskId, m);
         if (p.kind === 'approval') { const k = p.event.payload.approvalId, a = hub.approvals.get(k); if (a) c.approvals.set(k, a); }
         if (p.kind === 'question') { const k = p.event.payload.questionId, q = hub.questions.get(k); if (q) c.questions.set(k, q); }
@@ -1746,7 +1746,7 @@ export function App() {
         onMouseDown={() => { press(); setActive(i); setQueueActive(false); }}>
         <ThreadHead phone={phone} menuOpen={menu?.colId === col.id} accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
           onMoved={() => { if (threadTaskView) void hub.refresh(true, splitId(threadTaskView.id)[0]).catch(e => setToast(String(e))); }}
-          model={threadTask ? models.get(threadTask) : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
+          model={threadTask ? models.get(threadTask)?.model : undefined} defaultEffort={threadTask ? models.get(threadTask)?.effort : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
           onClose={closeThread} onPin={() => threadTask && pinTask(threadTask)}
           handoff={handoff ? (handoff.open ? 'open' : 'kept') : null} onHandoff={() => threadTask && toggleHandoff(threadTask)}
           references={canRead ? { open: referencesVisible, count: references.ids.length+(references.files?.length??0) } : undefined}
@@ -1799,7 +1799,7 @@ export function App() {
         {threadTaskView && (threadTaskView.kind === 'note' ? (
           <NoteReply key={threadTaskView.id} task={threadTaskView} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ) : handoff?.open && threadTaskView.source !== 'external' ? (
-          <HandoffPanel key={threadTaskView.id} task={threadTaskView} state={handoff} model={models.get(threadTaskView.id)} events={threadEvents}
+          <HandoffPanel key={threadTaskView.id} task={threadTaskView} state={handoff} model={models.get(threadTaskView.id)?.model} events={threadEvents}
             onError={setToast} onDone={setToast} />
         ) : (
           <ReplyBox key={threadTaskView.id} task={threadTaskView} projects={hub.projects} tasks={taskList} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />

@@ -1,3 +1,4 @@
+import {usageIdentities,type AccountProfileView} from '../../../shared/account-profiles.ts';
 import { randomUUID } from 'node:crypto';
 import type { EngineUsage } from '../../../shared/api.ts';
 import type { EngineName } from '../../../shared/compose.ts';
@@ -40,6 +41,20 @@ export class UsageProbe {
   private pending = new Map<string, Pending>();
   private lastSuccess = new Map<string, EngineUsage>();
   private lastAttempt = new Map<string, { at: number; reading: UsageReading }>();
+
+  private identities = new Map<string,string>();
+
+  observeProfiles(view: AccountProfileView) {
+    const next = usageIdentities(view);
+    for (const profileId of new Set([...this.identities.keys(), ...next.keys()])) {
+      if (this.identities.get(profileId) === next.get(profileId)) continue;
+      const key = usageKey('claude', profileId || undefined);
+      this.lastSuccess.delete(key);
+      this.finish(key, {status: 'error', message: '로그인 계정이 바뀌어 사용량을 다시 조회합니다.'});
+      this.lastAttempt.delete(key);
+    }
+    this.identities = next;
+  }
 
   requests() { return [...this.pending.values()].map(({ request }) => request); }
 

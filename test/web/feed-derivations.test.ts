@@ -3,7 +3,7 @@ import { threadWindows } from '../../web/src/threadUsage.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createFeedLayout, createModelLookup } from '../../web/src/feedDerivations.ts';
-import { appliedEffort, modelsOf, newestPerTask } from '../../web/src/layout.ts';
+import { latestModels, newestPerTask } from '../../web/src/layout.ts';
 import { buildPosts, matches, placeFeed } from '../../web/src/posts.ts';
 import type { ColumnDef, HubEvent, TaskView } from '../../web/src/types.ts';
 const task = (id: string, extra: Partial<TaskView> = {}) => ({id, title: 'Alpha', project_id: 'p', status: 'running', ...extra} as TaskView);
@@ -56,13 +56,13 @@ test('model cache preserves latest observations, updates and removals without re
   const a = [event(1, 'a', {state: 'started', detail: {model: 'one'}}, 'status')];
   const b = [event(2, 'a', {state: 'model_changed', detail: {model: 'two'}}, 'status')];
   const first = lookup(a, b);
-  assert.deepEqual(first, modelsOf(a, b));
+  assert.deepEqual(first, latestModels(a, b));
   assert.equal(lookup(a, b, [event(3)]), first);
-  assert.deepEqual(lookup(b, a), modelsOf(b, a));
+  assert.deepEqual(lookup(b, a), latestModels(b, a));
   const replaced = [event(1, 'b', {state: 'started', detail: {model: 'other'}}, 'status')];
-  assert.deepEqual(lookup(replaced), modelsOf(replaced));
+  assert.deepEqual(lookup(replaced), latestModels(replaced));
   assert.deepEqual(lookup(), new Map());
-  assert.deepEqual(first, new Map([['a', 'two']]), 'published results stay immutable');
+  assert.deepEqual(first, new Map([['a', {id: 2, model: 'two', effort: undefined}]]), 'published results stay immutable');
 });
 
 test('shared query results keep both ordinary and grouped column layouts', () => {
@@ -82,21 +82,30 @@ test('thread remaining percentage uses the latest model regardless of feed and e
   ]};
   const lookup=createModelLookup();
   for (const lists of [[[latest],[old]],[[old],[latest]],[[latest,old]],[[old,latest]]]) {
-    const cached=lookup(...lists),direct=modelsOf(...lists);
-    assert.equal(cached.get('a'),'claude-sonnet-4-6');
+    const cached=lookup(...lists),direct=latestModels(...lists);
+    assert.equal(cached.get('a')?.model,'claude-sonnet-4-6');
     assert.deepEqual(cached,direct);
-    assert.equal(Math.min(...threadWindows(usage,cached.get('a')).map(w=>100-w.usedPercent!)),50);
+    assert.equal(Math.min(...threadWindows(usage,cached.get('a')?.model).map(w=>100-w.usedPercent!)),50);
   }
 });
 
-test('the applied effort comes from the newest session or model event only', () => {
-  const status = (id: number, state: string, detail: Record<string, unknown>) =>
-    ({ id, task_id: 't', kind: 'status', payload: { kind: 'status', state, detail } }) as unknown as HubEvent;
-  assert.equal(appliedEffort([status(1, 'started', { model: 'claude-opus-5-5', reasoning_effort: 'medium' })]), 'medium');
-  assert.equal(appliedEffort([status(2, 'model_changed', { model: 'claude-sonnet-5-5', reasoning_effort: 'high' }),
-    status(1, 'started', { model: 'claude-opus-5-5', reasoning_effort: 'medium' })]), 'high');
-  // A runner that does not report it must not leave an older session's value on screen.
-  assert.equal(appliedEffort([status(1, 'started', { model: 'claude-opus-5-5', reasoning_effort: 'medium' }),
-    status(2, 'started', { model: 'claude-opus-5-5' })]), undefined);
-  assert.equal(appliedEffort([status(1, 'turn_done', { reasoning_effort: 'low' })]), undefined);
+test('model and effort lookup selects the newest event across feeds and clears omitted values', () => {
+  const lookup = createModelLookup();
+  const status = (id: number, detail: Record<string, unknown>) => event(id, 't', {state: 'started', detail}, 'status');
+  const old = [status(1, {model: 'claude-opus-5-5', reasoning_effort: 'medium'})];
+  const changed = [event(2, 't', {state: 'model_changed', detail: {model: 'claude-opus-5-5', reasoning_effort: 'high'}}, 'status')];
+  const first = lookup(old);
+  assert.equal(first.get('t')?.effort, 'medium');
+  const next = lookup(changed, old);
+  assert.notEqual(next, first);
+  assert.equal(next.get('t')?.effort, 'high');
+  assert.equal(lookup(old, changed), next);
+  assert.equal(lookup(old, changed, [event(3)]), next);
+  assert.equal(lookup(old, [status(3, {model: 'claude-opus-5-5'})]).get('t')?.effort, undefined);
+  const unknown = lookup(old, [status(4, {})]).get('t');
+  assert.equal(unknown?.model, undefined);
+  assert.equal(unknown?.effort, undefined);
+  assert.equal(lookup([status(5, {reasoning_effort: 'low'})]).get('t')?.effort, 'low');
+  assert.equal(lookup([event(6, 't', {state: 'turn_done', detail: {reasoning_effort: 'high'}}, 'status')]).size, 0);
+  assert.equal(first.get('t')?.effort, 'medium');
 });

@@ -1,6 +1,7 @@
 import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
 import * as layout from '../../web/src/layout.ts';
+import { createModelLookup } from '../../web/src/feedDerivations.ts';
 import assert from 'node:assert/strict';
 import * as federation from '../../web/src/federation.ts';
 import * as draftRetention from '../../web/src/draftRetention.ts';
@@ -272,8 +273,8 @@ function threadTitleHarness() {
   });
   const task = (id: string) => ({ id, title: `기존 ${id}`, project_id: 'project', project_name: 'project', seq: 1,
     status: 'done', engine: 'codex', source: 'app', live: false, runner_connected: true });
-  const render = (current: any, projects: any[] = []) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, projects, model: undefined,
-    events: [], now: 0, draft: false, handoff: null, onClose() {}, onPin() {}, onHandoff() {}, onMenu() {},
+  const render = (current: any, projects: any[] = [], events: HubEvent[] = [], observation?: {model?: string; effort?: string}) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, projects, model: observation?.model, defaultEffort: observation?.effort,
+    events, now: 0, draft: false, handoff: null, onClose() {}, onPin() {}, onHandoff() {}, onMenu() {},
     onNotice: (message: string) => notices.push(message), onRenamed: (id: string, title: string, revision: number) => renamed.push({ id, title, revision }) }).props));
   const find = (node: any, match: (node: any) => boolean): any => {
     if (!node || typeof node !== 'object') return undefined;
@@ -1808,4 +1809,21 @@ test('completion notifications use the latest streamed snapshot and older cards 
     render();
     assert.equal(notices.at(-1)?.body,'다음 응답');
   } finally { h.unmount(); }
+});
+
+
+test('thread header keeps default effort when the session event remains outside recent thread history', () => {
+  const x = threadTitleHarness(), lookup = createModelLookup();
+  const started = {id: 1, task_id: 'task', kind: 'status', payload: {state: 'started', detail: {model: 'claude-opus-5-5', reasoning_effort: 'medium'}}} as HubEvent;
+  const recent = Array.from({length: 500}, (_, i) => ({id: i + 2, task_id: 'task', kind: 'assistant', payload: {text: 'fixture'}} as HubEvent));
+  const observations = lookup([started, ...recent], recent);
+  const observation = observations.get('task');
+  const text = (node: any): string => typeof node === 'string' ? node : !node || typeof node !== 'object' ? '' : [node.props?.children].flat(Infinity).map(text).join('');
+  const rendered = text(x.render({...x.task('task'), engine: 'claude'}, [], recent, observation));
+  assert.match(rendered, /claude-opus-5-5/);
+  assert.match(rendered, /effort medium \(기본\)/);
+  const explicit = text(x.render({...x.task('task'), engine: 'claude', effort: 'high'}, [], recent, observation));
+  assert.match(explicit, /effort high/);
+  assert.doesNotMatch(explicit, /effort medium/);
+  x.h.unmount();
 });

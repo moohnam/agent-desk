@@ -12,32 +12,20 @@ export const SEARCH = 'search';
 export const isAllFilter = (f: ColumnFilter) =>
   !f.taskIds?.length && !f.projectIds?.length && !f.kinds?.length && !f.statuses?.length && !f.query?.trim();
 
-export interface ModelObservation { id: number; model: string }
+export interface ModelObservation { id: number; model?: string; effort?: string }
 /** IDs are ordered within a task's owning source; feed order and arrival order are not. */
 export function latestModels(...lists: HubEvent[][]): Map<string, ModelObservation> {
   const out = new Map<string, ModelObservation>();
   for (const list of lists) for (const e of list) {
     if (e.kind === 'status' && (e.payload.state === 'started' || e.payload.state === 'model_changed')
-      && typeof e.payload.detail?.model === 'string' && e.payload.detail.model
       && (!out.has(e.task_id) || e.id > out.get(e.task_id)!.id)) {
-      out.set(e.task_id, { id: e.id, model: e.payload.detail.model });
+      const { model, reasoning_effort: effort } = e.payload.detail ?? {};
+      out.set(e.task_id, { id: e.id,
+        model: typeof model === 'string' && model ? model : undefined,
+        effort: typeof effort === 'string' && effort ? effort : undefined });
     }
   }
   return out;
-}
-
-/** The effort the engine reported on the newest session/model event; older runners report none. */
-export function appliedEffort(events: HubEvent[]): string | undefined {
-  let newest: HubEvent | undefined;
-  for (const e of events) if (e.kind === 'status' && (e.payload.state === 'started' || e.payload.state === 'model_changed')
-    && typeof e.payload.detail?.model === 'string' && e.payload.detail.model && (!newest || e.id > newest.id)) newest = e;
-  const effort = newest?.payload.detail?.reasoning_effort;
-  return typeof effort === 'string' && effort ? effort : undefined;
-}
-
-/** Model per task, taken from the newest observed session/model event. */
-export function modelsOf(...lists: HubEvent[][]): Map<string, string> {
-  return new Map([...latestModels(...lists)].map(([task, observation]) => [task, observation.model]));
 }
 
 /** Splits a placed feed into runs of connected posts, each shown under one task header. */

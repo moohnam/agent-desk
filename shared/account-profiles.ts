@@ -25,3 +25,8 @@ export function withoutIdentity(view:AccountProfileView):AccountProfileView{
  const {cliAccount:_,...rest}=view;
  return {...rest,profiles:view.profiles.map(({account:_a,previousEmail:_p,...p})=>p)};
 }
+
+/** Identity keys for usage caches; an empty profile id denotes the CLI login. */
+export function usageIdentities(view:AccountProfileView):Map<string,string>{
+ return new Map([['',JSON.stringify(view.cliAccount??null)],...view.profiles.map(p=>[p.id,JSON.stringify(p.account??null)] as [string,string])]);
+}

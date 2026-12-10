@@ -141,7 +141,10 @@ export class RemoteRunners implements RunnerPort {
   }
   acceptProfiles(report:ProfileReport,runner='local'){
     const pending=this.profileResults.get(report.requestId);
-    if(pending?.runner===runner)pending.report=report;
+    if(pending?.runner===runner){
+      if(report.view)(runner==='local'?this.localUsage:this.remoteUsage.get(runner))?.observeProfiles(report.view);
+      pending.report=report;
+    }
   }
   /** `forPeer`: the result goes to a shared-workspace peer, who must not learn which accounts are signed in. */
   profileOperation(runner:string,request:ProfileAction,forPeer=false){

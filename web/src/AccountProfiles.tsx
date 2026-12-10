@@ -123,7 +123,7 @@ export function AccountProfiles({runner}:{runner:string}){
  const priorityLabel=view?.rankedDefault?'계정 우선순위':'자동 전환 우선순위';
  const loginProfile=view?.profiles.find(p=>p.id===loginId);
  // The account a new thread starts on: the highest ranked ready one not waiting for quota.
- const startProfile=view&&orderedProfiles(view.profiles).find(p=>p.status==='ready'&&!(p.recovery&&p.recovery.until>Date.now()));
+ const startProfile=view&&(view.rankedDefault?orderedProfiles(view.profiles).find(p=>p.status==='ready'&&!(p.recovery&&p.recovery.until>Date.now())):view.profiles.find(p=>p.id===view.defaultId));
  return <section className="field-group">
   <strong>계정 프로필</strong>
   <div>{(['claude','codex','agy'] as const).map(e=><button type="button" className="btn" key={e} aria-pressed={engine===e} onClick={()=>setEngine(e)}>{ENGINE_LABEL[e]}</button>)}</div>
@@ -138,14 +138,14 @@ export function AccountProfiles({runner}:{runner:string}){
     <span>기존 CLI 로그인{!startProfile?' · 새 스레드 기본':''}</span>
     <AccountLine account={view.cliAccount}/>
     {view.cliRecovery&&<RecoveryNotice recovery={view.cliRecovery}/>}
-    <AccountUsage runner={runner} attempt={usageAttempt}/>
+    <AccountUsage key={JSON.stringify([runner,view.cliAccount??null])} runner={runner} attempt={usageAttempt}/>
    </div>}
    {view&&orderedProfiles(view.profiles).map(p=><div className="field-group" key={p.id}>
     <span>{profileName(p,view.profiles)} · {statusLabel[p.status]}{p.id===startProfile?.id?' · 새 스레드 기본':''}{p.checkedAt?` · 확인 ${new Date(p.checkedAt).toLocaleString()}`:''}</span>
     <AccountLine account={p.account}/>
     {p.previousEmail&&<p className="error small" role="alert">이전 확인 때는 {p.previousEmail}(으)로 로그인되어 있었습니다. 의도한 계정이 아니면 로그인 방법에 따라 다시 로그인하세요. 맞다면 로그인 확인을 누르면 이 알림이 사라집니다.</p>}
     {p.recovery&&<RecoveryNotice recovery={p.recovery}/>}
-    {p.status==='ready'&&<AccountUsage runner={runner} profileId={p.id} attempt={usageAttempt}/>}
+    {p.status==='ready'&&<AccountUsage key={JSON.stringify([runner,p.account??null])} runner={runner} profileId={p.id} attempt={usageAttempt}/>}
     {p.priority!==undefined&&<label>{priorityLabel}<Select className="input" aria-label={`${profileName(p,view.profiles)} ${priorityLabel}`} value={p.priority} disabled={busy} onChange={e=>void run({action:'priority',id:p.id,priority:Number(e.target.value)})}>
      {view.profiles.map((_,index)=><option key={index} value={index+1}>{index+1}순위</option>)}
     </Select></label>}
