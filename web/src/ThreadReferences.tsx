@@ -1,3 +1,4 @@
+import { ReadingPane, markReferenceScroll } from './ReadingPane.tsx';
 import { DocumentPreview } from './DocumentPreview.tsx';
 import { documentLinkKey, openLink } from './documentLinks.ts';
 import { ReferenceMoveButtons } from './ReferenceMoveButtons.tsx';
@@ -49,10 +50,6 @@ const ReferenceBody = memo(function ReferenceBody({ visible, ...props }: { visib
 });
 
 export const ThreadReferences = memo(ThreadReferencesInner, (a, b) => !a.visible && !b.visible && a.task.id === b.task.id && a.ids === b.ids && a.files === b.files && a.order === b.order && a.fileFocus === b.fileFocus);
-
-function markReferenceScroll(feed: HTMLDivElement) {
-  feed.toggleAttribute('data-scroll-middle', feed.scrollTop > 2 && feed.scrollHeight - feed.clientHeight - feed.scrollTop > 2);
-}
 
 function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, events, reload, onMove, onResolveFile, onRemoveFile, onRemove, onClear, onClose, onReveal, onError }: {
   visible: boolean; files?: string[]; onRemoveFile: (href:string)=>void;
@@ -111,13 +108,11 @@ function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, ev
   const entries = useMemo(() => referenceOrder({ ids, files, order }), [ids, files, order]);
   const moveFile = useCallback((href: string, direction: -1 | 1) => onMove({ kind: 'file', href }, direction), [onMove]);
   const focusedLink = fileFocus ? documentLinkKey(fileFocus.href) : undefined;
-  return <aside className={`thread-references${visible ? '' : ' reading-hidden'}`} aria-label="고정한 글" aria-hidden={!visible} inert={!visible}>
-    <header className="reference-head">
+  return <ReadingPane visible={visible} label="고정한 글" feedRef={feed} header={<>
       <div><h2><Bookmark /> 고정한 글·문서 <span>{entries.length}</span></h2><p>{task.project_name}#{task.seq}</p></div>
       {(ids.length > 0 || !!files?.length) && <button className="link" onClick={onClear}>모두 해제</button>}
       <button className="icon-btn" title="고정한 글 창 닫기 · 선택은 유지" aria-label="고정한 글 창 닫기" onClick={onClose}><PanelLeftClose /></button>
-    </header>
-    <div ref={feed} className="reference-feed" onScroll={event => markReferenceScroll(event.currentTarget)}>
+    </>}>
       {error && <p className="error" role="alert">글을 불러오지 못했습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></p>}
       {ids.length === 0 && !files?.length && <p className="empty">스레드의 글에서 <Bookmark aria-label="고정" /> 버튼을 누르면 이곳에 차례로 쌓입니다.</p>}
       {entries.map((entry, index) => {
@@ -135,6 +130,5 @@ function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, ev
         {originals.has(id) ? <ReferenceBody visible={visible} event={originals.get(id)!} task={task} onError={onError} />
           : <p className="empty">{absent.has(id) ? <>원문을 찾을 수 없습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></> : error ? '불러오기를 다시 시도해 주세요.' : '원문을 불러오는 중…'}</p>}
       </section>; })}
-    </div>
-  </aside>;
+  </ReadingPane>;
 }

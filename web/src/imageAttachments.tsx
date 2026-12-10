@@ -1,38 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Images, X } from 'lucide-react';
+import { PHONE, useMedia } from './media.ts';
+import { AttachmentImageContext, type AttachmentImage } from './AttachmentImagePane.tsx';
 
-function Thumbnail({src,name}: {src?: string; name: string}) {
+function Thumbnail({src,name,image,onOpen,fullscreen=false}: {src?: string; name: string; image?: AttachmentImage; onOpen?: () => void; fullscreen?: boolean}) {
   const [broken,setBroken] = useState(false);
-  const [open,setOpen] = useState(false);
+  const openImage = useContext(AttachmentImageContext);
+  const phone = useMedia(PHONE);
   if (!src || broken) return <span className="thumb"><span className="thumb-empty" aria-hidden="true" /></span>;
-  // The name is printed beside it, so the image itself is decorative.
-  return <>
-    <button type="button" className="thumb" onClick={() => setOpen(true)} aria-label={`${name} 크게 보기`}>
-      <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />
-    </button>
-    {open && <ImagePreview src={src} name={name} onClose={() => setOpen(false)} />}
-  </>;
+  return <button type="button" className="thumb" onClick={() => { if (image) { openImage(image,fullscreen || phone); onOpen?.(); } }} aria-label={`${name} 크게 보기`}>
+    <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />
+  </button>;
 }
 
-function ImagePreview({src,name,onClose}: {src: string; name: string; onClose: () => void}) {
-  const close = useRef<HTMLButtonElement>(null);
-  const latest = useRef(onClose);
-  latest.current = onClose;
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    close.current?.focus();
-    // Capture Esc before the thread view treats it as leaving the input.
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); latest.current(); } };
-    window.addEventListener('keydown',key,true);
-    return () => { window.removeEventListener('keydown',key,true); opener?.focus(); };
-  }, []);
-  return createPortal(<div className="image-preview" role="dialog" aria-modal="true" aria-label={name} onClick={onClose}>
-    <figure onClick={event => event.stopPropagation()}>
-      <img src={src} alt={name} />
-      <figcaption><span>{name}</span><button ref={close} type="button" className="btn" onClick={onClose}>닫기 <kbd>Esc</kbd></button></figcaption>
-    </figure>
-  </div>, document.body);
-}
 import { api, workspaceOperationId } from './api.ts';
 import { getDraft, setSharedDraft, useDraftSync } from './drafts.ts';
 import { pathText } from './files.ts';
@@ -85,7 +66,7 @@ export function SentImages({paths}: {paths: string[]}) {
   if (!paths.length) return null;
   return <ul className="image-attachments sent" aria-label="첨부 이미지">
     {paths.map(path => { const name = path.split('/').at(-1) ?? path; return <li key={path} title={path}>
-      <Thumbnail src={`/api/uploads?path=${encodeURIComponent(path)}`} name={name} />
+      <Thumbnail src={`/api/uploads?path=${encodeURIComponent(path)}`} name={name} image={{id:path,name,source:{kind:'upload',path}}} />
     </li>; })}
   </ul>;
 }
@@ -99,18 +80,84 @@ export function useImageAttachments(draft: string) {
   return {images, blocked: images.some(item => item.status !== 'ready')};
 }
 export function ImageAttachments({draft,images,disabled=false,onEdit}: {draft:string;images:ImageAttachment[];disabled?:boolean;onEdit?:()=>void}) {
+  const phone = useMedia(PHONE);
+  const [open,setOpen] = useState(false);
+  const [compact,setCompact] = useState(phone);
+  const [position,setPosition] = useState({left:8,top:8,width:360,height:240});
+  const [side,setSide] = useState<'left' | 'right'>('left');
+  const trigger = useRef<HTMLButtonElement>(null), bubble = useRef<HTMLDivElement>(null);
+  const previous = useRef(0), wasCompact = useRef(phone), id = useId();
+  useLayoutEffect(() => {
+    if (!images.length) { previous.current = 0; setOpen(false); return; }
+    const place = () => {
+      const rect = trigger.current?.getBoundingClientRect();
+      if (!rect) return;
+      const viewport = window.visualViewport;
+      const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
+      const viewportWidth = viewport?.width ?? window.innerWidth, viewportHeight = viewport?.height ?? window.innerHeight;
+      const composer = trigger.current?.closest('.thread-surface, .compose')?.getBoundingClientRect() ?? rect;
+      const leftSpace = Math.max(0,composer.left-x-16), rightSpace = Math.max(0,x+viewportWidth-composer.right-16);
+      const nextCompact = phone || Math.max(leftSpace,rightSpace) < 118;
+      if (!wasCompact.current && nextCompact) setOpen(false);
+      wasCompact.current = nextCompact;
+      setCompact(nextCompact);
+      if (!previous.current) setOpen(!nextCompact);
+      previous.current = images.length;
+      if (nextCompact) { setPosition({left:x,top:y,width:viewportWidth,height:viewportHeight}); return; }
+      const left = leftSpace >= 118;
+      const width = Math.min(360,left ? leftSpace : rightSpace), height = Math.min(240,viewportHeight-16);
+      setSide(left ? 'left' : 'right');
+      setPosition({left:left ? composer.left-8-width : composer.right+8,top:Math.max(y+8,Math.min(rect.bottom-height,y+viewportHeight-height-8)),width,height});
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    if (trigger.current) observer.observe(trigger.current);
+    const composer = trigger.current?.closest('.thread-surface, .compose');
+    if (composer) observer.observe(composer);
+    window.addEventListener('resize',place);
+    window.addEventListener('scroll',place,true);
+    window.visualViewport?.addEventListener('resize',place);
+    window.visualViewport?.addEventListener('scroll',place);
+    return () => { observer.disconnect(); window.removeEventListener('resize',place); window.removeEventListener('scroll',place,true); window.visualViewport?.removeEventListener('resize',place); window.visualViewport?.removeEventListener('scroll',place); };
+  }, [images.length,phone]);
+  useEffect(() => {
+    if (!open || !images.length) return;
+    const outside = (event: PointerEvent) => { if (compact) return; if (!bubble.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => {
+      if (compact && event.key === 'Tab' && !document.querySelector('.attachment-image-pane')) {
+        const controls = bubble.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+        const first = controls?.[0], last = controls?.[controls.length-1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      }
+      if (event.key !== 'Escape' || compact && document.querySelector('.attachment-image-pane')) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (bubble.current?.contains(document.activeElement)) trigger.current?.focus();
+      setOpen(false);
+    };
+    if (compact) bubble.current?.querySelector<HTMLButtonElement>('header button')?.focus();
+    window.addEventListener('pointerdown',outside,true);
+    window.addEventListener('keydown',escape,true);
+    return () => { window.removeEventListener('pointerdown',outside,true); window.removeEventListener('keydown',escape,true); };
+  }, [open,images.length,compact]);
   if (!images.length) return null;
-  return <ul className="image-attachments" aria-label="첨부 이미지" aria-live="polite">
+  return <>
+    <button ref={trigger} type="button" className="btn attachment-trigger" aria-label={`첨부 이미지 ${images.length}개`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(value => !value)}><Images aria-hidden="true" /><span>{images.length}</span></button>
+    {open && createPortal(<div ref={bubble} id={id} className={`attachment-bubble ${compact ? 'compact' : `side-${side}`}`} role="dialog" aria-modal={compact || undefined} aria-label="첨부 이미지 목록" style={position}>
+    <header><strong>첨부 이미지 {images.length}개</strong><button type="button" className="icon-btn" aria-label="첨부 이미지 목록 닫기" onClick={() => {setOpen(false);trigger.current?.focus();}}><X /></button></header>
+    <ul className="image-attachments" aria-label="첨부 이미지" aria-live="polite">
     {images.map(image => {
       const status = image.status === 'uploading' ? (active.has(image.id) ? '올리는 중…' : '업로드 완료 대기 · 진행 중인 창을 닫았다면 제거 후 다시 붙여넣어 주세요') : image.status === 'failed' ? image.error ?? '업로드 실패' : '첨부 준비됨';
       const src = thumbnail(image);
       return <li key={image.id} className={image.status} title={`${image.name} · ${status}`}>
-        <Thumbnail key={src} src={src} name={image.name} />
+        <Thumbnail key={src} src={src} name={image.name} image={image.path ? {id:image.id,name:image.name,source:{kind:'upload',path:image.path}} : files.has(image.id) ? {id:image.id,name:image.name,source:{kind:'blob',blob:files.get(image.id)!}} : undefined} fullscreen={compact} onOpen={() => { if (!compact) setOpen(false); }} />
         <span className="name">{image.name}</span>
         <span className={image.status === 'failed' ? 'error' : 'muted'}>{status}</span>
         {image.status === 'failed' && files.has(image.id) && <button type="button" className="link retry" disabled={disabled} onClick={() => { onEdit?.(); void upload(draft,image.id); }}>다시 시도</button>}
         <button type="button" className="remove" disabled={disabled} onClick={() => { onEdit?.(); removeImages(draft,[image.id]); }} aria-label={`${image.name} 첨부 제거`}>×</button>
       </li>;
     })}
-  </ul>;
+  </ul>
+  </div>,document.body)}
+  </>;
 }
