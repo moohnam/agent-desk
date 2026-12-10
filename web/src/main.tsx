@@ -1,3 +1,4 @@
+import { installMarkdownCopy } from './markdownSelection.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { discoverSources } from './federation.ts';
@@ -7,6 +8,7 @@ import './styles.css';
 import { initializeTheme } from './theme.ts';
 
 initializeTheme();
+installMarkdownCopy();
 installEmacsKeys();
 async function start() {
   // Rewrite old browser references before hooks read them on the first render.

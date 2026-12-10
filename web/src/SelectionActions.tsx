@@ -4,10 +4,11 @@ import { CodeActions } from './CodeActions.tsx';
 import { messageLink } from './messageLinks.ts';
 import type { CodeSendResult } from './codeSend.ts';
 import { writeClipboardText as copyText } from './clipboard.ts';
+import { markdownSelectionText } from './markdownSelection.ts';
 import './code-panel.css';
 import './selection-actions.css';
 
-type Pick={taskId:string;text:string;source:string;quote:string;x:number;y:number;key:number};
+type Pick={taskId:string;text:string;source:string;quote:string;x:number;y:number;key:number;copyText?:string};
 const element=(node:Node|null)=>node instanceof Element?node:node?.parentElement;
 export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(task:string)=>boolean;title:(task:string)=>string;onQuote:(task:string,text:string)=>void;onSend:(task:string,text:string)=>Promise<CodeSendResult|undefined>}) {
   const [pick,setPick]=useState<Pick>();const [visible,setVisible]=useState(false);const root=useRef<HTMLDivElement>(null),generation=useRef(0);
@@ -16,7 +17,7 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
   const latest=useRef({canSelect,title});latest.current={canSelect,title};
   useEffect(()=>{
     let alive=true;
-    const capture=async(text:string,taskId:string,source:string,x:number,y:number,eventId?:number,fromPointer=false)=>{
+    const capture=async(text:string,taskId:string,source:string,x:number,y:number,eventId?:number,fromPointer=false,copyText?:string)=>{
       const key=++generation.current;
       if(!text.trim()||text.length>100_000||!latest.current.canSelect(taskId))return;
       if(eventId!==undefined){try{source=await messageLink(taskId,eventId);}catch{source='메시지 '+eventId+' · '+latest.current.title(taskId);}}
@@ -24,7 +25,7 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
       // A code fence keeps quoted tags from becoming new execution instructions.
       const fence='`'.repeat(Math.max(3,...Array.from(text.matchAll(/`+/g),m=>m[0].length+1)));
       if(fromPointer&&pointerPosition.current)({x,y}=pointerPosition.current);
-      setVisible(true);setPick({taskId,text,source,quote:fence+'text\n'+text+'\n'+fence,x,y,key});
+      setVisible(true);setPick({taskId,text,source,quote:fence+'text\n'+text+'\n'+fence,x,y,key,copyText});
     };
     const select=(point?:{x:number;y:number})=>{
       const selection=getSelection();if(!selection||selection.isCollapsed)return;
@@ -33,7 +34,7 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
       const body=first.closest('.body,.textLayer');if(!body||!body.contains(selection.focusNode))return;
       const rect=selection.getRangeAt(0).getBoundingClientRect();
       const page=first.closest<HTMLElement>('[data-pdf-page]')?.dataset.pdfPage;
-      void capture(selection.toString(),container.dataset.selectionTask!,container.dataset.selectionSource+(page?' · '+page+'쪽':''),point?.x??rect.left,point?.y??rect.bottom,container.dataset.selectionEvent?Number(container.dataset.selectionEvent):undefined,!!point);
+      void capture(selection.toString(),container.dataset.selectionTask!,container.dataset.selectionSource+(page?' · '+page+'쪽':''),point?.x??rect.left,point?.y??rect.bottom,container.dataset.selectionEvent?Number(container.dataset.selectionEvent):undefined,!!point,markdownSelectionText(selection));
     };
     const trackPointer=(e:PointerEvent)=>{pointerPosition.current={x:e.clientX,y:e.clientY};};
     const pointer=(e:PointerEvent)=>{trackPointer(e);if(e.button===0&&e.target instanceof Element&&e.target.closest('[data-selection-task]')&&e.target.closest('.body,.textLayer')&&!e.target.closest('button,input,textarea,select,[contenteditable=true]'))select(pointerPosition.current);};
@@ -83,6 +84,6 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
   const placed=position?.key===pick.key?position:undefined;
   return createPortal(<div className={visible?"selection-actions":"selection-actions-hidden"} ref={root} style={{left:placed?.left??0,top:placed?.top??0,maxHeight:placed?.maxHeight,visibility:placed?'visible':'hidden'}}>
     <CodeActions key={pick.taskId} taskId={pick.taskId} quote={visible?pick.quote:undefined} source={pick.source} anchor={pick.key} count={pick.text.split('\n').length} range={title(pick.taskId)} compact
-      onQuote={text=>{onQuote(pick.taskId,text);setVisible(false);}} onSend={text=>onSend(pick.taskId,text)} onCopy={control=>copyText(pick.text,control)} onClear={()=>setVisible(false)}/>
+      onQuote={text=>{onQuote(pick.taskId,text);setVisible(false);}} onSend={text=>onSend(pick.taskId,text)} onCopy={control=>copyText(pick.copyText??pick.text,control)} onClear={()=>setVisible(false)}/>
   </div>,document.body);
 }
