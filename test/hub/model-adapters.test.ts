@@ -139,6 +139,38 @@ engine.close();`;
 });
 
 
+test('Claude reports the effort Claude Code applies when none was chosen',()=>{
+  const driver=`
+import assert from 'node:assert/strict';
+import {mock} from 'node:test';
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const events=[];let publish,settings=0;
+mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(input){
+  const session=!Array.isArray(input.options.tools);
+  let finishEvents;
+  void(async()=>{for await(const _ of input.prompt);})();
+  return {
+    supportedModels:async()=>[{value:'default',resolvedModel:'claude-opus-5-5',displayName:'Opus',supportedEffortLevels:['low','medium','high']},{value:'sonnet',resolvedModel:'claude-sonnet-5-5',displayName:'Sonnet',supportedEffortLevels:['low','medium','high']}],
+    getSettings:async()=>{settings++;return {applied:{model:'claude-opus-5-5',effort:settings>1?'high':'medium'}};},
+    applyFlagSettings:async()=>{},setModel:async()=>{},setPermissionMode:async()=>{},interrupt:async()=>{},
+    close(){finishEvents?.({done:true});},
+    [Symbol.asyncIterator](){return {next:()=>new Promise(resolve=>{finishEvents=resolve;if(session) publish=value=>resolve({value,done:false});})};},
+  };
+}}});
+const {startClaude}=await import(${JSON.stringify(moduleUrl('hub/src/runner/claude.ts'))});
+const engine=startClaude({sessionId:'fixture',cwd:'/private/tmp',prompt:'first',permissionMode:'default',emit(m){if(m.type==='event')events.push(m.event);}});
+for(let i=0;i<5;i++)await tick();
+publish({type:'system',subtype:'init',model:'claude-opus-5-5',cwd:'/private/tmp',session_id:'engine'});await tick();
+const started=events.find(e=>e.state==='started');
+assert.equal(started.detail.reasoning_effort,'medium');
+await engine.setModel('sonnet');for(let i=0;i<3;i++)await tick();
+publish({type:'system',subtype:'init',model:'claude-sonnet-5-5',cwd:'/private/tmp',session_id:'engine'});await tick();
+assert.equal(events.find(e=>e.state==='model_changed').detail.reasoning_effort,'high');
+engine.close();`;
+  const result=spawnSync(process.execPath,['--experimental-test-module-mocks','--input-type=module','-e',driver],{cwd:resolve(import.meta.dirname,'../..'),env:{...process.env},encoding:'utf8',timeout:6000});
+  assert.equal(result.status,0,result.stderr||String(result.error));
+});
+
 for (const action of ['interrupt','close']) test(`AGY same-tick start then ${action} cancels the deferred initial prompt before any CLI execution`,()=>{
   const dir=mkdtempSync(join(tmpdir(),'desk-agy-cancel-'));
   try {

@@ -1,5 +1,6 @@
 import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
+import * as layout from '../../web/src/layout.ts';
 import assert from 'node:assert/strict';
 import * as federation from '../../web/src/federation.ts';
 import * as draftRetention from '../../web/src/draftRetention.ts';
@@ -30,7 +31,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
   imports = {'react-dom':{createPortal:(node:unknown)=>node},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
-  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},...imports};
+  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;

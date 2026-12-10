@@ -4,6 +4,7 @@ import {mkdtempSync,readlinkSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {AccountProfiles, profileEnvironment} from '../../hub/src/runner/account-profiles.ts';
+import {validProfileAction,withoutIdentity} from '../../shared/account-profiles.ts';
 
 test('profile authentication is isolated while project history is shared; selection persists', async t=>{
  const root=mkdtempSync(join(tmpdir(),'ad-profiles-test-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -28,7 +29,9 @@ test('status checks expose no credentials and distinguish failed probes from log
  const profiles=new AccountProfiles(root,join(root,'original'),async()=>response);
  const a=profiles.create('계정');await profiles.check(a.id);
  assert.equal(profiles.view().profiles[0].status,'ready');
- assert(!JSON.stringify(profiles.view()).includes('private@example.com'));assert(!JSON.stringify(profiles.view()).includes('secret'));
+ // The runner's own user sees who is signed in; peers get the view without it.
+ assert.equal(profiles.view().profiles[0].account?.email,'private@example.com');assert(!JSON.stringify(profiles.view()).includes('secret'));
+ assert(!JSON.stringify(withoutIdentity(profiles.view())).includes('private@example.com'));
  response={...response,loggedIn:false};await profiles.check(a.id);assert.equal(profiles.view().profiles[0].status,'login_required');
 });
 
@@ -247,4 +250,24 @@ for (const manualFirst of [false,true]) test('quota follow-up survives manual se
  assert.equal(starts[1].resume,'history');
  assert.equal(starts[1].claudeConfigDir,profiles.directory(b.id));
  assert(out.some(m=>m.type==='account_profiles'&&m.sessionId==='manual'&&m.report.error));
+});
+
+test('a profile signed in as another account stays flagged until the user checks it',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-profiles-identity-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ let email='work@example.com';let cli:Record<string,unknown>={loggedIn:true,authMethod:'claude.ai',email:'cli@example.com',orgName:'Org',subscriptionType:'team'};
+ const profiles=new AccountProfiles(root,join(root,'original'),async env=>env.CLAUDE_CONFIG_DIR?.startsWith(root)?{loggedIn:true,authMethod:'claude.ai',email,orgName:'Work',subscriptionType:'team'}:cli);
+ const a=profiles.create('업무');
+ await profiles.identify();
+ assert.deepEqual(profiles.view().profiles[0].account,{email:'work@example.com',org:'Work',plan:'team'});
+ assert.deepEqual(profiles.view().cliAccount,{email:'cli@example.com',org:'Org',plan:'team'});
+ email='personal@example.com';await profiles.identify();
+ assert.equal(profiles.view().profiles[0].previousEmail,'work@example.com');
+ email='other@example.com';await profiles.identify();
+ assert.equal(profiles.view().profiles[0].previousEmail,'work@example.com','the first unexpected change is the one reported');
+ email='work@example.com';await profiles.identify();
+ assert.equal(profiles.view().profiles[0].previousEmail,undefined,'returning to the earlier account clears the notice');
+ email='personal@example.com';await profiles.identify();await profiles.check(a.id,true);
+ assert.equal(profiles.view().profiles[0].previousEmail,undefined);
+ cli={loggedIn:false};await profiles.identify();assert.equal(profiles.view().cliAccount,undefined);
+ assert.equal(validProfileAction({action:'list',identify:true}),true);assert.equal(validProfileAction({action:'list',identify:'yes'}),false);
 });

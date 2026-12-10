@@ -26,6 +26,15 @@ export function latestModels(...lists: HubEvent[][]): Map<string, ModelObservati
   return out;
 }
 
+/** The effort the engine reported on the newest session/model event; older runners report none. */
+export function appliedEffort(events: HubEvent[]): string | undefined {
+  let newest: HubEvent | undefined;
+  for (const e of events) if (e.kind === 'status' && (e.payload.state === 'started' || e.payload.state === 'model_changed')
+    && typeof e.payload.detail?.model === 'string' && e.payload.detail.model && (!newest || e.id > newest.id)) newest = e;
+  const effort = newest?.payload.detail?.reasoning_effort;
+  return typeof effort === 'string' && effort ? effort : undefined;
+}
+
 /** Model per task, taken from the newest observed session/model event. */
 export function modelsOf(...lists: HubEvent[][]): Map<string, string> {
   return new Map([...latestModels(...lists)].map(([task, observation]) => [task, observation.model]));

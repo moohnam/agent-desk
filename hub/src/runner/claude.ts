@@ -359,14 +359,14 @@ export const startClaude: StartEngine = (opts) => {
         startBackgroundTurn();
         if (m.model !== model) {
           model = m.model;
-          emit({ type: 'event', sessionId, event: { kind: 'status', state: 'model_changed', detail: { model: m.model } } });
+          emit({ type: 'event', sessionId, event: { kind: 'status', state: 'model_changed', detail: { model: m.model, ...(appliedEffort && { reasoning_effort: appliedEffort }) } } });
         }
         return;
       }
       started = true;
       model = m.model;
       emit({ type: 'engine_session', sessionId, engineSessionId: m.session_id });
-      emit({ type: 'event', sessionId, event: { kind: 'status', state: 'started', detail: { model: m.model, cwd: m.cwd } } });
+      emit({ type: 'event', sessionId, event: { kind: 'status', state: 'started', detail: { model: m.model, cwd: m.cwd, ...(appliedEffort && { reasoning_effort: appliedEffort }) } } });
     } else if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
       // The whole list each time; ambient tasks (watchers) are not work the agent is doing.
       const tasks: BackgroundTask[] = m.tasks.filter((t) => !t.ambient)
@@ -441,12 +441,26 @@ export const startClaude: StartEngine = (opts) => {
     if (problem) throw new Error(problem);
     return catalogEffort(catalog,choice,effort);
   };
+  // What Claude Code will send after defaults, org caps and model downgrades; shown when no effort was chosen.
+  let appliedEffort: string | undefined;
+  const readAppliedEffort = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Display only: never hold the first prompt on a slow settings answer. Untyped in the SDK's declarations.
+      const late = new Promise<undefined>(resolve => { timer = setTimeout(resolve, 3000, undefined); });
+      const settings = await Promise.race([(q as unknown as { getSettings(): Promise<{ applied?: { effort?: unknown } } | undefined> }).getSettings(), late]);
+      const value = settings?.applied?.effort;
+      appliedEffort = typeof value === 'string' ? value : undefined;
+    } catch { appliedEffort = undefined; }
+    finally { clearTimeout(timer); }
+  };
   let initialized = false;
   let deliveryVersion = 0;
   setBusy(true);
   const ready = validateModel(selectedChoice,selectedEffort).then(async effective => {
     if (closing) return;
     if (effective && effective !== selectedEffort) await q.applyFlagSettings({effortLevel:claudeEffort(effective)});
+    await readAppliedEffort();
     initialized = true;
     if (!closing && deliveryVersion === 0) deliver(opts.prompt, opts.skills, false, opts.skillSnapshotHome,opts.requestInputId);
   }).catch(error => {
@@ -478,6 +492,7 @@ export const startClaude: StartEngine = (opts) => {
       if (model) await q.setModel(modelReference(model)?.id ?? model);
       if (effective) await q.applyFlagSettings({ effortLevel: claudeEffort(effective) });
       selectedChoice = choice; selectedEffort = wantedEffort;
+      await readAppliedEffort();
     },
     resolveApproval: (approvalId, allow, message, answers) => {
       const p = pending.get(approvalId);

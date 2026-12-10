@@ -2,7 +2,7 @@ import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,renameSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import type {AccountProfile,AccountProfileView} from '../../../shared/account-profiles.ts';
+import type {AccountIdentity,AccountProfile,AccountProfileView} from '../../../shared/account-profiles.ts';
 
 const stripped=['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR','ANTHROPIC_BASE_URL','CLAUDE_CODE_USE_BEDROCK','CLAUDE_CODE_USE_VERTEX','CLAUDE_CODE_USE_FOUNDRY'];
 export function profileEnvironment(directory:string,base:NodeJS.ProcessEnv=process.env):NodeJS.ProcessEnv {
@@ -15,7 +15,14 @@ const status=(env:NodeJS.ProcessEnv)=>new Promise<unknown>((resolve,reject)=>{
   reject(new Error(error?'로그인 상태를 확인하지 못했습니다. Claude CLI 설치와 실행 상태를 확인하세요.':'로그인 상태 응답이 올바르지 않습니다.'));
  });
 });
-interface Saved {rankedDefault?:true;order?:string[]; automatic?:Record<string,true>; estimated?:Record<string,boolean>;autoSwitch?:boolean; exhausted?:Record<string,number>;profiles:AccountProfile[];defaultId:string|null;bindings:Record<string,string|null>}
+interface Saved {cliAccount?:AccountIdentity;rankedDefault?:true;order?:string[]; automatic?:Record<string,true>; estimated?:Record<string,boolean>;autoSwitch?:boolean; exhausted?:Record<string,number>;profiles:AccountProfile[];defaultId:string|null;bindings:Record<string,string|null>}
+type Status={loggedIn:boolean;authMethod?:string;email?:unknown;orgName?:unknown;subscriptionType?:unknown};
+const text=(value:unknown,max:number)=>typeof value==='string'&&value.trim()?value.trim().slice(0,max):null;
+/** Only the display fields of the status report; tokens never pass through it. */
+function identity(value:Status):AccountIdentity|undefined{
+ if(!value.loggedIn)return;
+ return {email:text(value.email,200),org:text(value.orgName,200),plan:text(value.subscriptionType,40)};
+}
 /** Stores only names and selection. Official CLI owns its credentials; we never read them. */
 export class AccountProfiles {
  private data:Saved;
@@ -66,7 +73,7 @@ export class AccountProfiles {
  view(session?:string,existingSession=false):AccountProfileView{
   const order=this.orderedIds(),cliRecovery=this.recovery('cli');
   return {rankedDefault:true,autoSwitch:this.autoSwitch,profiles:this.data.profiles.map(p=>({...p,priority:order.indexOf(p.id)+1,recovery:this.recovery(p.id)})),
-   ...(cliRecovery&&{cliRecovery}),defaultId:this.data.defaultId,...(session?{selectedId:this.selected(session,existingSession)}:{})};
+   ...(cliRecovery&&{cliRecovery}),...(this.data.cliAccount&&{cliAccount:this.data.cliAccount}),defaultId:this.data.defaultId,...(session?{selectedId:this.selected(session,existingSession)}:{})};
  }
  setAutoSwitch(enabled:boolean){this.data.autoSwitch=enabled;if(!enabled)delete this.data.automatic;this.save();}
  get autoSwitch(){return this.data.autoSwitch===true;}
@@ -105,6 +112,18 @@ export class AccountProfiles {
   if(this.data.exhausted)delete this.data.exhausted[id];
   this.data.profiles=this.data.profiles.filter(p=>p.id!==id);this.save(); // Keep official CLI data; never silently log out or erase history.
  }
- async check(id:string){const p=this.profile(id);try{const value=await this.probe(profileEnvironment(this.directory(id))) as {loggedIn:boolean;authMethod?:string};p.status=value.loggedIn&&value.authMethod==='claude.ai'?'ready':value.loggedIn?'unknown':'login_required';p.checkedAt=new Date().toISOString();this.save();}catch(e){p.status='unknown';this.save();throw e;}}
+ /** `acknowledge`: the user checked this login on purpose, so a changed account is no longer news. */
+ async check(id:string,acknowledge=false){const p=this.profile(id);try{const value=await this.probe(profileEnvironment(this.directory(id))) as Status;p.status=value.loggedIn&&value.authMethod==='claude.ai'?'ready':value.loggedIn?'unknown':'login_required';p.checkedAt=new Date().toISOString();
+  const account=identity(value),before=p.account?.email;
+  if(account){if(before&&account.email&&before!==account.email&&!acknowledge)p.previousEmail??=before;p.account=account;}else delete p.account;
+  if(acknowledge||p.previousEmail===account?.email)delete p.previousEmail;
+  this.save();}catch(e){p.status='unknown';this.save();throw e;}}
+ /** Refreshes who each profile and the existing CLI login are signed in as. Failures keep the last answer. */
+ async identify(){
+  await Promise.allSettled([...this.data.profiles.map(p=>this.check(p.id)),this.probe({...process.env}).then(value=>{
+   const account=identity(value as Status);
+   if(JSON.stringify(account)!==JSON.stringify(this.data.cliAccount)){if(account)this.data.cliAccount=account;else delete this.data.cliAccount;this.save();}
+  })]);
+ }
  loginCommand(id:string){const quote=(v:string)=>"'"+v.replaceAll("'","'\\''")+"'";return `env ${stripped.map(k=>'-u '+k).join(' ')} CLAUDE_CONFIG_DIR=${quote(this.directory(id))} claude auth login --claudeai`;}
 }

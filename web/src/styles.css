@@ -883,3 +883,5 @@ textarea.input { resize: none; }
 .image-attachments { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
 .image-attachments li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
 .image-attachments li > span:first-child { overflow-wrap: anywhere; }
+.account-identity { color: var(--muted); overflow-wrap: anywhere; }
+.account-usage { display: grid; gap: 2px; }

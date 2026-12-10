@@ -1,5 +1,5 @@
 import {validPathRequest,type PathRequest,type PathReport} from '../../../shared/path-completion.ts';
-import {validProfileAction,type ProfileAction,type ProfileReport} from '../../../shared/account-profiles.ts';
+import {validProfileAction,withoutIdentity,type ProfileAction,type ProfileReport} from '../../../shared/account-profiles.ts';
 import {modelReference, type EngineName} from '../../../shared/compose.ts';
 import {checkModelCatalogs, type ModelCatalogs} from '../../../shared/model-catalog.ts';
 import { DEFAULT_INSTRUCTIONS } from '../instruction-store.ts';
@@ -131,7 +131,7 @@ export class RemoteRunners implements RunnerPort {
   }
 
   private profileSupport=new Set<string>();
-  private profileResults=new Map<string,{runner:string;at:number;report?:ProfileReport}>();
+  private profileResults=new Map<string,{runner:string;at:number;report?:ProfileReport;private?:boolean}>();
   private autoSwitchSupport=new Set<string>();
   private prioritySupport=new Set<string>();
   profilesHello(id:string,supported:boolean,autoSwitch=false,priority=false){
@@ -143,7 +143,8 @@ export class RemoteRunners implements RunnerPort {
     const pending=this.profileResults.get(report.requestId);
     if(pending?.runner===runner)pending.report=report;
   }
-  profileOperation(runner:string,request:ProfileAction){
+  /** `forPeer`: the result goes to a shared-workspace peer, who must not learn which accounts are signed in. */
+  profileOperation(runner:string,request:ProfileAction,forPeer=false){
     if(!validProfileAction(request))throw new HttpError(400,'계정 요청 형식이 잘못되었습니다');
     if(runner===this.local.id)runner='local';
     const peer=runner==='local'?undefined:this.peer(runner);
@@ -166,14 +167,15 @@ export class RemoteRunners implements RunnerPort {
         :this.db.prepare("SELECT s.id FROM session s WHERE s.source='app' AND NOT EXISTS (SELECT 1 FROM remote_runner r WHERE r.id=s.runner_id)").all();
       cmd.retainedSessionIds=(retained as {id:string}[]).map(session=>session.id);
     }
-    this.profileResults.set(requestId,{runner,at:Date.now()});
+    this.profileResults.set(requestId,{runner,at:Date.now(),...(forPeer&&{private:true})});
     if(peer)this.db.prepare('INSERT INTO remote_command (runner_id,session_id,kind,payload) VALUES (?,?,?,?)').run(peer.id,requestId,cmd.type,JSON.stringify(cmd));
     else this.local.handle(cmd);
     return {requestId};
   }
   profileResult(id:string){
     const value=this.profileResults.get(id);if(!value)throw new HttpError(404,'계정 요청이 만료되었습니다. 다시 조회하세요');
-    return value.report ?? {requestId:id,pending:true};
+    if(!value.report)return {requestId:id,pending:true};
+    return value.private&&value.report.view?{...value.report,view:withoutIdentity(value.report.view)}:value.report;
   }
 
   localUsageHello(id: string, supported: boolean) {

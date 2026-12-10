@@ -98,7 +98,8 @@ export class Runner {
           createdProfileId=this.profiles.create(request.name).id;
           loginCommand=this.profiles.loginCommand(createdProfileId);
           break;
-        case 'check':await this.profiles.check(request.id);break;
+        case 'list':if(request.identify&&!session)await this.profiles.identify();break;
+        case 'check':await this.profiles.check(request.id,true);break;
         case 'login':loginCommand=this.profiles.loginCommand(request.id);break;
         case 'remove':
           if(this.switchingProfiles.size || [...this.sessions.values()].some(entry=>entry.autoHandoff))throw new Error('계정 변경 중입니다. 완료 후 다시 제거하세요');

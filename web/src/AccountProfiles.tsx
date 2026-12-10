@@ -6,7 +6,10 @@ import {splitId} from './federation.ts';
 import {createPortal} from 'react-dom';
 import {useSettingsPanel} from './settingsPanel.tsx';
 import {ENGINE_LABEL,type EngineName} from '../../shared/compose.ts';
-import type {AccountProfile,AccountProfileView,ProfileAction,ProfileReport,QuotaRecovery} from '../../shared/account-profiles.ts';
+import type {AccountIdentity,AccountProfile,AccountProfileView,ProfileAction,ProfileReport,QuotaRecovery} from '../../shared/account-profiles.ts';
+import {checkUsageReading,type UsageReading} from '../../shared/runner-usage.ts';
+import {readUsageApi} from './usageReader.ts';
+import {missingWindows} from './threadUsage.ts';
 import type {TaskView} from './types.ts';
 
 const statusLabel={unknown:'확인 필요',ready:'로그인 확인됨',login_required:'재로그인 필요'};
@@ -33,7 +36,7 @@ function profileName(profile:AccountProfile,profiles:AccountProfile[]){
 function orderedProfiles(profiles:AccountProfile[]){
  return profiles.map((profile,index)=>({profile,rank:profile.priority??index+1})).sort((a,b)=>a.rank-b.rank).map(p=>p.profile);
 }
-function RecoveryNotice({recovery,cli=false}:{recovery:QuotaRecovery;cli?:boolean}){
+function RecoveryNotice({recovery}:{recovery:QuotaRecovery}){
  const {until,estimated}=recovery;
  const [,setExpiredAt]=useState<number>();
  const visible=until>Date.now();
@@ -51,7 +54,35 @@ function RecoveryNotice({recovery,cli=false}:{recovery:QuotaRecovery;cli?:boolea
  if(!visible)return null;
  const label=estimated===undefined?'시각(추정 여부 미확인)':estimated?'추정':'예정';
  const text=`한도 회복 ${label}: ${new Date(until).toLocaleString()}`;
- return cli?<p className="small">기존 CLI 로그인 · {text}</p>:<small>{text}</small>;
+ return <small>{text}</small>;
+}
+function AccountLine({account}:{account?:AccountIdentity}){
+ if(!account)return null;
+ const text=[account.email??'이메일 정보 없음',account.org,account.plan].filter(Boolean).join(' · ');
+ return <small className="account-identity">로그인: {text}</small>;
+}
+const usageStatus={offline:'러너 연결 대기 · 마지막 조회값',unsupported:'이 러너는 계정별 사용량 조회를 지원하지 않습니다. 러너를 재시작하거나 업데이트하세요.',error:'사용량을 조회하지 못했습니다.'};
+/** One account's plan meters, from the runner's per-account minute cache unless refreshed. */
+function AccountUsage({runner,profileId,attempt}:{runner:string;profileId?:string;attempt:number}){
+ const [reading,setReading]=useState<UsageReading>();
+ useEffect(()=>{
+  const controller=new AbortController();setReading(undefined);
+  const params=new URLSearchParams({runner,engine:'claude'});
+  if(profileId)params.set('profile',profileId);
+  if(attempt)params.set('refresh','1');
+  readUsageApi<unknown>(`runner-usage?${params}`,controller.signal,45_000).then(value=>{
+   if(!controller.signal.aborted)setReading(checkUsageReading(value,'claude',profileId)?value:{status:'error'});
+  },error=>{if(!controller.signal.aborted)setReading({status:'error',message:error instanceof Error?error.message:String(error)});});
+  return ()=>controller.abort();
+ },[runner,profileId,attempt]);
+ if(!reading)return <small className="muted">사용량 조회 중…</small>;
+ const value=reading.value;
+ return <div className="account-usage">
+  {reading.status!=='ready'&&<small className="muted">{reading.message??usageStatus[reading.status]}</small>}
+  {value?.windows.filter(w=>w.usedPercent!==null).map((w,i)=><small key={i}>{w.label} {Math.round((100-w.usedPercent!)*10)/10}% 남음 · 초기화 {w.resetsAt?new Date(w.resetsAt).toLocaleString('ko-KR'):'정보 없음'}</small>)}
+  {value&&missingWindows(value).map(label=><small key={label} className="muted">{label}: 서버에서 받은 정보 없음</small>)}
+  {value?.error&&<small className="muted">{value.error}</small>}
+ </div>;
 }
 export function AccountProfiles({runner}:{runner:string}){
  const [engine,setEngine]=useState<EngineName>('claude');
@@ -59,6 +90,7 @@ export function AccountProfiles({runner}:{runner:string}){
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [login,setLogin]=useState('');
  const [adding,setAdding]=useState(false);
  const [loginId,setLoginId]=useState('');
+ const [usageAttempt,setUsageAttempt]=useState(0);
  const panel=useSettingsPanel(!!name.trim(),busy);
  const mounted=useRef(true);useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  const run=async(request:ProfileAction)=>{
@@ -87,23 +119,33 @@ export function AccountProfiles({runner}:{runner:string}){
   catch(e){if(mounted.current)setError(e instanceof Error?e.message:String(e));}
   finally{if(mounted.current)setBusy(false);}
  };
- useEffect(()=>{if(panel.active)void run({action:'list'});},[runner,panel.active]);
+ useEffect(()=>{if(panel.active)void run({action:'list',identify:true});},[runner,panel.active]);
  const priorityLabel=view?.rankedDefault?'계정 우선순위':'자동 전환 우선순위';
  const loginProfile=view?.profiles.find(p=>p.id===loginId);
+ // The account a new thread starts on: the highest ranked ready one not waiting for quota.
+ const startProfile=view&&orderedProfiles(view.profiles).find(p=>p.status==='ready'&&!(p.recovery&&p.recovery.until>Date.now()));
  return <section className="field-group">
   <strong>계정 프로필</strong>
   <div>{(['claude','codex','agy'] as const).map(e=><button type="button" className="btn" key={e} aria-pressed={engine===e} onClick={()=>setEngine(e)}>{ENGINE_LABEL[e]}</button>)}</div>
   {engine!=='claude'?<p role="status">{ENGINE_LABEL[engine]} 계정 프로필 기능은 추후 지원 예정입니다.</p>:<>
    <p className="small">로그인은 이 러너 머신의 터미널에서 진행합니다. 작업 폴더와 대화 이력은 공유하고 로그인은 계정별로 분리합니다.</p>
    {!adding&&!loginId&&<button className="btn" disabled={busy||!view} onClick={()=>{setAdding(true);setError('');}}>＋ 계정 추가</button>}
-   {!adding&&!loginId&&<><button className="btn" disabled={busy} onClick={()=>void run({action:'list'})}>목록 새로고침</button>
+   {!adding&&!loginId&&<><button className="btn" disabled={busy} onClick={()=>{setUsageAttempt(n=>n+1);void run({action:'list',identify:true});}}>목록·사용량 새로고침</button>
    {view&&!view.rankedDefault&&<label>새 세션의 기본 계정<Select className="input" aria-label="새 세션의 기본 계정" value={view.defaultId??''} disabled={busy} onChange={e=>void run({action:'default',id:e.target.value})}>
     <option value="">기존 CLI 로그인</option>{orderedProfiles(view.profiles).map(p=><option key={p.id} value={p.id}>{profileName(p,view.profiles)}</option>)}
    </Select></label>}
-   {view?.cliRecovery&&<RecoveryNotice recovery={view.cliRecovery} cli/>}
+   {view&&<div className="field-group">
+    <span>기존 CLI 로그인{!startProfile?' · 새 스레드 기본':''}</span>
+    <AccountLine account={view.cliAccount}/>
+    {view.cliRecovery&&<RecoveryNotice recovery={view.cliRecovery}/>}
+    <AccountUsage runner={runner} attempt={usageAttempt}/>
+   </div>}
    {view&&orderedProfiles(view.profiles).map(p=><div className="field-group" key={p.id}>
-    <span>{profileName(p,view.profiles)} · {statusLabel[p.status]}{p.checkedAt?` · 확인 ${new Date(p.checkedAt).toLocaleString()}`:''}</span>
+    <span>{profileName(p,view.profiles)} · {statusLabel[p.status]}{p.id===startProfile?.id?' · 새 스레드 기본':''}{p.checkedAt?` · 확인 ${new Date(p.checkedAt).toLocaleString()}`:''}</span>
+    <AccountLine account={p.account}/>
+    {p.previousEmail&&<p className="error small" role="alert">이전 확인 때는 {p.previousEmail}(으)로 로그인되어 있었습니다. 의도한 계정이 아니면 로그인 방법에 따라 다시 로그인하세요. 맞다면 로그인 확인을 누르면 이 알림이 사라집니다.</p>}
     {p.recovery&&<RecoveryNotice recovery={p.recovery}/>}
+    {p.status==='ready'&&<AccountUsage runner={runner} profileId={p.id} attempt={usageAttempt}/>}
     {p.priority!==undefined&&<label>{priorityLabel}<Select className="input" aria-label={`${profileName(p,view.profiles)} ${priorityLabel}`} value={p.priority} disabled={busy} onChange={e=>void run({action:'priority',id:p.id,priority:Number(e.target.value)})}>
      {view.profiles.map((_,index)=><option key={index} value={index+1}>{index+1}순위</option>)}
     </Select></label>}

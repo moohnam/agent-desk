@@ -3,9 +3,10 @@ import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
 import { Bot, ShieldCheck, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
-import { type CSSProperties, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, modelMatches, effortNote, engineOf, modelTagsOf } from '../../shared/compose.ts';
 import { modelShort, projectColor } from './projects.ts';
+import { appliedEffort } from './layout.ts';
 import type { HubEvent, Project, TaskView } from './types.ts';
 import { DraftBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { api } from './api.ts';
@@ -34,6 +35,7 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
   const isNote = task?.kind === 'note';
   const workdir = task?.cwd ?? project?.root_path;
   const turns = events.filter((e) => e.kind === 'status' && e.payload.state === 'turn_done').length;
+  const defaultEffort = useMemo(() => appliedEffort(events), [events]);
   const [titleEdit, setTitleEdit] = useState<TitleEdit>();
   const [move, setMove] = useState<{ projectId: string; saving?: boolean; error?: string }>();
   const moving = useRef(false);
@@ -140,7 +142,7 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
               {ENGINE_LABEL[engineOf(task.engine)]}{model ? ` · ${modelShort(model)}` : ''}
               {/* Switched by a tag, but no turn has run on it yet. */}
               {task.model && !modelMatches(task.model,model) ? ` → ${modelLabel(task.model)} (다음 턴)` : ''}
-              {task.effort ? ` · effort ${task.effort}` : ''}</span>
+              {task.effort ? ` · effort ${task.effort}` : defaultEffort ? ` · effort ${defaultEffort} (기본)` : ''}</span>
             {(task.engine!=='claude'||task.source==='external'||profileSelection&&profileSelection.key===profileKey&&profileSelection.id!==undefined)&&<ThreadUsage task={task} model={model} profileId={task.engine==='claude' ? profileSelection?.id ?? undefined : undefined} />}
             {task.source==='app'&&<TaskAccountProfile slot={accountMenuSlot} onChosen={onAccountChosen} task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({key:profileKey!,id})} />}
             {turns > 0 && <span>턴 {turns}</span>}

@@ -3,7 +3,7 @@ import { threadWindows } from '../../web/src/threadUsage.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createFeedLayout, createModelLookup } from '../../web/src/feedDerivations.ts';
-import { modelsOf, newestPerTask } from '../../web/src/layout.ts';
+import { appliedEffort, modelsOf, newestPerTask } from '../../web/src/layout.ts';
 import { buildPosts, matches, placeFeed } from '../../web/src/posts.ts';
 import type { ColumnDef, HubEvent, TaskView } from '../../web/src/types.ts';
 const task = (id: string, extra: Partial<TaskView> = {}) => ({id, title: 'Alpha', project_id: 'p', status: 'running', ...extra} as TaskView);
@@ -87,4 +87,16 @@ test('thread remaining percentage uses the latest model regardless of feed and e
     assert.deepEqual(cached,direct);
     assert.equal(Math.min(...threadWindows(usage,cached.get('a')).map(w=>100-w.usedPercent!)),50);
   }
+});
+
+test('the applied effort comes from the newest session or model event only', () => {
+  const status = (id: number, state: string, detail: Record<string, unknown>) =>
+    ({ id, task_id: 't', kind: 'status', payload: { kind: 'status', state, detail } }) as unknown as HubEvent;
+  assert.equal(appliedEffort([status(1, 'started', { model: 'claude-opus-5-5', reasoning_effort: 'medium' })]), 'medium');
+  assert.equal(appliedEffort([status(2, 'model_changed', { model: 'claude-sonnet-5-5', reasoning_effort: 'high' }),
+    status(1, 'started', { model: 'claude-opus-5-5', reasoning_effort: 'medium' })]), 'high');
+  // A runner that does not report it must not leave an older session's value on screen.
+  assert.equal(appliedEffort([status(1, 'started', { model: 'claude-opus-5-5', reasoning_effort: 'medium' }),
+    status(2, 'started', { model: 'claude-opus-5-5' })]), undefined);
+  assert.equal(appliedEffort([status(1, 'turn_done', { reasoning_effort: 'low' })]), undefined);
 });

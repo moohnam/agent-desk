@@ -84,6 +84,8 @@ export class Hub extends DeskCore {
   withInputPeer<T>(peerId: string, work: () => T): T {
     return this.inputPeer.run(peerId, work);
   }
+  /** A shared-workspace peer, not this hub's own user, is making the current request. */
+  get servingPeer() { return this.inputPeer.getStore() !== undefined; }
   withConnectorIdentity<T>(identity:ConnectorIdentity|undefined,work:()=>T):T {return this.connectorIdentity.run(identity,work);}
   private assertApprovalReply(approval: Approval) {
     const context = this.connectorContext.getStore();
