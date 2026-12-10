@@ -905,3 +905,5 @@ textarea.input { resize: none; }
 .image-preview img { display: block; max-width: min(92vw, 1600px); max-height: calc(100vh - 110px); object-fit: contain; border-radius: 6px; background: #fff; justify-self: center; }
 .image-preview figcaption { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #fff; font-size: 13px; }
 .image-preview figcaption span { overflow-wrap: anywhere; }
+.image-preview figcaption .btn { color: #fff; background: rgb(255 255 255 / .12); border-color: rgb(255 255 255 / .45); }
+.image-preview figcaption .btn:hover, .image-preview figcaption .btn:focus-visible { background: rgb(255 255 255 / .24); }
