@@ -164,6 +164,7 @@ test('bounded message windows announce live arrivals through pending reads and r
         requests.push(url.search);
         if(url.searchParams.has('around')){const id=Number(url.searchParams.get('around'));const slice=events.filter(event=>event.id>=id).slice(0,3);body={events:slice,more:id>1,newer:slice.at(-1).id<events.at(-1).id};}
         else if(url.searchParams.has('after')){const remaining=events.filter(event=>event.id>Number(url.searchParams.get('after')));body={events:remaining.slice(0,3),more:remaining.length>3,incremental:true};}
+        else if(url.searchParams.has('before')){const earlier=events.filter(event=>event.id<Number(url.searchParams.get('before')));body={events:earlier.slice(-3),more:earlier.length>3};}
         else body={events:events.slice(-3),more:true};
         if(hold && url.searchParams.has(hold)){hold=undefined;await new Promise(resolve=>{held=resolve;});}
       }
@@ -179,6 +180,13 @@ test('bounded message windows announce live arrivals through pending reads and r
     const origin=`http://127.0.0.1:${server.address().port}`;
     const open=id=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-message-open',{detail:href})),`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`);
     const posts=()=>page.$$eval('.thread-content [data-post]',els=>els.map(el=>Number(el.dataset.post)));
+    // Layout-driven upward paging may also complete while this test reads forward.
+    // It must preserve ordered, unique cards and the complete requested forward window.
+    const expectWindow=async(from,to)=>{
+      const ids=await posts();
+      assert.deepEqual(ids,[...new Set(ids)].sort((a,b)=>a-b));
+      assert.deepEqual(ids.filter(id=>id>=from),Array.from({length:to-from+1},(_,index)=>from+index));
+    };
     const next=()=>page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].some(el=>el.textContent==='다음 기록 더 보기'));
     const clickNext=()=>page.evaluate(()=>[...document.querySelectorAll('.thread-content button')].find(el=>el.textContent==='다음 기록 더 보기').click());
     const waitNext=()=>page.waitForFunction(()=>[...document.querySelectorAll('.thread-content button')].some(el=>el.textContent==='다음 기록 더 보기'&&!el.disabled));
@@ -191,31 +199,35 @@ test('bounded message windows announce live arrivals through pending reads and r
     append(51);append(52);
     await waitNext();
     assert.equal(await next(),true,'new SSE events must restore the next-history action');
-    assert.deepEqual(await posts(),[48,49,50]);
+    await expectWindow(48,50);
     hold='after';await clickNext();await waitHeld();append(53);
     await new Promise(resolve=>setTimeout(resolve,250));held();held=undefined;
     await page.waitForSelector('.thread-content [data-post="52"]');
     await waitNext();
-    assert.deepEqual(await posts(),[48,49,50,51,52]);
+    await expectWindow(48,52);
     await clickNext();await page.waitForSelector('.thread-content [data-post="53"]');
     assert.equal(await next(),false);
     hold='around';await open(51);await waitHeld();append(54);
     await new Promise(resolve=>setTimeout(resolve,250));held();held=undefined;
     await page.waitForFunction(()=>!document.querySelector('.thread-content [data-post="48"]'));
     await waitNext();
-    assert.deepEqual(await posts(),[51,52,53]);
+    await expectWindow(51,53);
     await clickNext();await page.waitForSelector('.thread-content [data-post="54"]');
     assert.equal(await next(),false);
     send({connected:false});
     for(let id=55;id<=62;id++)append(id,false);
     send({connected:true});
     await waitNext();
-    assert.deepEqual(await posts(),[51,52,53,54]);
+    await expectWindow(51,54);
     await clickNext();await page.waitForSelector('.thread-content [data-post="57"]');
     assert.equal(await page.$('.thread-content [data-post="58"]'),null);
     await waitNext();await clickNext();await page.waitForSelector('.thread-content [data-post="60"]');
     await waitNext();await clickNext();await page.waitForSelector('.thread-content [data-post="62"]');
-    assert.deepEqual(await posts(),Array.from({length:12},(_,index)=>index+51));
+    await expectWindow(51,62);
+    await page.evaluate(()=>{const feed=document.querySelector('.thread-content').parentElement;feed.scrollTop=0;feed.dispatchEvent(new Event('scroll',{bubbles:true}));});
+    await page.waitForSelector('.thread-content [data-post="50"]');
+    await expectWindow(51,62);
+    assert.ok(requests.some(query=>query.startsWith('?before=')),'upward paging uses the older-history fixture');
     assert.equal(await next(),false);
     assert.equal(await page.$eval('.reply-box textarea',el=>el.value),'실시간 기록 중에도 보존할 초안');
     assert.ok(!requests.some(query=>new URLSearchParams(query).has('since')));
