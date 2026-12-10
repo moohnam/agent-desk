@@ -1,4 +1,4 @@
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {parsePrDiff} from '../../shared/pr-diff.ts';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -118,8 +118,8 @@ export async function githubPrDiff(url: unknown, user: unknown, repositories?: u
   const identity=await githubReadIdentity(user);
   const endpoint=`repos/${pr[1]}/${pr[2]}/pulls/${pr[3]}`;
   const raw=await conditionalRead(identity,endpoint,'application/vnd.github+json','PR의 작업 저장소를 확인하지 못했습니다.');
-    let metadata:{base?:{sha?:string;repo?:{full_name?:string}};head?:{sha?:string;repo?:{full_name?:string}}};
-    try { metadata=JSON.parse(raw); } catch { throw new HttpError(502,'GitHub의 PR 응답을 확인할 수 없습니다.'); }
+  let metadata:{base?:{sha?:string;repo?:{full_name?:string}};head?:{sha?:string;repo?:{full_name?:string}}};
+  try { metadata=JSON.parse(raw); } catch { throw new HttpError(502,'GitHub의 PR 응답을 확인할 수 없습니다.'); }
   if(repositories!==undefined){
     const allowed=new Set((repositories as string[]).map(repo=>repo.toLowerCase()));
     const matches=[metadata?.base?.repo?.full_name,metadata?.head?.repo?.full_name].some(repo=>typeof repo==='string'&&allowed.has(repo.toLowerCase()));
@@ -175,8 +175,26 @@ export async function githubPrRender(id:unknown,path:unknown,user:unknown,asset?
   if(asset!==undefined&&(!asset||asset.includes('\\')||asset.split('/').some(part=>!part||part.startsWith('.'))))throw new HttpError(400,'문서 안의 부속 파일을 선택해 주세요.');
   const selected=asset===undefined?path:path.slice(0,path.lastIndexOf('/')+1)+asset;
   const endpoint=`repos/${file.deleted?version.repo:version.headRepo}/contents/${selected.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`;
-  const result=JSON.parse(await conditionalRead(identity,endpoint,'application/vnd.github+json','PR 파일을 읽지 못했습니다.'));
+  const result=JSON.parse(await conditionalRead(identity,endpoint,'application/vnd.github.object+json','PR 파일을 읽지 못했습니다.')) as {type?:unknown;sha?:unknown;size?:unknown;encoding?:unknown;content?:unknown};
   const expected=file.deleted?file.oldBlob:file.newBlob;
-  if(result.type!=='file'||result.encoding!=='base64'||typeof result.content!=='string'||(asset===undefined&&expected&&!String(result.sha).startsWith(expected)))throw new HttpError(409,'표시 중인 diff와 파일 버전이 다르거나 파일이 너무 큽니다. PR을 다시 읽어 주세요.');
-  return {name:selected.split('/').at(-1)!,bytes:Buffer.from(result.content,'base64')};
+  if(result.type!=='file'||typeof result.sha!=='string'||!/^[a-f0-9]{40}$/.test(result.sha)||(asset===undefined&&expected&&!result.sha.startsWith(expected)))throw new HttpError(409,'표시 중인 diff와 파일 버전이 다릅니다. PR을 다시 읽어 주세요.');
+  const limit=5*1024*1024;
+  if(typeof result.size!=='number'||!Number.isSafeInteger(result.size)||result.size<0)throw new HttpError(502,'PR 파일의 크기를 확인할 수 없습니다.');
+  if(result.size>limit)throw new HttpError(413,'파일이 너무 큽니다 (렌더링 최대 5 MB)');
+  let bytes:Buffer;
+  if(result.encoding==='base64'&&typeof result.content==='string')bytes=Buffer.from(result.content,'base64');
+  else if(result.encoding==='none'){
+    try{
+      bytes=(await exec('gh',['api',...hostArgs,'-H','Accept: application/vnd.github.raw+json',endpoint],{env:identity.env,encoding:'buffer',timeout:30_000,maxBuffer:limit})).stdout;
+    }catch(error){
+      const code=(error as NodeJS.ErrnoException).code;
+      if(code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER')throw new HttpError(413,'파일이 너무 큽니다 (렌더링 최대 5 MB)');
+      if(code==='ENOENT')throw new HttpError(503,'허브에 GitHub CLI를 설치해 주세요.');
+      throw new HttpError(502,'PR 파일의 원본을 읽지 못했습니다.');
+    }
+    const sha=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+    if(sha!==result.sha)throw new HttpError(502,'PR 파일의 원본이 확인한 버전과 일치하지 않습니다.');
+  }else throw new HttpError(502,'PR 파일의 인코딩을 확인할 수 없습니다.');
+  if(bytes.length!==result.size)throw new HttpError(502,'PR 파일의 크기가 확인한 정보와 일치하지 않습니다.');
+  return {name:selected.split('/').at(-1)!,bytes};
 }

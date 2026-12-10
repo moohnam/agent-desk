@@ -438,7 +438,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           result=response.body as typeof result;
         }else result=await taskCodeView(hub,{...b,renderFile:true},false,previewOwner);
         if(!result.rendered)throw new HttpError(409,'허브와 러너를 업데이트한 뒤 다시 렌더링해 주세요');
-        if(b.expectedCommit!==result.commit||b.expectedBase!==result.baseId||b.expectedTarget!==result.targetId||b.expectedHead!==result.head)
+        if(b.expectedCommit!==result.commit||b.expectedBase!==result.baseId||b.expectedTarget!==result.targetId||(!result.commit&&!result.baseId&&b.expectedHead!==result.head))
           throw new HttpError(409,'코드 비교 기준이 바뀌었습니다. 코드뷰를 새로고침해 주세요');
         const token=access.token;
         const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))&&(!source||workspaces.list().some(w=>w.id===source));

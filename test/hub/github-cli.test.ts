@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -91,7 +92,7 @@ test('PR rendering pins the displayed head, verifies the blob and uses the merge
  const dir=await mkdtemp(join(tmpdir(),'desk-gh-render-')),original={...process.env};
  const base='a'.repeat(40),head='b'.repeat(40),blob='c'.repeat(40);
  const diff='diff --git a/guide.md b/guide.md\nindex aaaaaaa..ccccccc 100644\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-old\n+selected\n';
- const state={base,head,blob,diff,user:'one'};
+ const state={base,head,blob,diff,user:'one',large:false,size:0,rawSize:0};
  const save=()=>writeFile(join(dir,'state'),JSON.stringify(state));
  try{
   process.env.PATH=dir+':'+original.PATH;delete process.env.GH_TOKEN;delete process.env.GITHUB_TOKEN;
@@ -103,7 +104,8 @@ else if(a[1]==='token')process.stdout.write(s.user);
 else if(a[0]==='api'){
  const endpoint=a.at(-1);fs.appendFileSync(p.join(__dirname,'requests'),endpoint+'\\n');
  let body;
- if(endpoint.includes('/contents/'))body=JSON.stringify({type:'file',encoding:'base64',sha:s.blob,content:Buffer.from('selected').toString('base64')});
+ if(endpoint.includes('/contents/')&&a.includes('Accept: application/vnd.github.raw+json')){process.stdout.write(Buffer.alloc(s.rawSize,0xa5));return;}
+ if(endpoint.includes('/contents/'))body=JSON.stringify({type:'file',encoding:s.large?'none':'base64',size:s.large?s.size:8,sha:s.blob,content:s.large?'':Buffer.from('selected').toString('base64')});
  else if(endpoint.includes('/compare/'))body=JSON.stringify({merge_base_commit:{sha:s.base}});
  else if(a.includes('Accept: application/vnd.github.diff'))body=s.diff;
  else body=JSON.stringify({base:{sha:s.base,repo:{full_name:'base/repo'}},head:{sha:s.head,repo:{full_name:'fork/repo'}}});
@@ -119,6 +121,18 @@ else if(a[0]==='api'){
   const deleted=await githubPrDiff('https://github.com/base/repo/pull/88','one');
   assert.equal((await githubPrRender(deleted.renderId,'guide.md','one')).bytes.toString(),'selected');
   assert.match(await readFile(join(dir,'requests'),'utf8'),new RegExp('base/repo/contents/guide.md\\?ref='+base));
+  for(const size of [2*1024*1024,5*1024*1024]){
+   const bytes=Buffer.alloc(size,0xa5);
+   state.large=true;state.size=size;state.rawSize=size;
+   state.blob=createHash('sha1').update('blob '+size+'\0').update(bytes).digest('hex');
+   state.diff=diff.replace('ccccccc',state.blob.slice(0,7));await save();
+   const large=await githubPrDiff('https://github.com/base/repo/pull/88','one');
+   assert.deepEqual((await githubPrRender(large.renderId,'guide.md','one')).bytes,bytes);
+   state.rawSize=size-1;await save();await assert.rejects(githubPrRender(large.renderId,'guide.md','one'),{status:502});
+  }
+  state.size=5*1024*1024+1;await save();
+  const oversized=await githubPrDiff('https://github.com/base/repo/pull/88','one');
+  await assert.rejects(githubPrRender(oversized.renderId,'guide.md','one'),{status:413});
   state.user='two';await save();await assert.rejects(githubPrRender(shown.renderId,'guide.md','one'),/계정/);
  }finally{
   for(const key of ['PATH','GH_TOKEN','GITHUB_TOKEN']){if(original[key]===undefined)delete process.env[key];else process.env[key]=original[key];}

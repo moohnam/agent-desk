@@ -114,6 +114,7 @@ test('local and remote HTTP previews require explicit canonical approval and kee
     };
     for(const [owner,task] of [['',local.task.id],[source.id,remote.task.id]]){
       const view=await api('/api/code-view',{source:owner,task_id:task,commit});
+      git('commit','--allow-empty','-m','unrelated later commit');
       const rendered=await api('/api/code-render',{source:owner,task_id:task,path:'page.html',commit,expectedCommit:commit,expectedHead:view.head});
       const preview=await api('/api/preview',{source:owner,task_id:task,href:rendered.href});
       const html=await fetch(url+preview.url).then(r=>r.text());assert.match(html,/>selected</);assert.doesNotMatch(html,/>working</);
