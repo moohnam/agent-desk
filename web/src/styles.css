@@ -358,7 +358,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .md th.chart-header-selected:hover { background: var(--accent-soft); }
 .chart-header-toggle { margin-inline-start: 6px; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--col); color: var(--muted); font: inherit; }
 .chart-header-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
-.chart-header-toggle:disabled { cursor: default; }
+.chart-header-toggle:disabled { pointer-events: none; }
 .chart-header-x-badge { display: inline-block; margin-inline-start: 6px; padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: .85em; }
 .md th.chart-header-x-selected { box-shadow: inset 0 -2px var(--accent); }
 .chart-axis-selects, .chart-x-order, .chart-x-order li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
