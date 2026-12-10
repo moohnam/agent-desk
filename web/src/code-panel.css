@@ -83,7 +83,7 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 .code-source-results small{display:block;padding:6px 10px;color:var(--muted)}
 .code-source-results button{overflow-wrap:anywhere}
 .code-source-results button.on{background:var(--sel)}
-.code-pr-pane{min-height:0;overflow:auto}
+.code-pr-pane{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .code-pr-diff{margin:0;padding:10px;font:12px/1.6 var(--mono)}
 
 .code-pr-pane.wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}

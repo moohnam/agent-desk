@@ -1,3 +1,4 @@
+import {PrDiffView} from './PrDiffView.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
@@ -23,7 +24,7 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
   const [login,setLogin] = useState<Login>();
   const reauthTarget = useRef<string | undefined>(undefined);
   const [reauthNotice,setReauthNotice] = useState('');
-  const [diff,setDiff] = useState<{url:string;text:string}>();
+  const [diff,setDiff] = useState<{url:string;login:string;text:string}>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const current = useRef<AbortController | undefined>(undefined);
@@ -34,22 +35,26 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     current.current?.abort();
     const controller = new AbortController();
     current.current = controller;
-    setBusy(true); setDiff(undefined); setError('');
+    setBusy(true); setError('');
     try {
       const state = await github<Accounts>('accounts',undefined,controller.signal);
       if (controller.signal.aborted) return;
       setAccounts(state);
       const user = state.accounts.find(a=>a.active && a.valid);
       if (url && user) {
+        setDiff(previous=>previous?.url===url && previous.login===user.login?previous:undefined);
         const result = await github<{diff:string}>('diff',{url,login:user.login},controller.signal);
-        if (!controller.signal.aborted) setDiff({url,text:result.diff});
-      } else if (url) setError(state.environmentToken
+        if (!controller.signal.aborted) setDiff({url,login:user.login,text:result.diff});
+      } else {
+        setDiff(undefined);
+        if (url) setError(state.environmentToken
         ? '허브 환경 토큰의 인증을 확인할 수 없습니다. GH_TOKEN 또는 GITHUB_TOKEN을 갱신한 뒤 허브를 다시 시작해 주세요.'
         : state.accounts.some(a=>!a.valid)
           ? 'GitHub 인증이 만료되었거나 유효하지 않습니다. 계정 메뉴에서 다시 인증해 주세요.'
           : '이 PR을 열려면 사용할 GitHub 계정을 연결해 주세요.');
+      }
     } catch (e) {
-      if (!controller.signal.aborted) setError((e as Error).message);
+      if (!controller.signal.aborted) { setDiff(undefined); setError((e as Error).message); }
     } finally { if (!controller.signal.aborted) setBusy(false); }
   },[]);
   const following=open || !!pr;
@@ -147,6 +152,6 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
   </details>{pr && outlet && createPortal(<>
     {busy && <p role="status">PR 변경 내용 확인 중…</p>}{!open && error && <p role="alert">{error}</p>}
     {!open && reauthNotice && <p role="alert">{reauthNotice}</p>}
-    {diff?.url===pr && <pre aria-label="PR 변경 내용" className="code-pr-diff">{diff.text||'표시할 변경이 없습니다.'}</pre>}
+    {diff?.url===pr && <PrDiffView key={pr} text={diff.text}/>}
   </>,outlet)}</>;
 }
