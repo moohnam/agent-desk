@@ -25,7 +25,7 @@ export function useDeskApp(): boolean {
 }
 
 /** A drop on the app window: files by path, or what a drag from a web page carried. */
-interface DeskDrop { paths: string[]; url?: string | null; html?: string | null }
+interface DeskDrop { paths: string[]; images?: {id:string;path:string;name:string;size:number;type:string}[]; url?: string | null; html?: string | null }
 
 function webAddress(url: string | null | undefined, src: string | null | undefined): string | null {
   for (const candidate of [src, ...(url?.split(/\r?\n/) ?? [])]) {
@@ -39,6 +39,8 @@ function webAddress(url: string | null | undefined, src: string | null | undefin
 }
 
 /** Paths as message text: in backticks, so Markdown leaves them alone and spaces stay inside. */
+const isSupportedImage = (file: File) => ['image/png','image/jpeg','image/webp'].includes(file.type) || !file.type && /\.(png|jpe?g|webp)$/i.test(file.name);
+
 export const pathText = (paths: string[]) => paths.map((p) => (p.includes('`') ? `"${p}"` : `\`${p}\``)).join(' ');
 
 // The field a drop goes into: the one focused last, else the first one shown.
@@ -50,16 +52,18 @@ const dropTarget = () => (lastFocused?.isConnected ? lastFocused : document.quer
 
 /**
  * Files for a compose field: paths dropped on the app window, and files dropped on the field or
- * picked in a browser (uploaded to the hub, which answers with the saved path). Either way the
- * paths go in at the caret.
+ * picked in a browser. Image handlers own attachment drafts; other files insert paths at the caret.
  */
-export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string, onChange: (v: string) => void, remote = false) {
+export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string, onChange: (v: string) => void, remote = false, images: {
+  onImages?: (files: File[]) => void;
+  onPendingImages?: (files: {name:string;size:number;load:()=>Promise<File>}[]) => void;
+} = {}) {
   const [over, setOver] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
-  const latest = useRef({ value, onChange, remote });
-  latest.current = { value, onChange, remote };
+  const latest = useRef({ value, onChange, remote, ...images });
+  latest.current = { value, onChange, remote, ...images };
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const insert = (paths: string[], raw?: string) => {
@@ -87,11 +91,25 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
     const drop = (e: CustomEvent<DeskDrop>) => {
       setOver(false);
       if (dropTarget() !== inputElement(inputRef.current)) return;
-      if (remote && e.detail.paths.length) {
+      const {remote,onPendingImages} = latest.current;
+      if (remote && (e.detail.paths.length || e.detail.images?.length)) {
         setError('이 기기의 파일 경로는 공유 러너에서 사용할 수 없습니다. 파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요.');
         return;
       }
-      if (e.detail.paths.length) insert(e.detail.paths);
+      const images = onPendingImages ? e.detail.images ?? [] : [];
+      if (images.length) {
+        setError(null);
+        try {
+          onPendingImages!(images.map(image => ({name:image.name,size:image.size,load:async () => {
+            const invoke = (window as Window & {__TAURI__?:{core?:{invoke?:<T>(command:string,args:Record<string,unknown>)=>Promise<T>}}}).__TAURI__?.core?.invoke;
+            if (!invoke) throw new Error('앱에서 첨부 이미지를 읽을 수 없습니다');
+            const bytes = await invoke<ArrayBuffer | number[]>('desk_take_dropped_image',{id:image.id});
+            return new File([Array.isArray(bytes) ? Uint8Array.from(bytes) : bytes],image.name,{type:image.type});
+          }})));
+        } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
+      }
+      const imagePaths = new Set(images.map(image => image.path));
+      if (e.detail.paths.length || images.length) insert(e.detail.paths.filter(path => !imagePaths.has(path)));
       else fromWeb(e.detail.url, e.detail.html);
     };
     window.addEventListener('desk-drag', drag);
@@ -99,11 +117,21 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
     return () => { window.removeEventListener('desk-drag', drag); window.removeEventListener('desk-drop', drop); };
   }, [inputRef,remote]);
 
-  /** Saves the files on the hub and inserts the paths of those that made it. */
+  /** Images join the attachment draft; other files upload and insert their saved paths. */
   const upload = async (files: File[]) => {
     if (!files.length) return;
+    const {remote,onImages} = latest.current;
     if(remote){setError('파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요');return;}
     setError(null);
+    if (onImages) {
+      const images = files.filter(file => isSupportedImage(file));
+      if (images.length) {
+        try { onImages(images); }
+        catch (error) { setError(error instanceof Error ? error.message : String(error)); }
+        files = files.filter(file => !isSupportedImage(file));
+      }
+    }
+    if (!files.length) return;
     setUploading((n) => n + files.length);
     const paths: string[] = [];
     for (const file of files) {

@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 mod message_links;
+mod dropped_images;
+use dropped_images::DroppedImages;
 #[cfg(target_os = "macos")]
 mod navigation;
 
@@ -47,6 +49,16 @@ fn desk_message_take(pending: tauri::State<'_, PendingMessage>) -> Option<String
     pending.0.lock().ok()?.take()
 }
 
+#[tauri::command]
+async fn desk_take_dropped_image(id: String, window: tauri::WebviewWindow, images: tauri::State<'_, DroppedImages>) -> Result<tauri::ipc::Response, String> {
+    if window.label() != "main" || !window.url().map(|url| images.permits(&url)).unwrap_or(false) {
+        return Err("앱 입력창에서만 드롭한 이미지를 읽을 수 있습니다".into());
+    }
+    let images = images.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || images.take(&id).map(tauri::ipc::Response::new))
+        .await.map_err(|error| error.to_string())?
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
@@ -69,10 +81,11 @@ fn drag_js(over: bool) -> String {
 
 /// `desk-drop` with the dropped files' paths; for a drag from a web page (no files), its
 /// address (`url`) and markup (`html`, an image's <img src>), for the page to download.
-fn drop_js(paths: &[PathBuf], web: Option<WebDrag>) -> String {
+fn drop_js(paths: &[PathBuf], web: Option<WebDrag>, images: Option<&DroppedImages>) -> String {
     let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let (url, html) = web.map(|w| (w.url, w.html)).unwrap_or_default();
-    let detail = serde_json::json!({ "paths": list, "url": url, "html": html });
+    let detail = serde_json::json!({ "paths": list, "url": url, "html": html,
+        "images": images.map(|images| images.register(paths)).unwrap_or_default() });
     format!("window.dispatchEvent(new CustomEvent('desk-drop', {{ detail: {detail} }}));")
 }
 
@@ -166,6 +179,34 @@ mod preview_capability_tests {
     use tauri::utils::acl::RemoteUrlPattern;
 
     #[test]
+    fn image_drop_includes_a_read_ticket_without_embedding_bytes() {
+        let path = std::env::temp_dir().join(format!("desk-image-drop-{}.png", std::process::id()));
+        std::fs::write(&path, b"image bytes").unwrap();
+        let images = DroppedImages::new(Url::parse("http://127.0.0.1:4317/").unwrap());
+        let js = drop_js(&[path.clone()], None, Some(&images));
+        std::fs::remove_file(path).unwrap();
+        assert!(js.contains("\"images\":[{"), "native image drop must include image metadata: {js}");
+        assert!(!js.contains("image bytes"));
+    }
+
+    #[test]
+    fn unsupported_native_capability_keeps_dropped_image_paths() {
+        let path = std::env::temp_dir().join(format!("desk-image-path-drop-{}.png", std::process::id()));
+        std::fs::write(&path, b"image bytes").unwrap();
+        for address in ["http://[::1]:4317/", "https://desk.example/app+entry"] {
+            let hub = Url::parse(address).unwrap();
+            let images = DroppedImages::new(hub.clone());
+            assert!(images.permits(&hub));
+            assert!(notification_origin(&hub).is_none());
+            let js = drop_js(&[path.clone()], None, None);
+            assert!(js.contains("\"images\":[]"), "unsupported IPC must not advertise image reads: {js}");
+            assert!(js.contains(&serde_json::to_string(&vec![path.to_string_lossy()]).unwrap()));
+            assert!(images.take("1").is_err(), "fallback must not reserve file handles");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn native_capability_excludes_preview_and_api_paths() {
         let hub = Url::parse("http://127.0.0.1:4317/").unwrap();
         let pattern: RemoteUrlPattern = notification_origin(&hub).unwrap().parse().unwrap();
@@ -213,7 +254,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .manage(PendingMessage::default())
-        .invoke_handler(tauri::generate_handler![desk_notify, desk_notify_permission, desk_message_take, hub_startup::desk_startup])
+        .invoke_handler(tauri::generate_handler![desk_notify, desk_notify_permission, desk_message_take, desk_take_dropped_image, hub_startup::desk_startup])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
@@ -236,6 +277,9 @@ pub fn run() {
             let startup = Arc::new(DesktopHub::new());
             let hub = startup.url.clone();
             app.manage(startup.clone());
+            let dropped = DroppedImages::new(hub.clone());
+            app.manage(dropped.clone());
+            let mut image_reader = None;
             // App entry paths can show notifications or change this window's zoom.
             // The local "hub not running" page gets zoom only, never notification permissions.
             // Tauri panics on a pattern it can't parse, and an IPv6 host ([::1]) is one: such a
@@ -248,9 +292,11 @@ pub fn run() {
                         .window("main")
                         .permission("allow-desk-notify")
                         .permission("allow-desk-message-take")
+                        .permission("allow-desk-take-dropped-image")
                         .permission("allow-desk-notify-permission")
                         .permission("core:webview:allow-set-webview-zoom"),
                 )?;
+                image_reader = Some(dropped.clone());
             } else {
                 eprintln!("[agent-desk] notifications off: hub address {hub} is not a plain host name or IPv4 address");
             }
@@ -262,6 +308,7 @@ pub fn run() {
                     .permission("core:webview:allow-set-webview-zoom"),
             )?;
             let nav_hub = hub.clone();
+            let nav_dropped = dropped.clone();
             let nav_handle = app.handle().clone();
             let popup_handle = app.handle().clone();
 
@@ -272,6 +319,7 @@ pub fn run() {
                 .zoom_hotkeys_enabled(true)
                 .initialization_script(init_script(&hub))
                 .on_navigation(move |url| {
+                    nav_dropped.clear();
                     match url.scheme() {
                         "http" | "https" => {
                             if same_origin(url, &nav_hub) {
@@ -296,8 +344,9 @@ pub fn run() {
             let target = window.clone();
             startup.monitor();
             window.on_window_event(move |event| {
-                if matches!(event, WindowEvent::Destroyed) { startup.close(); }
+                if matches!(event, WindowEvent::Destroyed) { dropped.clear(); startup.close(); }
                 if let WindowEvent::DragDrop(dd) = event {
+                    if !target.url().map(|url| dropped.permits(&url)).unwrap_or(false) { return; }
                     let js = match dd {
                         DragDropEvent::Enter { .. } => drag_js(true),
                         DragDropEvent::Over { .. } => return,
@@ -305,9 +354,9 @@ pub fn run() {
                         DragDropEvent::Drop { paths, .. } => {
                             let js = if paths.is_empty() {
                                 let (saved, web) = web_drag();
-                                drop_js(&saved, web)
+                                drop_js(&saved, web, image_reader.as_ref())
                             } else {
-                                drop_js(paths, None)
+                                drop_js(paths, None, image_reader.as_ref())
                             };
                             format!("{}\n{}", js, drag_js(false))
                         }
