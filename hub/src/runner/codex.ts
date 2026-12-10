@@ -1,4 +1,5 @@
-import {codexToolPermission} from './codex-tool-permission.ts';
+import {canonicalInput} from '../../../shared/permissions.ts';
+import {codexToolPermission,verifiedCodexToolPermission,codexDirectRegistrations} from './codex-tool-permission.ts';
 import {normalizePermission} from './permission-request.ts';
 // Codex engine adapter: drives one `codex app-server` process (JSON-RPC over stdio, one JSON
 // message per line) per session. Unlike `codex exec`, the app server sends approval requests to
@@ -53,7 +54,7 @@ function mcpText(result: Json): string {
 interface Turn { text: string; inputEventId?:number; requestInputId?:string; skills?: string[]; skillSnapshotHome?: string }
 
 /** An approval the app answers: the JSON-RPC request to reply to and how to phrase the reply. */
-interface Pending { requestId: Id; reply: (allow: boolean, message?: string, answers?: Answers) => Json }
+interface Pending { inputKey?:string;toolUseId?:string;tool?:string; resolving?:boolean; recheck?:()=>Promise<import('../../../shared/permissions.ts').PermissionRequest>; mcp?:import('../../../shared/mcp-consent.ts').McpRegistration; requestId: Id; reply: (allow: boolean, message?: string, answers?: Answers) => Json }
 
 export const startCodex: StartEngine = (opts) => {
   const { sessionId, emit } = opts;
@@ -85,6 +86,13 @@ export const startCodex: StartEngine = (opts) => {
   const byRequest = new Map<string, string>();
   /** File changes seen in item/started, shown with the fileChange approval that follows. */
   const fileChanges = new Map<string, Json>();
+  let directMcp:ReturnType<typeof codexDirectRegistrations>['direct']=new Map();
+  const mcpItems=new Map<string,Json>();
+  const resolvingMcp=new Set<string>();
+  const mcpInventory=async()=>{
+    const all:Json[]=[];let cursor:string|undefined;
+    for(let page=0;page<10;page++){const result=await request('mcpServerStatus/list',{threadId,cursor,limit:100},3000);if(!Array.isArray(result.data))throw Error('MCP 목록 오류');all.push(...result.data);if(!result.nextCursor)return all;cursor=result.nextCursor;}throw Error('MCP 목록 범위 초과');
+  };
   const stderrTail = new StderrTail();
 
   const mcpProcess = codexMcpProcess(opts.mcp, opts.connectorMcp);
@@ -95,7 +103,7 @@ export const startCodex: StartEngine = (opts) => {
     closedEmitted = true;
     activity.stop(); subagents?.stop();
     for (const approvalId of pending.keys()) emit({ type: 'approval_cancelled', sessionId, approvalId });
-    pending.clear();
+    pending.clear();resolvingMcp.clear();mcpItems.clear();
     emit(error && !closing ? { type: 'closed', sessionId, error } : { type: 'closed', sessionId });
   };
 
@@ -148,11 +156,11 @@ export const startCodex: StartEngine = (opts) => {
   });
 
   // --- Approvals ---
-  const ask = (requestId: Id, toolName: string, input: unknown, reply: Pending['reply'], permission?: import('../../../shared/permissions.ts').PermissionRequest,autoAllowed=true) => {
+  const ask = (requestId: Id, toolName: string, input: unknown, reply: Pending['reply'], permission?: import('../../../shared/permissions.ts').PermissionRequest,autoAllowed=true,recheck?:Pending['recheck']) => {
     // #auto approves on the user's behalf, but only the user can answer a question.
     if (mode === 'auto' && toolName !== ASK_USER && autoAllowed) { respond(requestId, reply(true)); return; }
     const approvalId = randomUUID();
-    pending.set(approvalId, { requestId, reply });
+    pending.set(approvalId, { requestId, reply, mcp:permission?.mcp,recheck,toolUseId:permission?.toolUseId,tool:permission?.tool,inputKey:permission?.mcp?canonicalInput(permission.input):undefined });
     byRequest.set(String(requestId), approvalId);
     emit({ type: 'approval_request', sessionId, approvalId, toolName, input, ...(permission?{permission}:{}) });
   };
@@ -193,9 +201,16 @@ export const startCodex: StartEngine = (opts) => {
       }
       case 'mcpServer/elicitation/request': {
         const reply=(allow:boolean)=>({action:allow?'accept':'decline',content:allow&&p.mode!=='url'?{}:null,_meta:null});
-        // External MCP forms can forward the same metadata as native approvals. Neither
-        // a tool-looking tag nor an empty schema proves this is an execution permission.
-        ask(id,`mcp__${p.serverName}`,{message:p.message,url:p.url},reply,codexToolPermission(p),false);
+        const requestKey=String(id);resolvingMcp.add(requestKey);
+        let recheck:Pending['recheck'];
+        const publish=(permission:import('../../../shared/permissions.ts').PermissionRequest)=>{
+          if(!resolvingMcp.delete(requestKey)||closing||closedEmitted)return;
+          ask(id,`mcp__${p.serverName}`,{message:p.message,url:p.url},reply,permission,false,recheck);
+        };
+        if(opts.mcpObserver&&threadId&&turnId){
+          recheck=()=>mcpInventory().then(inventory=>verifiedCodexToolPermission(p,{threadId:threadId!,turnId:turnId!,cwd:opts.cwd,items:[...mcpItems.values()],inventory,observer:opts.mcpObserver!,direct:directMcp}));
+          void recheck().then(publish).catch(()=>publish(codexToolPermission(p)));
+        }else publish(codexToolPermission(p));
         return;
       }
       // Legacy (v1) approval requests, in case the server still sends them.
@@ -226,6 +241,7 @@ export const startCodex: StartEngine = (opts) => {
         } });
         break;
       case 'mcpToolCall':
+        mcpItems.set(item.id,item);
         event({ kind: 'tool', toolUseId: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments });
         break;
       case 'dynamicToolCall':
@@ -238,6 +254,7 @@ export const startCodex: StartEngine = (opts) => {
   };
 
   const itemDone = (item: Json) => {
+    mcpItems.delete(item.id);
     switch (item.type) {
       case 'agentMessage': {
         // An async question (request_user_input_async): the turn goes on, and the answer is the
@@ -283,6 +300,7 @@ export const startCodex: StartEngine = (opts) => {
       case 'item/started': toolStart(p.item); break;
       case 'item/completed': itemDone(p.item); break;
       case 'serverRequest/resolved': {
+        resolvingMcp.delete(String(p.requestId));
         const approvalId = byRequest.get(String(p.requestId));
         byRequest.delete(String(p.requestId));
         if (approvalId && pending.delete(approvalId)) emit({ type: 'approval_cancelled', sessionId, approvalId });
@@ -291,6 +309,7 @@ export const startCodex: StartEngine = (opts) => {
       case 'turn/completed': {
         const turn = p.turn ?? {};
         turnId = null;
+        mcpItems.clear();resolvingMcp.clear();
         stopAsked = false;
         const state = turn.status === 'completed' ? 'turn_done' : turn.status === 'interrupted' ? 'interrupted' : 'error';
         event({ kind: 'status', state, detail: {
@@ -365,7 +384,10 @@ export const startCodex: StartEngine = (opts) => {
         });
       }
       if (opts.model) ({model,effort} = await resolveModel(opts.model));
+      const direct=opts.mcpObserver?codexDirectRegistrations(await request('config/read',{cwd:opts.cwd,includeLayers:false},3000).catch(()=>null)):undefined;
+      directMcp=direct?.direct??new Map();
       const common = {
+        ...(direct?.config?{config:direct.config}:{}),
         ...(model && { model }), cwd: opts.cwd, approvalPolicy: POLICY[mode], approvalsReviewer: REVIEWER, sandbox: SANDBOX_MODE, developerInstructions: deskInstructions(opts.skillsHome, opts.instructions),
       };
       // Codex lets one process write a thread. Another client holding it (the Codex app with the
@@ -445,10 +467,16 @@ export const startCodex: StartEngine = (opts) => {
     },
     resolveApproval: (approvalId, allow, message, answers) => {
       const p = pending.get(approvalId);
-      if (!p) return;
-      pending.delete(approvalId);
-      byRequest.delete(String(p.requestId));
-      respond(p.requestId, p.reply(allow, message, answers));
+      if (!p||p.resolving) return;
+      p.resolving=true;
+      const deliver=(valid:boolean)=>{
+        if(pending.get(approvalId)!==p||closing||closedEmitted)return;
+        pending.delete(approvalId);byRequest.delete(String(p.requestId));
+        respond(p.requestId,p.reply(allow&&valid,valid?message:'MCP 연결이 변경되어 허가를 전달하지 않았습니다',answers));
+        if(allow&&!valid)emit({type:'approval_cancelled',sessionId,approvalId});
+      };
+      if(allow&&p.mcp&&p.recheck)return p.recheck().then(q=>deliver(q.toolUseId===p.toolUseId&&q.tool===p.tool&&canonicalInput(q.input)===p.inputKey&&!!q.mcp&&q.mcp.key===p.mcp!.key&&q.mcp.generation===p.mcp!.generation&&q.mcp.fingerprint===p.mcp!.fingerprint&&!!opts.mcpObserver?.current(p.mcp!))).catch(()=>deliver(false));
+      else deliver(!p.mcp||!!opts.mcpObserver?.current(p.mcp));
     },
     close: () => {
       if (closing) return;

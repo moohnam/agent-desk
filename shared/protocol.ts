@@ -146,7 +146,7 @@ export interface EngineAdapter {
   interrupt(): Promise<void>;
   setMode(mode: PermissionMode): Promise<void>;
   setModel(model?: ModelName, effort?: Effort): Promise<void>;
-  resolveApproval(approvalId: string, allow: boolean, message?: string, answers?: Answers): void;
+  resolveApproval(approvalId: string, allow: boolean, message?: string, answers?: Answers): void | Promise<void>;
   close(): void;
 }
 

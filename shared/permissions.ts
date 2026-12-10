@@ -1,3 +1,4 @@
+import {mcpRegistration,type McpRegistration} from './mcp-consent.ts';
 /** Desk rules describe grants, never engine-native configuration. */
 export type PermissionKind = 'command' | 'file' | 'tool' | 'turn';
 export type PermissionAction = 'read' | 'write' | 'delete';
@@ -7,6 +8,8 @@ export interface PermissionRequest {
   kind: PermissionKind; lifetime: 'once' | 'turn'; cwd?: string; command?: string[];
   targets?: PermissionTarget[]; connection?: string; tool?: string; input?: unknown; inputDigest?: string;
   toolUseId?: string;
+  /** Only an adapter with a verified pre-execution gate may attach this evidence. */
+  mcp?: McpRegistration;
 }
 export interface PermissionRule {
   id: string; scope: 'thread' | 'project' | 'hub'; scopeId: string;
@@ -49,6 +52,7 @@ export function permissionRequest(value:unknown):PermissionRequest|undefined {
   if(value.reason!==undefined&&typeof value.reason!=='string')return;
   if(value.reasonCode!==undefined&&(typeof value.reasonCode!=='string'||!/^[a-z_]{1,64}$/.test(value.reasonCode)))return;
   if(value.toolUseId!==undefined&&typeof value.toolUseId!=='string')return;
+  if(value.mcp!==undefined&&(!['claude','codex'].includes(value.engine)||!value.supported||value.kind!=='tool'||value.lifetime!=='once'||!mcpRegistration(value.mcp)))return;
   if(!value.supported)return value as unknown as PermissionRequest;
   if(value.kind==='command'){
     if(value.lifetime!=='once'||!validPath(value.cwd)||!Array.isArray(value.command)||!value.command.length||value.command.length>256||value.command.some(a=>typeof a!=='string'||a.length>8192))return;
@@ -56,7 +60,7 @@ export function permissionRequest(value:unknown):PermissionRequest|undefined {
     if(value.lifetime!==(value.kind==='turn'?'turn':'once')||!Array.isArray(value.targets)||!value.targets.length||value.targets.length>256||value.targets.some(t=>!record(t)||!validPath(t.path)||!['read','write','delete'].includes(String(t.action))||t.tree!==undefined&&typeof t.tree!=='boolean'))return;
   }else if(value.lifetime!=='once'||typeof value.connection!=='string'||!value.connection||typeof value.tool!=='string'||!value.tool)return;
   try{if(value.kind==='tool'){if(Object.hasOwn(value,'input'))canonicalInput(value.input);else if(!validInputDigest(value.inputDigest))return;}}catch{return;}
-  return value as unknown as PermissionRequest;
+  return {...value,...(value.mcp?{mcp:mcpRegistration(value.mcp)}:{})} as unknown as PermissionRequest;
 }
 export function validateRule(value:unknown):PermissionRule {
   if(!record(value))throw Error('규칙이 필요합니다');
