@@ -5,19 +5,27 @@ import {setDiffWrap,useDiffWrap} from './diffWrap.ts';
 import {parsePrDiff} from './prDiff.ts';
 
 export function PrDiffView({text}:{text:string}){
- const files=useMemo(()=>parsePrDiff(text),[text]);
- const [selected,setSelected]=useState(0);
+ const files=useMemo(()=>{
+  const occurrences=new Map<string,number>();
+  return parsePrDiff(text).map(file=>{
+   const occurrence=occurrences.get(file.path)??0;
+   occurrences.set(file.path,occurrence+1);
+   return {...file,id:JSON.stringify([file.path,occurrence])};
+  });
+ },[text]);
+ const [selected,setSelected]=useState<string>();
  const wrap=useDiffWrap();
- const file=files[selected]??files[0];
+ const file=files.find(entry=>entry.id===selected)??files[0];
+ if(selected!==file?.id)setSelected(file?.id);
  if(!file)return <pre aria-label="PR 변경 내용" className="code-pr-diff">{text||'표시할 변경이 없습니다.'}</pre>;
  return <div className="code-main" aria-label="PR 변경 내용">
-  <nav className="code-files" aria-label="PR 변경 파일">{files.map((entry,index)=><button type="button" className="code-file" key={index} aria-pressed={entry===file} title={entry.path} onClick={()=>setSelected(index)}>
+  <nav className="code-files" aria-label="PR 변경 파일">{files.map(entry=><button type="button" className="code-file" key={entry.id} aria-pressed={entry===file} title={entry.path} onClick={()=>setSelected(entry.id)}>
    <span className="code-file-name">{entry.path}</span><span className="code-count">+{entry.additions} −{entry.deletions}</span>
   </button>)}</nav>
   <CodeFileDivider/>
   <section className="code-view">
    <header className="code-file-head"><span className="code-file-name" title={file.path}>{file.path}</span><button type="button" className="icon" aria-label="긴 줄 접기" title="긴 줄 접기" aria-pressed={wrap} onClick={()=>setDiffWrap(!wrap)}><WrapText size={16}/></button></header>
-   <PrDiffRows key={selected+':'+text} rows={file.rows} wrap={wrap}/>
+   <PrDiffRows key={file.id+':'+text} rows={file.rows} wrap={wrap}/>
   </section>
  </div>;
 }

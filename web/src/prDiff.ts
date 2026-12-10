@@ -18,13 +18,15 @@ function unquote(value:string):string {
 }
 export function parsePrDiff(text:string){
  return text.split(/^(?=diff --git )/m).filter(block=>block.startsWith('diff --git ')).map((block,index)=>{
-  const lines=block.trimEnd().split('\n');
+  const lines=block.split('\n');
   const hunk=lines.findIndex(line=>line.startsWith('@@ '));
   const metadata=hunk<0?lines:lines.slice(0,hunk);
   const pathLine=metadata.find(line=>line.startsWith('+++ ')&&line!=='+++ /dev/null')??metadata.find(line=>line.startsWith('--- ')&&line!=='--- /dev/null');
-  const rename=metadata.find(line=>line.startsWith('rename to '));
-  const header=/^diff --git (?:"(?:[^"\\]|\\.)*"|a\/.*?) ("(?:[^"\\]|\\.)*"|b\/.*)$/.exec(lines[0]);
-  const path=rename?unquote(rename.slice(10)):pathLine?unquote(pathLine.slice(4)).replace(/^[ab]\//,''):header?unquote(header[1]).replace(/^b\//,''):`파일 ${index+1}`;
+  const destination=metadata.find(line=>/^(rename|copy) to /.test(line));
+  // Without rename/copy metadata, both header paths refer to the same file.
+  const samePath=/^diff --git a\/(.*) b\/\1$/.exec(lines[0]);
+  const quotedPath=/^diff --git "(?:[^"\\]|\\.)*" ("(?:[^"\\]|\\.)*")$/.exec(lines[0]);
+  const path=destination?unquote(destination.replace(/^(rename|copy) to /,'')):pathLine?unquote(pathLine.slice(4).replace(/\t.*$/,'')).replace(/^[ab]\//,''):samePath?samePath[1]:quotedPath?unquote(quotedPath[1]).replace(/^b\//,''):`파일 ${index+1}`;
   const rows=diffLines(block).filter(row=>! /^(diff --git |index |--- |\+\+\+ )/.test(row.text)||row.kind!=='header');
   return {path,rows,additions:rows.filter(row=>row.kind==='add').length,deletions:rows.filter(row=>row.kind==='delete').length};
  });
