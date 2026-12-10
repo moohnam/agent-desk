@@ -1,3 +1,4 @@
+import {CodeCollector} from './code-collector.ts';
 import {McpRegistrationStore} from './mcp-registration.ts';
 import {PathCompletion} from './path-completion.ts';
 import {homedir} from 'node:os';
@@ -26,6 +27,7 @@ const ENGINES: Record<Engine, StartEngine> = { claude: startClaude, codex: start
 
 interface Entry {
   adapter: EngineAdapter | null;
+  codeClosed?: boolean;
   live: LiveSession;
   idleTimer: NodeJS.Timeout | null;
   skillsHome?: string;
@@ -49,6 +51,9 @@ const idle = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChan
 
 /** Runs engine sessions on this machine. Talks to the hub only through protocol messages. */
 export class Runner {
+  private codeCollector?:CodeCollector;
+  private codePath:string;
+  private get code(){return this.codeCollector??=new CodeCollector(this.codePath);}
   private paths = new PathCompletion();
   readonly id: string;
   private emit: (m: RunnerToHub) => void;
@@ -75,6 +80,7 @@ export class Runner {
     this.profilesStore=opts.profiles;
     this.profilesEnabled=!opts.start||!!opts.profiles;
     this.receiptPath = opts.receiptPath ?? join(dirname(config.dbPath),'request-receipts.db');
+    this.codePath=this.receiptPath===':memory:'||opts.start&&!opts.receiptPath?':memory:':this.receiptPath+'.code';
     this.emit = emit;
     this.idleMs = opts.idleMs ?? config.runner.idleMs;
     this.start = opts.start ?? null;
@@ -152,7 +158,7 @@ export class Runner {
   }
 
   /** `close`: understands the close command (older runners ignore it). */
-  get capabilities(): Capabilities { return { engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, pathCompletion:true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
+  get capabilities(): Capabilities { return { codeOpeningContext:1, engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, pathCompletion:true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
 
   usageReports() {
     return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []).slice(0, 3);
@@ -212,6 +218,7 @@ export class Runner {
       this.emit({ type: 'closed', sessionId, busy: entry.live.busy, reason: 'shutdown', ...(error && { error }) });
     }
     this.receipts?.close();
+    this.codeCollector?.close();
     this.receipts = undefined;
     this.mcpRegistrations=undefined;
   }
@@ -313,17 +320,22 @@ export class Runner {
     this.emit({ type: 'closed', sessionId, busy: false, reason: 'idle' });
   }
 
+  private finishCode(sessionId:string,entry:Entry){
+    if(entry.codeClosed)return;
+    entry.codeClosed=true;
+    for(const receipt of this.codeCollector?.finishSession(sessionId)??[])this.emit({type:'code_activity',sessionId,receipt});
+  }
   private drop(sessionId: string, entry: Entry) {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
-    if (this.sessions.get(sessionId) === entry) this.sessions.delete(sessionId);
+    if (this.sessions.get(sessionId) === entry) {this.sessions.delete(sessionId);this.finishCode(sessionId,entry);}
     entry.autoHandoff?.closed?.();
   }
 
   /** Applies an adapter's message to the session state; false when the message is stale and dropped. */
   private track(entry: Entry, m: RunnerToHub): boolean {
     if (m.type === 'hello') return true;
-    if (this.sessions.get(m.sessionId) !== entry) return false;
+    if (entry.codeClosed || this.sessions.get(m.sessionId) !== entry) return false;
     const s = entry.live;
     switch (m.type) {
       case 'engine_session':
@@ -348,6 +360,7 @@ export class Runner {
         this.schedule(m.sessionId, entry);
         break;
       case 'closed':
+        this.finishCode(m.sessionId,entry);
         if (!entry.profileClosed && quotaPending(entry)) {
           // Keep the logical session addressable: the hub may already have dispatched a follow-up.
           entry.adapter = null;
@@ -454,6 +467,9 @@ export class Runner {
       if (!inserted.changes) return;
     }
     switch (cmd.type) {
+      case 'code_activity_epoch_check': {const response=this.code.confirmEpoch(cmd);if(response)this.emit(response);break;}
+      case 'code_activity_sync': this.code.replay(this.emit);break;
+      case 'code_activity_ack': for(const receipt of this.code.acknowledge(cmd.sessionId,cmd.epoch,cmd.seq))this.emit({type:'code_activity',sessionId:cmd.sessionId,receipt});break;
       case 'path_completion': {
         if(Date.now()>cmd.expiresAt){this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'경로 요청이 만료되었습니다'}});break;}
         void this.paths.read(cmd.request).then(result=>this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,...result}}),()=>this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'폴더를 읽을 수 없습니다. 경로와 접근 권한을 확인하세요.'}}));
@@ -515,7 +531,14 @@ export class Runner {
             }, resume: cmd.resume, fork: cmd.fork, permissionMode: cmd.permissionMode,
             mcpObserver:(this.mcpRegistrations??=new McpRegistrationStore(this.receiptStore())).session(),
             connectorMcp: cmd.connectorMcp, instructions: cmd.instructions, assistantStreaming: cmd.assistantStreaming, model: cmd.model, effort: cmd.effort, skills: cmd.skills, skillsHome: cmd.skillsHome, skillSnapshotHome, subagents: cmd.subagents, subagentLinks: cmd.subagentLinks, mcp: mcp && cmd.requestCredential ? {...mcp,sessionCredential:cmd.requestCredential} : mcp,
-            emit: (m) => { if (this.track(entry, m)) this.emit(m); },
+            emit: (m) => {
+              if(!this.track(entry,m))return;
+              if(m.type==='event'||m.type==='subagent_event'){
+                const receipt=this.code.observe(cmd.sessionId,m.event as import('../../../shared/protocol.ts').RunnerEvent,cmd.cwd,m.type==='subagent_event'?m.subagentId+':':'',m.type==='subagent_event'&&m.event.historical===true);
+                if(receipt)this.emit({type:'code_activity',sessionId:cmd.sessionId,receipt});
+              }
+              this.emit(m);
+            },
           });
         } catch (err) {
           if (this.sessions.get(cmd.sessionId) === entry) this.drop(cmd.sessionId, entry);

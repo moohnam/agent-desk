@@ -1,3 +1,4 @@
+import {codeActivities,disposeCodeActivities} from './code-activities.ts';
 import type {McpConnectionReview,McpConsentConfirmation,McpRegistration} from '../../shared/mcp-consent.ts';
 import {McpConsents,canResumeMcpAuto} from './mcp-consent.ts';
 import {matchingRules,type PermissionProof} from '../../shared/permissions.ts';
@@ -246,6 +247,7 @@ export class Hub extends DeskCore {
 
   /** Stops timers and read-only sources before the owning store is closed. */
   dispose() {
+    disposeCodeActivities(this);
     this.requests.dispose();
     for (const timer of this.resumeTimers.values()) clearImmediate(timer);
     this.resumeTimers.clear();
@@ -1555,6 +1557,7 @@ export class Hub extends DeskCore {
       this.store.upsertRunner(m.runnerId, m.host, m.capabilities);
       this.runnerCloses = !!m.capabilities.close;
       this.localOutputStream = m.outputStream;
+      if(m.capabilities.codeOpeningContext===1)this.afterCommit(()=>this.runner.handle({type:'code_activity_sync',sessionId:'code-context'}));
       this.localModelCatalogs = structuredClone(m.capabilities.modelCatalogs ?? {});
       this.localModelLabel = m.host;
       this.localModelsSupported = m.capabilities.modelCatalogs !== undefined;
@@ -1571,6 +1574,18 @@ export class Hub extends DeskCore {
     if (!session) return;
     const taskId = session.task_id;
     switch (m.type) {
+      case 'code_activity_epoch_confirm': {
+        const ack=codeActivities(this).confirmEpoch(m);
+        if(ack!==undefined)this.afterCommit(()=>this.runner.handle({type:'code_activity_ack',sessionId:session.id,epoch:m.epoch,seq:ack}));
+        break;
+      }
+      case 'code_activity': {
+        const activities=codeActivities(this),ack=activities.accept(session.id,m.receipt);
+        const challenge=activities.epochChallenge(session.id,m.receipt.epoch);
+        if(challenge)this.afterCommit(()=>this.runner.handle(challenge));
+        if(ack)this.afterCommit(()=>this.runner.handle({type:'code_activity_ack',sessionId:session.id,epoch:m.receipt.epoch,seq:ack}));
+        break;
+      }
       case 'engine_session':
         this.store.updateSession(session.id, { engine_session_id: m.engineSessionId });
         break;

@@ -1,3 +1,4 @@
+import {resultEvidence} from '../code-activity-evidence.ts';
 import {canonicalInput} from '../../../shared/permissions.ts';
 import {normalizePermission} from './permission-request.ts';
 import {claudeToolPermission} from './permission-tool.ts';
@@ -70,11 +71,11 @@ export function withSkills(text: string, skills?: string[]): string {
   return `[데스크 스킬] 이 메시지에는 Skill 도구로 ${names} 스킬을 먼저 불러와 그 지침을 따르세요.\n\n${text || '(추가 지시 없음)'}`;
 }
 
-function resultText(content: unknown): string {
+function resultText(content: unknown, clipped=true): string {
   const text = typeof content === 'string' ? content
     : Array.isArray(content) ? content.map((c) => (c?.type === 'text' ? c.text : `[${c?.type}]`)).join('\n')
     : '';
-  return clipResult(text);
+  return clipped?clipResult(text):text;
 }
 
 /** The end of a background command's output kept with its record. */
@@ -165,7 +166,7 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
         : block.type === 'tool_use' ? [{ kind: 'tool', toolUseId: block.id, name: block.name, input: block.input }] : []);
     if (m.type === 'user' && Array.isArray(m.message.content)) return m.message.content.flatMap((block): SubagentEvent[] =>
       typeof block === 'object' && block.type === 'tool_result'
-        ? [{ kind: 'tool_result', toolUseId: block.tool_use_id, isError: !!block.is_error, text: resultText(block.content) }] : []);
+        ? [{ kind: 'tool_result', toolUseId: block.tool_use_id, isError: !!block.is_error, codeEvidence:resultEvidence(resultText(block.content,false)), text: resultText(block.content) }] : []);
     return [];
   };
   /** Whether `m` was a subagent's (handled here) rather than the main conversation's. */
@@ -393,7 +394,7 @@ export const startClaude: StartEngine = (opts) => {
       for (const block of m.message.content) {
         if (typeof block === 'object' && block.type === 'tool_result') {
           emit({ type: 'event', sessionId, event: {
-            kind: 'tool_result', toolUseId: block.tool_use_id, isError: !!block.is_error, text: resultText(block.content),
+            kind: 'tool_result', toolUseId: block.tool_use_id, isError: !!block.is_error, codeEvidence:resultEvidence(resultText(block.content,false)), text: resultText(block.content),
           } });
         }
       }
