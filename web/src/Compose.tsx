@@ -183,11 +183,12 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, completionSlot, imageDraft, imageDisabled, onImageEdit }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange }: {
   value: string; onChange: (v: string) => void; onSubmit: () => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
   onBlur?: () => void;
+  onFileUploadingChange?: (count: number) => void;
   inputRef: RefObject<DeskInput | null>;
   projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView; completionProject?:Project;
   resizeFrom?: 'top' | 'bottom';
@@ -238,6 +239,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     appendImages(imageTarget(),images); onImageEdit?.(); setPasteError('');
   };
   const files = useFileDrop(inputRef, value, onChange, !!source, {
+    onUploadingChange: onFileUploadingChange,
     onImages: imageDraft ? addImages : undefined,
     onPendingImages: imageDraft ? images => { appendPendingImages(imageTarget(),images); onImageEdit?.(); setPasteError(''); } : undefined,
   });
@@ -500,6 +502,13 @@ function Preview({ ok, rows }: { ok: boolean; rows: Row[] }) {
 
 // ── 작성 서랍 ──
 
+function useFileUploadBlock() {
+  const pending = useRef(0);
+  const [uploading,setUploading] = useState(false);
+  const changed = (count: number) => { pending.current = count; setUploading(count > 0); };
+  return {uploading, changed, blocked: () => pending.current > 0};
+}
+
 /** Left drawer for new work: `@project` continues its last task, `@name:/path` starts a project. */
 export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef, onClose, onSent, noteAttachment, onClearNoteAttachment }: {
   projects: Project[]; tasks: TaskView[]; inputRef: RefObject<DeskInput | null>;
@@ -507,6 +516,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
   noteAttachment?: NoteContext[number]; onClearNoteAttachment?: (attachment: NoteContext[number]) => void;
 }) {
   const images = useImageAttachments('drawer');
+  const fileUploads = useFileUploadBlock();
   const sources=useSources();
   const [target,setTarget]=useState(()=>getDraft<string>('drawer-target')??'auto');
   const showTargetSelector = !!sources.length || (!!target && target !== 'auto');
@@ -537,7 +547,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
 
   const submit = async () => {
     const attached = draftImages('drawer');
-    if (!hint.ok || busy || attached.some(image => image.status !== 'ready')) return;
+    if (!hint.ok || busy || fileUploads.blocked() || attached.some(image => image.status !== 'ready')) return;
     if (attached.length && (selectedSource || hint.noteOnly || hint.createsNote)) { setError('첨부 이미지는 이 허브의 에이전트 작업에만 보낼 수 있습니다'); return; }
     const unchanged = revision.current;
     const submittedDraft = getDraft('drawer');
@@ -586,7 +596,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
 
         <div className="drawer-editor">
           <ComposeField imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
-            projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote}
+            projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote} onFileUploadingChange={fileUploads.changed}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
               : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일'} />
         </div>
@@ -605,7 +615,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
             {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
           </Select></div>}
           <span className="spacer" />
-          <button className="btn primary" disabled={!hint.ok || busy || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
+          <button className="btn primary" disabled={!hint.ok || busy || fileUploads.uploading || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
           <span className="cmp-shortcut" aria-label="Command Enter로 보내기"><kbd>⌘</kbd><kbd>↵</kbd></span>
         </div>
         <div className="examples">
@@ -645,14 +655,15 @@ export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop
     stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode; attachments?: ReactNode;
   }) {
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
+  const fileUploads = useFileUploadBlock();
   return <>
-    <ComposeField {...input} completionSlot={completionSlot} mentions="refer" rows={2} />
+    <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={() => { if (!fileUploads.blocked()) input.onSubmit(); }} completionSlot={completionSlot} mentions="refer" rows={2} />
     {children}
     <div className="reply-tools">
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={onStop}><Square /> <kbd>s</kbd></button>}
-      <button className="btn primary" disabled={submitDisabled} onClick={onSendClick}>{submitLabel}</button>
+      <button className="btn primary" disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{submitLabel}</button>
       <span><kbd>⌘</kbd><kbd>↵</kbd></span>
     </div>
   </>;
