@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { connect, type Socket } from 'node:net';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { connect, createServer, type Socket, type Server } from 'node:net';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -11,29 +12,90 @@ import { runnerToken } from '../../hub/src/runner/wire.ts';
 // A real runner daemon on a spare port with its own token and pid files, so the handshake is tested
 // as the hub meets it. No session is started: no engine runs.
 const dir = mkdtempSync(join(tmpdir(), 'desk-daemon-'));
-const port = 40000 + Math.floor(Math.random() * 20000);
+let port: number;
 const tokenFile = join(dir, 'runner-token');
+const pidFile = join(dir, 'pid');
 let daemon: ChildProcess;
+let occupiedPort: number;
+let collisions = 0;
+
+async function listen(server: Server) {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return (server.address() as {port:number}).port;
+}
+
+async function unusedPort() {
+  const reservation = createServer();
+  const candidate = await listen(reservation);
+  await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+  return candidate;
+}
+
+function startDaemon(): Promise<boolean> {
+  return new Promise((resolveReady, reject) => {
+    let errors = '', output = '';
+    daemon = spawn(process.execPath, [resolve(import.meta.dirname, '../../hub/src/runner/daemon.ts')], {
+      env: { ...process.env, PI_CODING_AGENT_DIR: join(dir, 'pi'), AGENT_DESK_UPDATE_SOCKET: '', AGENT_DESK_DB: join(dir, 'desk.db'), RUNNER_HOST: '127.0.0.1', RUNNER_PORT: String(port), RUNNER_TOKEN_FILE: tokenFile, RUNNER_PID_FILE: pidFile },
+      stdio: ['ignore','pipe','pipe'],
+    });
+    const timer = setTimeout(() => reject(new Error('daemon did not start: '+errors)), 5000);
+    daemon.stderr!.on('data', chunk => { errors = (errors+chunk).slice(-2000); });
+    daemon.stdout!.on('data', chunk => {
+      output = (output+chunk).slice(-2000);
+      if (!output.includes(`listening on 127.0.0.1:${port} (pid ${daemon.pid})`)) return;
+      clearTimeout(timer);
+      try {
+        assert.equal(readFileSync(pidFile, 'utf8'), String(daemon.pid));
+        assert.equal(daemon.exitCode, null);
+        assert.equal(daemon.signalCode, null);
+        resolveReady(true);
+      } catch (error) { reject(error); }
+    });
+    daemon.once('error', error => { clearTimeout(timer); reject(error); });
+    daemon.once('close', code => {
+      clearTimeout(timer);
+      if (code === 0 && errors.split('\n').includes(`runner: port ${port} in use, exiting`)) resolveReady(false);
+      else reject(new Error(`daemon exited before readiness (${code}): ${errors}`));
+    });
+  });
+}
 
 before(async () => {
-  let errors="";
-  daemon = spawn(process.execPath, [resolve(import.meta.dirname, '../../hub/src/runner/daemon.ts')], {
-    env: { ...process.env, PI_CODING_AGENT_DIR: join(dir, 'pi'), AGENT_DESK_UPDATE_SOCKET: '', AGENT_DESK_DB: join(dir, 'desk.db'), RUNNER_PORT: String(port), RUNNER_TOKEN_FILE: tokenFile, RUNNER_PID_FILE: join(dir, 'pid') },
-    stdio: ['ignore','ignore','pipe'],
-  });
-  daemon.stderr!.on('data',chunk=>{errors=(errors+chunk).slice(-2000);});
-  for (let i = 0; i < 50; i++) {
-    const up = await new Promise<boolean>((res) => {
-      const s = connect(port, '127.0.0.1', () => { s.destroy(); res(true); });
-      s.on('error', () => res(false));
-    });
-    if (up) return;
-    await new Promise((r) => setTimeout(r, 100));
+  const blocker = createServer(socket => socket.destroy());
+  occupiedPort = await listen(blocker);
+  port = occupiedPort;
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (await startDaemon()) return;
+      collisions++;
+      port = await unusedPort();
+    }
+    throw new Error('daemon could not acquire a port after 3 collisions');
+  } finally {
+    await new Promise<void>((resolve, reject) => blocker.close(error => error ? reject(error) : resolve()));
   }
-  throw new Error('daemon did not start: '+errors);
 });
 
-after(() => { daemon.kill(); rmSync(dir, { recursive: true, force: true }); });
+after(async () => {
+  if (daemon?.pid && daemon.exitCode === null && daemon.signalCode === null) {
+    const exited = once(daemon, 'exit');
+    daemon.kill();
+    const timer = setTimeout(() => daemon.kill('SIGKILL'), 2000);
+    try { await exited; } finally { clearTimeout(timer); }
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('the fixture retries an occupied port and waits for its own daemon', () => {
+  assert.ok(collisions >= 1);
+  assert.notEqual(port, occupiedPort);
+  assert.equal(readFileSync(pidFile, 'utf8'), String(daemon.pid));
+  assert.equal(daemon.exitCode, null);
+  assert.equal(daemon.signalCode, null);
+});
 
 /** A connection that sends `first` and collects what comes back until it closes or `ms` passes. */
 function session(first: unknown) {
