@@ -69,7 +69,7 @@ addEventListener('storage', (e) => {
 
 let snapshot = taskSet();
 function taskSet(): Set<string> {
-  return new Set([...drafts].filter(([k, d]) => k.startsWith('reply:') && d.taskId).map(([, d]) => d.taskId!));
+  return new Set([...drafts].filter(([k, d]) => (k.startsWith('reply:') || k.startsWith('images:reply:')) && d.taskId).map(([, d]) => d.taskId!));
 }
 /** Recomputes the task set, and tells listeners only when it changed (not on every keystroke). */
 function notify() {

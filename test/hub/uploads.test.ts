@@ -37,3 +37,26 @@ test('attachment upload accepts file bytes and refuses requests to download a UR
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('clipboard images validate real raster headers, resolution and streaming size before saving', async () => {
+  const { imageDimensions, saveImageUpload } = await import('../../hub/src/uploads.ts');
+  const { MAX_IMAGE_BYTES } = await import('../../shared/image-attachments.ts');
+  const { Readable } = await import('node:stream');
+  const { readdirSync } = await import('node:fs');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=', 'base64');
+  assert.deepEqual(imageDimensions(png), {width:1,height:1,extension:'png'});
+  assert.throws(() => imageDimensions(Buffer.from('<svg>fake.png</svg>')), /PNG/);
+  assert.throws(() => imageDimensions(png.subarray(0,32)), /PNG/);
+  const huge = Buffer.from(png); huge.writeUInt32BE(100_000,16);
+  assert.throws(() => imageDimensions(huge), /해상도/);
+  const dir = mkdtempSync(join(tmpdir(),'desk-image-'));
+  const request = (chunks: Buffer[]) => Object.assign(Readable.from(chunks), {headers:{}}) as unknown as import('node:http').IncomingMessage;
+  try {
+    await assert.rejects(saveImageUpload(request([Buffer.alloc(MAX_IMAGE_BYTES),Buffer.alloc(1)]),dir), /20 MiB/);
+    await assert.rejects(saveImageUpload(request([Buffer.from('not image')]),dir), /PNG/);
+    assert.equal(readdirSync(dir).length,0);
+    const path = await saveImageUpload(request([png.subarray(0,10),png.subarray(10)]),dir);
+    assert.deepEqual(readFileSync(path),png);
+    assert.match(path, /clipboard\.png$/);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});

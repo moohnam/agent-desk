@@ -8,6 +8,7 @@ import * as feedCache from '../../web/src/feedCache.ts';
 import * as noteEvents from '../../web/src/noteEvents.ts';
 import * as keys from '../../web/src/keys.ts';
 import * as editorIndent from '../../web/src/editorIndent.ts';
+import * as remote from '../../shared/remote.ts';
 import * as emacsKeys from '../../web/src/emacsKeys.ts';
 import * as slackEmoji from '../../web/src/slackEmoji.ts';
 import * as documentLinks from '../../web/src/documentLinks.ts';
@@ -39,6 +40,9 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
     if (name === './ThreadUsage.tsx' && !(name in imports)) return { ThreadUsage: 'ThreadUsage' };
     if (name === './Select.tsx') return {Select:'select'};
     if (name === './keys.ts') return keys;
+    if (name === '../../shared/remote.ts') return remote;
+    if (name === './emacsKeys.ts') return emacsKeys;
+    if (name === './imageAttachments.tsx' && !(name in imports)) return {useImageAttachments:()=>({images:[],blocked:false}),draftImages:()=>[],withImages:(text:string)=>text,removeImages(){},ImageAttachments:()=>null};
     if (name === './slackEmoji.ts') return slackEmoji;
     if (name === './EditorInput.tsx' && !(name in imports)) return { EditorInput: () => null, editorText: (text: string) => text, inputElement: (input: any) => input?.element ?? input };
     if (name === './format.ts' && !(name in imports)) return format;
