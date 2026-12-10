@@ -1,5 +1,5 @@
 /* The subagent pane (SubagentPanel.tsx, on the pinned posts' .thread-references) and the chips under posts (subagents.tsx). */
-.sa-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; display: inline-block; color: var(--faint); }
+.sa-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; display: inline-block; color: var(--secondary-text, var(--faint)); }
 .running .sa-dot, .sa-working .sa-dot { color: var(--run); animation: sa-pulse 1.4s ease-in-out infinite; }
 .done .sa-dot { color: var(--good); } .error .sa-dot { color: var(--bad); }
 @keyframes sa-pulse { 50% { opacity: .35; } }
