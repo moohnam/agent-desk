@@ -437,3 +437,16 @@ test('파일 탐색은 등록된 worktree에서만 다른 작업 폴더를 읽�
   assert.equal(selected.source,'other');
   await assert.rejects(readCodeView(root,'README',undefined,undefined,{browseFiles:true,worktree:dirname(root)}),{status:403});
 }));
+
+ test('rendering uses the selected commit and the pre-image of deleted files',async()=>repo(async(root,git)=>{
+ await writeFile(join(root,'guide.md'),'old');git('add','.');git('commit','-m','old');
+ await writeFile(join(root,'guide.md'),'selected');git('commit','-am','selected');
+ const commit=execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ await writeFile(join(root,'guide.md'),'working');
+ const shown=await readCodeView(root,'guide.md',undefined,commit,{renderFile:true});
+ assert.equal(Buffer.from(shown.rendered!.base64,'base64').toString(),'selected');
+ await rm(join(root,'guide.md'));git('commit','-am','deleted');
+ const deleted=execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ const before=await readCodeView(root,'guide.md',undefined,deleted,{renderFile:true});
+ assert.equal(Buffer.from(before.rendered!.base64,'base64').toString(),'selected');
+ }));

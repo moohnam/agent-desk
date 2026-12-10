@@ -1,3 +1,5 @@
+import {randomBytes} from 'node:crypto';
+import {parsePrDiff} from '../../shared/pr-diff.ts';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { HttpError } from './errors.ts';
@@ -105,6 +107,8 @@ export async function listGithubPrs(repo:unknown) {
   return {login:identity.user,items};
 }
 
+const renderVersions=new Map<string,{user:string;repo:string;headRepo:string;head:string;base:string;diff:string;at:number}>();
+
 export async function githubPrDiff(url: unknown, user: unknown, repositories?: unknown) {
   const pr = typeof url === 'string' && /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(url);
   if (!pr || [pr[1],pr[2]].some(x=>x==='.' || x==='..')) throw new HttpError(400,'github.com의 PR 주소를 입력해 주세요.');
@@ -113,16 +117,27 @@ export async function githubPrDiff(url: unknown, user: unknown, repositories?: u
     throw new HttpError(400,'PR 작업 저장소를 확인해 주세요.');
   const identity=await githubReadIdentity(user);
   const endpoint=`repos/${pr[1]}/${pr[2]}/pulls/${pr[3]}`;
-  if (repositories!==undefined) {
-    const raw=await conditionalRead(identity,endpoint,'application/vnd.github+json','PR의 작업 저장소를 확인하지 못했습니다.');
-    let metadata:{base?:{repo?:{full_name?:string}};head?:{repo?:{full_name?:string}}};
+  const raw=await conditionalRead(identity,endpoint,'application/vnd.github+json','PR의 작업 저장소를 확인하지 못했습니다.');
+    let metadata:{base?:{sha?:string;repo?:{full_name?:string}};head?:{sha?:string;repo?:{full_name?:string}}};
     try { metadata=JSON.parse(raw); } catch { throw new HttpError(502,'GitHub의 PR 응답을 확인할 수 없습니다.'); }
+  if(repositories!==undefined){
     const allowed=new Set((repositories as string[]).map(repo=>repo.toLowerCase()));
     const matches=[metadata?.base?.repo?.full_name,metadata?.head?.repo?.full_name].some(repo=>typeof repo==='string'&&allowed.has(repo.toLowerCase()));
     if (!matches) throw new HttpError(409,'이 PR은 해당 작업 저장소와 연결되지 않았습니다. PR을 직접 선택해 주세요.');
   }
   const diff=await conditionalRead(identity,endpoint,'application/vnd.github.diff','PR을 읽지 못했습니다. 주소와 현재 계정의 저장소 접근 권한을 확인해 주세요.');
-  return {login:user,diff};
+  let renderId:string|undefined;
+  const head=metadata.head?.sha,base=metadata.base?.sha;
+  if(head&&base&&/^[a-f0-9]{40}$/.test(head)&&/^[a-f0-9]{40}$/.test(base)){
+    const latest=JSON.parse(await conditionalRead(identity,endpoint,'application/vnd.github+json','PR 버전을 확인하지 못했습니다.'));
+    if(latest.head?.sha!==head||latest.base?.sha!==base)throw new HttpError(409,'PR이 갱신됐습니다. 다시 읽어 주세요.');
+    renderId=randomBytes(24).toString('base64url');
+    const headRepo=metadata.head?.repo?.full_name??pr[1]+'/'+pr[2];
+    if(!/^[\w.-]+\/[\w.-]+$/.test(headRepo))throw new HttpError(502,'PR의 저장소를 확인할 수 없습니다');
+    renderVersions.set(renderId,{user,repo:pr[1]+'/'+pr[2],headRepo,head,base,diff,at:Date.now()});
+    while(renderVersions.size>32)renderVersions.delete(renderVersions.keys().next().value!);
+  }
+  return {login:user,diff,renderId};
 }
 
 async function conditionalRead({user,env}:Awaited<ReturnType<typeof githubReadIdentity>>,endpoint:string,accept:string,failure:string) {
@@ -143,4 +158,25 @@ async function conditionalRead({user,env}:Awaited<ReturnType<typeof githubReadId
     if (recentReads.size>3) recentReads.delete(recentReads.keys().next().value!);
   }
   return body;
+}
+
+export async function githubPrRender(id:unknown,path:unknown,user:unknown,asset?:string) {
+  const version=typeof id==='string'?renderVersions.get(id):undefined;
+  if(!version||version.user!==user||Date.now()-version.at>30*60_000)throw new HttpError(409,'PR 변경 내용을 다시 읽어 주세요.');
+  if(typeof path!=='string'||!parsePrDiff(version.diff).some(file=>file.path===path))throw new HttpError(400,'PR의 파일을 선택해 주세요.');
+  const identity=await githubReadIdentity(user);
+  const file=parsePrDiff(version.diff).find(file=>file.path===path)!;
+  let ref=version.head;
+  if(file.deleted){
+    const comparison=JSON.parse(await conditionalRead(identity,`repos/${version.repo}/compare/${version.base}...${version.head}`,'application/vnd.github+json','PR의 삭제 전 버전을 확인하지 못했습니다.'));
+    ref=comparison.merge_base_commit?.sha;
+    if(typeof ref!=='string'||!/^[a-f0-9]{40}$/.test(ref))throw new HttpError(502,'PR 비교 기준을 확인할 수 없습니다.');
+  }
+  if(asset!==undefined&&(!asset||asset.includes('\\')||asset.split('/').some(part=>!part||part.startsWith('.'))))throw new HttpError(400,'문서 안의 부속 파일을 선택해 주세요.');
+  const selected=asset===undefined?path:path.slice(0,path.lastIndexOf('/')+1)+asset;
+  const endpoint=`repos/${file.deleted?version.repo:version.headRepo}/contents/${selected.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`;
+  const result=JSON.parse(await conditionalRead(identity,endpoint,'application/vnd.github+json','PR 파일을 읽지 못했습니다.'));
+  const expected=file.deleted?file.oldBlob:file.newBlob;
+  if(result.type!=='file'||result.encoding!=='base64'||typeof result.content!=='string'||(asset===undefined&&expected&&!String(result.sha).startsWith(expected)))throw new HttpError(409,'표시 중인 diff와 파일 버전이 다르거나 파일이 너무 큽니다. PR을 다시 읽어 주세요.');
+  return {name:selected.split('/').at(-1)!,bytes:Buffer.from(result.content,'base64')};
 }

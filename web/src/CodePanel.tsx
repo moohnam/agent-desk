@@ -5,7 +5,7 @@ import { imeKey, latinKey } from './keys.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { writeClipboardText } from './clipboard.ts';
 import { previewFormat } from '../../shared/file-preview.ts';
-import { browserDocument, checkBrowserListing, startCodeOpening } from './codeOpening.ts';
+import { checkBrowserListing, startCodeOpening } from './codeOpening.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { CodeActions } from './CodeActions.tsx';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -82,9 +82,23 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
   const file=snapshot?.data.files.find(file=>keyOf(file)===selected);
   const path=file?.path;
   const kind=file?.status==='untracked'?'untracked':'tracked';
-  const docHref=browse&&file&&snapshot?browserDocument(snapshot.data.root,file.path):undefined;
-  const format=browse&&path?previewFormat(path)?.kind:undefined;
-  const unavailablePreview=!docHref&&(format==='pdf'||format==='image');
+  const docHref=file&&snapshot&&previewFormat(file.path)?(snapshot.data.root.replace(/\/$/,'')+'/'+file.path).split('/').map(encodeURIComponent).join('/'):undefined;
+  const format=path?previewFormat(path)?.kind:undefined;
+  const binaryFormat=format==='pdf'||format==='image';
+  const [rendering,setRendering]=useState(false);
+  const renderRequest=useRef<AbortController|undefined>(undefined);
+  useEffect(()=>{setRendering(false);return()=>renderRequest.current?.abort();},[path,snapshot]);
+  const render=async()=>{
+    if(!file||!snapshot||!onDocument)return;
+    if(!commit&&!base&&!target&&file.status!=='deleted'&&docHref){onDocument(docHref);return;}
+    renderRequest.current?.abort();const controller=new AbortController();renderRequest.current=controller;
+    setRendering(true);setError('');
+    try{
+      const data=snapshot.data;
+      const result=await api.renderCode(taskId,{path:file.path,kind:browse?undefined:kind,commit:commit||undefined,...comparison,...(activityHandle?{}:{worktree:worktree||(worktree===''&&data.registeredWorktree?data.root:null)}),expectedCommit:data.commit,expectedBase:data.baseId,expectedTarget:data.targetId,expectedHead:data.head},controller.signal);
+      if(!controller.signal.aborted)onDocument(result.href);
+    }catch(e){if(!controller.signal.aborted)setError((e as Error).message);}finally{if(!controller.signal.aborted)setRendering(false);}
+  };
   const loading=listing||reading;
   // Folder browsing itself never probes Git. Opening the selector obtains its local choices.
   useEffect(()=>{
@@ -150,7 +164,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     if(snapshot?.revision!==revision)return;
     const controller=new AbortController();
     setError('');
-    if(!path||docHref||unavailablePreview){setContent(undefined);setReading(false);return;}
+    if(!path||binaryFormat){setContent(undefined);setReading(false);return;}
     setReading(true);setContent(undefined);
     const listing = snapshot.data;
     const selectedWorktree = worktree || (worktree === '' && listing.registeredWorktree ? listing.root : null);
@@ -170,7 +184,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     }).catch(e=>{if(!controller.signal.aborted)setError(e.message);})
       .finally(()=>{if(!controller.signal.aborted)setReading(false);});
     return()=>{controller.abort();if(first)opening.controller.abort();};
-  },[taskId,path,kind,snapshot,revision,commit,base,target,worktree,opening,viewMode,browse,docHref,unavailablePreview]);
+  },[taskId,path,kind,snapshot,revision,commit,base,target,worktree,opening,viewMode,browse,binaryFormat]);
   useEffect(()=>{setLimit(200);setContent(undefined);if(scroll.current)scroll.current.scrollTop=0;},[selected]);
   // The diff --git, index and ---/+++ lines before a hunk repeat what the file head shows; mode and rename lines stay.
   const rows=useMemo(()=>{
@@ -228,8 +242,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     if(!item)return;
     if(browse&&snapshot){
       savedFile.current=keyOf(item);
-      const href=browserDocument(snapshot.data.root,item.path);
-      if(href&&onDocument){onDocument(href);return;}
+
     }
     if(keyOf(item)!==selected){setError('');setContent(undefined);setViewMode('auto');setSelected(keyOf(item));}
   };
@@ -439,7 +452,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>코드뷰</strong><button aria-label="최근 작업 열기" onClick={onRecent}>최근 작업</button><span className="code-task" title={title}>{title}</span><GithubCodeMenu pr={pr?.value??''} repositories={activityHandle?initial.opening?.prRepositories:undefined} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':browse?'현재 폴더와 선택한 파일 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={refreshCode}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>코드뷰</strong><button aria-label="최근 작업 열기" onClick={onRecent}>최근 작업</button><span className="code-task" title={title}>{title}</span><GithubCodeMenu taskId={taskId} onDocument={onDocument} pr={pr?.value??''} repositories={activityHandle?initial.opening?.prRepositories:undefined} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':browse?'현재 폴더와 선택한 파일 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={refreshCode}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     {(activityHandle||browse&&revision===0)&&initial.opening?.notice&&<p className="muted small" role="status">{initial.opening.notice}</p>}
     {activityHandle&&initial.opening?.mode==='working'&&<p className="muted small">이 스레드에서 확인된 수정 파일 · 현재 변경 내용</p>}
     {activityHandle&&initial.opening?.partial&&['working','ambiguous'].includes(initial.opening.mode)&&<p className="muted small" role="status">확인하지 못한 수정이 있어 파일 목록이 일부만 표시될 수 있습니다.</p>}
@@ -484,6 +497,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
           <button aria-label="이전 파일" title="이전 파일 ([)" disabled={position<=0} onClick={()=>choose(ordered[position-1])}><ChevronUp size={15}/></button>
           <button aria-label="다음 파일" title="다음 파일 (])" disabled={position>=ordered.length-1} onClick={()=>choose(ordered[position+1])}><ChevronDown size={15}/></button>
           <span className="code-path" title={file.path}>{file.path.includes('/')&&<span>{file.path.slice(0,file.path.lastIndexOf('/')+1)}</span>}<b>{fileName(file)}</b></span>
+          {(format||content?.binary||file.binary)&&<button type="button" aria-label="파일 렌더링" disabled={!format||!onDocument||rendering} onClick={()=>void render()} title={!format?'렌더링을 지원하지 않는 파일 형식입니다':file.status==='deleted'?'삭제 전 버전 렌더링':'선택한 파일 렌더링'}>{rendering?'렌더링 중…':'렌더링'}</button>}
           {position>=0&&<small>{position+1} / {ordered.length}</small>}{counts(file)}
           {hunks.length>1&&<span className="code-hunks"><button aria-label="이전 헝크" title="이전 헝크 (p)" disabled={hunk<=0} onClick={()=>goHunk(-1)}><ChevronUp size={15}/></button><small>헝크 {hunk+1} / {hunks.length}</small><button aria-label="다음 헝크" title="다음 헝크 (n)" disabled={hunk>=hunks.length-1} onClick={()=>goHunk(1)}><ChevronDown size={15}/></button></span>}
           {!browse&&!commit&&!base&&!target&&isCodeFile(file.path)&&<button disabled={loading||file.status==='unchanged'} aria-label={content?.source!==undefined?'diff 보기':'파일 원문 보기'} onClick={()=>setViewMode(content?.source!==undefined?'diff':'source')}>{content?.source!==undefined?'diff':'원문'}</button>}
@@ -516,9 +530,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
             }}>
             {browse&&snapshot&&!file&&!loading&&!error&&!listError&&<p>{snapshot.data.files.length?'목록에서 읽을 파일을 선택해 주세요.':folder?.directories.length?'하위 폴더를 선택해 주세요.':'빈 폴더입니다.'}</p>}
             {!browse&&!loading&&!error&&!listError&&!snapshot?.data.files.length&&<p>{folder?'폴더를 선택해 파일을 찾아보세요.':base&&target?'두 브랜치 사이에 변경된 파일이 없습니다.':commit?'이 커밋에서 변경된 파일이 없습니다.':'미커밋 변경이 없습니다.'}</p>}
-            {unavailablePreview&&<p>이 경로의 {format==='pdf'?'PDF':'이미지'} 파일은 코드뷰에서 열 수 없습니다.</p>}
-            {docHref&&<button onClick={()=>onDocument?.(docHref)}>문서 뷰어에서 열기</button>}
-            {content?.binary?<p>바이너리 파일은 텍스트로 표시할 수 없습니다.</p>:rows.slice(0,limit).map((row,index)=>{
+            {binaryFormat||content?.binary?<p>텍스트로 표시할 수 없는 파일입니다.{!format&&' 렌더링을 지원하지 않는 파일 형식입니다.'}</p>:rows.slice(0,limit).map((row,index)=>{
               const html=highlight(index);
               const sign=row.kind==='add'?'+':row.kind==='delete'?'-':'';
               // The sign is a button for the keyboard: Enter picks the line, Shift+Enter extends to it.

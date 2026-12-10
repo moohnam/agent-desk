@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
@@ -99,6 +100,25 @@ test('local and remote HTTP previews require explicit canonical approval and kee
     const pathRequest = '/v1/file-path?' + new URLSearchParams({task_id:remote.task.id,href:'report.html'});
     assert.equal((await fetch(runnerUrl + pathRequest)).status,401);
     assert.equal((await fetch(runnerUrl + pathRequest,{headers:{...headers,'x-workspace-id':'wrong'}})).status,409);
+    const git=(...args:string[])=>execFileSync('git',['-C',project,...args],{encoding:'utf8'}).trim();
+    git('init');git('config','user.name','Test');git('config','user.email','test@example.com');
+    await writeFile(join(project,'page.html'),'<link rel="stylesheet" href="style.css"><h1>old</h1>');
+    await writeFile(join(project,'style.css'),'h1{color:red}');git('add','.');git('commit','-m','old');
+    await writeFile(join(project,'page.html'),'<link rel="stylesheet" href="style.css"><h1>selected</h1>');
+    await writeFile(join(project,'style.css'),'h1{color:blue}');git('commit','-am','selected');
+    const commit=git('rev-parse','HEAD');
+    await writeFile(join(project,'page.html'),'<h1>working</h1>');await writeFile(join(project,'style.css'),'h1{color:green}');
+    const api=async(route:string,input:object)=>{
+      const response=await fetch(url+route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
+      const body=await response.json() as any;assert.equal(response.status,200,JSON.stringify(body));return body;
+    };
+    for(const [owner,task] of [['',local.task.id],[source.id,remote.task.id]]){
+      const view=await api('/api/code-view',{source:owner,task_id:task,commit});
+      const rendered=await api('/api/code-render',{source:owner,task_id:task,path:'page.html',commit,expectedCommit:commit,expectedHead:view.head});
+      const preview=await api('/api/preview',{source:owner,task_id:task,href:rendered.href});
+      const html=await fetch(url+preview.url).then(r=>r.text());assert.match(html,/>selected</);assert.doesNotMatch(html,/>working</);
+      assert.equal(await fetch(url+preview.url.replace(/[^/]*$/,'style.css')).then(r=>r.text()),'h1{color:blue}');
+    }
     const first = join(outside, 'first.html'), second = join(outside, 'second.html'), alias = join(project, 'report.html');
     await Promise.all([writeFile(first, '<h1>first fixture</h1>'), writeFile(second, '<h1>second fixture</h1>'), writeFile(join(outside, 'style.css'), 'h1{}')]);
     const post = async (input: Record<string, unknown>) => {

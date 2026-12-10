@@ -444,3 +444,29 @@ test('static HTML executes only the nonce-scoped selection bridge and retains op
  assert.doesNotMatch(policy,/allow-same-origin|unsafe-eval/);assert.doesNotMatch(body,/window.untrusted/);
  assert.match(withoutSelectionBridge(body),/select me/);
 });
+
+test('code snapshots retain exact bytes, filenames, owner and task across refresh',async()=>{
+ const cache=new DocumentPreviews(async()=>{throw Error('must not read a working file');});
+ let allowed=true;
+ try{
+  const href=await cache.snapshot('runner','task','guide#L2.md',Buffer.from('# selected'),()=>allowed,'owner');
+  for(const refresh of [false,true]){
+   const preview=await cache.prepare('runner','task',href,refresh,()=>true,undefined,'owner');
+   assert.equal(preview.name,'guide#L2.md');assert.equal(preview.text,'# selected');assert.equal(preview.snapshot,true);
+   await cache.release(preview.url.split('/')[2]);
+  }
+  await assert.rejects(cache.prepare('runner','task',href,false,()=>true,undefined,'other'),{status:410});
+  await assert.rejects(cache.prepare('runner','other',href,false,()=>true,undefined,'owner'),{status:410});
+  allowed=false;
+  await assert.rejects(cache.prepare('runner','task',href,false,()=>true,undefined,'owner'),{status:410});
+ }finally{await cache.close();}
+});
+
+test('failed code snapshots release their cache entries and byte budget',async()=>{
+ const cache=new DocumentPreviews(async()=>{throw Error('unexpected reader');},{maxBytes:1,maxFiles:1});
+ try{
+  for(let i=0;i<105;i++)await assert.rejects(cache.snapshot('','task','guide.md',Buffer.from('too large'),()=>true,'owner'),{status:413});
+  const href=await cache.snapshot('','task','guide.md',Buffer.from('x'),()=>true,'owner');
+  assert.equal((await cache.prepare('','task',href,false,()=>true,undefined,'owner')).text,'x');
+ }finally{await cache.close();}
+});

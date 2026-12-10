@@ -33,6 +33,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
 }) {
   const openLink=useCallback((path:string)=>{if(!previewLink(taskId,path)&&!previewCodeLink(taskId,path))void api.open(path,taskId).catch((e:Error)=>onError(e.message));},[taskId,onError]);
   const remove=useCallback(()=>onRemove(href),[href,onRemove]);
+  const snapshot=href.startsWith('/_code_snapshot/');
   const scope=JSON.stringify([taskId,href]);
   const [script,setScript]=useState<{scope:string;version:string}|null>(null);
   const [scriptError,setScriptError]=useState('');
@@ -133,7 +134,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   };
   const scriptLabel=scriptEnabled?'이 문서의 JS 실행 허용 취소':'이 문서에서 JS 실행';
   return <section data-selection-task={taskId} data-selection-source={href} ref={ref} className="reference-card document-card">
-    <div className="reference-tools"><FileText/><DocumentLink path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink><span className="spacer"/>
+    <div className="reference-tools"><FileText/>{snapshot?<strong>{preview?.name??decodeURIComponent(href.split('/').at(-1)??'')}</strong>:<DocumentLink path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink>}<span className="spacer"/>
       {preview?.kind === 'markdown' && typeof preview.text === 'string' && <CopyButton text={preview.text} label="문서 Markdown 원문 복사" onNotice={onError} />}
       <ReferenceMoveButtons first={first} last={last} onMove={direction=>onMove(href,direction)}/>
       <button className="icon-btn" title="원본 파일 다시 가져오기" aria-label="문서 새로고침" disabled={loading} onClick={refresh}><RotateCw/></button>
@@ -143,6 +144,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
       </button>}
       <button className="icon-btn" title="문서 닫기" aria-label="문서 닫기" onClick={remove}><X/></button>
     </div>
+    {snapshot&&<p className="muted small">선택한 버전의 파일입니다.</p>}
     {loading&&<p className="muted" role="status">문서를 불러오는 중…</p>}
     {error&&<p className="error" role="alert">{error}</p>}
     {scriptError&&<p className="error" role="status">{scriptError}</p>}
@@ -173,7 +175,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     {preview?.kind==='table'&&<TablePreview key={preview.url} text={preview.text??''} separator={/\.tsv$/i.test(preview.name)?'\t':','}/>}
     {preview?.kind==='text'&&preview.page&&<TextFilePreview key={preview.url} preview={preview}/>}
     {preview?.kind==='markdown'&&<div className="body md"><Markdown text={preview.text??''} resourceBase={preview.url} taskId={taskId} linkBase={href}
-      onLocalLink={openLink} onNotice={onError}/></div>}
+      onLocalLink={snapshot?()=>onError('이 버전의 연결 파일은 코드뷰에서 직접 선택해 주세요.'):openLink} onNotice={onError}/></div>}
     {preview?.kind==='pdf'&&frameReady&&<Suspense fallback={<p className="muted" role="status">PDF 뷰어를 불러오는 중…</p>}><PdfPreview key={preview.url} url={preview.url} onNotice={onError}/></Suspense>}
     {preview?.kind==='image'&&frameReady&&<ImagePreview key={preview.url} url={preview.url} name={preview.name}/>}
   </section>;

@@ -1,4 +1,4 @@
-import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff } from './github-cli.ts';
+import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff, githubPrRender } from './github-cli.ts';
 import { pipeline } from 'node:stream/promises';
 import { messageReceipt } from './message-receipt.ts';
 import { taskCodeView } from './code-view.ts';
@@ -312,6 +312,12 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           if (url.pathname === '/api/github/switch') return send(res,200,await switchGithubAccount(input.login));
           if (url.pathname === '/api/github/login') return send(res,202,startGithubLogin());
           if (url.pathname === '/api/github/prs') return send(res,200,await listGithubPrs(input.repo));
+          if(url.pathname==='/api/github/render'){
+            if(typeof input.task_id!=='string'||typeof input.source!=='string')throw new HttpError(400,'작업을 선택해 주세요');
+            const file=await githubPrRender(input.id,input.path,input.login);
+            const href=await previews.snapshot(input.source,input.task_id,file.name,file.bytes,()=>client.kind==='local',previewOwner,async asset=>(await githubPrRender(input.id,input.path,input.login,asset)).bytes);
+            return send(res,200,{href});
+          }
           if (url.pathname === '/api/github/diff') return send(res,200,await githubPrDiff(input.url,input.login,input.repositories));
         }
         throw new HttpError(404,'GitHub 요청을 찾을 수 없습니다.');
@@ -421,6 +427,30 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if(source){const result=await workspaces.trustedCall(source,'/v1/code-view',{...b,openingOwner:previewOwner});return send(res,result.status,result.body);}
         return send(res,200,await taskCodeView(hub,b,false,previewOwner));
       }
+      if(req.method==='POST'&&url.pathname==='/api/code-render') {
+        const b=await readJson(req);
+        if(typeof b.source!=='string'||typeof b.task_id!=='string'||!b.task_id)throw new HttpError(400,'작업공간과 작업 ID가 필요합니다');
+        const source=b.source||workspaces.legacyOwner('task',b.task_id)||localAuthorityId;
+        let result:import('../../shared/code-view.ts').CodeViewResult;
+        if(source){
+          const response=await workspaces.trustedCall(source,'/v1/code-view',{...b,renderFile:true,openingOwner:previewOwner});
+          if(response.status!==200)return send(res,response.status,response.body);
+          result=response.body as typeof result;
+        }else result=await taskCodeView(hub,{...b,renderFile:true},false,previewOwner);
+        if(!result.rendered)throw new HttpError(409,'허브와 러너를 업데이트한 뒤 다시 렌더링해 주세요');
+        if(b.expectedCommit!==result.commit||b.expectedBase!==result.baseId||b.expectedTarget!==result.targetId||b.expectedHead!==result.head)
+          throw new HttpError(409,'코드 비교 기준이 바뀌었습니다. 코드뷰를 새로고침해 주세요');
+        const token=access.token;
+        const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))&&(!source||workspaces.list().some(w=>w.id===source));
+        const href=await previews.snapshot(b.source,b.task_id,result.rendered.name,Buffer.from(result.rendered.base64,'base64'),allowed,previewOwner,async renderAsset=>{
+          let asset:import('../../shared/code-view.ts').CodeViewResult;
+          if(source){const response=await workspaces.trustedCall(source,'/v1/code-view',{task_id:b.task_id,renderResource:result.rendered!.resource,renderAsset,openingOwner:previewOwner});if(response.status!==200)throw new HttpError(response.status,'부속 파일을 읽지 못했습니다');asset=response.body as typeof asset;}
+          else asset=await taskCodeView(hub,{task_id:b.task_id,renderResource:result.rendered!.resource,renderAsset},false,previewOwner);
+          if(!asset.rendered||asset.rendered.revision!==result.rendered!.revision)throw new HttpError(409,'문서의 비교 기준이 바뀌었습니다');
+          return Buffer.from(asset.rendered.base64,'base64');
+        });
+        return send(res,200,{href});
+      }
       if(req.method==='POST'&&url.pathname==='/api/preview/text') {
         const b=await readJson(req);
         if(typeof b.id!=='string'||typeof b.before!=='number')throw new HttpError(400,'텍스트 미리보기와 위치가 필요합니다');
@@ -435,7 +465,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const token=access.token;
         const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))
           && (!source||workspaces.list().some(w=>w.id===source));
-        const document=await previews.prepare(source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,previewOwner);
+        const document=await previews.prepare(b.href.startsWith('/_code_snapshot/')?b.source:source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,previewOwner);
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         return send(res,200,document);
       }
