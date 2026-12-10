@@ -244,7 +244,7 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
 export const startClaude: StartEngine = (opts) => {
   const { sessionId, emit } = opts;
   const prompts = new PromptQueue();
-  const pending = new Map<string, { resolve: (r: PermissionResult) => void; input: Record<string, unknown> }>();
+  const pending = new Map<string, { resolve: (r: PermissionResult) => void; mcp?:import('../../../shared/mcp-consent.ts').McpRegistration; resolving?:boolean; recheck?:()=>Promise<import('../../../shared/permissions.ts').PermissionRequest>; input: Record<string, unknown> }>();
   // The SDK ends an interrupted turn with an error result; report it as an interruption instead.
   let interrupting = false;
   // init repeats on every turn; only the first one starts the session.
@@ -321,13 +321,15 @@ export const startClaude: StartEngine = (opts) => {
         try{if(context?.name===toolName&&context.agent===agentID&&context.input===canonicalInput(input))cwd=context.cwd;}catch{/* Keep manual. */}
         const publish=(permission:import('../../../shared/permissions.ts').PermissionRequest)=>{
           // Inventory lookup may finish after cancellation or engine shutdown.
+          const held=pending.get(approvalId);if(held)held.mcp=permission.mcp;
           if(pending.has(approvalId)&&!signal.aborted)emit({type:'approval_request',sessionId,approvalId,toolName,input,permission});
         };
         if(toolName.startsWith('mcp__')||mcpServer){
-          void claudeToolPermission({toolName,input,toolUseId:toolUseID,mcpServer,agentID,contextVerified:cwd!==undefined,signal,
+          const recheck=()=>claudeToolPermission({toolName,input,toolUseId:toolUseID,mcpServer,agentID,contextVerified:cwd!==undefined,signal,
             blockedPath,suppressAlwaysAllowRule,matchedAskRule,defaultToNo},()=>q.mcpServerStatus(),
-            {excludedUrls:[opts.mcp?.url,opts.connectorMcp?.url].filter((u):u is string=>!!u)})
-            .then(publish).catch(()=>publish({version:1,engine:'claude',method:'claude.'+toolName,kind:'tool',lifetime:'once',toolUseId:toolUseID,supported:false,reasonCode:'tool_inventory_unavailable',reason:'MCP 승인 정보를 확인하지 못했습니다'}));
+            {observer:opts.mcpObserver,cwd:opts.cwd,sdkNames:Object.keys(inheritedMcp),excludedUrls:[opts.mcp?.url,opts.connectorMcp?.url].filter((u):u is string=>!!u)});
+          const held=pending.get(approvalId);if(held)held.recheck=recheck;
+          void recheck().then(publish).catch(()=>publish({version:1,engine:'claude',method:'claude.'+toolName,kind:'tool',lifetime:'once',toolUseId:toolUseID,supported:false,reasonCode:'tool_inventory_unavailable',reason:'MCP 승인 정보를 확인하지 못했습니다'}));
         }else publish(normalizePermission('claude','claude.'+toolName,{...input,cwd,blockedPath,suppressAlwaysAllowRule,matchedAskRule,defaultToNo},toolUseID));
       }),
     },
@@ -481,11 +483,17 @@ export const startClaude: StartEngine = (opts) => {
     },
     resolveApproval: (approvalId, allow, message, answers) => {
       const p = pending.get(approvalId);
-      if (!p) return;
-      pending.delete(approvalId);
-      // AskUserQuestion reads the user's picks from `answers` in its (updated) input.
-      p.resolve(!allow ? { behavior: 'deny', message: message || 'Denied by user' }
-        : answers ? { behavior: 'allow', updatedInput: { ...p.input, answers } } : { behavior: 'allow' });
+      if (!p||p.resolving) return;
+      p.resolving=true;
+      const deliver=(valid:boolean)=>{
+        if(pending.get(approvalId)!==p)return;
+        pending.delete(approvalId);
+        p.resolve(!allow||!valid?{behavior:'deny',message:valid?message||'Denied by user':'MCP 연결이 변경되어 허가를 전달하지 않았습니다'}:
+          answers?{behavior:'allow',updatedInput:{...p.input,answers}}:{behavior:'allow'});
+        if(allow&&!valid)emit({type:'approval_cancelled',sessionId,approvalId});
+      };
+      if(allow&&p.mcp&&p.recheck)return p.recheck().then(q=>deliver(!!q.mcp&&q.mcp.key===p.mcp!.key&&q.mcp.generation===p.mcp!.generation&&q.mcp.fingerprint===p.mcp!.fingerprint&&!!opts.mcpObserver?.current(p.mcp!))).catch(()=>deliver(false));
+      else deliver(!p.mcp||!!opts.mcpObserver?.current(p.mcp));
     },
     close: () => {
       if (closing) return;

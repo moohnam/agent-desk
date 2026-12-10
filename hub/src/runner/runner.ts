@@ -1,3 +1,4 @@
+import {McpRegistrationStore} from './mcp-registration.ts';
 import {PathCompletion} from './path-completion.ts';
 import {homedir} from 'node:os';
 import {AccountProfiles} from './account-profiles.ts';
@@ -53,6 +54,7 @@ export class Runner {
   private emit: (m: RunnerToHub) => void;
   // One entry per session; a replaced or closed adapter's later messages are dropped by identity.
   private sessions = new Map<string, Entry>();
+  private resolvingApprovals=new Set<string>();
   private idleMs: number;
   /** Test override: one start function for every engine. */
   private start: StartEngine | null;
@@ -211,6 +213,7 @@ export class Runner {
     }
     this.receipts?.close();
     this.receipts = undefined;
+    this.mcpRegistrations=undefined;
   }
 
   /**
@@ -379,6 +382,7 @@ export class Runner {
     try { call(adapter).catch(report); } catch (err) { report(err); }
   }
 
+  private mcpRegistrations?:McpRegistrationStore;
   private receipts?: DatabaseSync;
   private receiptPath: string;
   private receiptStore() {
@@ -509,6 +513,7 @@ export class Runner {
               const changed = this.receipts?.prepare('UPDATE receipt SET started=1 WHERE session=? AND id=? AND started=0').run(cmd.sessionId,id).changes;
               if (changed) this.receipt(cmd.sessionId,id,'started');
             }, resume: cmd.resume, fork: cmd.fork, permissionMode: cmd.permissionMode,
+            mcpObserver:(this.mcpRegistrations??=new McpRegistrationStore(this.receiptStore())).session(),
             connectorMcp: cmd.connectorMcp, instructions: cmd.instructions, assistantStreaming: cmd.assistantStreaming, model: cmd.model, effort: cmd.effort, skills: cmd.skills, skillsHome: cmd.skillsHome, skillSnapshotHome, subagents: cmd.subagents, subagentLinks: cmd.subagentLinks, mcp: mcp && cmd.requestCredential ? {...mcp,sessionCredential:cmd.requestCredential} : mcp,
             emit: (m) => { if (this.track(entry, m)) this.emit(m); },
           });
@@ -610,12 +615,22 @@ export class Runner {
       case 'approval_result': {
         const entry = this.sessions.get(cmd.sessionId);
         if (!entry || !entry.live.approvals.some(a=>a.approvalId===cmd.approvalId)) break;
-        entry.live.approvals = entry.live.approvals.filter((a) => a.approvalId !== cmd.approvalId);
-        entry.adapter?.resolveApproval(cmd.approvalId, cmd.allow, cmd.message, cmd.answers);
-        // Legacy hubs accept this receipt envelope and ignore unknown phases.
-        this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'request_receipt',
-          detail:{phase:'approval_resolved',approvalId:cmd.approvalId}}});
-        this.schedule(cmd.sessionId, entry);
+        const key=JSON.stringify([cmd.sessionId,cmd.approvalId]);
+        if(this.resolvingApprovals.has(key))break;
+        this.resolvingApprovals.add(key);
+        const accepted=()=>{
+          this.resolvingApprovals.delete(key);
+          if(this.sessions.get(cmd.sessionId)!==entry)return;
+          entry.live.approvals=entry.live.approvals.filter(a=>a.approvalId!==cmd.approvalId);
+          // Receipt follows engine revalidation, so a cancellation is visible before delivery is retired.
+          this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'request_receipt',detail:{phase:'approval_resolved',approvalId:cmd.approvalId}}});
+          this.schedule(cmd.sessionId,entry);
+        };
+        try{
+          const result=entry.adapter?.resolveApproval(cmd.approvalId,cmd.allow,cmd.message,cmd.answers);
+          if(result&&typeof result.then==='function')void result.then(accepted,()=>{this.resolvingApprovals.delete(key)});
+          else accepted();
+        }catch(error){this.resolvingApprovals.delete(key);throw error;}
         break;
       }
     }

@@ -7,9 +7,9 @@ interface ToolContext {
   blockedPath?:string; suppressAlwaysAllowRule?:boolean; matchedAskRule?:unknown; defaultToNo?:boolean;
   signal:AbortSignal;
 }
-interface ToolOptions { excludedUrls:string[]; timeoutMs?:number }
+interface ToolOptions { excludedUrls:string[]; timeoutMs?:number; observer?:import('./mcp-registration.ts').McpObserver; cwd?:string; sdkNames?:string[] }
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
-const sources=new Set(['user','project','local','dynamic','managed','enterprise','plugin']);
+const sources=new Set(['user','project','local','dynamic','managed','enterprise','plugin','sdk']);
 const deskServers=new Set(['agent-desk-runtime','agent-desk-connections']);
 
 /** Query the live CLI inventory; never derive a connection identity from model-provided names. */
@@ -61,5 +61,15 @@ export async function claudeToolPermission(context:ToolContext,status:()=>Promis
   try{fingerprint=createHash('sha256').update(canonicalInput({name:server.name,source:server.source,transport:config.type,url:url.href})).digest('hex');}
   catch{return no('tool_connection_invalid','MCP 연결 설정을 정확히 비교할 수 없습니다');}
   // Only the endpoint digest leaves this process. Authentication is never read or hashed here.
+  if(options.observer){
+    if(provenance.source==='plugin')return no('tool_connection_unverified','플러그인 제공자의 등록 식별자를 확인할 수 없어 직접 승인이 필요합니다');
+    const source=provenance.source==='user'||provenance.source==='sdk'&&options.sdkNames?.includes(provenance.name)?'user':['project','local'].includes(provenance.source)?'project':undefined;
+    if(!source||source==='project'&&!options.cwd)return no('tool_connection_unverified','지속적으로 식별할 수 있는 등록 출처가 아닙니다');
+    const key=createHash('sha256').update(canonicalInput({engine:'claude',source,sourceId:source==='project'?options.cwd:source,name:provenance.name})).digest('hex');
+    try{
+      const mcp=await options.observer.observe(key,{name:provenance.name,source,fingerprint:createHash('sha256').update(canonicalInput({name:server.name,source,transport:config.type,url:url.href})).digest('hex'),target:String(config.type).toUpperCase()+' '+url.origin,legacyConnection:'claude:mcp:sha256:'+fingerprint});
+      return permissionRequest({...base,supported:true,connection:'claude:mcp:'+mcp.key,tool:matches[0].tool.name,input,mcp})??no('tool_input_invalid','도구 승인 정보를 검증하지 못했습니다');
+    }catch{return no('tool_connection_unverified','MCP 등록이 변경되어 다시 확인해야 합니다');}
+  }
   return permissionRequest({...base,supported:true,connection:'claude:mcp:sha256:'+fingerprint,tool:matches[0].tool.name,input})??no('tool_input_invalid','도구 승인 정보를 검증하지 못했습니다');
 }
