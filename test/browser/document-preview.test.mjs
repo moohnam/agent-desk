@@ -862,3 +862,51 @@ test('long composite labels keep bounded ticks and complete accessible values',a
   assert.ok(await page.$eval('.chart-axis-selects',el=>{const b=el.getBoundingClientRect();return [...el.querySelectorAll('.select-trigger')].every(t=>t.getBoundingClientRect().right<=b.right+1);}), 'long column names keep X selectors inside the mobile controls');
  }finally{await browser?.close();await f.close()}
 });
+
+test('Markdown native copy and selection-menu copy retain list numbering and link destinations',{timeout:30000},async()=>{
+ const f=await fixture('3. 첫 항목\n4. [문서](https://example.com/docs)\n   - 하위 항목');let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body.md ol');
+  const expected='3. 첫 항목\n4. [문서](<https://example.com/docs>)\n  - 하위 항목';
+  assert.equal(await page.$eval('.post.assistant .body.md',el=>{
+   const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);
+   const data=new DataTransfer();el.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data}));
+   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedSelection=text;}}});
+   el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));return data.getData('text/plain');
+  }),expected);
+  await page.waitForSelector('.selection-actions');
+  await page.click('.selection-actions button[title="선택한 줄 복사"]');
+  assert.equal(await page.evaluate(()=>window.copiedSelection),expected);
+ }finally{await browser?.close();await f.close();}
+});
+
+test('Markdown table boundaries and code-only whitespace survive native and menu copy',{timeout:30000},async()=>{
+ const code='  const x = 1;\n    const y = 2;';
+ const f=await fixture('- ```js\n    const x = 1;\n      const y = 2;\n  ```\n\n| 이름 | 주소 |\n| --- | --- |\n| 하나 | [문서](https://example.com) |');let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body.md li pre code');
+  const select=selector=>page.$eval(selector,el=>{
+   const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);
+   const data=new DataTransfer(),event=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data});el.dispatchEvent(event);
+   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedSelection=text;}}});
+   el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));
+   return {handled:event.defaultPrevented,text:event.defaultPrevented?data.getData('text/plain'):getSelection().toString()};
+  });
+  const table=await select('.post.assistant .body.md table');
+  assert.equal(table.handled,true);assert.match(table.text,/이름\t주소\n하나\t\[문서\]\(<https:\/\/example.com>\)/);
+  await page.waitForSelector('.selection-actions');await page.click('.selection-actions button[title="선택한 줄 복사"]');
+  assert.equal(await page.evaluate(()=>window.copiedSelection),table.text);
+  const selected=await select('.post.assistant .body.md li pre code');
+  assert.equal(selected.handled,false);assert.equal(selected.text,code);
+  await page.waitForSelector('.selection-actions');await page.click('.selection-actions button[title="선택한 줄 복사"]');
+  assert.equal(await page.evaluate(()=>window.copiedSelection),code);
+  const list=await select('.post.assistant .body.md li');
+  assert.equal(list.text,'-   const x = 1;\n      const y = 2;');
+  await page.waitForSelector('.selection-actions');await page.click('.selection-actions button[title="선택한 줄 복사"]');
+  assert.equal(await page.evaluate(()=>window.copiedSelection),list.text);
+ }finally{await browser?.close();await f.close();}
+});
