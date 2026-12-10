@@ -16,3 +16,6 @@
 .select-control>select[hidden]{display:none!important}
 .ac .opt{padding:9px 10px}.ac .opt.on{color:var(--text)}
 .ac .opt.on,.finder-list>li.on,.code-source-results button.on{background:var(--sel)}
+
+:root[data-theme="light"] :is(.ac .opt.on,.finder-list>li.on){background:var(--accent);color:var(--accent-text)}
+:root[data-theme="light"] .finder-list>li.on :is(.t b,.s){color:inherit}
