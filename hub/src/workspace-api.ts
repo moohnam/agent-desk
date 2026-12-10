@@ -53,6 +53,8 @@ export const NOTE_CUT_ROUTE = 'POST /tasks/:id/notes/:id/cut';
 
 const routes = [
   'GET /tasks/:id/permission-rules',
+  'GET /tasks/:id/mcp-consents',
+  'POST /tasks/:id/mcp-consents',
   'PUT /tasks/:id/permission-rules',
   'GET /prompt-templates',
   'PUT /prompt-templates',
@@ -92,6 +94,8 @@ const routes = [
   'POST /tasks/:id/interrupt',
   'POST /tasks/:id/close',
   'POST /approvals/:id',
+  'GET /approvals/:id/mcp-consent',
+  'POST /approvals/:id/mcp-consent',
   'POST /questions/:id',
   'GET /runners',
   'POST /runners',
@@ -171,8 +175,10 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
   if (route === 'POST /approvals/:id' && (typeof body.allow !== 'boolean' || (body.message !== undefined && typeof body.message !== 'string'))) throw new HttpError(400,'승인 응답 형식이 잘못되었습니다');
   if (body.permission_mode !== undefined && !['auto','default'].includes(body.permission_mode)) throw new HttpError(400,'승인 모드가 잘못되었습니다');
   switch (route) {
+        case 'GET /tasks/:id/mcp-consents':return reply(200,hub.mcpConnections(id));
+        case 'POST /tasks/:id/mcp-consents':return reply(200,hub.revokeMcpConnection(id,body.key,body.generation));
         case 'GET /tasks/:id/permission-rules':return reply(200,hub.permissionRules(id));
-        case 'PUT /tasks/:id/permission-rules':{if(body.approvalId!==undefined&&typeof body.approvalId!=='string')throw new HttpError(400,'승인 ID가 잘못되었습니다');return reply(200,hub.savePermissionRules(id,body.rules,body.approvalId));}
+        case 'PUT /tasks/:id/permission-rules':{if(body.approvalId!==undefined&&typeof body.approvalId!=='string')throw new HttpError(400,'승인 ID가 잘못되었습니다');return reply(200,hub.savePermissionRules(id,body.rules,body.approvalId,body.mcpReview));}
         case 'GET /path-completions/:id':return reply(200,hub.remotes.pathResult(id));
         case 'POST /path-completions':{
           if(typeof body.directory!=='string'||typeof body.prefix!=='string'||typeof body.directoriesOnly!=='boolean'||(body.runnerId!==undefined&&typeof body.runnerId!=='string'))throw new HttpError(400,'경로 조회 형식이 잘못되었습니다');
@@ -349,6 +355,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         case 'POST /tasks/:id/close':
           hub.closeSession(id);
           return reply(202, { ok: true });
+        case 'GET /approvals/:id/mcp-consent':return reply(200,hub.mcpConnectionReview(id));
+        case 'POST /approvals/:id/mcp-consent':{hub.approveMcpConnection(id,{registration:body.registration,rulesRevision:body.rulesRevision});return reply(200,{ok:true});}
         case 'POST /approvals/:id': {
           const b = body;
           hub.resolveApproval(id, b.allow === true, b.message, answersOf(b.answers));

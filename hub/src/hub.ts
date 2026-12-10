@@ -1,5 +1,8 @@
+import {codeActivities,disposeCodeActivities} from './code-activities.ts';
+import type {McpConnectionReview,McpConsentConfirmation,McpRegistration} from '../../shared/mcp-consent.ts';
+import {McpConsents,canResumeMcpAuto} from './mcp-consent.ts';
 import {matchingRules,type PermissionProof} from '../../shared/permissions.ts';
-import {readPermissionRules,permissionView,savePermissionRules,migratePermissionInputs,privatePermissionRequest} from './permissions.ts';
+import {rebindMcpRules,readPermissionRules,permissionView,savePermissionRules,migratePermissionInputs,privatePermissionRequest} from './permissions.ts';
 import { checkInputSize } from '../../shared/input-limits.ts';
 import {catalogModelTags, catalogProblem, catalogModel, catalogsForTarget, type ModelCatalogs, type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import type { ConnectorBroker, ConnectorExecutionContext } from './connector-broker.ts';
@@ -192,6 +195,7 @@ export class Hub extends DeskCore {
   private localModelsSupported = false;
   private pathAddress?: string;
   private inboundSkillSnapshot?: SkillSnapshot;
+  private mcpConsents:McpConsents;
   /**
    * `runner`: makes the runner connection (by default the daemon's, started if need be).
    * `graceMs`: retained for callers; startup silence no longer settles session state.
@@ -199,6 +203,7 @@ export class Hub extends DeskCore {
   constructor(store: Store, opts: { skills?: SkillStore; runner?: RunnerFactory; graceMs?: number; channelOptions?: ChannelOptions; pathAddress?: string } = {}) {
     super(store, opts.skills ?? new SkillStore());
     migratePermissionInputs(store);
+    this.mcpConsents=new McpConsents(store.database);
     this.pathAddress = opts.pathAddress;
     this.requests = new AgentRequests(this, {
       dispatch: (sessionId, body, skills, steer, inputEventId) => this.connectorContext.run(null, () => this.dispatch(sessionId, body, skills, steer, undefined, undefined, inputEventId)),
@@ -244,6 +249,7 @@ export class Hub extends DeskCore {
 
   /** Stops timers and read-only sources before the owning store is closed. */
   dispose() {
+    disposeCodeActivities(this);
     this.requests.dispose();
     for (const timer of this.resumeTimers.values()) clearImmediate(timer);
     this.resumeTimers.clear();
@@ -1448,12 +1454,76 @@ export class Hub extends DeskCore {
   resolveApproval(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false) {
     return this.atomic(() => this.resolveApprovalInner(approvalId, allow, message, answers, replied));
   }
+  /** All existing scopes for this registration are shown: consent is hub-wide, not thread-wide. */
+  mcpConnectionReview(approvalId:string):McpConnectionReview{
+    const a=this.store.getApproval(approvalId),registration=a?.permission?.mcp;
+    if(!a||a.status!=='pending'||!registration)throw new HttpError(409,'승인할 MCP 연결 요청이 없습니다');
+    const session=this.store.getSession(a.session_id)!;
+    if(session.source!=='app'||a.permission?.engine!==session.engine)throw new HttpError(400,'MCP 연결의 실행 문맥이 일치하지 않습니다');
+    const rules=readPermissionRules(this.store);
+    return {registration,state:this.mcpConsents.state({runnerId:session.runner_id,engine:session.engine},registration),rulesRevision:rules.revision,rules:rules.items.filter(rule=>
+      rule.kind==='tool'&&rule.runnerId===session.runner_id&&(rule.connection===a.permission!.connection||!!registration.legacyConnection&&rule.connection===registration.legacyConnection)&&
+      (rule.engines==='*'||rule.engines.includes(session.engine)))};
+  }
+  private confirmMcpConnection(approvalId:string,review:McpConsentConfirmation){
+    const a=this.store.getApproval(approvalId),r=a?.permission?.mcp;
+    if(!a||a.status!=='pending'||!r)throw new HttpError(409,'승인할 MCP 연결 요청이 없습니다');
+    const session=this.store.getSession(a.session_id)!;
+    if(session.source!=='app'||a.permission?.engine!==session.engine)throw new HttpError(400,'MCP 연결의 실행 문맥이 일치하지 않습니다');
+    this.assertApprovalReply(a);this.requireRunner(session.id);
+    const current=this.mcpConnectionReview(approvalId);
+    if(!review||review.rulesRevision!==current.rulesRevision||
+      review.registration?.key!==r.key||review.registration?.generation!==r.generation||review.registration?.fingerprint!==r.fingerprint)
+      throw new HttpError(409,'연결 또는 적용될 규칙이 달라졌습니다. 최신 내용을 다시 확인해 주세요');
+    const owner={runnerId:session.runner_id,engine:session.engine};
+    try{this.mcpConsents.approve(owner,r,now(),{revision:current.rulesRevision,rules:current.rules});}catch{throw new HttpError(409,'MCP 연결 설정이 달라졌습니다. 새 요청을 확인해 주세요');}
+    return {a,r,owner};
+  }
+  /** A separate UI intent; ordinary allow and Whitelist writes never imply connection consent. */
+  approveMcpConnection(approvalId:string,review:McpConsentConfirmation){
+    return this.atomic(()=>{
+      const {a,r,owner}=this.confirmMcpConnection(approvalId,review);
+      const rebound=rebindMcpRules(this.store,r.legacyConnection,a.permission!.connection!,owner.runnerId,owner.engine);
+      if(rebound)this.publish({type:'permission_rules',revision:rebound});
+      this.resolveApprovalInner(a.id,true);
+      this.resumeMcpWaiters(owner,r);
+    });
+  }
+  private resumeMcpWaiters(owner:{runnerId:string;engine:string},r:McpRegistration){
+      for(const pending of this.store.pendingApprovals()){
+        const q=pending.permission,other=this.store.getSession(pending.session_id);
+        if(!q?.mcp||!other||other.source!=='app'||other.runner_id!==owner.runnerId||other.engine!==owner.engine||q.mcp.key!==r.key||q.mcp.generation!==r.generation)continue;
+        if(!canResumeMcpAuto({state:this.mcpConsents.state(owner,q.mcp),receivedMode:this.mcpConsents.wasAuto(pending.id)?'auto':'default',currentMode:other.permission_mode,waitingForConnectionOnly:true,ordinaryToolApproval:q.supported}))continue;
+        // Offline or foreign-account requests remain pending; the selected consent still commits.
+        try{this.assertApprovalReply(pending);this.requireRunner(other.id);}catch(error){if(error instanceof HttpError)continue;throw error;}
+        this.resolveApprovalInner(pending.id,true);
+      }
+  }
+  mcpConnections(taskId:string){
+    const session=this.store.latestSession(taskId);
+    return session&&['claude','codex'].includes(session.engine)?this.mcpConsents.list({runnerId:session.runner_id,engine:session.engine}):[];
+  }
+  revokeMcpConnection(taskId:string,key:string,generation:number){
+    return this.atomic(()=>{
+      const session=this.store.latestSession(taskId);
+      if(!session||typeof key!=='string'||!Number.isSafeInteger(generation))throw new HttpError(400,'연결 정보를 확인할 수 없습니다');
+      // Same owning-hub write authority as editing hub-wide Whitelist rules.
+      permissionView(this.store,taskId);
+      try{this.mcpConsents.revoke({runnerId:session.runner_id,engine:session.engine},key,generation);}catch{throw new HttpError(409,'연결이 변경되었습니다. 최신 내용을 확인해 주세요');}
+      return this.mcpConnections(taskId);
+    });
+  }
   permissionRules(taskId:string) { return permissionView(this.store,taskId); }
-  savePermissionRules(taskId:string,input:unknown,approvalId?:string) {
+  savePermissionRules(taskId:string,input:unknown,approvalId?:string,mcpReview?:McpConsentConfirmation) {
     return this.atomic(()=>{
       const approval=approvalId?this.store.getApproval(approvalId):undefined;
       if(approvalId&&(!approval||approval.task_id!==taskId||approval.status!=='pending'))throw new HttpError(409,'요청이 이미 처리되었거나 만료됐습니다');
-      if(approval) this.assertApprovalReply(approval);
+      if(approval) {
+        this.assertApprovalReply(approval);
+        const session=this.store.getSession(approval.session_id)!;
+        if(mcpReview)this.confirmMcpConnection(approval.id,mcpReview);
+        if(approval.permission?.mcp&&this.mcpConsents.state({runnerId:session.runner_id,engine:session.engine},approval.permission.mcp)!=='approved')throw new HttpError(409,'먼저 이 MCP 연결을 명시적으로 승인해 주세요');
+      }
       const saved=savePermissionRules(this.store,taskId,input,approval?.permission);
       if(approval){
         const session=this.store.getSession(approval.session_id)!;
@@ -1461,8 +1531,10 @@ export class Hub extends DeskCore {
         if(!hits.length)throw new HttpError(400,'추가한 규칙으로 현재 요청 전체를 허가할 수 없습니다');
         this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{rules:hits,revision:saved.revision,at:now()});
       }
-      this.publish({type:'permission_rules',revision:saved.revision});
-      return saved;
+      if(mcpReview&&approval?.permission?.mcp){const session=this.store.getSession(approval.session_id)!;const r=approval.permission.mcp;rebindMcpRules(this.store,r.legacyConnection,approval.permission.connection!,session.runner_id,session.engine);this.resumeMcpWaiters({runnerId:session.runner_id,engine:session.engine},r);}
+      const result=permissionView(this.store,taskId);
+      this.publish({type:'permission_rules',revision:result.revision});
+      return result;
     });
   }
   private resolveApprovalInner(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false, proof?:PermissionProof) {
@@ -1472,6 +1544,7 @@ export class Hub extends DeskCore {
     if (approval.tool_name === REQUEST_TOOL) { this.requests.resolveRequest(approval, allow, message); return; }
     this.requireRunner(approval.session_id);
     this.store.setApprovalStatus(approvalId, allow ? 'allowed' : 'denied');
+    this.mcpConsents.forgetWaiter(approvalId);
     this.publish({ type: 'approval', approval: { ...approval, status: allow ? 'allowed' : 'denied' } });
     this.addEvent(approval.session_id, approval.task_id, 'approval',
       { approvalId, toolName: approval.tool_name, decision: allow ? 'allowed' : 'denied', message,
@@ -1486,6 +1559,7 @@ export class Hub extends DeskCore {
       this.store.upsertRunner(m.runnerId, m.host, m.capabilities);
       this.runnerCloses = !!m.capabilities.close;
       this.localOutputStream = m.outputStream;
+      if(m.capabilities.codeOpeningContext===1)this.afterCommit(()=>this.runner.handle({type:'code_activity_sync',sessionId:'code-context'}));
       this.localModelCatalogs = structuredClone(m.capabilities.modelCatalogs ?? {});
       this.localModelLabel = m.host;
       this.localModelsSupported = m.capabilities.modelCatalogs !== undefined;
@@ -1502,6 +1576,18 @@ export class Hub extends DeskCore {
     if (!session) return;
     const taskId = session.task_id;
     switch (m.type) {
+      case 'code_activity_epoch_confirm': {
+        const ack=codeActivities(this).confirmEpoch(m);
+        if(ack!==undefined)this.afterCommit(()=>this.runner.handle({type:'code_activity_ack',sessionId:session.id,epoch:m.epoch,seq:ack}));
+        break;
+      }
+      case 'code_activity': {
+        const activities=codeActivities(this),ack=activities.accept(session.id,m.receipt);
+        const challenge=activities.epochChallenge(session.id,m.receipt.epoch);
+        if(challenge)this.afterCommit(()=>this.runner.handle(challenge));
+        if(ack)this.afterCommit(()=>this.runner.handle({type:'code_activity_ack',sessionId:session.id,epoch:m.receipt.epoch,seq:ack}));
+        break;
+      }
       case 'engine_session':
         this.store.updateSession(session.id, { engine_session_id: m.engineSessionId });
         break;
@@ -1542,7 +1628,8 @@ export class Hub extends DeskCore {
         this.drain(session.id);
         break;
       case 'approval_request': {
-        const permission=privatePermissionRequest(this.store,m.permission);
+        let permission=privatePermissionRequest(this.store,m.permission);
+        if(permission?.mcp&&permission.engine!==session.engine)permission=undefined;
         const known=this.store.getApproval(m.approvalId);
         if(known) {
           if(known.session_id!==session.id||known.tool_name!==m.toolName||JSON.stringify(known.input)!==JSON.stringify(m.input)||JSON.stringify(known.permission)!==JSON.stringify(permission))break;
@@ -1562,7 +1649,14 @@ export class Hub extends DeskCore {
         this.store.createApproval(approval);
         if(approval.permission)this.store.setApprovalPermission(approval.id,approval.permission);
         this.connectorBroker?.bindApproval(approval.id, session.id);
-        if(session.permission_mode==='default' && session.source==='app' && approval.permission?.supported) {
+        const consent=permission?.mcp?this.mcpConsents.observe({runnerId:session.runner_id,engine:session.engine},permission.mcp):undefined;
+        if(permission?.mcp)this.mcpConsents.rememberWaiter(approval.id,session.permission_mode==='auto'&&consent==='required');
+        if(consent==='approved'&&session.permission_mode==='auto'&&session.source==='app'&&permission?.engine===session.engine){
+          let authorized=true;
+          try{this.assertApprovalReply(approval);this.requireRunner(session.id);}catch(error){if(!(error instanceof HttpError))throw error;authorized=false;}
+          if(authorized){this.resolveApprovalInner(approval.id,true);break;}
+        }
+        if(session.permission_mode==='default' && session.source==='app' && approval.permission?.supported && (consent===undefined||consent==='approved')) {
           const rules=readPermissionRules(this.store),task=this.store.getTask(taskId)!;
           const hits=matchingRules(approval.permission,rules.items,{engine:session.engine,runnerId:session.runner_id,taskId,projectId:task.project_id});
           if(hits.length){
@@ -1587,6 +1681,7 @@ export class Hub extends DeskCore {
             { approvalId: m.approvalId, toolName: approval.tool_name, decision: 'cancelled',...(m.reason?{reason:m.reason}:{}) });
         }
         this.store.clearApprovalDelivery(m.approvalId,session.id);
+        this.mcpConsents.forgetWaiter(m.approvalId);
         this.settleApprovals(session.id);
         break;
       }

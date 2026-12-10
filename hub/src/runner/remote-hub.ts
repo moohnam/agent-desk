@@ -465,6 +465,7 @@ export class RemoteRunners implements RunnerPort {
     this.modelSupport.set(id, input.modelCatalogs !== undefined);
     this.db.exec('SAVEPOINT remote_exchange');
     try {
+      this.store.upsertRunner(id,peer.address,{engines:input.engines,codeOpeningContext:input.codeOpeningContext===1?1:undefined});
       this.db.prepare('DELETE FROM remote_command WHERE runner_id = ? AND seq <= ?').run(id, input.commandAck);
       for (const item of input.events) if (item.seq > peer.event_ack && !unreadable.has(item.seq)) {
         const value=validated.get(item.seq)!;

@@ -13,7 +13,7 @@ import puppeteer from 'puppeteer-core';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 const dist=resolve(import.meta.dirname,'../../web/dist');
-async function fixture(deleted=false, browse=false){
+async function fixture(deleted=false, browse=false, context){
  const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
  const data=interactionData(2,'short');
  data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [상대 위치](a.ts:350:1) · [설정 열기](${project}/settings.json)`;
@@ -42,9 +42,26 @@ async function fixture(deleted=false, browse=false){
     if(url.pathname==='/api/tasks/t9/events')body={events:data.data[9],more:false};
     if(url.pathname==='/api/code-view'){
      calls.push(input);assert.equal(typeof input.source,'string','runner source must survive source-view options');
-     body=browse?await taskCodeView(hub,input):deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
+     body=browse?await taskCodeView(hub,{...input,openingContext:undefined}):deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
       :input.href||input.sourceView?{...base,path:'a.ts',source,line:350}
       :input.path?{...base,path:'a.ts',diff}:base;
+    }
+    if(url.pathname==='/api/code-view'&&context){
+      const opening={version:1,revision:'1',handle:'test-handle',mode:context.mode,worktree:project,...(context.mode==='commit'?{commit:'e765797'.padEnd(40,'0')}:context.mode==='pr'?{pr:'https://github.com/example/repo/pull/7',prRepositories:['fork/repo']}:{})};
+      body=context.mode==='pr'&&input.openingContext?{root:project,head:null,files:[],opening}:{...base,...(opening.commit?{commit:opening.commit}:{}),path:'a.ts',diff,...(input.openingContext?{opening}:{})};
+      if(input.openingContext&&context.notice)body.opening.notice=context.notice;
+      if(input.openingContext&&context.partial)body.opening.partial=true;
+    }
+    if(context&&url.pathname==='/api/github/accounts')body={accounts:[{login:'test',active:true,valid:true}],environmentToken:false};
+    if(context&&url.pathname==='/api/github/diff'){context.diffRequests??=[];context.diffRequests.push(input);}
+    if(context&&url.pathname==='/api/github/diff')body={diff:'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n'+diff};
+    if(context?.render&&url.pathname==='/api/github/diff')body={diff:'diff --git a/guide.md b/guide.md\nindex aaaaaaa..bbbbbbb 100644\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-old\n+selected\n',renderId:'version-1'};
+    if(context?.render&&url.pathname==='/api/github/render'){
+     context.renderRequest=input;body={href:await previews.snapshot(input.source,input.task_id,'guide.md',Buffer.from('# selected PR'),()=>true)};
+    }
+    if(url.pathname==='/api/code-render'){
+     const value=await taskCodeView(hub,{...input,renderFile:true});
+     body={href:await previews.snapshot(input.source,input.task_id,value.rendered.name,Buffer.from(value.rendered.base64,'base64'),()=>true)};
     }
     if(url.pathname==='/api/file-path')body={path:await workspaceDocumentPath(hub,url.searchParams.get('task_id'),url.searchParams.get('href'))};
     if(url.pathname==='/api/file-download'){
@@ -52,7 +69,7 @@ async function fixture(deleted=false, browse=false){
      try{res.writeHead(200,{'content-type':'application/octet-stream'});res.end(await value.file.readFile());}finally{await value.file.close();}return;
     }
     if(url.pathname==='/api/open')opens.push(input);
-    if(url.pathname==='/api/preview'&&browse){
+    if(url.pathname==='/api/preview'&&(browse||context?.render)){
      if(req.method==='POST')body=await previews.prepare(input.source,input.task_id,input.href,input.refresh===true,()=>true);
      if(req.method==='PUT'){previews.renew(input.id);body={ok:true};}
      if(req.method==='DELETE'){await previews.release(input.id);body={ok:true};}
@@ -506,6 +523,8 @@ test('코드 창에서 Git 없는 작업 폴더의 하위 파일 원문을 연�
   await page.click(nav+' [title="removed.ts"]');
   await page.waitForSelector('.code-view > p[role="alert"]');
   await page.locator(nav+' [title="보고서#1.pdf"]').click();
+  await page.waitForFunction(()=>document.querySelector('.code-view')?.textContent.includes('텍스트로 표시할 수 없는 파일입니다.'));
+  await page.locator('[aria-label="파일 렌더링"]').click();
   await page.waitForFunction(()=>document.querySelector('.pdf-preview-page .textLayer')?.textContent.includes('LiteralPage'));
   assert.ok(await page.$eval('.pdf-preview-page canvas',canvas=>canvas.width>0 && canvas.height>0));
   assert.ok(!f.calls.some(input=>input.path==='보고서#1.pdf'));
@@ -515,9 +534,13 @@ test('코드 창에서 Git 없는 작업 폴더의 하위 파일 원문을 연�
   };
   await reopenCode();
   await page.click(nav+' [title="'+imageName+'"]');
+  await page.locator('[aria-label="파일 렌더링"]').click();
   await page.waitForFunction(name=>[...document.querySelectorAll('.image-preview img')].some(img=>img.alt===name && img.naturalWidth>0),{},imageName);
   await reopenCode();
   await page.click(nav+' [title="보고서%20초안.md"]');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"]')?.textContent.includes('literal percent filename'));
+  assert.ok(await page.$('.code-panel'));
+  await page.locator('[aria-label="파일 렌더링"]').click();
   await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].some(card=>card.textContent.includes('literal percent filename')));
   await reopenCode();
   await page.click(nav+' [title="Dockerfile.dev#L2"]');
@@ -546,8 +569,10 @@ test('코드 창에서 Git 없는 작업 폴더의 하위 파일 원문을 연�
   await rm(join(f.project,'new.ts'));
   assert.equal(await requestSource('new.ts'),404);
   await page.click(nav+' [title="guide.md"]');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"]')?.textContent.includes('[문서 안 코드]'));
+  await page.locator('[aria-label="파일 렌더링"]').click();
   await page.waitForSelector('.document-card a.local-link');
-  assert.equal(f.calls.some(input=>input.path==='guide.md'),false);
+  assert.equal(f.calls.some(input=>input.path==='guide.md'),true);
   assert.equal(f.calls.some(input=>input.href),false);
  }finally{await browser?.close();await f.close();}
 });
@@ -882,5 +907,83 @@ for(const scenario of ['인증 만료','조회 실패','외부 계정 전환','�
    await page.waitForSelector('.code-pr-pane [role="alert"]');
    assert.equal(await page.$('[aria-label="PR 변경 내용"]'),null);
   }
+ }finally{await browser?.close();await f.close();}
+});
+
+for(const mode of ['working','commit','pr'])test('thread context opens '+mode+' immediately and keeps manual selection',async()=>{
+ const context={mode,partial:true,notice:mode==='working'?undefined:'마지막으로 확인된 작업입니다. 이후 작업은 확인되지 않았습니다.'};
+ const f=await fixture(false,false,context);let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(8000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.$eval('[data-post="20"]',node=>node.click());await page.waitForSelector('button.code-view-toggle');await page.click('button.code-view-toggle');
+  const diffSelector=mode==='pr'?'[aria-label="선택한 PR 파일 변경 내용"]':'[aria-label="파일 diff"]';
+  await page.waitForSelector(diffSelector+' .add');
+  assert.match(await page.$eval(diffSelector,node=>node.textContent),/value1 = 1/);
+  if(mode!=='working')assert.match(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지/);
+  else assert.doesNotMatch(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지/);
+  if(mode==='working')assert.match(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/확인하지 못한 수정이 있어 파일 목록이 일부만 표시될 수 있습니다/);
+  assert.ok(f.calls.some(call=>call.openingContext===true));
+  assert.equal(f.calls.filter(call=>call.browseFiles&&!call.openingContext).length,0,'no intermediate folder request');
+  if(mode==='pr'){
+   assert.deepEqual(context.diffRequests.at(-1).repositories,['fork/repo']);
+   await page.click('[aria-label="변경 기준"]');
+   await page.locator('[aria-label="비교 대상 검색"]').fill('branch:');
+   await page.waitForFunction(()=>document.querySelector('.finder-list')?.textContent.includes('feat/account-menu'));
+   assert.ok(f.calls.some(call=>call.metadataOnly),'PR opening must load actual branch metadata');
+   await page.locator('[aria-label="비교 대상 검색"]').fill('https://github.com/other/repo/pull/9');
+   await page.keyboard.press('Enter');
+   await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('/pull/9'));
+   await page.waitForSelector('[aria-label="선택한 PR 파일 변경 내용"] .add');
+   assert.equal(context.diffRequests.at(-1).url,'https://github.com/other/repo/pull/9');
+   assert.equal(context.diffRequests.at(-1).repositories,undefined);
+  }
+  context.mode=mode==='working'?'commit':'working';
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  assert.equal(f.calls.filter(call=>call.openingContext===true).length,1,'focus cannot replace current selection');
+  await page.click('[aria-label="최근 작업 열기"]');await page.waitForFunction(()=>document.querySelector('[aria-label="파일 diff"] .add'));
+  assert.ok(f.calls.filter(call=>call.openingContext===true).length>=2);
+ }finally{await browser?.close();await f.close();}
+});
+
+test('렌더링은 HTML 원문을 먼저 보여 주고 선택한 커밋의 Markdown을 연다',{timeout:30_000},async()=>{
+ const f=await fixture(false,true);let browser;
+ try{
+  const git=(...args)=>execFileSync('git',['-C',f.project,...args],{encoding:'utf8'}).trim();
+  git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+  await writeFile(join(f.project,'guide.md'),'# old');await writeFile(join(f.project,'page.html'),'<h1>hello</h1>');await writeFile(join(f.project,'blob.bin'),Buffer.from([0,1]));
+  git('add','.');git('commit','-qm','baseline');
+  await writeFile(join(f.project,'guide.md'),'# selected');git('commit','-qam','selected document');const sha=git('rev-parse','HEAD');
+  await writeFile(join(f.project,'guide.md'),'# working');
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post="20"]');await page.$eval('[data-post="20"]',el=>el.click());await page.locator('button.code-view-toggle').click();
+  await page.locator('nav [title="page.html"]').click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"]')?.textContent.includes('<h1>hello</h1>'));
+  assert.equal(await page.$('.document-card'),null);
+  await page.locator('nav [title="blob.bin"]').click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"]')?.textContent.includes('텍스트로 표시할 수 없는 파일'));
+  assert.equal(await page.$eval('[aria-label="파일 렌더링"]',el=>el.disabled),true);
+  await page.locator('[aria-label="변경 기준"]').click();await page.locator('[aria-label="비교 대상 검색"]').fill('commit: selected document');await page.waitForSelector('[data-source="commit"][data-value="'+sha+'"]');await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 diff"]')?.textContent.includes('selected'));
+  await page.locator('[aria-label="파일 렌더링"]').click();
+  await page.waitForFunction(()=>document.querySelector('.document-card .md h1')?.textContent==='selected');
+  assert.equal(await page.$('.code-panel'),null);
+  assert.ok(f.calls.some(input=>input.commit===sha));
+ }finally{await browser?.close();await f.close();}
+});
+
+test('PR 렌더링 버튼은 선택 파일과 표시 버전을 전달하고 고정 문서 창을 연다',{timeout:20_000},async()=>{
+ const context={mode:'pr',render:true},f=await fixture(false,false,context);let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post="20"]');await page.$eval('[data-post="20"]',el=>el.click());await page.locator('button.code-view-toggle').click();
+  await page.waitForSelector('[aria-label="선택한 PR 파일 변경 내용"] .add');
+  assert.equal(await page.$('.document-card'),null);
+  await page.locator('[aria-label="PR 파일 렌더링"]').click();
+  await page.waitForFunction(()=>document.querySelector('.document-card .md h1')?.textContent==='selected PR');
+  assert.equal(context.renderRequest.id,'version-1');assert.equal(context.renderRequest.path,'guide.md');assert.equal(context.renderRequest.login,'test');
  }finally{await browser?.close();await f.close();}
 });
