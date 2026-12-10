@@ -580,7 +580,6 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
               : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일'} />
         </div>
-        <ImageAttachments draft="drawer" images={images.images} disabled={busy} onEdit={() => { revision.current++; }} />
         {noteAttachment && <div className="note-attachment">
           <NotePreview note={noteAttachment} />
           <button type="button" className="icon-btn" title="메모 첨부 해제" aria-label="메모 첨부 해제" disabled={busy}
@@ -589,6 +588,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
         <Preview ok={hint.ok} rows={hint.rows} />
         {error && <p className="error">{error}</p>}
         <div className="cmp-actions">
+          <ImageAttachments draft="drawer" images={images.images} disabled={busy} onEdit={() => { revision.current++; }} />
           {showTargetSelector&&<div className="cmp-target"><Select className="input" aria-label="새 지시의 실행 대상" value={target} onChange={e=>{revision.current++;setTarget(e.target.value);}}>
             {target&&target!=='auto'&&!sources.some(s=>s.id===target)&&<option value={target}>연결되지 않은 공유 실행 대상</option>}
             <option value="auto">새 지시의 실행 대상 (자동)</option><option value="">이 허브 · 로컬/원격 러너</option>
@@ -629,16 +629,17 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
 
 // ── 스레드 답글 상자 ──
 
-export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, ...input }:
+export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, ...input }:
   Omit<Parameters<typeof ComposeField>[0], 'mentions' | 'rows' | 'completionSlot'> & {
     submitLabel: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
-    stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode;
+    stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode; attachments?: ReactNode;
   }) {
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   return <>
     <ComposeField {...input} completionSlot={completionSlot} mentions="refer" rows={2} />
     {children}
     <div className="reply-tools">
+      {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={onStop}><Square /> <kbd>s</kbd></button>}
       <button className="btn primary" disabled={submitDisabled} onClick={onSendClick}>{submitLabel}</button>
@@ -832,13 +833,12 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       )}
       <AnswerDestination taskId={task.id} />
       <div className="to"><b>@{name}</b>에게 답글 · {task.project_name}#{task.seq}</div>
-      <ReplyComposer imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+      <ReplyComposer attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
-        <ImageAttachments draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />
         {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>

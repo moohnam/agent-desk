@@ -18,6 +18,11 @@ const SAVE_MS = 300;
 
 const drafts = new Map<string, Draft>(load());
 const listeners = new Set<() => void>();
+const draftListeners = new Set<() => void>();
+export function subscribeDraftChanges(listener: () => void) {
+  draftListeners.add(listener);
+  return () => { draftListeners.delete(listener); };
+}
 /** Per key, the boxes showing it, told when another window changes or drops it. */
 const keyListeners = new Map<string, Set<(value: unknown) => void>>();
 /** Keys this window changed since it last saved; only these are written. */
@@ -71,8 +76,9 @@ let snapshot = taskSet();
 function taskSet(): Set<string> {
   return new Set([...drafts].filter(([k, d]) => (k.startsWith('reply:') || k.startsWith('images:reply:')) && d.taskId).map(([, d]) => d.taskId!));
 }
-/** Recomputes the task set, and tells listeners only when it changed (not on every keystroke). */
+/** Draft subscribers see every change; task subscribers only see changes to the task set. */
 function notify() {
+  draftListeners.forEach(listener => listener());
   const next = taskSet();
   if (next.size !== snapshot.size || [...next].some((t) => !snapshot.has(t))) {
     snapshot = next;

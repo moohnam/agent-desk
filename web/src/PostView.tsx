@@ -25,6 +25,8 @@ import { NotePreview } from './NotePreview.tsx';
 import type { Approval, HubEvent, Post, Question, TaskView } from './types.ts';
 import type { NoteContext, Subagent } from '../../shared/api.ts';
 import { SubagentChips } from './subagents.tsx';
+import { SentImages } from './imageAttachments.tsx';
+import { sentImages } from './sentImages.ts';
 
 interface Props {
   post: Post;
@@ -133,14 +135,19 @@ function PostViewInner(props: Props) {
   const text = String(p.text ?? '');
   const canEditNote = !!inThread && isNote && !p.clipped;
   const [editing, setEditing] = useState(false);
+  const [failedImageText,setFailedImageText] = useState<string | null>(null);
   const onLocalLink = useMemo(() => openLink(post.taskId, props.onError), [post.taskId, props.onError]);
   // Keep the body element stable across selection, clock and unrelated task updates.
   // Markdown parsing and clamped-height measurement then only run for changed content.
   const body = useMemo(() => post.kind === 'alert' ? (
     <>{p.detail?.message ?? '작업이 중단되었습니다.'}
       {Array.isArray(p.detail?.texts) && <ul className="dropped">{p.detail.texts.map((t: string, i: number) => <li key={i}>{t}</li>)}</ul>}</>
-  ) : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
-    : richText(text), [post.kind, isNote, p, text, onLocalLink, props.onError]);
+  ) : post.kind === 'user' && !isNote ? (() => {
+    // Pasted images travel as an appended path line; show them as thumbnails instead.
+    const sent = failedImageText === text ? {text,paths:[]} : sentImages(text);
+    return <><Markdown text={sent.text} emoji={!p.request} mentions taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} /><SentImages paths={sent.paths} onError={() => setFailedImageText(text)} /></>;
+  })() : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
+    : richText(text), [post.kind, isNote, p, text, failedImageText, onLocalLink, props.onError]);
   const copyText = (post.kind === 'assistant' || post.kind === 'user' || post.kind === 'question') && typeof p.text === 'string' ? p.text : '';
   // Message links are copied from the card's right-click menu, so the header keeps a single copy button.
   const linkable = !!task && task.kind !== 'note' && !props.speaker && (post.kind === 'user' || post.kind === 'assistant');

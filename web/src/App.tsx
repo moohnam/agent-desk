@@ -1,3 +1,4 @@
+import { AttachmentImageContext, AttachmentImagePane, type AttachmentImage } from './AttachmentImagePane.tsx';
 import { isPermissionApproval } from './PermissionApproval.tsx';
 import { SelectionActions } from './SelectionActions.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
@@ -134,6 +135,8 @@ export function App() {
   const guardPermission=(action:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}});return true};
   const [threadTask, setThreadTask] = useState<string | null>(null);
   const references = useThreadReferences(threadTask, hub.gone);
+  const [attachmentImage,setAttachmentImage] = useState<{image:AttachmentImage;fullscreen:boolean} | null>(null);
+  useEffect(() => { setAttachmentImage(null); }, [threadTask]);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
   const [referenceTask, setReferenceTask] = useState<string | null>(null);
   /** The thread column sits right of this column (or last, when unset or deleted). */
@@ -643,13 +646,13 @@ export function App() {
   const paneWidth = Math.max(Math.round(workspaceWidth * split / 100), PANE_MIN_PX);
   const paneCover = workspaceWidth - paneWidth < DECK_MIN_PX;
   const canReference = floatThread && !paneCover;
-  const codeVisible = !!codeTask && codeTask === threadTask && hub.tasks.has(codeTask);
+  const codeVisible = !attachmentImage && !!codeTask && codeTask === threadTask && hub.tasks.has(codeTask);
   const canPinPosts = canReference || phone;
   const documentOverlay = !canReference && (phone || !!references.files?.length || codeVisible);
   const canRead = canReference || documentOverlay;
-  const referencesVisible = !codeVisible && canRead && references.open && !!threadTask && hub.tasks.has(threadTask);
+  const referencesVisible = !attachmentImage && !codeVisible && canRead && references.open && !!threadTask && hub.tasks.has(threadTask);
   // The subagent pane takes the same place: opening the pinned posts or the code view closes it.
-  const subagentsVisible = !!subagentTask && subagentTask === threadTask && canReference && !codeVisible && !referencesVisible
+  const subagentsVisible = !attachmentImage && !!subagentTask && subagentTask === threadTask && canReference && !codeVisible && !referencesVisible
     && hub.tasks.has(subagentTask);
   useEffect(() => { if (codeVisible || referencesVisible) setSubagentTask(null); }, [codeVisible, referencesVisible]);
   useLayoutEffect(() => { window.dispatchEvent(new Event(PANE_VISIBILITY_EVENT)); }, [referencesVisible,codeVisible,subagentsVisible]);
@@ -937,6 +940,7 @@ export function App() {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
     if (!task) return;
+    setAttachmentImage(null);
     const cwd=task.cwd ?? projectsById.get(task.project_id)?.root_path;
     setDrawer(false);
     if(threadTask!==taskId)openThread(taskId);
@@ -1466,6 +1470,7 @@ export function App() {
     showNewest(deck[k].id);
   };
   const openSearch = () => {
+    setAttachmentImage(null);
     if (phone) { setToast('검색은 PC 화면에서 쓸 수 있습니다.'); return; }
     if (activeCol?.id !== SEARCH) searchOrigin.current = activeCol?.id;
     glideStop.current?.();
@@ -1524,6 +1529,7 @@ export function App() {
   };
 
   const toggleReferences = () => {
+    if (attachmentImage) { setAttachmentImage(null); references.show(true); return; }
     if (codeVisible) { closeCode(); references.show(true); return; }
     if (!canRead || !threadTask) return;
     if (phone && !references.ids.length && !references.files?.length) {
@@ -1534,6 +1540,7 @@ export function App() {
     references.show(!references.open);
   };
   const toggleSubagents = () => {
+    setAttachmentImage(null);
     if (subagentsVisible) { closeSubagents(); return; }
     if (!threadTask) return;
     if (!canReference) { setToast('서브 에이전트 창은 스레드를 옆에 띄운 넓은 화면에서 열 수 있습니다.'); return; }
@@ -1549,6 +1556,7 @@ export function App() {
     if (canReference) setSubagentReveal(r => ({ key: subagentKey(s), n: (r?.n ?? 0) + 1 }));
   };
   const togglePostReference = (post: Post) => {
+    setAttachmentImage(null);
     if (!canPinPosts || threadTask !== post.taskId) return;
     if (!references.ids.includes(post.id)) setDrawer(false);
     closeCode(); references.toggle(post.id);
@@ -1705,10 +1713,11 @@ export function App() {
         else setPermissionContext({taskId: threadTaskView.id, opening: crypto.randomUUID()});
       } : undefined;
   const toggleThreadCode = () => {
+    setAttachmentImage(null);
     if (codeVisible) closeCode();
     else if (threadTask) setCodeRequest(startCodeOpening(threadTask));
   };
-  const searchCovered = codeVisible || referencesVisible || subagentsVisible || (activeCol?.id === THREAD && (!floatThread || paneCover));
+  const searchCovered = !!attachmentImage || codeVisible || referencesVisible || subagentsVisible || (activeCol?.id === THREAD && (!floatThread || paneCover));
   /** One deck column; the thread is drawn outside the deck when it floats. */
   const renderColumn = (col: DeckColumn, i: number) => {
     const isThread = col.id === THREAD;
@@ -1813,7 +1822,7 @@ export function App() {
   };
 
   return (
-    <div className="app">
+    <AttachmentImageContext value={(image,fullscreen=false) => setAttachmentImage({image,fullscreen})}><div className="app">
       <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
         onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
           const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
@@ -1909,7 +1918,8 @@ export function App() {
               openThread(task.id, { from: columns.find((c) => !c.channelId && isAllFilter(c.filter))?.id });
             }} />
         )}
-        <div className="deck-space" inert={drawerOverlays}>
+        <div className="deck-space" inert={drawerOverlays && !attachmentImage}>
+        {attachmentImage && <AttachmentImagePane key={attachmentImage.image.id} image={attachmentImage.image} fullscreen={attachmentImage.fullscreen || phone} onClose={() => setAttachmentImage(null)} />}
         {canRead && threadTaskView && (referencesVisible || (referenceTask === threadTask && (references.ids.length > 0 || !!references.files?.length))) && <ThreadReferences key={threadTaskView.id} task={threadTaskView}
           visible={referencesVisible}
           ids={references.ids} files={references.files} order={references.order} fileFocus={references.fileFocus} onMove={references.move} onResolveFile={references.resolveFile}
@@ -1933,7 +1943,7 @@ export function App() {
         </CodePanelBoundary>}
         {subagentsVisible && threadTaskView && <SubagentPanel key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}
           projectColor={projectColor(threadTaskView.project_id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
-        <ColumnDeck inactive={referencesVisible || codeVisible || subagentsVisible} phone={phone} elementRef={deckRef}>
+        <ColumnDeck inactive={!!attachmentImage || referencesVisible || codeVisible || subagentsVisible} phone={phone} elementRef={deckRef}>
           {deck.map((col, i) => (col.id === SEARCH || (floatThread && col.id === THREAD) ? null : renderColumn(col, i)))}
           {!phone && editable && (
             <button className="add-col" title="컬럼 추가 (c)" onClick={() => setColumnDialog({})}>
@@ -2032,6 +2042,6 @@ export function App() {
         onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
       {workspaceOpen && <WorkspaceDialog value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
-    </div>
+    </div></AttachmentImageContext>
   );
 }
