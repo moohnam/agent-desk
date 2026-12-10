@@ -4,25 +4,36 @@ import { Images, X } from 'lucide-react';
 import { PHONE, useMedia } from './media.ts';
 import { AttachmentImageContext, type AttachmentImage } from './AttachmentImagePane.tsx';
 
-function Thumbnail({src,name,image,onOpen,fullscreen=false}: {src?: string; name: string; image?: AttachmentImage; onOpen?: () => void; fullscreen?: boolean}) {
+function Thumbnail({src,name,image,onOpen,onError,fullscreen=false}: {src?: string; name: string; image?: AttachmentImage; onOpen?: () => void; onError?: () => void; fullscreen?: boolean}) {
   const [broken,setBroken] = useState(false);
   const openImage = useContext(AttachmentImageContext);
   const phone = useMedia(PHONE);
   if (!src || broken) return <span className="thumb"><span className="thumb-empty" aria-hidden="true" /></span>;
   return <button type="button" className="thumb" onClick={() => { if (image) { openImage(image,fullscreen || phone); onOpen?.(); } }} aria-label={`${name} 크게 보기`}>
-    <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />
+    <img src={src} alt="" draggable={false} onError={() => {setBroken(true);onError?.();}} />
   </button>;
 }
 
 import { api, workspaceOperationId } from './api.ts';
-import { getDraft, setSharedDraft, useDraftSync } from './drafts.ts';
+import { getDraft, setSharedDraft, subscribeDraftChanges, useDraftSync } from './drafts.ts';
 import { pathText } from './files.ts';
 import { MAX_DRAFT_IMAGES, MAX_IMAGE_BYTES } from '../../shared/image-attachments.ts';
 
 export interface ImageAttachment { id: string; name: string; status: 'uploading' | 'ready' | 'failed'; path?: string; error?: string }
 const files = new Map<string, File>();
 /** This tab's pasted bytes, shown before the upload finishes and kept after it. */
-const previews = new Map<string, string>();
+const previews = new Map<string, {draft:string;url:string}>();
+subscribeDraftChanges(() => {
+  if (!previews.size) return;
+  const live = new Map<string, Set<string>>();
+  for (const [id,preview] of previews) {
+    if (!live.has(preview.draft)) live.set(preview.draft,new Set(draftImages(preview.draft).map(image => image.id)));
+    if (live.get(preview.draft)!.has(id)) continue;
+    files.delete(id);
+    URL.revokeObjectURL(preview.url);
+    previews.delete(id);
+  }
+});
 const active = new Set<string>();
 const keyOf = (draft: string) => `images:${draft}`;
 export function draftImages(draft: string): ImageAttachment[] {
@@ -49,24 +60,23 @@ export function appendImages(draft: string, incoming: File[]) {
   const previous = draftImages(draft);
   if (incoming.length + previous.length > MAX_DRAFT_IMAGES) throw new Error(`이미지는 초안마다 최대 ${MAX_DRAFT_IMAGES}개까지 첨부할 수 있습니다`);
   if (incoming.some(file => file.size > MAX_IMAGE_BYTES)) throw new Error('이미지는 파일마다 최대 20 MiB까지 첨부할 수 있습니다');
-  const next = incoming.map(file => { const id = workspaceOperationId(); files.set(id,file); previews.set(id,URL.createObjectURL(file)); return {id,name:file.name || '클립보드 이미지',status:'uploading' as const}; });
+  const next = incoming.map(file => { const id = workspaceOperationId(); files.set(id,file); previews.set(id,{draft,url:URL.createObjectURL(file)}); return {id,name:file.name || '클립보드 이미지',status:'uploading' as const}; });
   // Publish synchronously, before a second paste or a submit shortcut can run.
   write(draft,[...previous,...next]);
   for (const item of next) void upload(draft,item.id);
 }
 export function removeImages(draft: string, ids: string[]) {
   write(draft,draftImages(draft).filter(item => !ids.includes(item.id)));
-  ids.forEach(id => { files.delete(id); const url = previews.get(id); if (url) URL.revokeObjectURL(url); previews.delete(id); });
 }
 /** Another tab or a reload has only the saved path; the hub serves it back from its uploads dir. */
 function thumbnail(image: ImageAttachment) {
-  return previews.get(image.id) ?? (image.path ? `/api/uploads?path=${encodeURIComponent(image.path)}` : undefined);
+  return previews.get(image.id)?.url ?? (image.path ? `/api/uploads?path=${encodeURIComponent(image.path)}` : undefined);
 }
-export function SentImages({paths}: {paths: string[]}) {
+export function SentImages({paths,onError}: {paths: string[]; onError: () => void}) {
   if (!paths.length) return null;
   return <ul className="image-attachments sent" aria-label="첨부 이미지">
     {paths.map(path => { const name = path.split('/').at(-1) ?? path; return <li key={path} title={path}>
-      <Thumbnail src={`/api/uploads?path=${encodeURIComponent(path)}`} name={name} image={{id:path,name,source:{kind:'upload',path}}} />
+      <Thumbnail onError={onError} src={`/api/uploads?path=${encodeURIComponent(path)}`} name={name} image={{id:path,name,source:{kind:'upload',path}}} />
     </li>; })}
   </ul>;
 }
