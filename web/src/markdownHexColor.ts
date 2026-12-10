@@ -19,7 +19,7 @@ function luminance(hex: string): number {
 
 // The column backgrounds a hex code is read against, from --col in styles.css.
 const LIGHT_BG = luminance('#ffffff');
-const DARK_BG = luminance('#14171d');
+const DARK_BG = luminance('#1F1D2E');
 // Below this contrast the color disappears into the theme background; CSS then adds a contrasting background behind the original color.
 const MIN_CONTRAST = 4.5;
 const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);

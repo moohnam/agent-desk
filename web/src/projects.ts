@@ -1,9 +1,6 @@
 import type { Project, TaskView } from './types.ts';
 
-/**
- * Project colors: the --proj-N slots in styles.css, stepped per light/dark. Picked to stay apart from
- * one another (any two, also under color blindness) and from the accent, warning and error colors.
- */
+// 프로젝트 생성 순서와 테마에 따라 같은 색상 슬롯을 사용합니다.
 const COLORS = Array.from({ length: 8 }, (_, i) => `var(--proj-${i + 1})`);
 
 // Colors by creation order, so the first eight projects never share one; set with the project list.
