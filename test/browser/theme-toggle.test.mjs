@@ -24,7 +24,12 @@ test('theme toggle follows the system until selected and synchronizes saved choi
     const page=await browser.newPage();page.setDefaultTimeout(6000);
     const errors=[];page.on('pageerror',e=>errors.push(String(e)));
     const system=async value=>page.emulateMediaFeatures([{name:'prefers-color-scheme',value}]);
-    const theme=async value=>page.waitForFunction(value=>document.documentElement.dataset.theme===value,{polling:'mutation'},value);
+    const theme=async value=>{
+      await page.waitForFunction(value=>document.documentElement.dataset.theme===value,{polling:'mutation'},value);
+      const colors=await page.evaluate(()=>{const s=getComputedStyle(document.documentElement);return ['--bg','--col','--accent','--mono'].map(k=>s.getPropertyValue(k).trim())});
+      assert.deepEqual(colors.slice(0,3).map(c=>c.toLowerCase().replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3')),value==='dark'?['#181724','#1f1d2e','#c4a7e7']:['#eef0f3','#ffffff','#4f46e5']);
+      assert.equal(colors[3].includes('D2Coding'),value==='dark');
+    };
     const origin=`http://127.0.0.1:${server.address().port}`;
     await system('dark');await page.goto(origin,{waitUntil:'domcontentloaded'});
     await page.waitForSelector('[aria-label="라이트 모드로 전환"]');await theme('dark');
