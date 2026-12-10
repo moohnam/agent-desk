@@ -1,17 +1,8 @@
-import { previewFormat } from '../../shared/file-preview.ts';
-import { projectConfigLink } from './documentLinks.ts';
 import { api } from './api.ts';
 import { firstCodeFile, type CodeViewResult } from '../../shared/code-view.ts';
 
 let openingSequence = 0;
 
-export function browserDocument(root:string,path:string) {
-  if(!previewFormat(path))return;
-  const absolute=root.replace(/\/$/,'')+'/'+path;
-  if(/[\x00-\x1f\x7f]/.test(absolute))return;
-  const href=absolute.split('/').map(encodeURIComponent).join('/');
-  return projectConfigLink(href,root)?undefined:href;
-}
 
 export function checkBrowserListing(data:CodeViewResult, directory:string) {
   if(data.folder?.path!==directory||data.git===false)

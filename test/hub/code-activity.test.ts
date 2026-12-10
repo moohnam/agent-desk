@@ -473,3 +473,18 @@ test('blocked collector persists bounded close receipts across restart and emits
   const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.equal(view.opening?.notice,undefined);assert.equal(view.opening?.partial,true);
  }finally{collector.close();}
 }));
+
+test('render resources survive closing the code opening and retain task and owner scope',()=>fixture(async({root,hub,task,git,accept})=>{
+ writeFileSync(join(root,'page.html'),'<link href="style.css" rel="stylesheet"><h1>selected</h1>');
+ writeFileSync(join(root,'style.css'),'h1{color:blue}');git('add','.');git('commit','-m','document');
+ const commit=git('rev-parse','HEAD');accept({kind:'commit',cwd:root,commit});
+ const opening=await taskCodeView(hub,{task_id:task,openingContext:true},false,'owner');
+ const rendered=await taskCodeView(hub,{task_id:task,openingHandle:opening.opening!.handle,path:'page.html',renderFile:true},false,'owner');
+ await taskCodeView(hub,{task_id:task,openingHandle:opening.opening!.handle,releaseOpening:true},false,'owner');
+ writeFileSync(join(root,'style.css'),'h1{color:red}');
+ const input={task_id:task,renderResource:rendered.rendered!.resource,renderAsset:'style.css'};
+ const resource=await taskCodeView(hub,input,false,'owner');
+ assert.equal(Buffer.from(resource.rendered!.base64,'base64').toString(),'h1{color:blue}');
+ await assert.rejects(taskCodeView(hub,input,false,'other'),{status:410});
+ await assert.rejects(taskCodeView(hub,{...input,task_id:'other'},false,'owner'),{status:410});
+}));
