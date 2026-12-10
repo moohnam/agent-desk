@@ -21,20 +21,23 @@ const INLINE_GIT_MS = 120;
 const histories = new Map<string, NonNullable<CodeViewResult['commits']>>();
 class UntrackedPreviewUnavailable extends HttpError {}
 // Bound both individual previews and the aggregate work of untracked list statistics.
-async function readUntracked(target: string, limit = MAX, reserve?: (size:number)=>void) {
+function binaryDocument(path:string){const kind=previewFormat(path)?.kind;return kind==='image'||kind==='pdf';}
+async function readUntracked(target: string, limit = MAX, reserve?: (size:number)=>void, mode:'preview'|'render'='preview') {
+  const headerOnly=mode==='preview'&&binaryDocument(target);
   if(await realpath(target)!==target)throw new UntrackedPreviewUnavailable(409,'심볼릭 링크 파일은 미리 볼 수 없습니다');
   const before=await lstat(target);
-  if(!before.isFile()||before.size>limit)throw new UntrackedPreviewUnavailable(413,limit>MAX?'파일이 너무 큽니다 (렌더링 최대 5 MB)':'파일이 너무 큽니다 (최대 512 KiB)');
+  if(!before.isFile()||!headerOnly&&before.size>limit)throw new UntrackedPreviewUnavailable(413,limit>MAX?'파일이 너무 큽니다 (렌더링 최대 5 MB)':'파일이 너무 큽니다 (최대 512 KiB)');
   const file=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const stat=await file.stat();
-    if(!stat.isFile()||stat.size>limit)throw new UntrackedPreviewUnavailable(413,limit>MAX?'파일이 너무 큽니다 (렌더링 최대 5 MB)':'파일이 너무 큽니다 (최대 512 KiB)');
+    if(!stat.isFile()||!headerOnly&&stat.size>limit)throw new UntrackedPreviewUnavailable(413,limit>MAX?'파일이 너무 큽니다 (렌더링 최대 5 MB)':'파일이 너무 큽니다 (최대 512 KiB)');
     const current=await lstat(target);
     if(await realpath(target)!==target||current.dev!==stat.dev||current.ino!==stat.ino)
       throw new HttpError(409,'파일 경로가 바뀌었습니다. 다시 읽어 주세요');
     // One extra byte detects growth without reserving MAX for every tiny file.
-    reserve?.(stat.size);
-    const buffer=Buffer.alloc(stat.size+1);
+    const size=headerOnly?Math.min(stat.size,8192,limit):stat.size;
+    reserve?.(size);
+    const buffer=Buffer.alloc(size+(headerOnly?0:1));
     let total=0;
     while(total<buffer.length) {
       const {bytesRead}=await file.read(buffer,total,buffer.length-total,total);
@@ -42,7 +45,7 @@ async function readUntracked(target: string, limit = MAX, reserve?: (size:number
       total+=bytesRead;
     }
     const after=await file.stat();
-    if(total!==stat.size||after.size!==stat.size||after.mtimeMs!==stat.mtimeMs||after.ctimeMs!==stat.ctimeMs)
+    if(total!==size||after.size!==stat.size||after.mtimeMs!==stat.mtimeMs||after.ctimeMs!==stat.ctimeMs)
       throw new HttpError(409,'파일 내용이 바뀌었습니다. 다시 읽어 주세요');
     return buffer.subarray(0,total);
   }finally{await file.close();}
@@ -86,9 +89,9 @@ async function browseWorkspace(root: string, directory?: string, path?: string, 
   if (!path || directory !== undefined) throw new HttpError(400, '조회할 폴더나 파일 하나를 선택해 주세요');
   const target = folderEntry(root, path);
   if (!(await lstat(target)).isFile()) throw new HttpError(400, '일반 파일만 열 수 있습니다');
-  const bytes = await readUntracked(target,renderFile?5*1024*1024:MAX);
+  const bytes = await readUntracked(target,renderFile?5*1024*1024:MAX,undefined,renderFile?'render':'preview');
   if(renderFile)return {root,head:null,files:[],path,rendered:{name:basename(path),base64:bytes.toString('base64')}};
-  const binary = bytes.includes(0) || !isUtf8(bytes);
+  const binary = binaryDocument(path) || bytes.includes(0) || !isUtf8(bytes);
   return {root, head:null, files:[], path, source:binary ? '' : bytes.toString('utf8'), binary};
 }
 export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' | 'untracked', commit?: string, options: {renderFile?:boolean;base?:string;target?:string;worktree?:string;refreshMetadata?:boolean;metadataOnly?:boolean;firstPreview?:boolean;directory?:string;browseFiles?:boolean;linkLookup?:boolean;verifiedActivityCommit?:string;allowedPaths?:string[]} = {}): Promise<CodeViewResult> {
@@ -231,7 +234,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     const first=record.indexOf('\t'),second=record.indexOf('\t',first+1);
     const added=record.slice(0,first),deleted=record.slice(first+1,second);
     const file=byPath.get(record.slice(second+1));
-    if(file)Object.assign(file,added==='-'||deleted==='-'?{binary:true}:{additions:Number(added),deletions:Number(deleted)});
+    if(file)Object.assign(file,binaryDocument(file.path)||added==='-'||deleted==='-'?{binary:true}:{additions:Number(added),deletions:Number(deleted)});
   }
   const first=path===undefined && options.firstPreview ? firstCodeFile(files) : undefined;
   let firstBytes:Buffer | undefined;
@@ -242,7 +245,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
       try {
         const bytes=await readUntracked(resolve(root,file.path),Math.min(MAX,budget),size=>{budget-=size;});
         if(file===first && bytes.length<=INLINE_BYTES)firstBytes=bytes;
-        Object.assign(file,bytes.includes(0)?{binary:true}:{additions:textLines(bytes).length,deletions:0});
+        Object.assign(file,binaryDocument(file.path)||bytes.includes(0)?{binary:true}:{additions:textLines(bytes).length,deletions:0});
       }catch(error){if(file===first && error instanceof UntrackedPreviewUnavailable && budget>=MAX)firstError=error;}
     }
     for(let index=changed.length;index<files.length && budget>0;) {
@@ -283,7 +286,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     const revision=selected.status==='deleted'?comparison[0]:comparison[1];
     let bytes:Buffer;
     if(revision)bytes=await renderGitBlob(root,revision,path);
-    else bytes=await readUntracked(resolve(root,path),5*1024*1024);
+    else bytes=await readUntracked(resolve(root,path),5*1024*1024,undefined,'render');
     return {...result,path,rendered:{name:basename(path),base64:bytes.toString('base64'),revision}};
   }
   return {...result,path,...await preview(selected)};
@@ -291,9 +294,10 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
   async function preview(selected:CodeViewResult['files'][number],inline=false,knownBytes?:Buffer){
     const path=selected.path;
     let diff: string;
+    if(selected.status!=='untracked'&&binaryDocument(path)){selected.binary=true;return {binary:true};}
     if(selected.status==='untracked') {
       const bytes=knownBytes??await readUntracked(resolve(root,path));
-      if(bytes.includes(0)){selected.binary=true;return {binary:true};}
+      if(binaryDocument(path)||bytes.includes(0)){selected.binary=true;return {binary:true};}
       const lines=textLines(bytes);
       Object.assign(selected,{additions:lines.length,deletions:0});
       diff=`--- /dev/null\n+++ ${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line=>'+'+line).join('\n')}\n`;
