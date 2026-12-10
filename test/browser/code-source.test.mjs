@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {chmod,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DocumentPreviews} from '../../hub/src/document-previews.ts';
 import {taskCodeView} from '../../hub/src/code-view.ts';
 import {workspaceDocumentPath,workspaceFile} from '../../hub/src/shared-files.ts';
 import {createServer} from 'node:http';
@@ -20,12 +22,18 @@ async function fixture(deleted=false, browse=false){
  const source=Array.from({length:400},(_,index)=>`const value${index+1} = ${index+1};`).join('\n')+'\n';
  await writeFile(join(project,'a.ts'),source);await writeFile(join(project,'settings.json'),'{"enabled":true}\n');
  const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'p'}),getProject:()=>({root_path:project}),setting:()=>null}};
+ const previews=new DocumentPreviews(async(_source,task,href,base,receive,approved)=>{
+  const {file,stat,target}=await workspaceFile(hub,task,href,base,approved);
+  try{return await receive(new Response(await file.readFile(),{headers:{'content-length':String(stat.size),'x-desk-filename':encodeURIComponent(target.path.split('/').at(-1))}}));}
+  finally{await file.close();}
+ });
  const base={root:project,githubRepo:'example/repo',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[{ref:'refs/heads/feat/account-menu',id:'b'.repeat(40)},{ref:'refs/heads/main',id:'a'.repeat(40)}],worktrees:[],commits:[{id:'e765797'.padEnd(40,'0'),subject:'GitHub 계정 메뉴'}]};
  const diff='@@ -1,2 +1,2 @@\n-const value1 = 0;\n+const value1 = 1;\n const value2 = 2;\n';
  const calls=[],downloads=[],opens=[];let origin;
  const server=createServer(async(req,res)=>{
   try{
    const url=new URL(req.url,origin);
+   if(url.pathname.startsWith('/_preview/')){const [, ,id,...path]=url.pathname.split('/');await previews.serve(id,path.join('/'),res,origin);return;}
    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return}
    if(url.pathname.startsWith('/api/')){
     let input={};if(req.method!=='GET'){let raw='';for await(const chunk of req)raw+=chunk;input=raw?JSON.parse(raw):{}}
@@ -44,17 +52,21 @@ async function fixture(deleted=false, browse=false){
      try{res.writeHead(200,{'content-type':'application/octet-stream'});res.end(await value.file.readFile());}finally{await value.file.close();}return;
     }
     if(url.pathname==='/api/open')opens.push(input);
-    if(url.pathname==='/api/preview'&&req.method==='POST')body={kind:'markdown',name:'guide.md',url:'/_preview/guide/guide.md',text:'[문서 안 코드](a.ts#L350)'};
+    if(url.pathname==='/api/preview'&&browse){
+     if(req.method==='POST')body=await previews.prepare(input.source,input.task_id,input.href,input.refresh===true,()=>true);
+     if(req.method==='PUT'){previews.renew(input.id);body={ok:true};}
+     if(req.method==='DELETE'){await previews.release(input.id);body={ok:true};}
+    }else if(url.pathname==='/api/preview'&&req.method==='POST')body={kind:'markdown',name:'guide.md',url:'/_preview/guide/guide.md',text:'[문서 안 코드](a.ts#L350)'};
     if(url.pathname==='/api/prompt-templates')body={revision:'initial',items:[]};
     res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(body??{}));return;
    }
    const path=resolve(dist,'.'+(url.pathname==='/'?'/index.html':url.pathname));
    if(!path.startsWith(dist+sep))throw Error('path');
-   res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.css':'text/css'})[extname(path)]??'application/octet-stream'});res.end(await readFile(path));
+   res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css'})[extname(path)]??'application/octet-stream'});res.end(await readFile(path));
   }catch(error){res.writeHead(error.status??500,{'content-type':'application/json'});res.end(JSON.stringify({error:error.message}))}
  });
  await new Promise(done=>server.listen(0,'127.0.0.1',done));origin=`http://127.0.0.1:${server.address().port}`;
- return {origin,calls,downloads,opens,sourceHref,project,close:async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));await rm(project,{recursive:true,force:true})}};
+ return {origin,calls,downloads,opens,sourceHref,project,close:async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));await previews.close();await rm(project,{recursive:true,force:true})}};
 }
 
 test('code links reveal a source line, preserve quoting and switch back to diff; non-Git files open in the same panel',{timeout:30_000},async()=>{
@@ -82,7 +94,7 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.click('[aria-label="코드 창 닫기"]');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='설정 열기').click());
   await page.waitForSelector('[aria-label="파일 원문"]');assert.match(await page.$eval('[aria-label="파일 원문"]',node=>node.textContent),/enabled/);
-  assert.match(await page.$eval('[aria-label="변경 기준"]',node=>node.textContent),/PR 열기/);
+  assert.match(await page.$eval('[aria-label="변경 기준"]',node=>node.textContent),/파일 링크/);
   await page.click('[aria-label="코드 창 닫기"]');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100})));
   await page.waitForFunction(()=>[...document.querySelectorAll('[role=menuitem]')].filter(node=>!node.disabled).length===2);
@@ -169,7 +181,7 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
     await page.locator('[aria-label="변경 기준"]').click();
     const search=page.locator('[aria-label="비교 대상 검색"]');
     await page.waitForSelector('[data-source="pr"]');
-    assert.deepEqual(await page.$$eval('.code-source-results small',nodes=>nodes.map(n=>n.textContent)),['PR','브랜치','커밋','작업 폴더']);
+    assert.deepEqual(await page.$$eval('.code-source-results small',nodes=>nodes.map(n=>n.textContent)),['작업 폴더','미커밋','PR','브랜치','커밋']);
     for(const [query,kind] of [['branch:acmn','branch'],['commit:e79','commit'],['PR: 계메','pr']]){
       await search.fill(query);
       await page.waitForFunction(k=>{const options=[...document.querySelectorAll('[data-source]')].filter(n=>n.closest('.code-source-results'));return options.length===1&&options[0].dataset.source===k;},{},kind);
@@ -205,8 +217,8 @@ test('늦게 도착한 PR 목록이 키보드로 선택한 커밋을 바꾸지 �
     await page.locator('a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="변경 기준"]').click();
     await page.waitForSelector('[data-source="branch"]');
-    await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('ArrowDown');
+    const count=await page.$$eval('.code-source-results button',items=>items.findIndex(item=>item.dataset.source==='commit')-items.findIndex(item=>item.classList.contains('on')));
+    for(let i=0;i<count;i++)await page.keyboard.press('ArrowDown');
     const selection=()=>page.$eval('.code-source-results button.on',b=>b.dataset.source);
     assert.equal(await selection(),'commit');
     await (await request.promise).respond({status:200,contentType:'application/json',body:JSON.stringify({items:[{number:2,title:'PR'}]})});
@@ -462,19 +474,56 @@ test('코드 창에서 Git 없는 작업 폴더의 하위 파일 원문을 연�
  const f=await fixture(false,true);let browser;
  try{
   await mkdir(join(f.project,'src'));
+  await mkdir(join(f.project,'container','empty'),{recursive:true});
+  await writeFile(join(f.project,'removed.ts'),'temporary');
+  const imageName='그림?%2F#1.png';
+  await writeFile(join(f.project,imageName),await readFile(join(dist,'favicon.png')));
+  await writeFile(join(f.project,'보고서%20초안.md'),'literal percent filename');
+  await writeFile(join(f.project,'보고서 초안.md'),'different document');
   await writeFile(join(f.project,'Dockerfile.dev#L2'),'FROM selected-image');
   await writeFile(join(f.project,'Dockerfile.dev'),'FROM other-image');
+  await writeFile(join(f.project,'guide.md'),'[문서 안 코드](a.ts#L350)');
   await writeFile(join(f.project,'src','50% 예제.ts'),'export const example = 50;');
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.setContent('<p>LiteralPage</p>');
+  await writeFile(join(f.project,'보고서#1.pdf'),await page.pdf());
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});
   await page.waitForSelector('[data-post="20"]');await page.$eval('[data-post="20"]',el=>el.click());
   await page.waitForSelector('button.code-view-toggle');await page.click('button.code-view-toggle');
   const nav='nav[aria-label="작업 폴더 파일"]';
   await page.waitForSelector(nav+' [title="src"]');
+  assert.deepEqual(f.calls.map(input=>[input.browseFiles,input.directory,input.path]),[[true,'',undefined]]);
+  await page.click(nav+' [title="container"]');
+  await page.waitForFunction(()=>document.querySelector('.code-view')?.textContent.includes('하위 폴더를 선택해 주세요.'));
+  await page.click(nav+' [title="container/empty"]');
+  await page.waitForFunction(()=>document.querySelector('.code-view')?.textContent.includes('빈 폴더입니다.'));
+  await page.click(nav+' button:first-child');
+  await page.waitForSelector(nav+' [title="container/empty"]');
+  await page.click(nav+' button:first-child');
+  await page.waitForSelector(nav+' [title="removed.ts"]');
+  await rm(join(f.project,'removed.ts'));
+  await page.click(nav+' [title="removed.ts"]');
+  await page.waitForSelector('.code-view > p[role="alert"]');
+  await page.locator(nav+' [title="보고서#1.pdf"]').click();
+  await page.waitForFunction(()=>document.querySelector('.pdf-preview-page .textLayer')?.textContent.includes('LiteralPage'));
+  assert.ok(await page.$eval('.pdf-preview-page canvas',canvas=>canvas.width>0 && canvas.height>0));
+  assert.ok(!f.calls.some(input=>input.path==='보고서#1.pdf'));
+  const reopenCode=async()=>{
+    await page.locator('button.code-view-toggle').click();
+    await page.waitForSelector(nav+' [title="settings.json"]');
+  };
+  await reopenCode();
+  await page.click(nav+' [title="'+imageName+'"]');
+  await page.waitForFunction(name=>[...document.querySelectorAll('.image-preview img')].some(img=>img.alt===name && img.naturalWidth>0),{},imageName);
+  await reopenCode();
+  await page.click(nav+' [title="보고서%20초안.md"]');
+  await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].some(card=>card.textContent.includes('literal percent filename')));
+  await reopenCode();
   await page.click(nav+' [title="Dockerfile.dev#L2"]');
   await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='FROM selected-image');
   await page.click(nav+' [title="src"]');
+  await page.locator(nav+' [title="src/50% 예제.ts"]').click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='export const example = 50;');
   await page.click(nav+' button:first-child');
   await page.waitForSelector(nav+' [title="settings.json"]');await page.click(nav+' [title="settings.json"]');
@@ -496,6 +545,165 @@ test('코드 창에서 Git 없는 작업 폴더의 하위 파일 원문을 연�
   }
   await rm(join(f.project,'new.ts'));
   assert.equal(await requestSource('new.ts'),404);
+  await page.click(nav+' [title="guide.md"]');
+  await page.waitForSelector('.document-card a.local-link');
+  assert.equal(f.calls.some(input=>input.path==='guide.md'),false);
   assert.equal(f.calls.some(input=>input.href),false);
+ }finally{await browser?.close();await f.close();}
+});
+
+for (const dirty of [false, true]) test(`코드뷰에서 ${dirty ? '변경이 있는' : '깨끗한'} Git 작업 폴더의 원문을 보고 비교 후 돌아온다`, {timeout:30_000}, async()=>{
+ const f=await fixture(false,true);
+ let browser;
+ try {
+  const git=(...args)=>execFileSync('git',['-C',f.project,...args],{stdio:'pipe'});
+  git('init','-q');
+  await writeFile(join(f.project,'a.ts'),'export const changed = 0;\n');
+  git('add','.');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','baseline');
+  if(dirty)await writeFile(join(f.project,'a.ts'),'export const changed = 1;\n');
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('[data-post="20"]');
+  await page.$eval('[data-post="20"]',el=>el.click());
+  await page.locator('[aria-label="코드뷰"]').click();
+  const unchanged='nav[aria-label="작업 폴더 파일"] [title="settings.json"]';
+  const readUnchanged=async()=>{
+   await page.locator(unchanged).click();
+   await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
+  };
+  await readUnchanged();
+  assert.ok(f.calls.length>0 && f.calls.every(input=>input.browseFiles===true));
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.locator('[data-source="working"]').click();
+  if(dirty){
+   await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='export const changed = 1;');
+   assert.equal(await page.$('nav[aria-label="변경 파일"] [title="settings.json"]'),null);
+  } else {
+   await page.waitForFunction(()=>document.querySelector('.code-panel')?.textContent.includes('미커밋 변경이 없습니다.'));
+  }
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.locator('[data-source="files"]').click();
+  await page.waitForSelector(unchanged+'[aria-pressed="true"]');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
+  const metadataReads=()=>f.calls.filter(input=>input.metadataOnly).length;
+  assert.equal(metadataReads(),1);
+  await page.click('[aria-label="코드 새로고침"]');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
+  assert.equal(metadataReads(),1);
+  await Promise.all([
+   page.waitForResponse(response=>response.url().endsWith('/api/code-view') && response.request().postData()?.includes('"metadataOnly":true')),
+   page.locator('[aria-label="변경 기준"]').click(),
+  ]);
+  assert.equal(metadataReads(),2);
+ }finally{await browser?.close();await f.close();}
+});
+
+test('목록에서 고른 worktree가 사라져도 코드뷰에서 세션 작업 폴더로 돌아온다', {timeout:30_000}, async()=>{
+ const f=await fixture(false,true);
+ let browser;
+ try{
+  const git=(...args)=>execFileSync('git',['-C',f.project,...args],{stdio:'pipe'});
+  const worktree=join(f.project,'feature');
+  git('init','-q');
+  git('add','.');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','baseline');
+  git('worktree','add','--detach',worktree,'HEAD');
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('[data-post="20"]');
+  await page.$eval('[data-post="20"]',post=>post.click());
+  await page.locator('button.code-view-toggle').click();
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.waitForSelector('[data-source="working"]');
+  await page.keyboard.press('Escape');
+  await page.locator('button[aria-label="코드 worktree"]').click();
+  const option=await page.waitForSelector('[role="option"][data-value='+JSON.stringify(worktree)+']');
+  git('worktree','remove',worktree);
+  await option.click();
+  await page.waitForFunction(()=>[...document.querySelectorAll('.code-panel [role="alert"]')].some(node=>node.textContent.includes('등록된 worktree만 선택')));
+  await page.locator('button::-p-text(세션 작업 폴더 보기)').click();
+  await page.locator('nav [title="settings.json"]').click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
+  assert.ok(f.calls.some(input=>input.browseFiles&&input.directory===''&&input.worktree===null));
+ }finally{await browser?.close();await f.close();}
+});
+
+test('커밋 비교와 파일 탐색에서 origin 변경 및 삭제를 PR 선택지에 반영한다', {timeout:30_000}, async()=>{
+ const f=await fixture(false,true);
+ let browser;
+ try {
+  const git=(...args)=>execFileSync('git',['-C',f.project,...args],{stdio:'pipe'});
+  git('init','-q');
+  git('add','.');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','baseline');
+  git('remote','add','origin','https://github.com/example/old.git');
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewport({width:1440,height:1000});
+  let metadataRequest;
+  let prListReads=0;
+  await page.setRequestInterception(true);
+  page.on('request',req=>{
+   const path=new URL(req.url()).pathname;
+   if(path==='/api/github/prs'){
+    prListReads++;
+    return void req.respond({status:200,contentType:'application/json',body:JSON.stringify({items:[{number:1,title:'PR'}]})});
+   }
+   if(metadataRequest && path==='/api/code-view' && JSON.parse(req.postData()).metadataOnly)return metadataRequest.resolve(req);
+   void req.continue();
+  });
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('[data-post="20"]');
+  await page.$eval('[data-post="20"]',post=>post.click());
+  await page.locator('button.code-view-toggle').click();
+  const open=()=>page.locator('[aria-label="변경 기준"]').click();
+  const refresh=()=>page.locator('[aria-label="코드 새로고침"]').click();
+  const checkRefresh=async(stalePr,fail=false)=>{
+   metadataRequest=Promise.withResolvers();
+   const readsBeforeOpen=prListReads;
+   await refresh();
+   await open();
+   const pending=await metadataRequest.promise;
+   assert.ok(await page.$('[data-source="commit"]'));
+   const search=await page.waitForSelector('[aria-label="비교 대상 검색"]');
+   await search.type('pr:');
+   await search.press('Enter');
+   assert.equal(await page.$(stalePr),null);
+   assert.ok(await page.$('[aria-label="비교 대상 검색"]'));
+   assert.equal(prListReads,readsBeforeOpen);
+   metadataRequest=undefined;
+   if(fail)await pending.respond({status:503,contentType:'application/json',body:JSON.stringify({error:'Git 정보를 읽을 수 없습니다'})});
+   else await pending.continue();
+  };
+  const oldPr='[data-value="https://github.com/example/old/pull/1"]';
+  const newPr='[data-value="https://github.com/example/new/pull/1"]';
+  await open();
+  await page.waitForSelector(oldPr);
+  await page.locator('[data-source="commit"]').click();
+  await page.waitForSelector('nav[aria-label="변경 파일"] [title="a.ts"]');
+  git('remote','set-url','origin','https://github.com/example/new.git');
+  await checkRefresh(oldPr);
+  await page.waitForSelector(newPr);
+  await page.keyboard.press('Escape');
+  await open();
+  await page.locator('[data-source="files"]').click();
+  await page.waitForSelector('nav[aria-label="작업 폴더 파일"] [title="a.ts"]');
+  git('remote','remove','origin');
+  await checkRefresh(newPr);
+  await page.waitForFunction(()=>document.querySelector('.finder')?.textContent.includes('PR은 GitHub 주소를 붙여 넣어') && !document.querySelector('[data-source="pr"]'));
+  await page.keyboard.press('Escape');
+  await checkRefresh(newPr,true);
+  await page.waitForFunction(()=>document.querySelector('.finder')?.textContent.includes('Git 정보를 읽을 수 없습니다'));
+  await page.$eval('[aria-label="비교 대상 검색"]',input=>input.select());
+  await page.keyboard.press('Backspace');
+  await page.waitForSelector('[data-source="commit"]');
  }finally{await browser?.close();await f.close();}
 });

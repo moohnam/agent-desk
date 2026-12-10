@@ -392,3 +392,48 @@ test('PR 목록은 GitHub origin의 저장소 이름만 사용한다',()=>repo(a
   git('remote','set-url','origin','https://github.com.example.org/owner/repo.git');
   assert.equal((await readCodeView(root)).githubRepo,undefined);
 }));
+
+test('파일 탐색은 Git 상태와 무관하게 일반 파일을 한 폴더씩 읽는다',async()=>repo(async(root,git)=>{
+  const browse = (path?:string,directory?:string) => readCodeView(root,path,undefined,undefined,{browseFiles:true,directory});
+  await mkdir(join(root,'notes'));
+  await writeFile(join(root,'notes','README'),'문서 내용\n');
+  await writeFile(join(root,'example.unknown'),'내용');
+  await writeFile(join(root,'report.pdf'),Buffer.from([0xff,0xfe]));
+  git('add','.');git('commit','-m','files');
+  const checkList = async () => {
+    const list = await browse(undefined,'');
+    assert.deepEqual(list.folder,{path:'',directories:['notes']});
+    assert.deepEqual(list.files,[{path:'example.unknown',status:'unchanged'},{path:'report.pdf',status:'unchanged'}]);
+    assert.equal(list.head,null);
+    assert.equal(list.git,undefined);
+    assert.equal(list.firstPreview,undefined);
+  };
+  await checkList();
+  assert.deepEqual((await browse(undefined,'notes')).files,[{path:'notes/README',status:'unchanged'}]);
+  assert.equal((await browse('notes/README')).source,'문서 내용\n');
+  assert.equal((await browse('report.pdf')).binary,true);
+  await rm(join(root,'.git'),{recursive:true});
+  await checkList();
+  await writeFile(join(root,'.git'),'gitdir: missing');
+  await checkList();
+  await writeFile(join(root,'large'),Buffer.alloc(512*1024+1));
+  await assert.rejects(browse('large'),{status:413});
+  await symlink(root,join(root,'alias'));
+  await symlink(join(root,'example.unknown'),join(root,'link'));
+  for (const path of ['alias/example.unknown','link','../README',join(root,'example.unknown'),'.git','.Git/config','notes/../example.unknown','notes'])
+    await assert.rejects(browse(path));
+  await assert.rejects(browse('missing'),{status:404});
+  await assert.rejects(readCodeView(join(root,'missing-root'),undefined,undefined,undefined,{browseFiles:true}),{status:404});
+  await assert.rejects(browse('example.unknown','notes'),{status:400});
+}));
+
+test('파일 탐색은 등록된 worktree에서만 다른 작업 폴더를 읽는다',async()=>repo(async(root,git)=>{
+  await writeFile(join(root,'README'),'base');git('add','.');git('commit','-m','base');
+  const other=join(root,'other');git('worktree','add','-b','other',other);
+  const worktree=await realpath(other);
+  await writeFile(join(worktree,'README'),'other');
+  const selected=await readCodeView(root,'README',undefined,undefined,{browseFiles:true,worktree});
+  assert.equal(selected.root,worktree);
+  assert.equal(selected.source,'other');
+  await assert.rejects(readCodeView(root,'README',undefined,undefined,{browseFiles:true,worktree:dirname(root)}),{status:403});
+}));

@@ -197,8 +197,8 @@ export async function measureComponent(page,scenario,fixture) {
     fixture.verifySave();
     return {openMs,editMs,saveMs};
   }
-  await page.click('[aria-label="코드 변경 보기"]');
-  await page.waitForSelector('.code-line.add');
+  await page.click('[aria-label="코드뷰"]');
+  await page.waitForSelector('nav[aria-label="작업 폴더 파일"] [title="src"]');
   const openMs=await measurePanelStep(page,'picker',()=>page.click('[aria-label="변경 기준"]'));
   const branch=await measureSearch(page,'branch: bnch','branch','refs/heads/bench','bench (로컬)');
   const commit=await measureSearch(page,'commit: 2222','commit','2'.repeat(40),'22222222 · 측정 커밋');

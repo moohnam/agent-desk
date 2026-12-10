@@ -176,7 +176,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.activeElement?.textContent === '권한 규칙 관리');
   await page.keyboard.press('ArrowDown');
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent),'코드 변경 보기');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent),'코드뷰');
   await page.keyboard.press('Escape');
   await page.waitForSelector('.mobile-thread-menu',{hidden:true});
   assert.equal(await page.$eval(more,button => document.activeElement === button && button.ariaExpanded === 'false'),true);
@@ -190,7 +190,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   assert.ok(bounds.left>=0&&bounds.right<=bounds.width,JSON.stringify(bounds));
   await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('.permission-panel',{hidden:true});
   await page.tap('[aria-label="스레드 더보기"]');
-  await page.tap('::-p-aria(코드 변경 보기[role="menuitem"])');
+  await page.tap('::-p-aria(코드뷰[role="menuitem"])');
   await page.waitForSelector('.code-panel',{visible:true});
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}

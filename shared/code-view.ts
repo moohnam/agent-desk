@@ -1,6 +1,7 @@
 export interface CodeViewFile { path: string; status: 'modified' | 'added' | 'deleted' | 'untracked' | 'unchanged'; additions?: number; deletions?: number; binary?: boolean }
 export const REGISTERED_WORKTREE_UNAVAILABLE = '등록된 작업 폴더를 사용할 수 없습니다. 작업 폴더 등록을 확인해 주세요';
 export interface CodeViewResult {
+  /** Git 상태를 조회한 응답에서만 설정합니다. 파일 탐색은 Git을 조회하지 않습니다. */
   git?: boolean;
   folder?: { path: string; directories: string[] };
   githubRepo?: string;

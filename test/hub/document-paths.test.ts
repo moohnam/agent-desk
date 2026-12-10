@@ -100,3 +100,60 @@ test('code metadata and file reads resolve relative links in the task registered
  const file=await workspaceFile(hub,'task','source.ts');try{assert.equal(await file.file.readFile('utf8'),'registered\n');}finally{await file.file.close();}
  await assert.rejects(workspaceDocumentPath(hub,'task',join(root,'source.ts')),{status:403});
 });
+
+test('local and shared tasks preview documents and their assets in a registered sibling checkout', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'desk-preview-checkouts-')));
+  const root = join(dir, 'project'), checkout = join(dir, 'checkout'), temp = join(dir, 'temp');
+  const oldTemp = process.env.TMPDIR;
+  t.after(async () => {
+    if (oldTemp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTemp;
+    await rm(dir, {recursive:true, force:true});
+  });
+  await Promise.all([mkdir(root), mkdir(temp)]);
+  process.env.TMPDIR = temp;
+  const git = (...args: string[]) => execFileSync('git', ['-C',root,...args], {stdio:'pipe'});
+  git('init');
+  git('-c','user.name=Test','-c','user.email=test@example.com','commit','--allow-empty','-m','base');
+  git('worktree','add','--detach',checkout);
+  const docs = join(checkout,'docs'), report = join(docs,'report.html'), asset = join(docs,'style.css');
+  const outside = join(dir,'outside.html'), siblingAsset = join(checkout,'other.css');
+  await mkdir(docs);
+  await Promise.all([writeFile(report,'<link rel="stylesheet" href="style.css">'), writeFile(asset,'body {}'),
+    writeFile(outside,'outside'), writeFile(siblingAsset,'secret')]);
+  await symlink(outside, join(docs,'escape.html'));
+  const nested = join(docs,'feature'), nestedAsset = join(nested,'theme.css');
+  git('worktree','add','--detach',nested);
+  await writeFile(nestedAsset,'body { color: blue }');
+  for (const shared of [false,true]) {
+    const hub = {cwdOf:()=>undefined, taskCwdOf:()=>undefined, store:{
+      getTask:()=>({project_id:'project'}), getProject:()=>({root_path:shared ? 'user@runner:'+root : root}),
+    }} as unknown as Hub;
+    assert.equal(await workspaceDocumentPath(hub,'task',report,undefined,shared),report);
+    for (const [href, base] of [[report,undefined],[asset,report]] as const) {
+      const read = await workspaceFile(hub,'task',href,base,undefined,shared);
+      try { assert.ok((await read.file.readFile()).length); } finally { await read.file.close(); }
+    }
+    await assert.rejects(workspaceFile(hub,'task',siblingAsset,report,undefined,shared),{status:403});
+    await assert.rejects(workspaceFile(hub,'task',join(docs,'escape.html'),undefined,undefined,shared),DocumentPermissionError);
+    await assert.rejects(workspaceFile(hub,'task',asset,outside,undefined,shared),{status:403});
+    await assert.rejects(workspaceFile(hub,'task',nestedAsset,report,undefined,shared),{status:403});
+  }
+  const nestedSession = {cwdOf:()=>nested} as unknown as Hub;
+  assert.equal(await workspaceDocumentPath(nestedSession,'task',report),report);
+  const parentAsset = await workspaceFile(nestedSession,'task',asset,report);
+  try { assert.equal(await parentAsset.file.readFile('utf8'),'body {}'); } finally { await parentAsset.file.close(); }
+  await assert.rejects(workspaceFile(nestedSession,'task',nestedAsset,report),{status:403});
+  await mkdir(join(checkout,'session'));
+  await assert.rejects(workspaceDocumentPath({cwdOf:()=>join(checkout,'session')} as unknown as Hub,'task',report),DocumentPermissionError);
+  const subdir = join(root,'task-dir'), neighbor = join(root,'neighbor.md');
+  await mkdir(subdir);
+  await writeFile(neighbor,'outside the task subdirectory');
+  await assert.rejects(workspaceDocumentPath({cwdOf:()=>subdir} as unknown as Hub,'task',neighbor),DocumentPermissionError);
+  // The directory can survive while its checkout is unregistered or replaced.
+  git('worktree','remove','--force',nested);
+  git('worktree','remove','--force',checkout);
+  await mkdir(docs,{recursive:true});
+  await writeFile(report,'different folder');
+  const local = {cwdOf:()=>root} as unknown as Hub;
+  await assert.rejects(workspaceDocumentPath(local,'task',report),DocumentPermissionError);
+});

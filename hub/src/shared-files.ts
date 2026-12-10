@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ServerResponse } from 'node:http';
 import type { Hub } from './hub.ts';
 import { isCodeFile } from '../../shared/code-view.ts';
-import { resolveRegisteredWorktree, storedCodeContext } from './code-context.ts';
+import { registeredWorktrees, resolveRegisteredWorktree, storedCodeContext } from './code-context.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { expandHome } from './paths.ts';
 import { HttpError } from './errors.ts';
@@ -37,6 +37,19 @@ export class DocumentPermissionError extends HttpError {
   constructor(path: string) { super(403, '프로젝트 밖의 문서입니다. 실제 파일 경로를 확인한 뒤 이 파일만 허용해 주세요.'); this.path = path; }
 }
 const isPreviewDocument = (path: string) => !!previewFormat(path);
+
+/** Browser selections carry an absolute path and can use a checkout other than the saved code context. */
+async function documentWorktree(root: string, document: string, path: string) {
+  const available = await registeredWorktrees(root).catch(() => []);
+  // With nested worktrees, each path belongs to the innermost registered checkout.
+  available.sort((a, b) => b.path.length - a.path.length);
+  const owner = (file: string) => available.find(tree => inside(tree.path, file));
+  const session = owner(root), candidate = owner(document);
+  if (!session || !candidate || candidate === session || owner(path) !== candidate) return;
+  const checkout = await resolveRegisteredWorktree(root, candidate.path).catch(() => undefined);
+  if (checkout && [document, path].every(file => inside(checkout, file) && !relative(checkout, file).split('/').includes('.git'))
+    && (await lstat(document)).isFile()) return checkout;
+}
 
 /** Task files, temporary artifacts, task-scoped notes, or one explicitly approved document. */
 async function workspaceFileLocation(hub: Hub, taskId: string, href: string, base?: string, approvedPath?: string, sharedRunner = false) {
@@ -71,16 +84,21 @@ async function workspaceFileLocation(hub: Hub, taskId: string, href: string, bas
     if(!isCodeFile(path)||!inside(root,path)||path.split('/').includes('.git'))
       throw new HttpError(403,'작업 폴더 안의 소스·설정 파일만 가져올 수 있습니다');
   }
-  if (approvedPath === undefined && !inside(root, path) && !inside(temp, path) && !await isProjectMemoryFile(root, path)) {
-    if (!base && isPreviewDocument(path) && isPreviewDocument(target.path)) throw new DocumentPermissionError(path);
-    throw new HttpError(403, '프로젝트·임시 폴더 또는 해당 프로젝트의 Claude 메모리 문서만 가져올 수 있습니다');
+  const document = base ? linkTarget(base, root) : undefined;
+  if (document && document.kind !== 'file') throw new HttpError(400, '문서 경로가 필요합니다');
+  const documentPath = document ? await realpath(document.path) : undefined;
+  const inTaskScope = async (file: string) => inside(root, file) || inside(temp, file) || await isProjectMemoryFile(root, file);
+  if (approvedPath === undefined && (!await inTaskScope(path) || (documentPath && !await inTaskScope(documentPath)))) {
+    const preview = documentPath ?? path;
+    const worktree = isPreviewDocument(preview) && isPreviewDocument(document?.path ?? target.path) && (sharedRunner || !remoteLocation(cwd))
+      ? await documentWorktree(root, preview, path) : undefined;
+    if (!worktree) {
+      if (!base && isPreviewDocument(path) && isPreviewDocument(target.path)) throw new DocumentPermissionError(path);
+      throw new HttpError(403, '프로젝트·임시 폴더 또는 해당 프로젝트의 Claude 메모리 문서만 가져올 수 있습니다');
+    }
   }
-  if (base) {
-    const document = linkTarget(base, root);
-    if (document.kind !== 'file') throw new HttpError(400, '문서 경로가 필요합니다');
-    const documentPath = await realpath(document.path);
-    if (beforeSession && (!isPreviewDocument(documentPath) || !(await lstat(documentPath)).isFile() ||
-      !inside(root,documentPath) && !inside(temp,documentPath) && !await isProjectMemoryFile(root,documentPath)))
+  if (documentPath) {
+    if (beforeSession && (!isPreviewDocument(documentPath) || !(await lstat(documentPath)).isFile()))
       throw new HttpError(403, '허용 범위 안의 실제 문서에 포함된 부속 파일만 볼 수 있습니다');
     const directory = dirname(documentPath);
     if (!inside(directory, path)) throw new HttpError(403, '문서 폴더 안의 부속 파일만 볼 수 있습니다');
@@ -203,7 +221,8 @@ export class TemporaryFiles {
     try {
       await this.expire();
       let name: string;
-      try { name = decodeURIComponent(response.headers.get('x-desk-filename') ?? ''); }
+      // Preview snapshots are private bytes. Only OS-opened copies need a display filename.
+      try { name = this.options.managed ? 'document' : decodeURIComponent(response.headers.get('x-desk-filename') ?? ''); }
       catch { throw new HttpError(502, '러너가 잘못된 파일 이름을 보냈습니다'); }
       if (!name || name === '.' || name === '..' || /[/\\\x00-\x1f\x7f]/.test(name) || name.length > 240) throw new HttpError(502, '러너가 잘못된 파일 이름을 보냈습니다');
       const raw = response.headers.get('content-length'), size = Number(raw);

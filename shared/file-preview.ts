@@ -12,7 +12,8 @@ const formats: Record<string, PreviewFormat> = {
   toml: {kind:'text',format:'toml',language:'ini'},
 };
 export function previewFormat(path: string): PreviewFormat | undefined {
-  return formats[/\.([a-z\d]+)$/i.exec(path)?.[1].toLowerCase() ?? ''];
+  const ext = /\.([a-z\d]+)$/i.exec(path)?.[1].toLowerCase();
+  return ext && Object.hasOwn(formats, ext) ? formats[ext] : undefined;
 }
 export interface TextPreviewPage {
   text: string;

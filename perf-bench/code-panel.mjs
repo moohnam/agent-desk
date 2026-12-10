@@ -13,8 +13,15 @@ export async function codePanelResponse(req, url, thread) {
   if (req.method !== 'POST' || url.pathname !== '/api/code-view') return;
   let body = '';
   for await (const chunk of req) body += chunk;
-  const { task_id, path, firstPreview } = JSON.parse(body);
+  const { task_id, path, firstPreview, browseFiles, directory } = JSON.parse(body);
   if (task_id !== 't0' || (path !== undefined && !files.some(f => f.path === path))) return;
+  if (browseFiles) {
+    const root = '/benchmark';
+    if (path) return { root, head: null, files: [], path, source: 'export default ' + JSON.stringify(path) };
+    return directory === 'src'
+      ? { root, head: null, files: files.map(({path}) => ({path, status: 'unchanged'})), folder: {path: 'src', directories: []} }
+      : { root, head: null, files: [], folder: {path: '', directories: ['src']} };
+  }
   const result = { root: '/benchmark', files, head: '1'.repeat(40) };
   if (!path && firstPreview !== true) return result;
   const previewPath = path ?? files[0].path;
@@ -43,6 +50,8 @@ export async function measureCodePanel(page, expectedThreadIds) {
     await page.evaluate(({ operation, expected }) => {
       delete window.benchPanelTime;
       function ready() {
+        if (operation === 'open')
+          return !!document.querySelector('nav[aria-label="작업 폴더 파일"] [title="src"]');
         if (operation === 'resize') {
           const size = document.querySelector('.code-files').getBoundingClientRect()[expected.axis];
           return Math.abs(size - expected.size) < 2;
@@ -69,7 +78,10 @@ export async function measureCodePanel(page, expectedThreadIds) {
       .catch(error => { throw new Error(`코드 뷰 ${operation} 표시를 확인하지 못했습니다`, { cause: error }); });
     return page.evaluate(() => window.benchPanelTime);
   }
-  const openMs = await measure('open', () => page.click('[aria-label="코드 변경 보기"]'), files[0].path);
+  const openMs = await measure('open', () => page.click('[aria-label="코드뷰"]'), files[0].path);
+  await page.click('[aria-label="변경 기준"]');
+  await page.locator('[data-source="working"]').click();
+  await page.waitForSelector('.code-line.add .hljs-keyword');
   const fileMs = await measure('file', () => page.click(`.code-file[title="${files[1].path}"]`), files[1].path);
   const handle = await page.$('.code-file-divider');
   const { x, y, width, height } = await handle.boundingBox();
@@ -83,6 +95,8 @@ export async function measureCodePanel(page, expectedThreadIds) {
     await page.mouse.up();
   }, { axis, size: before + 40 });
   await page.click('.code-line.add .code-sign');
+  await page.locator('[aria-label="코드 프롬프트 템플릿"]').click();
+  await page.waitForSelector('[aria-label="템플릿 관리"]');
   const templatesMs = await measure('templates', () => page.click('[aria-label="템플릿 관리"]'));
   return { openMs, fileMs, resizeMs, templatesMs };
 }

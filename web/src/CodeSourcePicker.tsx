@@ -5,20 +5,20 @@ import {fuzzy} from './ColumnFinder.tsx';
 import {imeKey} from './keys.ts';
 import {github,githubAccountChanged} from './GithubCodeMenu.tsx';
 
-export interface SourceChoice {kind:'pr'|'branch'|'commit'|'working';value:string;label:string}
-const groupNames={pr:'PR',branch:'브랜치',commit:'커밋',working:'작업 폴더'};
-const groups=['pr','branch','commit','working'] as const;
-type Props={repo?:string;local:SourceChoice[];onPick:(choice:SourceChoice)=>void;onClose:()=>void};
+export interface SourceChoice {kind:'pr'|'branch'|'commit'|'working'|'files';value:string;label:string}
+const groupNames={pr:'PR',branch:'브랜치',commit:'커밋',working:'미커밋',files:'작업 폴더'};
+const groups=['files','working','pr','branch','commit'] as const;
+type Props={repo?:string;localHint?:string;local:SourceChoice[];onPick:(choice:SourceChoice)=>void;onClose:()=>void};
 
-export function CodeSourceButton({label,...props}:Omit<Props,'onClose'>&{label:string}) {
+export function CodeSourceButton({label,onOpen,...props}:Omit<Props,'onClose'>&{label:string;onOpen?:()=>void}) {
   const [open,setOpen]=useState(false);
   return <>
-    <button className="code-source-trigger" aria-label="변경 기준" aria-haspopup="dialog" onClick={()=>setOpen(true)}>{label} ▾</button>
+    <button className="code-source-trigger" aria-label="변경 기준" aria-haspopup="dialog" onClick={()=>{onOpen?.();setOpen(true);}}>{label} ▾</button>
     {open&&<CodeSourcePicker {...props} onClose={()=>setOpen(false)}/>}
   </>;
 }
 
-export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
+export function CodeSourcePicker({repo,localHint,local,onPick,onClose}:Props) {
   const search=useRef<HTMLInputElement>(null);
   const trackPrButton=useCallback((button:HTMLButtonElement|null)=>{
     if(button)return ()=>{
@@ -30,7 +30,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
   const [hint,setHint]=useState('');
   const [selected,setSelected]=useState<SourceChoice|null>();
   useEffect(()=>{
-    if(!repo)return;
+    if(!repo){setPrs(undefined);setHint('');return;}
     let controller:AbortController;
     const load=()=>{
       controller?.abort();
@@ -67,7 +67,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
   const at=selected ? results.findIndex(item=>item.kind===selected.kind && item.value===selected.value) : selected===undefined && results.length ? 0 : -1;
   const choose=(item:SourceChoice)=>{onPick(item);onClose();};
   useEffect(()=>{document.getElementById('code-source-option-'+at)?.scrollIntoView({block:'nearest'});},[at]);
-  return createPortal(<Modal title="비교 대상 선택" onClose={onClose}><div className="finder">
+  return createPortal(<Modal title="코드뷰에서 열기" onClose={onClose}><div className="finder">
     <input ref={search} autoFocus className="input" aria-label="비교 대상 검색" placeholder="이름·번호·PR 주소 검색 · pr: / branch: / commit:" value={query}
       onChange={e=>{setQuery(e.target.value);setSelected(undefined);}} onKeyDown={e=>{
         if(imeKey(e.nativeEvent))return;
@@ -81,6 +81,7 @@ export function CodeSourcePicker({repo,local,onPick,onClose}:Props) {
       </Fragment>)}
       {!results.length&&<p>검색 결과가 없습니다.</p>}
     </div>
+    {localHint&&<p className="muted small">{localHint}</p>}
     {selected===null && <p className="muted small" role="status">목록이 갱신되었습니다. 비교 대상을 다시 선택해 주세요.</p>}
     {(!scope||scope==='pr')&&<p className="muted small">{repo?hint:'PR은 GitHub 주소를 붙여 넣어 열 수 있습니다.'}</p>}
   </div></Modal>,document.body);

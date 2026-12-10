@@ -56,10 +56,31 @@ test('refresh replaces old copies once their readers release them and concurrent
 
 test('document paths accept editor suffixes but reject schemes and ambiguous decoding',()=>{
  assert.equal(documentPath('file:///tmp/a%20b.md#L12'),'/tmp/a b.md');
+ assert.equal(documentPath('report.md%23L12'),'report.md');
+ assert.equal(documentPath('a%23L12%3F%2520%5C.pdf'),'a#L12?%20\\.pdf');
  assert.equal(documentPath('~/report.html:9:2'),'~/report.html');
  for(const value of ['https://site/report.html','%00a.md','broken%XX.md']) {
   assert.throws(()=>documentPath(value));
  }
+});
+
+for(const name of ['.html','.도표%2F#L12?상세\\.html'])test('special document name survives cache refresh and grants only the selected main resource: '+name, async () => {
+ const href='/docs/'+encodeURIComponent(name);
+ const reads:string[]=[];
+ const cache=new DocumentPreviews(async (_source,_task,link,_base,receive)=>{
+   reads.push(link);
+   return receive(new Response('<p>도표</p>',{headers:{'content-length':String(Buffer.byteLength('<p>도표</p>')),'x-desk-filename':encodeURIComponent(name)}}));
+ });
+ try {
+   const doc=await cache.prepare('','task',href,false,()=>true,undefined,'owner');
+   assert.equal(doc.name,name);
+   assert.match((await capturePreview(cache,doc.url)).body,/도표/);
+   const active=await cache.interactive(doc.url.split('/')[2],doc.scriptVersion!,'owner');
+   assert.match((await capturePreview(cache,active.url)).body,/도표/);
+   for(const resource of ['.other.html','%252F.png','other%23name.png','%2E%2E/secret.png'])
+     await assert.rejects(capturePreview(cache,doc.url,resource),{status:403});
+   assert.deepEqual(reads,[href,href]);
+ } finally {await cache.close();}
 });
 
 test('interactive HTML binds the current file bytes and the preview owner', async () => {

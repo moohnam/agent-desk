@@ -94,3 +94,8 @@ test('tables preserve UTF-8 data and refuse unsupported encodings before renderi
     finally { await f.cache.close(); }
   }
 });
+
+test('미리보기 형식은 등록한 확장자만 선택한다', () => {
+  assert.equal(previewFormat('file.constructor'), undefined);
+  assert.equal(previewFormat('file.JSON')?.kind, 'text');
+});

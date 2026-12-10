@@ -1920,6 +1920,7 @@ export function App() {
           }} onError={setToast} />}
         {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeCode}>
           <DeferredCodePanel key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeCode}
+            onDocument={href=>{closeCode();references.addFile(codeTask,href);}}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{
               const key='reply:'+codeTask;
@@ -1965,7 +1966,7 @@ export function App() {
       {menu && menuCol >= 0 && (
         <ColumnMenu trigger={menu.trigger} mobileThreadActions={phone && menu.colId === THREAD ? <>
           {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
-          <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드 변경 보기</button>
+          <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>
         </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
           fixed={!editable} reorderable={reorderable}
           sort={editable || !reorderable ? undefined : typeof viewOrder[view] === 'string' ? viewOrder[view] as ViewSort : null}
