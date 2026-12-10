@@ -491,6 +491,25 @@ const nativeImage=async(f)=>f.page.evaluate(()=>{
 });
 const finishNative=async(f,array=false)=>f.page.evaluate(({pixel,array})=>{const bytes=Uint8Array.from(atob(pixel),c=>c.charCodeAt(0));window.__finishImage(array?Array.from(bytes):bytes.buffer);},{pixel:PIXEL,array});
 
+test('native image without read capability keeps the existing path attachment',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.keyboard.type('@측정 설명');
+    await f.page.evaluate(()=>{
+      window.__AGENT_DESK_APP__=true;window.dispatchEvent(new Event('desk-app'));
+      window.__imageCalls=[];
+      window.__TAURI__={core:{invoke:(...args)=>{window.__imageCalls.push(args);return Promise.reject('unexpected image read');}}};
+      window.dispatchEvent(new CustomEvent('desk-drop',{detail:{paths:['/local/native.png'],images:[]}}));
+    });
+    await f.page.waitForFunction(()=>document.querySelector('.cmp-field textarea')?.value.includes('/local/native.png'));
+    assert.equal(await f.page.$('.attachment-trigger'),null);
+    assert.equal(f.uploads.length,0);
+    assert.deepEqual(await f.page.evaluate(()=>window.__imageCalls),[]);
+    await f.page.click('.cmp-actions .primary');await wait(()=>f.sends.length===1);
+    assert.ok(f.sends[0].text.includes('`/local/native.png`'));
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
 for(const array of [false,true])test(`native image reserves the draft before IPC and sends a thumbnail (array=${array})`,{timeout:30000},async()=>{
   const f=await fixture();try{
     f.control.recordSent=true;await f.page.keyboard.type('@측정 설명');await nativeImage(f);

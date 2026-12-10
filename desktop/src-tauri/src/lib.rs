@@ -81,10 +81,11 @@ fn drag_js(over: bool) -> String {
 
 /// `desk-drop` with the dropped files' paths; for a drag from a web page (no files), its
 /// address (`url`) and markup (`html`, an image's <img src>), for the page to download.
-fn drop_js(paths: &[PathBuf], web: Option<WebDrag>, images: &DroppedImages) -> String {
+fn drop_js(paths: &[PathBuf], web: Option<WebDrag>, images: Option<&DroppedImages>) -> String {
     let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let (url, html) = web.map(|w| (w.url, w.html)).unwrap_or_default();
-    let detail = serde_json::json!({ "paths": list, "url": url, "html": html, "images": images.register(paths) });
+    let detail = serde_json::json!({ "paths": list, "url": url, "html": html,
+        "images": images.map(|images| images.register(paths)).unwrap_or_default() });
     format!("window.dispatchEvent(new CustomEvent('desk-drop', {{ detail: {detail} }}));")
 }
 
@@ -182,10 +183,27 @@ mod preview_capability_tests {
         let path = std::env::temp_dir().join(format!("desk-image-drop-{}.png", std::process::id()));
         std::fs::write(&path, b"image bytes").unwrap();
         let images = DroppedImages::new(Url::parse("http://127.0.0.1:4317/").unwrap());
-        let js = drop_js(&[path.clone()], None, &images);
+        let js = drop_js(&[path.clone()], None, Some(&images));
         std::fs::remove_file(path).unwrap();
         assert!(js.contains("\"images\":[{"), "native image drop must include image metadata: {js}");
         assert!(!js.contains("image bytes"));
+    }
+
+    #[test]
+    fn unsupported_native_capability_keeps_dropped_image_paths() {
+        let path = std::env::temp_dir().join(format!("desk-image-path-drop-{}.png", std::process::id()));
+        std::fs::write(&path, b"image bytes").unwrap();
+        for address in ["http://[::1]:4317/", "https://desk.example/app+entry"] {
+            let hub = Url::parse(address).unwrap();
+            let images = DroppedImages::new(hub.clone());
+            assert!(images.permits(&hub));
+            assert!(notification_origin(&hub).is_none());
+            let js = drop_js(&[path.clone()], None, None);
+            assert!(js.contains("\"images\":[]"), "unsupported IPC must not advertise image reads: {js}");
+            assert!(js.contains(&serde_json::to_string(&vec![path.to_string_lossy()]).unwrap()));
+            assert!(images.take("1").is_err(), "fallback must not reserve file handles");
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -261,6 +279,7 @@ pub fn run() {
             app.manage(startup.clone());
             let dropped = DroppedImages::new(hub.clone());
             app.manage(dropped.clone());
+            let mut image_reader = None;
             // App entry paths can show notifications or change this window's zoom.
             // The local "hub not running" page gets zoom only, never notification permissions.
             // Tauri panics on a pattern it can't parse, and an IPv6 host ([::1]) is one: such a
@@ -277,6 +296,7 @@ pub fn run() {
                         .permission("allow-desk-notify-permission")
                         .permission("core:webview:allow-set-webview-zoom"),
                 )?;
+                image_reader = Some(dropped.clone());
             } else {
                 eprintln!("[agent-desk] notifications off: hub address {hub} is not a plain host name or IPv4 address");
             }
@@ -334,9 +354,9 @@ pub fn run() {
                         DragDropEvent::Drop { paths, .. } => {
                             let js = if paths.is_empty() {
                                 let (saved, web) = web_drag();
-                                drop_js(&saved, web, &dropped)
+                                drop_js(&saved, web, image_reader.as_ref())
                             } else {
-                                drop_js(paths, None, &dropped)
+                                drop_js(paths, None, image_reader.as_ref())
                             };
                             format!("{}\n{}", js, drag_js(false))
                         }
