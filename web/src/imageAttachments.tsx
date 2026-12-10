@@ -65,6 +65,31 @@ export function appendImages(draft: string, incoming: File[]) {
   write(draft,[...previous,...next]);
   for (const item of next) void upload(draft,item.id);
 }
+/** Reserve the original draft before native file reads can yield to another input or thread. */
+export function appendPendingImages(draft: string, incoming: {name:string;size:number;load:()=>Promise<File>}[]) {
+  const previous = draftImages(draft);
+  if (incoming.length + previous.length > MAX_DRAFT_IMAGES) throw new Error(`이미지는 초안마다 최대 ${MAX_DRAFT_IMAGES}개까지 첨부할 수 있습니다`);
+  if (incoming.some(image => image.size > MAX_IMAGE_BYTES)) throw new Error('이미지는 파일마다 최대 20 MiB까지 첨부할 수 있습니다');
+  const next = incoming.map(image => ({id:workspaceOperationId(),name:image.name,status:'uploading' as const}));
+  next.forEach(image => active.add(image.id));
+  write(draft,[...previous,...next]);
+  incoming.forEach((image,index) => {
+    const {id} = next[index];
+    void (async () => {
+      try {
+        const file = await image.load();
+        if (!draftImages(draft).some(item => item.id === id)) return;
+        if (file.size > MAX_IMAGE_BYTES) throw new Error('이미지는 파일마다 최대 20 MiB까지 첨부할 수 있습니다');
+        files.set(id,file);
+        previews.set(id,{draft,url:URL.createObjectURL(file)});
+        active.delete(id);
+        await upload(draft,id);
+      } catch (error) {
+        update(draft,id,{status:'failed',error:error instanceof Error ? error.message : typeof error === 'string' ? error : '이미지를 읽지 못했습니다. 제거 후 다시 첨부해 주세요.'});
+      } finally { active.delete(id); }
+    })();
+  });
+}
 export function removeImages(draft: string, ids: string[]) {
   write(draft,draftImages(draft).filter(item => !ids.includes(item.id)));
 }

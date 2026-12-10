@@ -49,10 +49,10 @@ Finder에서 파일을 끌어다 놓으면 다음 이벤트가 `window`로 전�
 | --- | --- | --- |
 | 창 위로 들어옴 | `desk-drag` | `{ over: true }` |
 | 창 밖으로 나감 | `desk-drag` | `{ over: false }` |
-| 놓음 | `desk-drop` | `{ paths: ["/abs/path/a.txt", ...], url, html }` |
+| 놓음 | `desk-drop` | `{ paths: ["/abs/path/a.txt", ...], images: [{ id, path, name, size, type }], url, html }` |
 | 놓은 직후 | `desk-drag` | `{ over: false }` |
 
-웹 페이지에서 이미지나 링크를 끌어오면 웹 화면이 드래그 보드의 주소(`url`)와 마크업(`html`)에서 웹 주소를 찾아 입력창에 넣습니다. 주소 없이 그림 데이터만 있으면 앱이 `data/uploads/날짜/`에 PNG로 저장해 `paths`로 넘깁니다.
+웹 페이지에서 이미지나 링크를 끌어오면 웹 화면이 드래그 보드의 주소(`url`)와 마크업(`html`)에서 웹 주소를 찾아 입력창에 넣습니다. 주소 없이 그림 데이터만 있으면 앱이 `data/uploads/날짜/`에 PNG로 저장해 `paths`로 넘깁니다. PNG·JPEG·WebP 파일은 `images`에 일회성 읽기 ID도 전달합니다. 앱 입력 페이지가 이 ID로 이미지 바이트를 읽고 현재 허브에 업로드하므로 첨부 중과 전송 후 같은 썸네일을 사용합니다. 경로를 지정해 임의 파일을 읽는 IPC는 제공하지 않습니다. 일반 파일과 구형 웹 화면의 호환성을 위해 `paths`는 유지합니다.
 
 ```js
 window.addEventListener('desk-drop', (e) => console.log(e.detail.paths));

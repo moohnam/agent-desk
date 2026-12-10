@@ -1,4 +1,4 @@
-import { appendImages, draftImages, ImageAttachments, removeImages, useImageAttachments, withImages } from './imageAttachments.tsx';
+import { appendImages, appendPendingImages, draftImages, ImageAttachments, removeImages, useImageAttachments, withImages } from './imageAttachments.tsx';
 import { remoteLocation } from '../../shared/remote.ts';
 import { replaceFieldText } from './emacsKeys.ts';
 import {pathToken,usePathCompletion} from './pathCompletion.ts';
@@ -227,7 +227,20 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const open = insert && !dismissed && !!sug?.items.length;
   const cur = Math.min(index, (sug?.items.length ?? 1) - 1);
   const app = useDeskApp();
-  const files = useFileDrop(inputRef, value, onChange, !!source);
+  const imageTarget = () => {
+    if (!imageDraft || imageDisabled) throw new Error('현재 입력창에는 이미지를 첨부할 수 없습니다');
+    const root = targetTask?.cwd ?? route?.path ?? project?.root_path ?? '';
+    if (source || targetTask?.runner_id?.startsWith('remote-') || remoteLocation(root))
+      throw new Error('이미지 첨부는 이 허브와 같은 머신의 러너에서만 지원합니다');
+    return imageDraft;
+  };
+  const addImages = (images: File[]) => {
+    appendImages(imageTarget(),images); onImageEdit?.(); setPasteError('');
+  };
+  const files = useFileDrop(inputRef, value, onChange, !!source, {
+    onImages: imageDraft ? addImages : undefined,
+    onPendingImages: imageDraft ? images => { appendPendingImages(imageTarget(),images); onImageEdit?.(); setPasteError(''); } : undefined,
+  });
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => { setIndex(0); }, [sug?.start, sug?.items.length]);
@@ -310,10 +323,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
         else replaceFieldText(input,input.selectionStart,input.selectionEnd,pasted);
       }
       try {
-        const root = targetTask?.cwd ?? route?.path ?? project?.root_path ?? '';
-        if (source || targetTask?.runner_id?.startsWith('remote-') || remoteLocation(root))
-          throw new Error('이미지 붙여넣기는 이 허브와 같은 머신의 러너에서만 지원합니다');
-        appendImages(imageDraft,images); onImageEdit?.(); setPasteError('');
+        addImages(images);
       } catch (error) { setPasteError(error instanceof Error ? error.message : String(error)); }
     }}>
       <EditorInput id={id} inputRef={inputRef} value={value} rows={rows} placeholder={placeholder}
@@ -335,14 +345,14 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       {pasteError && <div className="upload-note warn" role="alert">{pasteError}</div>}
       {!app && (
         <>
-          <button type="button" className="attach" title="파일 첨부: 허브가 있는 Mac에 올리고 경로를 넣습니다"
+          <button type="button" className="attach" title={imageDraft ? "파일 첨부: 이미지는 첨부 목록에, 일반 파일은 경로로 넣습니다" : "파일 첨부: 허브에 올리고 경로를 넣습니다"}
             aria-label="파일 첨부" onClick={() => picker.current?.click()}><Paperclip /></button>
           <input ref={picker} type="file" multiple hidden
             onChange={(e) => { void files.upload([...(e.target.files ?? [])]); e.target.value = ''; }} />
         </>
       )}
       {insert && !dismissed && paths?.notice && placeCompletion(<div className="ac completion-notice small muted" role="status">{paths.notice}</div>, true)}
-      {files.over && <div className="drop-hint">{app ? '놓으면 파일 경로를 넣습니다' : '놓으면 파일을 올리고 경로를 넣습니다'}</div>}
+      {files.over && <div className="drop-hint">{imageDraft ? '놓으면 이미지를 첨부하고 일반 파일은 경로로 넣습니다' : app ? '놓으면 파일 경로를 넣습니다' : '놓으면 파일을 올리고 경로를 넣습니다'}</div>}
       {(files.uploading > 0 || files.error) && (
         <div className={`upload-note${files.error ? ' warn' : ''}`}>{files.uploading > 0 ? `파일 ${files.uploading}개 올리는 중…` : files.error}</div>
       )}

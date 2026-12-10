@@ -1827,3 +1827,41 @@ test('thread header keeps default effort when the session event remains outside 
   assert.doesNotMatch(explicit, /effort medium/);
   x.h.unmount();
 });
+
+test('file inputs attach image bytes and keep ordinary file paths in the editor', async () => {
+  const h = hooks(), uploaded: string[] = [], attached: string[] = [];
+  let inserted = '';
+  const input = {selectionStart:0,selectionEnd:0,focus(){},setSelectionRange(){}};
+  const files = load('files.ts', {react:h.react,'./api.ts':{api:{upload:async(file:{name:string})=>{
+    uploaded.push(file.name);return {path:`/uploads/${file.name}`};
+  }}}}, {
+    window:{addEventListener(){},removeEventListener(){}},
+    document:{addEventListener(){},activeElement:input},requestAnimationFrame:(fn:()=>void)=>fn(),
+  });
+  const result=h.render(()=>files.useFileDrop({current:input},'',(text:string)=>{inserted=text;},false,{
+    onImages:(images:{name:string}[])=>attached.push(...images.map(image=>image.name)),
+  }));
+  await result.upload([{name:'image.png',type:'image/png'},{name:'report.txt',type:'text/plain'}]);
+  assert.deepEqual(attached,['image.png']);assert.deepEqual(uploaded,['report.txt']);
+  assert.equal(inserted,'`/uploads/report.txt` ');
+});
+
+for(const fallback of [false,true])test(`native image tickets preserve bytes and avoid duplicate paths (array=${fallback})`, async () => {
+  const bytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64'));
+  const h=hooks(), events:Record<string,(event:any)=>void>={}, calls:unknown[]=[];
+  const input={selectionStart:0,selectionEnd:0,focus(){},setSelectionRange(){}};
+  let inserted='', pending:{name:string;size:number;load:()=>Promise<File>}[]=[];
+  const files=load('files.ts',{react:h.react,'./api.ts':{api:{}}},{
+    File,
+    window:{addEventListener:(name:string,fn:(event:any)=>void)=>{events[name]=fn;},__TAURI__:{core:{invoke:async(command:string,args:unknown)=>{calls.push({command,args});return fallback ? Array.from(bytes) : bytes.buffer;}}}},
+    document:{addEventListener(){},querySelector:()=>input,activeElement:input},requestAnimationFrame:(fn:()=>void)=>fn(),
+  });
+  h.render(()=>files.useFileDrop({current:input},'',(text:string)=>{inserted=text;},false,{onPendingImages:(images:typeof pending)=>{pending=images;}}));
+  events['desk-drop']({detail:{paths:['/local/photo.png','/local/report.txt'],images:[{id:'ticket-1',path:'/local/photo.png',name:'photo.png',size:bytes.length,type:'image/png'}]}});
+  assert.equal(pending.length,1);assert.equal(pending[0].name,'photo.png');assert.equal(pending[0].size,bytes.length);
+  assert.deepEqual(calls,[]);assert.equal(inserted,'`/local/report.txt` ');
+  const image=await pending[0].load();
+  assert.equal(calls.length,1);assert.equal((calls[0] as any).command,'desk_take_dropped_image');assert.equal((calls[0] as any).args.id,'ticket-1');
+  assert.equal(image.name,'photo.png');assert.equal(image.type,'image/png');
+  assert.deepEqual([...new Uint8Array(await image.arrayBuffer())],[...bytes]);assert.equal(image.size,bytes.length);
+});
