@@ -112,8 +112,11 @@ export async function saveImageUpload(req: IncomingMessage, dir: string): Promis
 export async function readImageUpload(dir: string, path: string): Promise<{bytes: Buffer; type: string}> {
   const [root, file] = await Promise.all([realpath(dir), realpath(path)]).catch(() => { throw new HttpError(404, '첨부 이미지를 찾지 못했습니다'); });
   if (!file.startsWith(root + sep)) throw new HttpError(403, '업로드한 이미지만 볼 수 있습니다');
-  if ((await stat(file)).size > MAX_IMAGE_BYTES) throw new HttpError(413, '이미지가 너무 큽니다');
-  const bytes = await readFile(file), type = rasterMediaType(bytes);
+  const missing = () => { throw new HttpError(404, '첨부 이미지를 찾지 못했습니다'); };
+  const info = await stat(file).catch(missing);
+  if (!info.isFile()) missing();
+  if (info.size > MAX_IMAGE_BYTES) throw new HttpError(413, '이미지가 너무 큽니다');
+  const bytes = await readFile(file).catch(missing), type = rasterMediaType(bytes);
   if (!type) throw new HttpError(415, '이미지 파일이 아닙니다');
   return {bytes, type};
 }

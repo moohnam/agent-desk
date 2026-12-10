@@ -6,6 +6,7 @@ import { resolve, extname, sep } from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { interactionData } from '../../perf-bench/interaction-data.mjs';
 let browser;
+const PIXEL='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 before(async()=>{browser=await puppeteer.launch({timeout:45000,executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--host-resolver-rules=MAP desk.test 127.0.0.1','--no-proxy-server',...(process.platform==='linux'?['--no-sandbox']:[])]});},{timeout:60000});
 after(async()=>{await browser?.close();});
 async function fixture(mode='emacs', insecure=false) {
@@ -13,7 +14,7 @@ async function fixture(mode='emacs', insecure=false) {
   const server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'}).write('data: {"source":"","connected":true}\n\n');return;}
-    if(req.method==='GET'&&url.pathname==='/api/uploads'){previews.push(url.searchParams.get('path'));res.writeHead(200,{'content-type':'image/png'}).end(Buffer.from([137,80,78,71]));return;}
+    if(req.method==='GET'&&url.pathname==='/api/uploads'){previews.push(url.searchParams.get('path'));res.writeHead(200,{'content-type':'image/png'}).end(Buffer.from(PIXEL,'base64'));return;}
     if(url.pathname==='/api/uploads') {let bytes=0;for await(const chunk of req)bytes+=chunk.length;uploads.push({url,bytes,finish:(status=201)=>res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(status===201?{path:'/fixture/uploads/clipboard.png'}:{error:'일시적인 업로드 실패'}))});return;}
     if(req.method==='POST'&&url.pathname.endsWith('/scheduled-replies')){let raw='';for await(const chunk of req)raw+=chunk;scheduled.push({body:JSON.parse(raw),id:req.headers['x-desk-operation-id']});res.writeHead(scheduled.length<3?503:200,{'content-type':'application/json'}).end(JSON.stringify(scheduled.length<3?{error:'retry'}:{task_id:url.pathname.split('/')[3],queued_id:'scheduled-1'}));return;}
     if(req.method==='POST'&&url.pathname.includes('/queue/')){promotes.push(url.pathname);res.writeHead(200,{'content-type':'application/json'}).end('{}');return;}
@@ -215,7 +216,10 @@ test('mixed paste replaces only selected text and preserves surrounding text',{t
 
 test('pasted images show thumbnails above the input, from memory then from the hub after reload',{timeout:30000},async()=>{
   const f=await fixture();try{
-    await paste(f);await wait(()=>f.uploads.length===1);
+    await f.page.$eval(f.field,(el,pixel)=>{
+      const data=new DataTransfer();data.items.add(new File([Uint8Array.from(atob(pixel),c=>c.charCodeAt(0))],'shot.png',{type:'image/png'}));
+      el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+    },PIXEL);await wait(()=>f.uploads.length===1);
     await f.page.waitForSelector('.image-attachments .thumb img');
     assert.match(await f.page.$eval('.image-attachments .thumb img',el=>el.getAttribute('src')),/^blob:/);
     assert.ok(await f.page.$eval(f.field,(field)=>!!(document.querySelector('.image-attachments').compareDocumentPosition(field)&Node.DOCUMENT_POSITION_FOLLOWING)));
@@ -225,6 +229,7 @@ test('pasted images show thumbnails above the input, from memory then from the h
     await f.page.waitForSelector('.image-attachments .thumb img');
     assert.match(await f.page.$eval('.image-attachments .thumb img',el=>el.getAttribute('src')),/^\/api\/uploads\?path=%2F/);
     await wait(()=>f.previews.length>=1);assert.equal(f.uploads.length,1);
+    await f.page.waitForFunction(()=>document.querySelector('.image-attachments .thumb img')?.naturalWidth===1);
     assert.deepEqual(f.errors,[]);
   }finally{await f.close();}
 });

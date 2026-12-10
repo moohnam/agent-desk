@@ -885,12 +885,15 @@ textarea.input { resize: none; }
 .image-attachments .thumb { display: block; width: 96px; height: 72px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--hover); }
 .image-attachments .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .image-attachments .thumb-empty { display: block; width: 100%; height: 100%; }
+.cmp-body > .image-attachments { margin-bottom: 0; }
 .image-attachments li.uploading .thumb img { opacity: .55; }
 .image-attachments li.failed .thumb { border-color: var(--bad); }
-.image-attachments .name, .image-attachments li > .muted, .image-attachments li > .error { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
+.image-attachments .name, .image-attachments li.ready > .muted { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
+/* A failure or a stalled upload says what to do next; keep it readable without a hover tooltip. */
+.image-attachments li:not(.ready) > .muted, .image-attachments li > .error { font-size: 11px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .image-attachments .name { color: var(--text); }
 .image-attachments .retry { justify-self: start; font-size: 11px; padding: 0; }
-.image-attachments .remove { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
-  background: rgba(0,0,0,.6); color: #fff; font-size: 14px; line-height: 20px; text-align: center; cursor: pointer; }
+.image-attachments .remove { position: absolute; top: 2px; right: 2px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(0,0,0,.6); color: #fff; font-size: 16px; line-height: 24px; text-align: center; cursor: pointer; }
 .image-attachments .remove:hover:not(:disabled) { background: rgba(0,0,0,.8); }
 .image-attachments .remove:disabled { opacity: .4; cursor: default; }

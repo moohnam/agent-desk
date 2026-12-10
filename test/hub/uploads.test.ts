@@ -84,6 +84,7 @@ test('pasted image thumbnails are served only from the uploads dir', async () =>
     assert.equal((await fetch(`${base}?path=${encodeURIComponent(outside)}`)).status, 403);
     assert.equal((await fetch(`${base}?path=${encodeURIComponent(join(dir, 'uploads', '..', 'outside.png'))}`)).status, 403);
     assert.equal((await fetch(`${base}?path=${encodeURIComponent(join(dir, 'uploads', 'missing.png'))}`)).status, 404);
+    assert.equal((await fetch(`${base}?path=${encodeURIComponent(join(path, '..'))}`)).status, 404);
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

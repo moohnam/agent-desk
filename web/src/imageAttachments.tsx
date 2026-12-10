@@ -1,4 +1,10 @@
 import { useState } from 'react';
+
+function Thumbnail({src}: {src?: string}) {
+  const [broken,setBroken] = useState(false);
+  // The name is printed beside it, so the image itself is decorative.
+  return <span className="thumb">{src && !broken ? <img src={src} alt="" draggable={false} onError={() => setBroken(true)} /> : <span className="thumb-empty" aria-hidden="true" />}</span>;
+}
 import { api, workspaceOperationId } from './api.ts';
 import { getDraft, setSharedDraft, useDraftSync } from './drafts.ts';
 import { pathText } from './files.ts';
@@ -63,7 +69,7 @@ export function ImageAttachments({draft,images,disabled=false,onEdit}: {draft:st
       const status = image.status === 'uploading' ? (active.has(image.id) ? '올리는 중…' : '업로드 완료 대기 · 진행 중인 창을 닫았다면 제거 후 다시 붙여넣어 주세요') : image.status === 'failed' ? image.error ?? '업로드 실패' : '첨부 준비됨';
       const src = thumbnail(image);
       return <li key={image.id} className={image.status} title={`${image.name} · ${status}`}>
-        <span className="thumb">{src ? <img src={src} alt={image.name} draggable={false} /> : <span className="thumb-empty" aria-hidden="true" />}</span>
+        <Thumbnail key={src} src={src} />
         <span className="name">{image.name}</span>
         <span className={image.status === 'failed' ? 'error' : 'muted'}>{status}</span>
         {image.status === 'failed' && files.has(image.id) && <button type="button" className="link retry" disabled={disabled} onClick={() => { onEdit?.(); void upload(draft,image.id); }}>다시 시도</button>}
