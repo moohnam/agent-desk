@@ -1,3 +1,4 @@
+import {PrDiffView} from './PrDiffView.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
@@ -147,6 +148,6 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
   </details>{pr && outlet && createPortal(<>
     {busy && <p role="status">PR 변경 내용 확인 중…</p>}{!open && error && <p role="alert">{error}</p>}
     {!open && reauthNotice && <p role="alert">{reauthNotice}</p>}
-    {diff?.url===pr && <pre aria-label="PR 변경 내용" className="code-pr-diff">{diff.text||'표시할 변경이 없습니다.'}</pre>}
+    {diff?.url===pr && <PrDiffView key={pr} text={diff.text}/>}
   </>,outlet)}</>;
 }

@@ -707,3 +707,31 @@ test('커밋 비교와 파일 탐색에서 origin 변경 및 삭제를 PR 선택
   await page.waitForSelector('[data-source="commit"]');
  }finally{await browser?.close();await f.close();}
 });
+
+test('PR은 파일 목록과 줄 번호가 있는 diff로 표시한다',async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();await page.setRequestInterception(true);
+  page.on('request',req=>{
+   const path=new URL(req.url()).pathname;if(!path.startsWith('/api/github/'))return void req.continue();
+   let body={accounts:[{login:'personal',active:true,valid:true}],environmentToken:false};
+   if(path.endsWith('/prs'))body={items:[{number:2,title:'diff 표시'}]};
+   if(path.endsWith('/diff'))body={diff:'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -8 +8 @@\n-old\n+new\ndiff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -2 +2 @@\n-before\n+after\n'};
+   void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('a.local-link');
+  await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(a=>a.textContent==='소스 열기').click());
+  await page.locator('[aria-label="변경 기준"]').click();await page.waitForSelector('[data-source="pr"]');
+  await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
+  await page.waitForSelector('[aria-label="PR 변경 내용"]');
+  assert.equal(await page.$$eval('.code-pr-pane .code-file',nodes=>nodes.length),2);
+  assert.equal(await page.$eval('.code-pr-pane .code-line.add code',n=>n.textContent),'new');
+  assert.deepEqual(await page.$$eval('.code-pr-pane .code-line.add .code-number',nodes=>nodes.map(n=>n.textContent)),['','8']);
+  await page.locator('.code-pr-pane .code-file:nth-child(2)').click();
+  assert.equal(await page.$eval('.code-pr-pane .code-line.add code',n=>n.textContent),'after');
+  assert.deepEqual(await page.$$eval('.code-pr-pane .code-line.add .code-number',nodes=>nodes.map(n=>n.textContent)),['','2']);
+  await page.setViewport({width:480,height:700});
+  assert.equal(await page.$eval('.code-pr-pane .code-diff',n=>n.clientHeight>0&&n.clientWidth>0),true);
+ }finally{await browser?.close();await f.close();}
+});
