@@ -1,15 +1,32 @@
+import { previewFormat } from '../../shared/file-preview.ts';
+import { projectConfigLink } from './documentLinks.ts';
 import { api } from './api.ts';
 import { firstCodeFile, type CodeViewResult } from '../../shared/code-view.ts';
 
 let openingSequence = 0;
 
-/** Older runners return just the list. Start their first detail read while the bundle loads. */
+export function browserDocument(root:string,path:string) {
+  if(!previewFormat(path))return;
+  const absolute=root.replace(/\/$/,'')+'/'+path;
+  if(/[\x00-\x1f\x7f]/.test(absolute))return;
+  const href=absolute.split('/').map(encodeURIComponent).join('/');
+  return projectConfigLink(href,root)?undefined:href;
+}
+
+export function checkBrowserListing(data:CodeViewResult, directory:string) {
+  if(data.folder?.path!==directory||data.git===false)
+    throw new Error('작업 폴더의 파일을 탐색하려면 허브와 러너를 업데이트해 주세요');
+  return data;
+}
+
+/** Start the first detail read while the panel bundle loads. */
 export function startCodeOpening(taskId: string, href?: string) {
   const controller = new AbortController();
   let first: { path: string; kind: 'untracked' | 'tracked'; result: Promise<CodeViewResult> } | undefined;
-  const list = api.codeView(taskId, undefined, controller.signal, undefined, undefined, {firstPreview:true,href})
+  const list = api.codeView(taskId, undefined, controller.signal, undefined, undefined, href?{firstPreview:true,href}:{browseFiles:true,directory:''})
     .then(({firstPreview, ...listing}) => {
-      if(href&&listing.path===undefined)throw new Error('파일 링크를 코드로 보려면 허브와 러너를 업데이트해 주세요');
+      if(!href)return checkBrowserListing(listing,'');
+      if(listing.path===undefined)throw new Error('파일 링크를 코드로 보려면 허브와 러너를 업데이트해 주세요');
       const file = listing.files.find(file=>file.path===listing.path) ?? firstCodeFile(listing.files);
       if (file && !controller.signal.aborted) {
         const kind = file.status === 'untracked' ? 'untracked' : 'tracked';

@@ -1058,6 +1058,16 @@ test('code view reads on the owning shared runner through the authenticated gate
    const result=await fetch(gateway+'/api/code-view',{method:'POST',headers:{'content-type':'application/json'},
      body:JSON.stringify({source:link.id,task_id:task.id,path:'hello.ts'})});
    assert.equal(result.status,200);assert.match((await result.json() as any).diff,/const greeting/);
+   writeFileSync(join(f.project,'LICENSE'),'remote workspace license');
+   const browse = async (input:Record<string,unknown>) => {
+     const response=await fetch(gateway+'/api/code-view',{method:'POST',headers:{'content-type':'application/json'},
+       body:JSON.stringify({source:link.id,task_id:task.id,browseFiles:true,...input})});
+     assert.equal(response.status,200);
+     return await response.json() as import('../../shared/code-view.ts').CodeViewResult;
+   };
+   const listing=await browse({directory:''});
+   assert.ok(listing.files.some(file=>file.path==='LICENSE'));
+   assert.equal((await browse({path:'LICENSE'})).source,'remote workspace license');
    assert.equal((await fetch(origin+'/v1/code-view',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({task_id:task.id})})).status,401);
  }finally{await stop(server);await stop(authority);await links.close();hub.dispose();store.database.close();f.close();}
 });

@@ -308,7 +308,7 @@ export const api = {
     return call<import('../../shared/permissions.ts').PermissionView>(rules?'PUT':'GET',`/tasks/${taskId}/permission-rules`,rules?{rules,...(approvalId?{approvalId:splitId(approvalId)[1]}:{})}:undefined,signal,undefined,operationId);
   },
   promptTemplates: (source='',input?:import('../../shared/prompt-templates.ts').PromptTemplates,signal?:AbortSignal,operationId?:string)=>call<import('../../shared/prompt-templates.ts').PromptTemplates>(input?'PUT':'GET','/prompt-templates',input,signal,source,operationId),
-  codeView: (taskId: string, path?: string, signal?: AbortSignal, kind?: 'tracked' | 'untracked', commit?: string, comparison?: {base?:string;target?:string;worktree?:string|null;refreshMetadata?:boolean;directory?:string;metadataOnly?:boolean;firstPreview?:boolean;href?:string;sourceView?:boolean}) => {
+  codeView: (taskId: string, path?: string, signal?: AbortSignal, kind?: 'tracked' | 'untracked', commit?: string, comparison?: {base?:string;target?:string;worktree?:string|null;refreshMetadata?:boolean;directory?:string;browseFiles?:boolean;metadataOnly?:boolean;firstPreview?:boolean;href?:string;sourceView?:boolean}) => {
     const [source, task_id] = splitId(taskId);
     return call<import('../../shared/code-view.ts').CodeViewResult>('POST', '/code-view', {source,task_id,path,kind,commit,...comparison}, signal, '');
   },

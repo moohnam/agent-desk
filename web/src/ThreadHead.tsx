@@ -173,7 +173,7 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
         {task && destinations.length > 0 && <button className="icon-btn" aria-label="프로젝트로 이동" title="프로젝트로 이동"
           aria-expanded={!!move} onClick={() => { if (!moving.current) setMove(move ? undefined : { projectId: '' }); }}><FolderInput /></button>}
         {task && onPermissions && <button className="icon-btn" aria-label="Whitelist" aria-pressed={!!permissionOpen} onClick={onPermissions}><ShieldCheck /></button>}
-        {task && onCode && <button className="icon-btn code-view-toggle" aria-label="코드 변경 보기" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
+        {task && onCode && <button className="icon-btn code-view-toggle" aria-label="코드뷰" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
         {task && subagents && <button className="icon-btn" aria-label="서브 에이전트 창" aria-pressed={subagents.open}
           title={`서브 에이전트·백그라운드 창 열기 / 닫기 (b)${subagents.running ? ` · 실행 중 ${subagents.running}개` : ''}`} onClick={onSubagents}>
           <Bot />{subagents.running > 0 && <span>{subagents.running}</span>}</button>}

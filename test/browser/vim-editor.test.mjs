@@ -187,8 +187,29 @@ async function expectMode(page, label) {
 async function openCodeView(page) {
   if (await page.$('.deck.phone')) {
     await page.click('[aria-label="스레드 더보기"]');
-    await page.click('::-p-aria(코드 변경 보기[role="menuitem"])');
-  } else await page.click('[aria-label="코드 변경 보기"]');
+    await page.click('::-p-aria(코드뷰[role="menuitem"])');
+  } else await page.click('[aria-label="코드뷰"]');
+}
+
+async function selectWorkingDiff(page) {
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.locator('[data-source="working"]').click();
+}
+
+async function openWorkingDiff(page) {
+  await openCodeView(page);
+  await selectWorkingDiff(page);
+}
+
+// Diff fixtures count only comparison reads. Supply the initial file browser separately.
+function respondToFileBrowser(request) {
+  const input = JSON.parse(request.postData());
+  if (!input.browseFiles && !(input.metadataOnly && !input.refreshMetadata)) return false;
+  const folder = input.browseFiles ? { folder: { path: '', directories: [] } } : {};
+  void request.respond({ contentType: 'application/json', body: JSON.stringify({
+    root: '/repo', head: input.browseFiles ? null : 'a'.repeat(40), files: [], ...folder,
+  }) });
+  return true;
 }
 
 async function openReply(page, origin) {
@@ -563,6 +584,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.setRequestInterception(true);
       page.on('request', request => {
         if (new URL(request.url()).pathname !== '/api/code-view') return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const { path } = JSON.parse(request.postData());
         void request.respond({ contentType: 'application/json', body: JSON.stringify({
           root: '/repo', head: 'a'.repeat(40), files: [{ path: 'file.constructor', status: 'modified' }],
@@ -570,7 +592,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         }) });
       });
       await openReply(page, origin);
-      await openCodeView(page);
+      await openWorkingDiff(page);
       await page.waitForSelector('.code-line.add');
       assert.equal(await page.$eval('.code-line.add code', el => el.textContent), 'plain text');
     }, false, 'emacs'));
@@ -1286,11 +1308,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         const path=new URL(request.url()).pathname;
         if(path==='/api/prompt-templates')return void request.respond({status:200,contentType:'application/json',body:JSON.stringify({items:[],revision:'empty'})});
         if(path!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body=JSON.parse(request.postData());
         void request.respond({status:200,contentType:'application/json',body:JSON.stringify({root:'/test',head:'a'.repeat(40),commit:body.commit,commits:[{id:'b'.repeat(40),subject:'commit'}],branches:[{ref:'refs/heads/main',id:'a'.repeat(40)}],files:[{path:'a.ts',status:'modified'},{path:'b.ts',status:'modified'}],...(body.path?{path:body.path,diff:'@@ -1 +1 @@\n-old();\n+newCode();\n'}:{})})});
       });
       await openReply(page,origin);
-      const open=async()=>{await openCodeView(page);await page.waitForSelector('.code-line.add');};
+      const open=async()=>{await openWorkingDiff(page);await page.waitForSelector('.code-line.add');};
       const closed=async()=>{
         await page.keyboard.press('Escape');await page.waitForSelector('.code-panel',{hidden:true});
         assert.ok(await page.$('.thread-head'),'Escape must keep the current thread');
@@ -1350,11 +1373,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         const path=new URL(request.url()).pathname;
         if(path==='/api/prompt-templates'){templateReads++;return void request.respond({status:200,contentType:'application/json',body:JSON.stringify({items:[{id:'t1',name:'리뷰',text:'리뷰해 주세요'}],revision:'r'})});}
         if(path!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body=JSON.parse(request.postData());
         void request.respond({status:200,contentType:'application/json',body:JSON.stringify({root:'/test',head:'a'.repeat(40),commit:body.commit,commits:[{id:'b'.repeat(40),subject:'commit'}],files:body.commit?two:seven,...(body.path?{path:body.path,diff}:{})})});
       });
       await openReply(page,origin);
-      await openCodeView(page);await page.waitForSelector('.code-line.add');
+      await openWorkingDiff(page);await page.waitForSelector('.code-line.add');
       const hunk=()=>page.$eval('.code-hunks small',e=>e.textContent);
       await page.focus('.code-diff');await page.keyboard.press('n');
       await page.waitForFunction(()=>document.querySelector('.code-hunks small').textContent==='헝크 2 / 2');
@@ -1432,11 +1456,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         const path=new URL(request.url()).pathname;
         if(path==='/api/prompt-templates')return void request.respond({status:200,contentType:'application/json',body:JSON.stringify({items:[],revision:'r'})});
         if(path!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body=JSON.parse(request.postData());
         void request.respond({status:200,contentType:'application/json',body:JSON.stringify({root:'/test',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified'}],...(body.path?{path:body.path,diff}:{})})});
       });
       await openReply(page,origin);
-      await openCodeView(page);await page.waitForSelector('.code-line.add');
+      await openWorkingDiff(page);await page.waitForSelector('.code-line.add');
       const box=await page.$eval('.code-diff',e=>{const b=e.getBoundingClientRect();return {x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height*0.7)};});
       const cdp=await page.createCDPSession();
       await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[box]});
@@ -1451,32 +1476,30 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$$eval('.code-line.quoted',n=>n.length),3,'a tap picks and a second tap extends');
     }));
 
-    await t.test('code view opens the included preview in one request and fetches the next file on selection', () => withPage(async page => {
+    await t.test('selecting uncommitted changes reads its list once and requests each selected file', () => withPage(async page => {
       const requests = [];
       const files = ['a.ts', 'b.ts'].map(path => ({ path, status: 'modified' }));
       const diff = path => `@@ -0,0 +1 @@\n+const file = "${path}";\n`;
       await page.setRequestInterception(true);
       page.on('request', request => {
         if (new URL(request.url()).pathname !== '/api/code-view') return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body = JSON.parse(request.postData());
         requests.push(body);
         const result = { root: '/test/worktree', head: 'a'.repeat(40), files };
         if (body.path) Object.assign(result, { path: body.path, diff: diff(body.path) });
-        else if (body.firstPreview) result.firstPreview = { path: 'a.ts', kind: 'tracked', binary: false, diff: diff('a.ts') };
         void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(result) });
       });
       const waitFile = path => page.waitForFunction(path =>
         document.querySelector('.code-file[aria-pressed=true]')?.title === path &&
         document.querySelector('.code-line.add code')?.textContent.includes(path), {}, path);
       await openReply(page, origin);
-      await openCodeView(page);
+      await openWorkingDiff(page);
       await waitFile('a.ts');
-      assert.equal(requests.length, 1);
-      assert.equal(requests[0].firstPreview, true);
-      assert.equal(requests[0].path, undefined);
+      assert.deepEqual(requests.map(body => body.path), [undefined, 'a.ts']);
       await page.click('.code-file[title="b.ts"]');
       await waitFile('b.ts');
-      assert.deepEqual(requests.map(body => [body.path, body.kind]), [[undefined, undefined], ['b.ts', 'tracked']]);
+      assert.deepEqual(requests.map(body => [body.path, body.kind]), [[undefined, undefined], ['a.ts', 'tracked'], ['b.ts', 'tracked']]);
     }));
 
     await t.test('code view remount reads the current list and diff after the task reappears', () => withPage(async page => {
@@ -1489,6 +1512,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         const respond = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
         if (pathname === '/api/state' && hidden) return void respond({...state, tasks: state.tasks.filter(task => task.id !== taskId)});
         if (pathname !== '/api/code-view') return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body = JSON.parse(request.postData());
         taskId = body.task_id;
         requests.push(body);
@@ -1496,13 +1520,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         const result = {root: '/test/worktree', head: (version === 'old' ? 'a' : 'b').repeat(40), files};
         const detail = {path: 'a.ts', binary: false, diff: '@@ -0,0 +1 @@\n+' + version + '\n'};
         if (body.path) Object.assign(result, detail);
-        else if (body.firstPreview) result.firstPreview = {...detail, kind: 'tracked'};
         void respond(result);
       });
       await openReply(page, origin);
-      await openCodeView(page);
+      await openWorkingDiff(page);
       await page.waitForFunction(() => document.querySelector('.code-line.add code')?.textContent === 'old');
-      assert.equal(requests.length, 1);
+      assert.equal(requests.length, 2);
       hidden = true;
       await page.evaluate(() => fetch('/__fixture/subagent-reconnect', {method: 'POST'}));
       await page.waitForSelector('.code-panel', {hidden: true, timeout: 10000});
@@ -1510,9 +1533,10 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       hidden = false;
       const task = state.tasks.find(task => task.id === taskId);
       await page.evaluate(task => fetch('/__fixture/subagent-message', {method: 'POST', body: JSON.stringify({type: 'task', task})}), task);
+      await selectWorkingDiff(page);
       await page.waitForSelector('.code-file[title="new.ts"]');
       await page.waitForFunction(() => document.querySelector('.code-line.add code')?.textContent === 'new');
-      assert.ok(requests.slice(1).some(request => !request.path), 'remount fetches a fresh list');
+      assert.ok(requests.slice(2).some(request => !request.path), 'remount fetches a fresh list');
     }));
 
     for (const width of [1440,390]) await t.test(`code view stays beside conversation with highlighted diff and refreshes removed files (${width})`, () => withPage(async page => {
@@ -1520,18 +1544,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const commit='1'.repeat(40);
       const longLineText='const token = '+JSON.stringify('x'.repeat(500))+';';
       let removed=false,reads=0;const requests=[];
-      let releaseBundle;
-      const detailRequested=new Promise(resolve=>{releaseBundle=resolve;});
       await page.setCacheEnabled(false);
       await page.setRequestInterception(true);
       page.on('request',request=>{
         const pathname=new URL(request.url()).pathname;
-        // Both initial reads can finish with the UI chunk still in flight.
-        if(width===1440 && /\/CodePanel-[^/]+\.js$/.test(pathname))return void detailRequested.then(()=>request.continue());
         if(pathname!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         reads++;
         const body=JSON.parse(request.postData());requests.push(body);
-        if(body.path)releaseBundle();
         return void request.respond({status:200,contentType:'application/json',body:JSON.stringify({
           root:'/test/worktree',head:'1234567890abcdef',commits:[{id:commit,subject:'첫 커밋'}],commit:body.commit,files:removed?[]:[{path:'src/example.ts',status:'deleted'},{path:'src/example.ts',status:'untracked'},{path:'src/second.ts',status:'modified'}],
           ...(body.path&&!removed?{path:body.path,diff:'--- a/src/example.ts\n+++ b/src/example.ts\n@@ -1,1 +1,2 @@\n-const old = 1;\n+const value = "hello";\n+'+longLineText+'\n'}:{}),
@@ -1540,7 +1560,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await openReply(page,origin);
       await page.type('.reply-box textarea','검토 부탁');
       assert.equal(reads,0,'do not read code before opening the panel');
-      await openCodeView(page);
+      await openWorkingDiff(page);
       await page.waitForSelector('.code-panel .hljs-keyword');
       assert.ok(await page.$('.deck-space > .code-panel'),'code opens inside the pinned document area');
       if(width===1440)assert.ok(await page.evaluate(()=>{
@@ -1620,7 +1640,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await toggleWrap();
       await page.click('button[aria-label="코드 창 닫기"]');
       assert.equal(await page.$('.code-panel'),null);
-      await openCodeView(page);
+      await openWorkingDiff(page);
       await page.waitForSelector('.code-diff:not(.wrap)');
       assert.equal(await page.evaluate(()=>localStorage.getItem('agent-desk.diff-wrap')),'off','wrap preference survives reopening');
       await page.waitForSelector('.code-line.delete');
@@ -1647,6 +1667,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.setRequestInterception(true);
       page.on('request',request=>{
         if(new URL(request.url()).pathname!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body=JSON.parse(request.postData());requests.push(body);
         if((!body.path&&failList)||(body.path&&failDetail))return void request.respond({status:500,contentType:'application/json',body:JSON.stringify({error:'temporary failure'})});
         return void request.respond({status:200,contentType:'application/json',body:JSON.stringify({
@@ -1656,7 +1677,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       });
       const waitFile=path=>page.waitForFunction(path=>document.querySelector('.code-panel .code-line.add code')?.textContent.includes(path)&&!document.querySelector('.code-panel [role="status"]'),{},path);
       await openReply(page,origin);
-      await openCodeView(page);
+      await openWorkingDiff(page);
       await waitFile('a.ts');
       failList=true;
       await page.click('button[aria-label="코드 새로고침"]');
@@ -1695,6 +1716,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           return respond(templates);
         }
         if(path==='/api/code-view'){
+          if (respondToFileBrowser(request)) return;
           const body=JSON.parse(request.postData());
           return respond({root:'/test',head:'abcdef',files:[{path:'a.ts',status:'modified'}],...(body.path?{path:body.path,diff:'@@ -1 +1 @@\n-old();\n+newCode();\n'}:{})});
         }
@@ -1707,7 +1729,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       });
       const clickText=(selector,text)=>page.$$eval(selector,(nodes,text)=>{const node=nodes.find(node=>node.textContent===text);if(!node)throw new Error(text);node.click();},text);
       await openReply(page,origin);await page.type('.reply-box textarea','기존 초안');
-      await openCodeView(page);
+      await openWorkingDiff(page);
       await page.waitForSelector('.code-line.add');
       await page.click('.code-line.delete');await page.keyboard.down('Shift');await page.click('.code-line.add');await page.keyboard.up('Shift');
       await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
@@ -1760,7 +1782,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안');
       await page.click('.quote-code');
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안\n\n'+preview+'\n');
-      if(width===390)await openCodeView(page);
+      if(width===390)await openWorkingDiff(page);
       await page.waitForSelector('.code-line.add');await page.click('.code-line.add');
       await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[aria-label="템플릿 내용"]');
@@ -1778,6 +1800,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.setRequestInterception(true);
       page.on('request',request=>{
         if(new URL(request.url()).pathname!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body=JSON.parse(request.postData()),count=body.commit?3:body.base&&body.target?7:1;
         if(removedBranch && body.base && body.target)
           return void request.respond({status:404,contentType:'application/json',body:JSON.stringify({error:'삭제된 브랜치'})});
@@ -1797,7 +1820,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           ...(body.path?{path:body.path,diff:'@@ -1 +1 @@\n-before\n+after\n'}:{}),
         })});
       });
-      await openReply(page,origin);await openCodeView(page);
+      await openReply(page,origin);await openWorkingDiff(page);
       const expect=async count=>{
         await page.waitForFunction(n=>document.querySelector('[aria-label="비교 범위 변경량"]')?.textContent.includes(`+${n} −2`),{},count);
         assert.equal(await page.$eval('nav[aria-label="변경 파일"] .code-file',node=>node.textContent),`Ma.ts+${count}−2`);
@@ -1820,6 +1843,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.setRequestInterception(true);
       page.on('request',request=>{
         if(new URL(request.url()).pathname!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body=JSON.parse(request.postData());requests.push(body);
         void request.respond({status:200,contentType:'application/json',body:JSON.stringify({
           root:body.worktree||'/repo',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified'}],
@@ -1829,7 +1853,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
           ...(body.path?{path:body.path,diff:'@@ -1 +1 @@\n-before\n+'+(body.base?'committed':body.worktree?'dirty worktree':'session')+'\n'}:{}),
         })});
       });
-      await openReply(page,origin);await openCodeView(page);
+      await openReply(page,origin);await openWorkingDiff(page);
       await page.waitForSelector('.code-line.add');
       await chooseSelect(page,'[aria-label="코드 worktree"]','/repo-feature');
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='dirty worktree');
@@ -1851,6 +1875,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.setRequestInterception(true);
       page.on('request',request=>{
         if(new URL(request.url()).pathname!=='/api/code-view')return void request.continue();
+        if (respondToFileBrowser(request)) return;
         const body=JSON.parse(request.postData());requests.push(body);
         const respond=(data,status=200)=>void request.respond({status,contentType:'application/json',body:JSON.stringify(data)});
         if(registered==='/missing'&&body.worktree===undefined)
@@ -1860,11 +1885,11 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         return respond({root,head:headChanged&&body.path?'def':'abc',registeredWorktree:registered==='/different'&&!body.path?'/feature':registered,
           files:[{path:'a.ts',status:'modified'}],...(body.path?{path:body.path,diff:`@@ -0,0 +1 @@\n+${root}\n`}:{})});
       });
-      await openReply(page,origin);await openCodeView(page);
+      await openReply(page,origin);await openWorkingDiff(page);
       await page.waitForFunction(()=>document.querySelector('.code-line.add code')?.textContent==='/feature');
       assert.equal(requests.at(-1).worktree,'/feature');
       registered='/missing';
-      await page.click('[aria-label="코드 창 닫기"]');await openCodeView(page);
+      await page.click('[aria-label="코드 창 닫기"]');await openWorkingDiff(page);
       await page.waitForFunction(()=>document.querySelector('.code-panel [role="alert"]')?.textContent.includes('등록된 작업 폴더'));
       assert.equal(await page.$('.code-panel .code-line'),null);
       await page.$$eval('.code-panel button',buttons=>buttons.find(button=>button.textContent==='세션 작업 폴더 보기').click());
@@ -1882,13 +1907,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       page.on('request',request=>{
         const path=new URL(request.url()).pathname;
         if(path==='/api/code-view'){
+          if (respondToFileBrowser(request)) return;
           const body=JSON.parse(request.postData());return void request.respond({status:200,contentType:'application/json',body:JSON.stringify({root:'/repo',head:'abc',files:[{path:'a.ts',status:'modified'}],...(body.path?{path:body.path,diff:'@@ -0,0 +1,2 @@\n+newCode();\n+another();\n'}:{})})});
         }
         if(request.method()==='DELETE'||path.endsWith('/reset')){queue.clear();return void request.respond({status:200,contentType:'application/json',body:'{}'});}
         if(path.endsWith('/messages')&&request.method()==='POST'){sends.push(request);pending=request;return;}
         void request.continue();
       });
-      const open=async()=>{await openCodeView(page);await page.waitForSelector('.code-line.add');await page.click('.code-line.add');};
+      const open=async()=>{await openWorkingDiff(page);await page.waitForSelector('.code-line.add');await page.click('.code-line.add');};
       const send=()=>page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='바로 전송').click());
       await openReply(page,origin);await open();const sending=page.waitForRequest(request=>request.url().endsWith('/messages'));await send();await sending;
       assert.equal(sends.length,1);

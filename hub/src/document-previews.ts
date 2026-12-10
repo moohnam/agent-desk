@@ -88,11 +88,18 @@ function staticDocument(source:string,svg:boolean) {
 }
 export function documentPath(href:string) {
   let path:string;
-  try {path=decodeURIComponent(/^file:/i.test(href)?new URL(href).pathname:href);} catch {throw new HttpError(400,'잘못된 파일 경로입니다');}
-  path=path.replace(/#L\d+(-L?\d+)?$/,'').replace(/:\d+(:\d+)?(-\d+)?$/,'');
-  if(!path || /[\x00-\x1f\\?#]/.test(path) || /^[a-z][a-z\d+.-]*:/i.test(path))throw new HttpError(400,'파일 경로가 필요합니다');
+  try {
+    const url=/^file:/i.test(href)?new URL(href):undefined;
+    if(url?.hostname && url.hostname!=='localhost')throw Error();
+    const raw=(url?url.pathname:href).replace(/#L\d+(-L?\d+)?$/,'');
+    if(/[?#\\]/.test(raw))throw Error();
+    path=decodeURIComponent(raw).replace(/#L\d+(-L?\d+)?$/,'').replace(/:\d+(:\d+)?(-\d+)?$/,'');
+  } catch {throw new HttpError(400,'잘못된 파일 경로입니다');}
+  if(!path || /[\x00-\x1f\x7f]/.test(path) || /^[a-z][a-z\d+.-]*:/i.test(path))throw new HttpError(400,'파일 경로가 필요합니다');
   return posix.normalize(path);
 }
+// The filesystem reader accepts links. Encode the decoded pathname at that boundary.
+const pathHref=(path:string)=>path.split('/').map(encodeURIComponent).join('/');
 type Entry = { approvedPath?:string; identity?:string; source:string; task:string; href:string; name:string; at:number; busy:number; files:Map<string,Promise<string>>; textSnapshot?:Promise<TextSnapshot> };
 type Grant = { entry:Entry; until:number; allowed:()=>boolean; owner?:string; scripts?:string };
 export type PreviewReader = (source:string,task:string,href:string,base:string|undefined,receive:(r:Response)=>Promise<string>,approvedPath?:string)=>Promise<string>;
@@ -181,7 +188,7 @@ export class DocumentPreviews {
     const work=this.schedule(entry.source,async()=>{
       if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
       const href=path===entry.name?entry.href:posix.join(posix.dirname(entry.href),path);
-      return this.read(entry.source,entry.task,href,path===entry.name?undefined:entry.href,async response=>{
+      return this.read(entry.source,entry.task,pathHref(href),path===entry.name?undefined:pathHref(entry.href),async response=>{
         const type=previewFormat(entry.name);
         const limit=type?.format==='log'||type?.kind==='pdf'||type?.kind==='image'?SHARED_FILE_LIMIT:5*1024*1024;
         if(path===entry.name&&Number(response.headers.get('content-length'))>limit)
@@ -254,7 +261,7 @@ export class DocumentPreviews {
     const grant = this.grants.get(id);
     if (!grant || grant.owner!==owner || !/\.html?$/i.test(grant.entry.name)) throw new HttpError(404,'HTML 미리보기를 다시 열어 주세요');
     const {source,task,href,approvedPath}=grant.entry;
-    const refreshed=await this.prepare(source,task,href,true,grant.allowed,approvedPath,owner);
+    const refreshed=await this.prepare(source,task,pathHref(href),true,grant.allowed,approvedPath,owner);
     const nextId=refreshed.url.split('/')[2];
     try {
       if(refreshed.scriptVersion!==version)throw new HttpError(409,'문서가 변경되었습니다. 다시 확인한 뒤 JavaScript를 허용하세요.');
@@ -286,15 +293,15 @@ export class DocumentPreviews {
     if(!grant||!grant.allowed())throw new HttpError(404,'문서 미리보기가 만료됐습니다. 다시 열어 주세요');
     let path:string;
     try {path=decodeURIComponent(rawPath);}catch{throw new HttpError(400,'잘못된 파일 경로입니다');}
-    // No absolute paths, traversal, encoded second decoding or hidden files in resource URLs.
-    if(!path||path.split('/').some(p=>!p||p.startsWith('.'))||/[\\%\x00-\x1f?#:]/.test(path))throw new HttpError(403,'문서 폴더 밖의 파일은 볼 수 없습니다');
-    const mime=MIME[posix.extname(path).toLowerCase()];
+    // The main document already has a grant. Apply the narrower resource rules to its attachments.
+    if(path!==grant.entry.name&&(!path||path.split('/').some(p=>!p||p.startsWith('.'))||/[\\%\x00-\x1f?#:]/.test(path)))throw new HttpError(403,'문서 폴더 밖의 파일은 볼 수 없습니다');
+    const ext=/\.[a-z0-9]+$/i.exec(path)?.[0].toLowerCase();
+    const mime=ext && MIME[ext];
     if(!mime)throw new HttpError(415,'미리보기를 지원하지 않는 부속 파일입니다');
     const entry=grant.entry;entry.busy++;entry.at=Date.now();
     try {
     const file=await this.file(entry,path);
     if(this.grants.get(id)!==grant||grant.until<=Date.now()||!grant.allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
-    const ext=posix.extname(path).toLowerCase();
     // Only the explicitly approved top-level HTML gets scripts. Other HTML/SVG
     // files in the document directory remain static, including direct navigation.
     const scripts=typeof grant.scripts==='string'&&path===entry.name;
