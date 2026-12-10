@@ -1,9 +1,37 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
-function Thumbnail({src}: {src?: string}) {
+function Thumbnail({src,name}: {src?: string; name: string}) {
   const [broken,setBroken] = useState(false);
+  const [open,setOpen] = useState(false);
+  if (!src || broken) return <span className="thumb"><span className="thumb-empty" aria-hidden="true" /></span>;
   // The name is printed beside it, so the image itself is decorative.
-  return <span className="thumb">{src && !broken ? <img src={src} alt="" draggable={false} onError={() => setBroken(true)} /> : <span className="thumb-empty" aria-hidden="true" />}</span>;
+  return <>
+    <button type="button" className="thumb" onClick={() => setOpen(true)} aria-label={`${name} 크게 보기`}>
+      <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />
+    </button>
+    {open && <ImagePreview src={src} name={name} onClose={() => setOpen(false)} />}
+  </>;
+}
+
+function ImagePreview({src,name,onClose}: {src: string; name: string; onClose: () => void}) {
+  const close = useRef<HTMLButtonElement>(null);
+  const latest = useRef(onClose);
+  latest.current = onClose;
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    close.current?.focus();
+    // Capture Esc before the thread view treats it as leaving the input.
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); latest.current(); } };
+    window.addEventListener('keydown',key,true);
+    return () => { window.removeEventListener('keydown',key,true); opener?.focus(); };
+  }, []);
+  return createPortal(<div className="image-preview" role="dialog" aria-modal="true" aria-label={name} onClick={onClose}>
+    <figure onClick={event => event.stopPropagation()}>
+      <img src={src} alt={name} />
+      <figcaption><span>{name}</span><button ref={close} type="button" className="btn" onClick={onClose}>닫기 <kbd>Esc</kbd></button></figcaption>
+    </figure>
+  </div>, document.body);
 }
 import { api, workspaceOperationId } from './api.ts';
 import { getDraft, setSharedDraft, useDraftSync } from './drafts.ts';
@@ -69,7 +97,7 @@ export function ImageAttachments({draft,images,disabled=false,onEdit}: {draft:st
       const status = image.status === 'uploading' ? (active.has(image.id) ? '올리는 중…' : '업로드 완료 대기 · 진행 중인 창을 닫았다면 제거 후 다시 붙여넣어 주세요') : image.status === 'failed' ? image.error ?? '업로드 실패' : '첨부 준비됨';
       const src = thumbnail(image);
       return <li key={image.id} className={image.status} title={`${image.name} · ${status}`}>
-        <Thumbnail key={src} src={src} />
+        <Thumbnail key={src} src={src} name={image.name} />
         <span className="name">{image.name}</span>
         <span className={image.status === 'failed' ? 'error' : 'muted'}>{status}</span>
         {image.status === 'failed' && files.has(image.id) && <button type="button" className="link retry" disabled={disabled} onClick={() => { onEdit?.(); void upload(draft,image.id); }}>다시 시도</button>}

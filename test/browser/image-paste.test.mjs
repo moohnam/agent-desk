@@ -230,6 +230,22 @@ test('pasted images show thumbnails above the input, from memory then from the h
     assert.match(await f.page.$eval('.image-attachments .thumb img',el=>el.getAttribute('src')),/^\/api\/uploads\?path=%2F/);
     await wait(()=>f.previews.length>=1);assert.equal(f.uploads.length,1);
     await f.page.waitForFunction(()=>document.querySelector('.image-attachments .thumb img')?.naturalWidth===1);
+    await f.page.click('.image-attachments [aria-label="shot.png 크게 보기"]');
+    await f.page.waitForSelector('.image-preview[role="dialog"] img');
+    assert.match(await f.page.$eval('.image-preview img',el=>el.getAttribute('src')),/^\/api\/uploads\?path=/);
+    await f.page.keyboard.press('Escape');await f.page.waitForSelector('.image-preview',{hidden:true});
+    assert.ok(await f.page.$('.compose'),'Esc closes only the preview, not the drawer');
+    assert.equal(await f.page.evaluate(()=>document.activeElement?.getAttribute('aria-label')),'shot.png 크게 보기');
     assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+test('reply thumbnails sit above the reply target line',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');f.field='.reply-box textarea';
+    await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+    await paste(f,'설명');await wait(()=>f.uploads.length===1);
+    await f.page.waitForSelector('.reply-box > .image-attachments');
+    assert.ok(await f.page.$eval('.reply-box > .image-attachments',el=>!!(el.compareDocumentPosition(document.querySelector('.reply-box > .to'))&Node.DOCUMENT_POSITION_FOLLOWING)));
   }finally{await f.close();}
 });
