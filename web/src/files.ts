@@ -57,14 +57,27 @@ const dropTarget = () => (lastFocused?.isConnected ? lastFocused : document.quer
 export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string, onChange: (v: string) => void, remote = false, images: {
   onImages?: (files: File[]) => void;
   onPendingImages?: (files: {name:string;size:number;load:()=>Promise<File>}[]) => void;
+  onUploadingChange?: (count: number) => void;
 } = {}) {
   const [over, setOver] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
+  const pendingUploads = useRef(0);
   const latest = useRef({ value, onChange, remote, ...images });
   latest.current = { value, onChange, remote, ...images };
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    latest.current.onUploadingChange?.(pendingUploads.current);
+    return () => { mounted.current = false; latest.current.onUploadingChange?.(0); };
+  }, []);
+  const changeUploading = (count: number) => {
+    pendingUploads.current += count;
+    if (mounted.current) {
+      setUploading(pendingUploads.current);
+      latest.current.onUploadingChange?.(pendingUploads.current);
+    }
+  };
 
   const insert = (paths: string[], raw?: string) => {
     const ta = inputRef.current;
@@ -76,12 +89,17 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
     const end = focused ? ta.selectionEnd : value.length;
     const before = value.slice(0, at), after = value.slice(end);
     const text = `${before && !/\s$/.test(before) ? ' ' : ''}${raw ?? pathText(paths)}${/^\s/.test(after) ? '' : ' '}`;
+    // Uploads can complete in one React batch; the next insert needs the updated text and caret.
+    const next = before + text + after;
+    latest.current.value = next;
     if ('replaceRange' in ta) {
       ta.replaceRange(at, end, text);
       ta.focus();
     } else {
-      onChange(before + text + after);
       const pos = at + text.length;
+      ta.value = next;
+      ta.setSelectionRange(pos, pos);
+      onChange(next);
       requestAnimationFrame(() => { if (inputRef.current === ta) { ta.focus(); ta.setSelectionRange(pos, pos); } });
     }
   };
@@ -132,16 +150,19 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
       }
     }
     if (!files.length) return;
-    setUploading((n) => n + files.length);
-    const paths: string[] = [];
-    for (const file of files) {
-      try { paths.push((await api.upload(file)).path); }
-      catch (e) { if (mounted.current) setError(`${file.name}: ${e instanceof Error ? e.message : String(e)}`); }
-      finally { if (mounted.current) setUploading((n) => n - 1); }
+    changeUploading(files.length);
+    try {
+      const paths: string[] = [];
+      for (const file of files) {
+        try { paths.push((await api.upload(file)).path); }
+        catch (e) { if (mounted.current) setError(`${file.name}: ${e instanceof Error ? e.message : String(e)}`); }
+      }
+      if (!mounted.current) return;
+      if (latest.current.remote) { setError('파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요'); return; }
+      insert(paths);
+    } finally {
+      changeUploading(-files.length);
     }
-    if (!mounted.current) return;
-    if (latest.current.remote) { setError('파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요'); return; }
-    insert(paths);
   };
   function fromWeb(url: string | null | undefined, html: string | null | undefined, files: File[] = []) {
     let img: Element | null = null;

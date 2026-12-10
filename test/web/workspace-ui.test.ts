@@ -620,6 +620,7 @@ test('web drops prefer an address, fall back to a file, and explain unavailable 
     assert.equal(drop.fromWeb('# Source\nfile:///local/photo.png\nhttps://example.invalid/photo.jpg', null, [photo]), true);
     assert.equal(inserted, 'https://example.invalid/photo.jpg ');
     assert.deepEqual(uploaded, []);
+    render();
     events['desk-drop']({ detail: { paths: [], html: '<img src="https://example.invalid/photo.png">', url: 'https://example.invalid/article' } });
     assert.equal(inserted, 'https://example.invalid/photo.png ');
     assert.equal(drop.fromWeb('data:image/png;base64,AA==', null), true);
@@ -1844,6 +1845,23 @@ test('file inputs attach image bytes and keep ordinary file paths in the editor'
   await result.upload([{name:'image.png',type:'image/png'},{name:'report.txt',type:'text/plain'}]);
   assert.deepEqual(attached,['image.png']);assert.deepEqual(uploaded,['report.txt']);
   assert.equal(inserted,'`/uploads/report.txt` ');
+});
+
+test('file completions accumulate text and replace the selection only once before React renders', async () => {
+  const h=hooks();
+  const input={value:'abc replace tail',selectionStart:4,selectionEnd:11,focus(){},
+    setSelectionRange(start:number,end:number){this.selectionStart=start;this.selectionEnd=end;}};
+  let inserted=input.value;
+  const files=load('files.ts',{react:h.react,'./api.ts':{api:{upload:async(file:{name:string})=>({path:`/uploads/${file.name}`})}}},{
+    window:{addEventListener(){},removeEventListener(){}},document:{addEventListener(){},activeElement:input},
+    requestAnimationFrame(){},
+  });
+  const result=h.render(()=>files.useFileDrop({current:input},input.value,(text:string)=>{inserted=text;}));
+  await Promise.all([0,1,2,3].map(n=>result.upload([{name:`file${n}.txt`,type:'text/plain'}])));
+  for(let n=0;n<4;n++)assert.ok(inserted.includes(`\`/uploads/file${n}.txt\``),inserted);
+  assert.ok(inserted.startsWith('abc '));assert.ok(inserted.endsWith(' tail'));
+  assert.equal(inserted.includes('replace'),false);assert.equal(input.value,inserted);
+  h.unmount();
 });
 
 for(const fallback of [false,true])test(`native image tickets preserve bytes and avoid duplicate paths (array=${fallback})`, async () => {

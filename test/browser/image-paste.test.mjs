@@ -400,6 +400,89 @@ const attachFiles=async(f,method,entries=[{name:'selected.png',type:'image/png'}
   }else el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
 },{method,entries,pixel:PIXEL});
 
+const assertFileUploadBlocked=async(f,button)=>{
+  const disabled=await f.page.$eval(button,el=>el.disabled);
+  for(const modifier of ['Control','Meta']){
+    await f.page.keyboard.down(modifier);await f.page.keyboard.press('Enter');await f.page.keyboard.up(modifier);
+  }
+  await new Promise(resolve=>setTimeout(resolve,100));
+  assert.equal(f.sends.length,0,'일반 파일 업로드 중 Ctrl/Cmd+Enter로 전송되면 안 됩니다');
+  assert.equal(f.promotes.length,0,'일반 파일 업로드 중 대기열을 실행하면 안 됩니다');
+  assert.ok(disabled,'일반 파일 업로드 중 전송 버튼이 비활성화되어야 합니다');
+};
+
+for(const surface of ['compose','reply'])for(const method of ['picker','drop'])test(`ordinary file upload gate ${method} in ${surface} blocks shortcuts until its path is ready`,{timeout:30000},async()=>{
+  const f=await fixture();try{
+    if(surface==='reply'){
+      await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');
+      f.field='.reply-box textarea';await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+    }
+    const button=surface==='compose'?'.cmp-actions .primary':'.reply-tools .primary';
+    await f.page.keyboard.type('@측정 문서 확인');
+    await attachFiles(f,method,[{name:'report.txt',type:'text/plain'}]);await wait(()=>f.uploads.length===1);
+    assert.equal(f.uploads[0].url.searchParams.has('image'),false);
+    await assertFileUploadBlocked(f,button);
+    f.uploads[0].finish(201,'/fixture/uploads/report.txt');
+    await f.page.waitForFunction(field=>document.querySelector(field)?.value.includes('/fixture/uploads/report.txt'),{},f.field);
+    await f.page.waitForFunction(button=>!document.querySelector(button)?.disabled,{},button);
+    await f.page.click(button);await wait(()=>f.sends.length===1);
+    assert.match(f.sends[0].text,/@측정 문서 확인/);assert.match(f.sends[0].text,/\/fixture\/uploads\/report\.txt/);
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+for(const surface of ['compose','reply'])test(`simultaneous ordinary uploads preserve every path in ${surface}`,{timeout:30000},async()=>{
+  const f=await fixture();try{
+    if(surface==='reply'){
+      await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');
+      f.field='.reply-box textarea';await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+    }
+    const button=surface==='compose'?'.cmp-actions .primary':'.reply-tools .primary';
+    await f.page.keyboard.type('@측정 replace tail');
+    await f.page.$eval(f.field,el=>el.setSelectionRange(4,11));
+    for(let n=0;n<4;n++)await attachFiles(f,n%2?'drop':'picker',[{name:`file${n}.txt`,type:'text/plain'}]);
+    await wait(()=>f.uploads.length===4);assert.ok(await f.page.$eval(button,el=>el.disabled));
+    for(let n=3;n>=0;n--)f.uploads[n].finish(201,`/fixture/uploads/file${n}.txt`);
+    await f.page.waitForFunction(button=>!document.querySelector(button)?.disabled,{},button);
+    const text=await f.page.$eval(f.field,el=>el.value);
+    for(let n=0;n<4;n++)assert.ok(text.includes(`\`/fixture/uploads/file${n}.txt\``),text);
+    assert.ok(text.includes('tail'));assert.equal(text.includes('replace'),false);
+    await f.page.click(button);await wait(()=>f.sends.length===1);
+    for(let n=0;n<4;n++)assert.ok(f.sends[0].text.includes(`\`/fixture/uploads/file${n}.txt\``));
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+for(const method of ['picker','drop'])test(`mixed file upload gate ${method} remains blocked when image finishes first`,{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.keyboard.type('@측정 첨부 확인');
+    await attachFiles(f,method,[{name:'selected.png',type:'image/png'},{name:'report.txt',type:'text/plain'}]);await wait(()=>f.uploads.length===2);
+    const image=f.uploads.find(upload=>upload.url.searchParams.has('image')),document=f.uploads.find(upload=>!upload.url.searchParams.has('image'));
+    image.finish();await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));
+    await assertFileUploadBlocked(f,'.cmp-actions .primary');
+    document.finish(201,'/fixture/uploads/report.txt');
+    await f.page.waitForFunction(()=>document.querySelector('.compose textarea')?.value.includes('/fixture/uploads/report.txt'));
+    await f.page.waitForFunction(()=>!document.querySelector('.cmp-actions .primary')?.disabled);
+    await f.page.click('.cmp-actions .primary');await wait(()=>f.sends.length===1);
+    assert.match(f.sends[0].text,/report\.txt/);assert.match(f.sends[0].text,/첨부 이미지: `\/fixture\/uploads\/clipboard.png`/);
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+for(const method of ['picker','drop'])test(`ordinary file upload gate ${method} releases after failure and preserves text`,{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.keyboard.type('@측정 문서 확인');
+    await attachFiles(f,method,[{name:'report.txt',type:'text/plain'}]);await wait(()=>f.uploads.length===1);
+    await assertFileUploadBlocked(f,'.cmp-actions .primary');
+    f.uploads[0].finish(503);
+    await f.page.waitForSelector('.upload-note.warn');
+    await f.page.waitForFunction(()=>!document.querySelector('.cmp-actions .primary')?.disabled);
+    assert.equal(await f.page.$eval(f.field,el=>el.value),'@측정 문서 확인');
+    await f.page.click('.cmp-actions .primary');await wait(()=>f.sends.length===1);
+    assert.equal(f.sends[0].text,'@측정 문서 확인');assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
 for(const method of ['picker','drop'])test(`image ${method} joins the draft and renders after sending`,{timeout:30000},async()=>{
   const f=await fixture();try{
     f.control.recordSent=true;await f.page.keyboard.type('@측정 이미지 확인');
