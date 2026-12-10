@@ -25,6 +25,7 @@ export interface TextPreviewPage {
   partialFirstLine: boolean;
 }
 export interface PreviewResult {
+  snapshot?:boolean;
   name: string; url: string; kind: PreviewKind; text?: string; identity?: string; scriptVersion?: string;
   format?: TextPreviewFormat; language?: string; page?: TextPreviewPage;
 }

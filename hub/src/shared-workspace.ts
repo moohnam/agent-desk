@@ -296,7 +296,7 @@ export class SharedWorkspace {
         }
         if(req.method==='POST'&&url.pathname==='/v1/code-view') {
           const body=await readBody(req,20000) as Record<string,unknown>;
-          const result=await taskCodeView(this.hub,body,!this.localAuthority);
+          const result=await taskCodeView(this.hub,body,!this.localAuthority,JSON.stringify([peer,typeof body.openingOwner==='string'?body.openingOwner:'local']));
           assertAuthorized();return json(res,200,result);
         }
         if (req.method === 'GET' && url.pathname === '/v1/file-path') {

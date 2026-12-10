@@ -437,3 +437,32 @@ test('파일 탐색은 등록된 worktree에서만 다른 작업 폴더를 읽�
   assert.equal(selected.source,'other');
   await assert.rejects(readCodeView(root,'README',undefined,undefined,{browseFiles:true,worktree:dirname(root)}),{status:403});
 }));
+
+ test('rendering uses the selected commit and the pre-image of deleted files',async()=>repo(async(root,git)=>{
+ await writeFile(join(root,'guide.md'),'old');git('add','.');git('commit','-m','old');
+ await writeFile(join(root,'guide.md'),'selected');git('commit','-am','selected');
+ const commit=execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ await writeFile(join(root,'guide.md'),'working');
+ const shown=await readCodeView(root,'guide.md',undefined,commit,{renderFile:true});
+ assert.equal(Buffer.from(shown.rendered!.base64,'base64').toString(),'selected');
+ await rm(join(root,'guide.md'));git('commit','-am','deleted');
+ const deleted=execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ const before=await readCodeView(root,'guide.md',undefined,deleted,{renderFile:true});
+ assert.equal(Buffer.from(before.rendered!.base64,'base64').toString(),'selected');
+ }));
+
+for(const extension of ['png','pdf'])test(`code preview reads at most 8 KiB of ${extension}, rendering reads the complete file`,async t=>repo(async(root)=>{
+ const name='large.'+extension,path=join(root,name),bytes=Buffer.alloc(2*1024*1024,65);
+ Buffer.from(extension==='pdf'?'%PDF-1.7':'PNG fixture').copy(bytes);await writeFile(path,bytes);
+ const handle=await open(path,'r'),prototype=Object.getPrototypeOf(handle),read=prototype.read;await handle.close();
+ let readBytes=0;
+ t.mock.method(prototype,'read',async function(this:typeof handle,...args:unknown[]){const result=await Reflect.apply(read,this,args) as Awaited<ReturnType<typeof handle.read>>;readBytes+=result.bytesRead;return result;});
+ const preview=await readCodeView(root,name,undefined,undefined,{browseFiles:true});
+ assert.equal(preview.binary,true);assert.equal(preview.source,'');assert.ok(readBytes<=8192,`preview read ${readBytes} bytes`);
+ readBytes=0;
+ const list=await readCodeView(root,undefined,undefined,undefined,{firstPreview:true});
+ assert.equal(list.files[0].binary,true);assert.equal(list.files[0].additions,undefined);assert.ok(list.firstPreview&&'binary' in list.firstPreview);assert.equal(list.firstPreview.binary,true);assert.ok(readBytes<=8192,`listing read ${readBytes} bytes`);
+ readBytes=0;
+ const rendered=await readCodeView(root,name,undefined,undefined,{browseFiles:true,renderFile:true});
+ assert.deepEqual(Buffer.from(rendered.rendered!.base64,'base64'),bytes);assert.equal(readBytes,bytes.length);
+}));

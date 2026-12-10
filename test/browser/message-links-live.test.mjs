@@ -227,8 +227,11 @@ test('running replies keep stop beside queue and offer delivery tags below the i
         getComputedStyle(document.body).color,
         getComputedStyle(row.querySelector('.k')).color,
         getComputedStyle(row.querySelector('.d')).color,
+        getComputedStyle(row).backgroundColor,
       ]);
-      assert.deepEqual(colors.slice(1),[colors[0],colors[0]],theme);
+      const selectedText=theme==='light'?'rgb(255, 255, 255)':colors[0];
+      assert.deepEqual(colors.slice(1,3),[selectedText,selectedText],theme);
+      assert.equal(colors[3],theme==='light'?'rgb(79, 70, 229)':'rgb(47, 44, 64)',theme);
     }
     await f.page.hover('.tag-strip .opt:first-child');
     const last=await f.page.$eval('.tag-strip .opt:last-child .k',el=>el.textContent);

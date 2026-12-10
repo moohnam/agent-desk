@@ -14,6 +14,7 @@ export interface RemoteRunnerView {
 /** Each side acknowledges only data already committed to its own database. */
 export interface Sequenced<T> { seq: number; value: T; created_at?: string }
 export interface RemoteExchange {
+  codeOpeningContext?:1;
   version: 1; journalId: string; commandAck: number;
   events: Sequenced<import('./protocol.ts').RunnerToHub>[]; more: boolean;
   sessions: import('./protocol.ts').LiveSession[];

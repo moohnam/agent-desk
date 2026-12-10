@@ -9,6 +9,8 @@ import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 test('Whitelist panel preserves thread geometry/draft and guards dirty navigation and save failure',{timeout:60000},async()=>{
  const data=interactionData(24,'long'),dist=resolve(import.meta.dirname,'../../web/dist');
+ let mcpRevision='mcp-r1',mcpPosts=0;const submissions=[];
+ const mcpRegistration={key:'a'.repeat(64),generation:1,fingerprint:'b'.repeat(64),name:'fixture-mcp',source:'plugin'};
  let rules={revision:'initial',items:[]},fail=false,puts=0,lastSubmitted;const streams=new Set();let holdNext=false,releaseRead,readStarted;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -16,8 +18,12 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   if(url.pathname.startsWith('/api/')){
    let body=data(url)??[];
    if(/\/tasks\/t[0-9]+\/events$/.test(url.pathname)){const index=Number(url.pathname.split('/')[3].slice(1));body={events:data.data[index],more:false};}
+   if(url.pathname.endsWith('/mcp-consent')){
+    if(req.method==='POST'){let raw='';for await(const c of req)raw+=c;mcpPosts++;if(JSON.parse(raw).rulesRevision!==mcpRevision){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'최신 내용을 다시 확인해 주세요'}));return;}body={ok:true};}
+    else body={registration:mcpRegistration,rulesRevision:mcpRevision,state:'required',rules:[{id:'known',scope:'hub',scopeId:'hub',runnerId:'runner',engines:['codex'],kind:'tool',target:'probe',connection:'verified',match:'inputs'}]};
+   }
    if(url.pathname.endsWith('/permission-rules')){
-    if(req.method==='PUT'){puts++;let raw='';for await(const chunk of req)raw+=chunk;if(fail==='pending'){fail=true;res.writeHead(202,{'content-type':'application/json'}).end(JSON.stringify({shared_pending:true,operation_id:req.headers['x-desk-operation-id']}));return;}if(fail&&fail!=='truncated'){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'다른 화면에서 변경됐습니다'}));return;}lastSubmitted=JSON.parse(raw).rules;rules={...lastSubmitted,items:lastSubmitted.items.map(r=>{if(r.kind!=='tool'||r.match!=='exact'||!Object.hasOwn(r,'input'))return r;const {input,...rest}=r;return {...rest,inputDigest:'hmac-sha256:'+'b'.repeat(64)}}),revision:'saved'+puts};if(fail==='truncated'){res.writeHead(200,{'content-type':'application/json'}).end('{');return;}}
+    if(req.method==='PUT'){puts++;let raw='';for await(const chunk of req)raw+=chunk;submissions.push({body:JSON.parse(raw),id:req.headers['x-desk-operation-id']});if(fail==='pending'){fail=true;res.writeHead(202,{'content-type':'application/json'}).end(JSON.stringify({shared_pending:true,operation_id:req.headers['x-desk-operation-id']}));return;}if(fail&&fail!=='truncated'){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'다른 화면에서 변경됐습니다'}));return;}lastSubmitted=JSON.parse(raw).rules;rules={...lastSubmitted,items:lastSubmitted.items.map(r=>{if(r.kind!=='tool'||r.match!=='exact'||!Object.hasOwn(r,'input'))return r;const {input,...rest}=r;return {...rest,inputDigest:'hmac-sha256:'+'b'.repeat(64)}}),revision:'saved'+puts};if(fail==='truncated'){res.writeHead(200,{'content-type':'application/json'}).end('{');return;}}
     body={...rules,taskId:url.pathname.split('/')[3],projectId:'project',runnerId:'runner',cwd:'/work'};
     if(req.method==='GET'&&holdNext){holdNext=false;const snapshot=JSON.stringify(body);res.writeHead(200,{'content-type':'application/json','cache-control':'no-store','x-fixture-delayed':'1'});res.flushHeaders();releaseRead=()=>res.end(snapshot);readStarted();return;}
    }
@@ -105,6 +111,18 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   const pushApproval=value=>{for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'approval',approval:value}})+'\n\n')};
   let eventId=90000;
   const pushCard=value=>{const event={id:++eventId,task_id:taskId,session_id:'session',kind:'approval',ts:new Date().toISOString(),payload:{approvalId:value.id,toolName:value.tool_name,input:value.input,decision:'pending'}};for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'event',event}})+'\n\n');return eventId};
+  const mcpApproval={...approval,id:'mcp-review',tool_name:'mcp__fixture__probe',permission:{version:1,engine:'codex',method:'mcpServer/elicitation/request',kind:'tool',lifetime:'once',supported:true,connection:'verified',tool:'probe',inputDigest:'hmac-sha256:'+'c'.repeat(64),mcp:mcpRegistration}};
+  pushApproval(mcpApproval);pushCard(mcpApproval);
+  await clickText('.queue-row .permission-approval button','MCP 연결');
+  await page.waitForFunction(()=>document.querySelector('[aria-modal=true]')?.textContent.includes('fixture-mcp'));
+  assert.equal(mcpPosts,0,'opening the review does not grant consent');
+  await page.click('[aria-modal=true] summary');assert.match(await page.$eval('[aria-modal=true]',e=>e.textContent),/허브/);
+  mcpRevision='mcp-r2';await clickText('[aria-modal=true] button','이번 요청 허가');
+  await page.waitForFunction(()=>document.querySelector('[aria-modal=true] [role=alert]')?.textContent.includes('최신 내용'));
+  await clickText('[aria-modal=true] button','최신 내용 확인');
+  await page.waitForFunction(()=>document.querySelector('[aria-modal=true]')?.textContent.includes('fixture-mcp'));
+  await clickText('[aria-modal=true] button','이번 요청 허가');await page.waitForSelector('[aria-modal=true]',{hidden:true});assert.equal(mcpPosts,2);
+  pushApproval({...mcpApproval,status:'allowed'});await page.waitForSelector('.queue-row',{hidden:true});
   // Missing metadata and unsupported contracts remain visible but cannot register rules.
   for(const [id,permission,reason] of [
     ['legacy',undefined,'권한 정보가 없어'],
@@ -140,6 +158,21 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await page.waitForFunction(()=>document.querySelector('.permission-panel')?.textContent.includes('요청이 종료'));
   assert.equal(await page.$eval('.permission-body > .form-actions .primary',e=>e.disabled),true);assert.equal(puts,4);
   await page.click('[aria-label="Whitelist 닫기"]');await clickText('[aria-modal=true] button','버리고 이동');await page.waitForSelector('.permission-panel',{hidden:true});
+  // The consent payload stays pinned even if SSE removes the approval before receipt recovery.
+  const combined={...mcpApproval,id:'combined-consent'};pushApproval(combined);pushCard(combined);
+  await clickText('.queue-row .permission-approval button','Whitelist');await page.waitForSelector('.permission-editor');
+  await page.waitForSelector('.permission-required input[type=checkbox]');
+  await clickText('.permission-body > .form-actions button','연결 동의·규칙 저장');
+  await page.waitForFunction(()=>document.querySelector('.permission-panel [role=alert]')?.textContent.includes('먼저 확인'));
+  await page.click('.permission-required input[type=checkbox]');
+  fail='pending';await clickText('.permission-body > .form-actions button','연결 동의·규칙 저장');
+  await page.waitForFunction(()=>document.querySelector('.permission-body > .form-actions .primary')?.textContent==='접수 결과 확인');
+  const first=submissions.at(-1);assert.ok(first.body.mcpReview);
+  pushApproval({...combined,status:'allowed'});
+  await page.waitForFunction(()=>document.querySelector('.permission-panel')?.textContent.includes('요청이 종료되었습니다'));
+  fail=false;await clickText('.permission-body > .form-actions button','접수 결과 확인');
+  await page.waitForSelector('.permission-panel',{hidden:true});
+  assert.deepEqual(submissions.at(-1),first,'receipt recovery uses the exact original body and operation ID');
   // A persisted tool input is never reconstructed as {}, and unrelated edits preserve its digest.
   rules={revision:'digest-rule',items:[{id:'tool-rule',scope:'thread',scopeId:taskId,engines:'*',kind:'tool',runnerId:'runner',target:'lookup',match:'exact',connection:'verified-connection',inputDigest:'hmac-sha256:'+'a'.repeat(64)}]};
   await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),taskId);

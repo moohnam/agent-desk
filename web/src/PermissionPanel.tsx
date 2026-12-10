@@ -1,4 +1,4 @@
-import {permissionAllowLabel} from './PermissionApproval.tsx';
+import {permissionAllowLabel,PermissionProofView} from './PermissionApproval.tsx';
 import { subscribePermissionRules } from './permissionRefresh.ts';
 import { Select } from './Select.tsx';
 import {useEffect,useMemo,useRef,useState} from 'react';
@@ -16,6 +16,9 @@ const cache=new Map<string,PermissionView>();
 export type PermissionLeave=(action:()=>void)=>void;
 export function openPermissionPanel(taskId:string,approvalId?:string){window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId,approvalId}}));}
 export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,register}:{task:TaskView;approval?:Approval;approvalId?:string;onClose:()=>void;onAllowOnly:()=>Promise<void>;register:(leave:PermissionLeave)=>void}){
+ const [mcpReview,setMcpReview]=useState<import('../../shared/mcp-consent.ts').McpConnectionReview>(),[mcpConfirmed,setMcpConfirmed]=useState(false);
+ const needsMcpConsent=!!approval?.permission?.mcp&&mcpReview?.state!=='approved';
+ useEffect(()=>{const c=new AbortController();setMcpConfirmed(false);setMcpReview(undefined);if(approval?.permission?.mcp)void api.mcpConnectionReview(approval.id,c.signal).then(v=>{if(!c.signal.aborted)setMcpReview(v)},()=>{});return()=>c.abort()},[approval?.id]);
  const [saved,setSaved]=useState<PermissionView>(()=>cache.get(task.id)!);
  const [scope,setScope]=useState<PermissionRule['scope']>('thread');
  const [draft,setDraft]=useState<PermissionRule>();
@@ -23,6 +26,7 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[reload,setReload]=useState(0);
  const [leaving,setLeaving]=useState<{action:()=>void}>();
  const [pending,setPending]=useState<string>();
+ const submission=useRef<{rules:import('../../shared/permissions.ts').PermissionRules;approvalId?:string;mcpReview?:import('../../shared/mcp-consent.ts').McpConsentConfirmation}|undefined>(undefined);
  const [volatilePending,setVolatilePending]=useState(false);
  const [conflict,setConflict]=useState<{latest:PermissionView;local:PermissionRule[]}>();
  const [inputText,setInputText]=useState('{}'),[inputError,setInputError]=useState('');
@@ -56,12 +60,16 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('[aria-modal="true"]')){e.preventDefault();e.stopPropagation();close()}};document.addEventListener('keydown',key);return()=>document.removeEventListener('keydown',key)});
  const update=(patch:Partial<PermissionRule>)=>setDraft(d=>d?{...d,...patch}:d);
  const save=async(after?:()=>void)=>{
-  if(!saved||lock.current||conflict)return;if(approvalId&&!approval&&!pending){setError('승인 요청이 이미 처리되었거나 만료됐습니다. 규칙은 저장하지 않았습니다');return}let next=items;
+  if(!saved||lock.current||conflict)return;
+  if(!pending&&needsMcpConsent&&(!mcpConfirmed||!mcpReview)){setError('연결과 적용될 기존 규칙을 먼저 확인해 주세요');return;}
+if(approvalId&&!approval&&!pending){setError('승인 요청이 이미 처리되었거나 만료됐습니다. 규칙은 저장하지 않았습니다');return}let next=items;
   try{if(inputError&&draft?.kind==='tool'&&draft.match==='exact')throw Error(inputError);if(draft){const rule=validateRule(draft);next=[...items.filter(r=>r.id!==rule.id),rule]}}catch(e){setError((e as Error).message);return}
   ++generation.current;lock.current=true;setBusy(true);setError('');const op=pending??workspaceOperationId();
-  const direct=permissionRulesContainInput({items:next});
-  try{const result=await api.permissionRules(task.id,{revision:saved.revision,items:next},approvalId,undefined,op);if(!alive.current)return;accept(result);setDraft(undefined);setPending(undefined);setVolatilePending(false);setConflict(undefined);if(approvalId&&!after)onClose();if(after){setLeaving(undefined);onClose();after()}}
-  catch(e){if(!alive.current)return;if(e instanceof SharedPending)setPending(e.operationId??op);setError(e instanceof Error?e.message:String(e));const status=(e as {status?:number}).status;const rejected=!!status&&status>=400&&status<500&&![408,425,429].includes(status);if(rejected){setPending(undefined);setVolatilePending(false)}else {setPending(op);setVolatilePending(direct)}if(status===409){try{const latest=await api.permissionRules(task.id);if(alive.current)setConflict({latest,local:next})}catch{/* Keep the existing draft and original error. */}}}
+  if(!pending||!submission.current)submission.current=structuredClone({rules:{revision:saved.revision,items:next},approvalId,mcpReview:needsMcpConsent&&mcpReview?{registration:mcpReview.registration,rulesRevision:mcpReview.rulesRevision}:undefined});
+  const submitted=submission.current;
+  const direct=permissionRulesContainInput(submitted.rules);
+  try{const result=await api.permissionRules(task.id,submitted.rules,submitted.approvalId,undefined,op,submitted.mcpReview);if(!alive.current)return;submission.current=undefined;accept(result);setDraft(undefined);setPending(undefined);setVolatilePending(false);setConflict(undefined);if(approvalId&&!after)onClose();if(after){setLeaving(undefined);onClose();after()}}
+  catch(e){if(!alive.current)return;if(e instanceof SharedPending)setPending(e.operationId??op);setError(e instanceof Error?e.message:String(e));const status=(e as {status?:number}).status;const rejected=!!status&&status>=400&&status<500&&![408,425,429].includes(status);if(rejected){submission.current=undefined;setPending(undefined);setVolatilePending(false)}else {setPending(op);setVolatilePending(direct)}if(status===409){if(approval?.permission?.mcp){setMcpConfirmed(false);void api.mcpConnectionReview(approval.id).then(v=>{if(alive.current)setMcpReview(v)},()=>{if(alive.current)setMcpReview(undefined)});}try{const latest=await api.permissionRules(task.id);if(alive.current)setConflict({latest,local:next})}catch{/* Keep the existing draft and original error. */}}}
   finally{lock.current=false;if(alive.current)setBusy(false)}
  };
  const ruleRows=useMemo(()=>{
@@ -71,6 +79,11 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  return <aside className="permission-panel" aria-label="Whitelist" onMouseDown={e=>e.stopPropagation()}>
   <header className="permission-heading"><h2><ShieldCheck size={16}/> Whitelist</h2><button className="icon-btn" aria-label="Whitelist 닫기" onClick={close}><X/></button></header>
   <div className="permission-body"><p className="small muted">{task.project_name} #{task.seq} · {task.title}</p>
+  {approval?.permission?.mcp&&needsMcpConsent&&<section className="permission-required"><h3>연결과 기존 규칙 확인</h3>
+  {mcpReview?<><p>{mcpReview.registration.name} · {mcpReview.registration.source}</p><p>{mcpReview.registration.target??'엔진에서 대상 상세를 제공하지 않았습니다'}</p>
+  <PermissionProofView preview proof={{rules:mcpReview.rules,revision:mcpReview.rulesRevision,at:'이번 확인 대상'}}/>
+  <label><input type="checkbox" checked={mcpConfirmed} disabled={busy||!!pending||mcpReview.state==='stale'||mcpReview.state==='conflict'} onChange={e=>setMcpConfirmed(e.target.checked)}/>이 연결과 기존 규칙의 적용을 함께 확인합니다. 다른 스레드에서도 연결 동의를 재사용합니다.</label></>:<p>연결 확인 정보를 불러오는 중입니다. 실패하면 패널을 다시 열어 주세요.</p>}</section>}
+  <McpConnections taskId={task.id}/>
   <nav className="permission-scopes">{Object.entries(labels).map(([key,label])=><button key={key} className="btn" aria-pressed={scope===key} onClick={()=>{if(draft){setError('편집 중인 규칙을 저장하거나 취소해 주세요');return}setScope(key as PermissionRule['scope'])}}>{label}</button>)}</nav>
   {approval?.permission?.targets&&<div className="permission-required"><strong>이번 요청 전체 범위</strong>{approval.permission.targets.map((t,i)=><p key={i}>{t.path}{t.tree?' 및 하위 경로':''} · {t.action==='read'?'읽기':t.action==='write'?'생성·수정':'삭제'}</p>)}<small>모든 행을 허용하는 규칙이 있어야 저장과 승인을 완료합니다.</small></div>}
   <p className="small muted">허용 규칙의 합집합을 적용합니다. 대상과 실행 위치는 계속 확인합니다.</p>
@@ -93,17 +106,27 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
    {(draft.kind==='file'||draft.kind==='turn')&&<label>행위<Select disabled={busy||!!conflict||!!pending} value={draft.action} onChange={e=>update({action:e.target.value as PermissionRule['action']})}><option value="read">읽기</option><option value="write">생성·내용 수정</option><option value="delete">삭제</option></Select></label>}
    {draft.kind==='tool'&&<><label>연결 식별자<input disabled={busy||!!conflict||!!pending} value={draft.connection??''} onChange={e=>update({connection:e.target.value})}/></label>
     {draft.match==='exact'&&(draft.inputDigest?<div className="permission-input-preserved"><p>기존 입력과 동일 (원문 미보관)</p><p className="small muted">비교값만 저장하므로 이전 입력을 다시 표시할 수 없습니다. 다른 조건을 수정해도 기존 입력 조건은 유지됩니다.</p><button className="btn" disabled={busy||!!conflict||!!pending} onClick={()=>{update({inputDigest:undefined,input:undefined});setInputText('');setInputError('새 입력을 JSON으로 지정해 주세요')}}>입력 조건 변경</button></div>:<label>동일 입력 (JSON)<textarea disabled={busy||!!conflict||!!pending} value={inputText} placeholder="새 입력을 JSON으로 지정하세요" onChange={e=>{setInputText(e.target.value);try{update({input:JSON.parse(e.target.value),inputDigest:undefined});setInputError('');setError('')}catch{setInputError('올바른 JSON이 필요합니다');setError('올바른 JSON이 필요합니다')}}}/></label>)}
-    <p className="small muted">같은 입력 조건은 비교값만 저장합니다. 원문은 다시 표시하지 않으며 조건을 바꾸려면 새 입력을 지정합니다.</p><p className="small muted">현재 Claude에서 실행 중인 연결과 도구를 확인할 수 있는 HTTP/SSE MCP를 지원합니다. 같은 연결의 외부 계정이나 로그인 정보만 바뀌면 기존 규칙을 유지합니다. Codex 일반 MCP는 실행 승인과 확인 질문을 구분할 정보가 부족하고, AGY 일반 도구는 연결 식별 정보가 없어 직접 승인이 필요합니다. 모든 엔진을 선택해도 검증된 같은 연결의 요청에만 적용합니다. 연결 식별자는 승인 카드에서 가져오는 것을 권장하며 임의로 입력한 미검증 연결에는 적용하지 않습니다.</p></>}
+    <p className="small muted">같은 입력 조건은 비교값만 저장합니다. 원문은 다시 표시하지 않으며 조건을 바꾸려면 새 입력을 지정합니다.</p><p className="small muted">Claude의 확인 가능한 HTTP/SSE 연결과 Codex의 검증된 등록·일반 도구 승인 경로를 지원합니다. 같은 연결의 외부 계정이나 로그인 정보만 바뀌면 기존 규칙을 유지합니다. 등록·원본 입력을 확인할 수 없는 경로와 AGY의 일반 도구 요청은 직접 확인합니다. 모든 엔진을 선택해도 검증된 같은 연결의 요청에만 적용합니다. 연결 식별자는 승인 카드에서 가져오는 것을 권장하며 임의로 입력한 미검증 연결에는 적용하지 않습니다.</p></>}
    <label>규칙 범위<Select disabled={busy||!!conflict||!!pending} value={draft.scope} onChange={e=>{const scope=e.target.value as PermissionRule['scope'];update({scope,scopeId:scope==='hub'?'hub':scope==='project'?saved.projectId:saved.taskId})}}>{Object.entries(labels).map(([k,v])=><option value={k} key={k}>{v}</option>)}</Select></label>
    <fieldset disabled={busy||!!conflict||!!pending}><legend>적용 엔진</legend><label><input type="checkbox" checked={draft.engines==='*'} onChange={e=>update({engines:e.target.checked?'*':['claude']})}/>모든 엔진</label>{draft.engines!=='*'&&['claude','codex','agy'].map(engine=><label key={engine}><input type="checkbox" checked={draft.engines.includes(engine)} onChange={e=>update({engines:e.target.checked?[...draft.engines as string[],engine]:(draft.engines as string[]).filter(x=>x!==engine)})}/>{engine}</label>)}</fieldset>
    <p className="small muted">실행 위치: {draft.runnerId}. 다른 서버의 같은 경로에는 적용하지 않습니다.</p>
    <p className="small muted">{draft.kind==='turn'?'현재 턴의 후속 작업에도 권한이 유지될 수 있으며 규칙 삭제로 회수되지 않습니다.':'복합 명령·불명확한 대상·미지원 요청은 사용자에게 묻습니다.'}</p>
    <div className="form-actions"><button className="btn" disabled={busy||!!conflict||!!pending} onClick={()=>{try{if(inputError&&draft?.kind==='tool'&&draft.match==='exact')throw Error(inputError);const r=validateRule(draft);setItems([...items.filter(x=>x.id!==r.id),r]);setDraft(undefined);setError('')}catch(e){setError((e as Error).message)}}}>목록에 반영</button><button className="btn" disabled={busy||!!conflict||!!pending} onClick={()=>setDraft(undefined)}>편집 취소</button>{items.some(r=>r.id===draft.id)&&<button className="btn danger" disabled={busy||!!conflict||!!pending} onClick={()=>{setItems(items.filter(r=>r.id!==draft.id));setDraft(undefined)}}>목록에서 삭제</button>}</div>
   </div>}
-  <div className="form-actions"><button className="btn primary" disabled={busy||!dirty||!!conflict||!!approvalId&&!approval&&!pending} onClick={()=>void save()}>{busy?'저장 중…':pending?'접수 결과 확인':approval?'규칙 저장하고 '+permissionAllowLabel(approval,'이번 요청 허가'):'변경 저장'}</button><button className="btn" disabled={busy||dirty||!!pending} onClick={()=>setReload(n=>n+1)}>최신 목록</button></div>
+  <div className="form-actions"><button className="btn primary" disabled={busy||!dirty||!!conflict||!!approvalId&&!approval&&!pending} onClick={()=>void save()}>{busy?'저장 중…':pending?'접수 결과 확인':approval?(needsMcpConsent?'연결 동의·규칙 저장하고 ':'규칙 저장하고 ')+permissionAllowLabel(approval,'이번 요청 허가'):'변경 저장'}</button><button className="btn" disabled={busy||dirty||!!pending} onClick={()=>setReload(n=>n+1)}>최신 목록</button></div>
   {error&&approval&&<button className="btn" disabled={busy||!!pending} onClick={()=>{if(lock.current)return;lock.current=true;setBusy(true);void onAllowOnly().then(onClose,e=>setError(e instanceof Error?e.message:String(e))).finally(()=>{lock.current=false;if(alive.current)setBusy(false)})}}>{'저장 없이 '+permissionAllowLabel(approval,'이번 요청 허가')}</button>}
   <p className="small muted">저장 이후 새 요청부터 적용합니다. 이미 허가된 실행과 다른 대기 요청은 바꾸지 않습니다. 연결이 끊기면 새 승인은 대기합니다.</p>
   </div>
   {leaving&&<Modal title="저장하지 않은 변경이 있습니다" onClose={()=>setLeaving(undefined)}><div className="form"><p>편집 대상은 저장하거나 버릴 때까지 현재 스레드로 유지됩니다.</p>{pending&&<p>{volatilePending?'저장 결과를 확인하지 못했습니다. 버리면 이 화면의 초안이 사라지며, 이미 처리된 저장은 취소되지 않습니다.':'공유 작업의 저장 승인을 기다립니다. 버리더라도 이미 접수한 작업이 취소되지는 않습니다.'}</p>}<div className="form-actions"><button className="btn" disabled={busy} onClick={()=>setLeaving(undefined)}>계속 편집</button><button className="btn" disabled={busy} onClick={()=>{const action=leaving.action;setLeaving(undefined);onClose();action()}}>버리고 이동</button><button className="btn primary" disabled={busy||!!conflict} onClick={()=>void save(leaving.action)}>저장하고 이동</button></div></div></Modal>}
  </aside>;
+}
+
+function McpConnections({taskId}:{taskId:string}){
+ const [items,setItems]=useState<Awaited<ReturnType<typeof api.mcpConnections>>>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ useEffect(()=>{const c=new AbortController();void api.mcpConnections(taskId,undefined,c.signal).then(value=>{if(!c.signal.aborted)setItems(value)},e=>{if(!c.signal.aborted)setError(e.message)});return()=>c.abort()},[taskId]);
+ return <section aria-label="MCP 연결 동의"><h3>MCP 연결 동의</h3><p className="small muted">현재 러너·엔진의 연결입니다. 동의를 삭제해도 Whitelist와 엔진 자체 허용 규칙은 보관됩니다.</p>
+ {error&&<p className="error" role="alert">{error}</p>}
+ {items.map(item=><div className="permission-rule" key={item.registration.key}><strong>{item.registration.name}</strong><small>{item.registration.source} · {item.state==='approved'?'동의함':'다음 요청에서 확인 필요'}</small>
+ <button className="btn" disabled={busy||item.state!=='approved'} onClick={async()=>{setBusy(true);setError('');try{setItems(await api.mcpConnections(taskId,{key:item.registration.key,generation:item.registration.generation}))}catch(e){setError((e as Error).message)}finally{setBusy(false)}}}>연결 동의 삭제</button></div>)}
+ </section>;
 }

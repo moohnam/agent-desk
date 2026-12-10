@@ -100,7 +100,7 @@ export function documentPath(href:string) {
 }
 // The filesystem reader accepts links. Encode the decoded pathname at that boundary.
 const pathHref=(path:string)=>path.split('/').map(encodeURIComponent).join('/');
-type Entry = { approvedPath?:string; identity?:string; source:string; task:string; href:string; name:string; at:number; busy:number; files:Map<string,Promise<string>>; textSnapshot?:Promise<TextSnapshot> };
+type Entry = { snapshot?:{owner?:string;allowed:()=>boolean}; read?:PreviewReader; approvedPath?:string; identity?:string; source:string; task:string; href:string; name:string; at:number; busy:number; files:Map<string,Promise<string>>; textSnapshot?:Promise<TextSnapshot> };
 type Grant = { entry:Entry; until:number; allowed:()=>boolean; owner?:string; scripts?:string };
 export type PreviewReader = (source:string,task:string,href:string,base:string|undefined,receive:(r:Response)=>Promise<string>,approvedPath?:string)=>Promise<string>;
 
@@ -188,7 +188,7 @@ export class DocumentPreviews {
     const work=this.schedule(entry.source,async()=>{
       if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
       const href=path===entry.name?entry.href:posix.join(posix.dirname(entry.href),path);
-      return this.read(entry.source,entry.task,pathHref(href),path===entry.name?undefined:pathHref(entry.href),async response=>{
+      return (entry.read??this.read)(entry.source,entry.task,pathHref(href),path===entry.name?undefined:pathHref(entry.href),async response=>{
         const type=previewFormat(entry.name);
         const limit=type?.format==='log'||type?.kind==='pdf'||type?.kind==='image'?SHARED_FILE_LIMIT:5*1024*1024;
         if(path===entry.name&&Number(response.headers.get('content-length'))>limit)
@@ -209,8 +209,32 @@ export class DocumentPreviews {
     this.transfers.add(work);
     return work;
   }
+  async snapshot(source:string,task:string,name:string,bytes:Buffer,allowed:()=>boolean,owner?:string,resource?:(path:string)=>Promise<Buffer>) {
+    if(!previewFormat(name)||name.includes('/')||bytes.length>5*1024*1024)throw new HttpError(413,'렌더링할 파일 형식과 크기를 확인해 주세요 (최대 5 MB)');
+    await this.collect(undefined,true);
+    if(this.entries.size>=100)throw new HttpError(429,'열어 둔 문서가 너무 많습니다');
+    const href='/_code_snapshot/'+randomBytes(24).toString('base64url')+'/'+name;
+    const entry:Entry={source,task,href,name,at:Date.now(),busy:0,files:new Map(),snapshot:{owner,allowed},read:async(_source,_task,_href,base,receive)=>{
+      if(base)throw new HttpError(404,'부속 파일을 찾을 수 없습니다');
+      return receive(new Response(new Uint8Array(bytes),{headers:{'content-length':String(bytes.length)}}));
+    }};
+    const key=JSON.stringify([source,task,href,null]);
+    this.entries.set(key,entry);this.versions.add(entry);
+    // Materialize before returning; the browser never supplies snapshot bytes.
+    try{await this.file(entry,name);}
+    catch(error){this.entries.delete(key);this.versions.delete(entry);throw error;}
+    finally{bytes=Buffer.alloc(0);}
+    entry.read=async(_source,_task,href,base,receive)=>{
+      if(!base||!resource)throw new HttpError(410,'보관한 파일이 만료됐습니다. 코드뷰에서 다시 렌더링해 주세요');
+      if(!allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
+      const path=decodeURIComponent(href).slice(entry.href.lastIndexOf('/')+1);
+      const bytes=await resource(path);
+      return receive(new Response(new Uint8Array(bytes),{headers:{'content-length':String(bytes.length)}}));
+    };
+    return pathHref(href);
+  }
   async prepare(source:string,task:string,href:string,refresh:boolean,allowed:()=>boolean,approvedPath?:string,owner?:string):Promise<PreviewResult> {
-    href=documentPath(href);
+    href=href.startsWith('/_code_snapshot/')?decodeURIComponent(href):documentPath(href);
     if(approvedPath!==undefined&&(typeof approvedPath!=='string'||!posix.isAbsolute(approvedPath)||approvedPath.length>4096||/[\x00-\x1f]/.test(approvedPath)))throw new HttpError(400,'확인한 문서의 절대 경로가 필요합니다');
     const format=previewFormat(href);
     if(!format)throw new HttpError(400,'미리보기를 지원하지 않는 파일 형식입니다');
@@ -218,6 +242,11 @@ export class DocumentPreviews {
     await this.collect(undefined,true);
     const key=JSON.stringify([source,task,href,approvedPath??null]);
     let entry=this.entries.get(key);
+    if(href.startsWith('/_code_snapshot/')){
+      if(!entry?.snapshot||entry.snapshot.owner!==owner||!entry.snapshot.allowed())throw new HttpError(410,'보관한 파일이 만료됐습니다. 코드뷰에서 다시 렌더링해 주세요');
+      refresh=false;
+      const permitted=allowed,original=entry.snapshot.allowed;allowed=()=>permitted()&&original();
+    }
     if(this.grants.size>=256)throw new HttpError(429,'열어 둔 문서가 너무 많습니다');
     // Explicit document approval must revalidate the source path on each prepare, including symlinks.
     if(!entry||refresh||approvedPath!==undefined){
@@ -239,7 +268,7 @@ export class DocumentPreviews {
       const id=randomBytes(24).toString('base64url');
       this.grants.set(id,{entry,allowed,until:Date.now()+LEASE,owner});
       const url=`/_preview/${id}/${encodeURIComponent(entry.name)}`;
-      return {url,name:entry.name,...format,...(page&&{page}),...(entry.identity&&{identity:entry.identity}),...((kind==='markdown'||kind==='table')&&text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
+      return {url,name:entry.name,...format,...(entry.snapshot?{snapshot:true}:{}),...(page&&{page}),...(entry.identity&&{identity:entry.identity}),...((kind==='markdown'||kind==='table')&&text!==undefined?{text}:{}),...(scriptVersion&&{scriptVersion})};
     } catch(error) {
       if(this.entries.get(key)===entry)this.entries.delete(key);
       throw error;

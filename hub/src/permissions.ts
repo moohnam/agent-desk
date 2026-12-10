@@ -63,3 +63,11 @@ export function savePermissionRules(store:Store,taskId:string,input:unknown,appr
  const merged=[...all.items.filter(r=>!visible.has(r.id)),...items];if(merged.length>1000)throw new HttpError(400,'허브 규칙은 최대 1000개입니다');
  store.setSetting(KEY,JSON.stringify({revision:randomUUID(),items:merged}));return permissionView(store,taskId);
 }
+
+/** Explicitly reviewed migration from the old endpoint key; no rule scope or input changes. */
+export function rebindMcpRules(store:Store,from:string|undefined,to:string,runnerId:string,engine:string){
+ if(!from||from===to)return;
+ const all=readPermissionRules(store);let changed=false;
+ const items=all.items.map(r=>{if(r.kind!=='tool'||r.runnerId!==runnerId||r.connection!==from||r.engines!=='*'&&!r.engines.includes(engine))return r;changed=true;return {...r,connection:to}});
+ if(changed){const revision=randomUUID();store.setSetting(KEY,JSON.stringify({revision,items}));return revision;}
+}

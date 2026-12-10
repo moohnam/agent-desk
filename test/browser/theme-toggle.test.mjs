@@ -50,6 +50,21 @@ test('theme toggle follows the system until selected and synchronizes saved choi
     await peer.evaluate(()=>localStorage.removeItem('agent-desk.theme'));
     await page.bringToFront();
     await system('light');await theme('light');
+    await page.focus('[aria-label="다크 모드로 전환"]');
+    await page.keyboard.press(';');await page.waitForSelector('.finder-list li.on');
+    const title=await page.$eval('.finder-list li.on .t',e=>e.textContent);
+    await page.locator('.finder input').fill(title.slice(0,1));
+    await page.waitForSelector('.finder-list li.on .t b');
+    const selectionColors=()=>page.$eval('.finder-list li.on',e=>{
+      const s=getComputedStyle(e);return {background:s.backgroundColor,text:s.color,match:getComputedStyle(e.querySelector('.t b')).color};
+    });
+    assert.deepEqual(await selectionColors(),{background:'rgb(79, 70, 229)',text:'rgb(255, 255, 255)',match:'rgb(255, 255, 255)'});
+    await system('dark');await theme('dark');
+    assert.equal((await selectionColors()).background,'rgb(47, 44, 64)');
+    assert.equal((await selectionColors()).text,'rgb(224, 222, 244)');
+    await system('light');await theme('light');
+    assert.equal((await selectionColors()).background,'rgb(79, 70, 229)');
+    await page.keyboard.press('Escape');
     await page.setViewport({width:390,height:844});await page.waitForSelector('.deck.phone');
     const bounds=await page.$eval('[aria-label="다크 모드로 전환"]',e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right};});
     assert.ok(bounds.left>=0&&bounds.right<=390,JSON.stringify(bounds));

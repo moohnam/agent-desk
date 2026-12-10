@@ -1,3 +1,4 @@
+import {splitId} from './federation.ts';
 import {PrDiffView} from './PrDiffView.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -18,13 +19,13 @@ export async function github<T>(path:string, body?:object, signal?:AbortSignal):
   return data;
 }
 
-export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:number;outlet:HTMLElement|null}) {
+export function GithubCodeMenu({pr,repositories,refreshKey,outlet,taskId,onDocument}:{taskId:string;onDocument?:(href:string)=>void;pr:string;repositories?:string[];refreshKey:number;outlet:HTMLElement|null}) {
   const [open,setOpen] = useState(false);
   const [accounts,setAccounts] = useState<Accounts>();
   const [login,setLogin] = useState<Login>();
   const reauthTarget = useRef<string | undefined>(undefined);
   const [reauthNotice,setReauthNotice] = useState('');
-  const [diff,setDiff] = useState<{url:string;login:string;text:string}>();
+  const [diff,setDiff] = useState<{url:string;login:string;text:string;renderId?:string}>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const current = useRef<AbortController | undefined>(undefined);
@@ -43,8 +44,8 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
       const user = state.accounts.find(a=>a.active && a.valid);
       if (url && user) {
         setDiff(previous=>previous?.url===url && previous.login===user.login?previous:undefined);
-        const result = await github<{diff:string}>('diff',{url,login:user.login},controller.signal);
-        if (!controller.signal.aborted) setDiff({url,login:user.login,text:result.diff});
+        const result = await github<{diff:string;renderId?:string}>('diff',{url,login:user.login,...(repositories!==undefined?{repositories}:{})},controller.signal);
+        if (!controller.signal.aborted) setDiff({url,login:user.login,text:result.diff,renderId:result.renderId});
       } else {
         setDiff(undefined);
         if (url) setError(state.environmentToken
@@ -56,7 +57,7 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     } catch (e) {
       if (!controller.signal.aborted) { setDiff(undefined); setError((e as Error).message); }
     } finally { if (!controller.signal.aborted) setBusy(false); }
-  },[]);
+  },[repositories]);
   const following=open || !!pr;
   useEffect(()=>{
     if (!following) return;
@@ -152,6 +153,10 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
   </details>{pr && outlet && createPortal(<>
     {busy && <p role="status">PR 변경 내용 확인 중…</p>}{!open && error && <p role="alert">{error}</p>}
     {!open && reauthNotice && <p role="alert">{reauthNotice}</p>}
-    {diff?.url===pr && <PrDiffView key={pr} text={diff.text}/>}
+    {diff?.url===pr && <PrDiffView key={pr} text={diff.text} onRender={diff.renderId&&onDocument?async (path,signal)=>{
+      const [source,task_id]=splitId(taskId);
+      const result=await github<{href:string}>('render',{id:diff.renderId,path,login:diff.login,source,task_id},signal);
+      if(!signal.aborted)onDocument(result.href);
+    }:undefined}/>}
   </>,outlet)}</>;
 }

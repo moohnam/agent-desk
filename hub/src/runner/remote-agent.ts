@@ -20,6 +20,7 @@ export class RemoteAgent {
     this.journal=journal; this.skillsHome=skillsHome;
     this.runner = new Runner(id, m => journal.emit(m), { start, mcp, pi:false, receiptPath: journal.path === ':memory:' ? journal.path : journal.path + '.receipts' });
     journal.recoverAmbiguous();
+    this.runner.handle({type:'code_activity_sync',sessionId:'code-context'});
   }
   pump() {
     if (maintenanceActive()) return;
@@ -71,7 +72,7 @@ export class RemoteAgent {
           this.runner.handle({type:'send',sessionId:checked.sessionId,text:checked.prompt,requestInputId:checked.requestInputId,skills:checked.skills,skillSnapshot:checked.skillSnapshot});
         } else {
           if (checked.type === 'close' && !live) { this.journal.dispatched(item.seq); continue; }
-          if (checked.type !== 'start' && checked.type !== 'account_profiles' && checked.type !== 'path_completion' && !live) throw new Error('대상 세션이 종료되어 명령을 적용하지 못했습니다');
+          if (checked.type !== 'start' && checked.type !== 'account_profiles' && checked.type !== 'path_completion' && checked.type !== 'code_activity_ack' && checked.type !== 'code_activity_sync' && checked.type !== 'code_activity_epoch_check' && !live) throw new Error('대상 세션이 종료되어 명령을 적용하지 못했습니다');
           if (checked.type === 'approval_result' && !live?.approvals.some(a=>a.approvalId===checked.approvalId)) throw new Error('이미 끝난 승인 요청이라 적용하지 않았습니다');
           this.runner.handle(checked);
         }
