@@ -1,0 +1,475 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {codeIntent, codeCompletion, resultEvidence} from '../../hub/src/code-activity-evidence.ts';
+
+test('code activity recognizes edits and exact commit/PR creation, not reads or mentions',()=>{
+ const edit=codeIntent('Edit',{file_path:'/repo/a.ts'},'/repo');
+ assert.deepEqual(codeCompletion(edit,false,{}),{kind:'edit',cwd:'/repo',paths:['/repo/a.ts']});
+ const commit=codeIntent('Bash',{command:"cd '/repo/with space' && git commit -m 'fix'"},'/repo');
+ assert.deepEqual(codeCompletion(commit,false,resultEvidence('[feature abcdef123] fix\n 1 file changed')),{kind:'commit',cwd:'/repo/with space',commit:'abcdef123'});
+ const pr=codeIntent('Bash',{command:'gh pr create --title fix',cwd:'/repo'},'/other');
+ assert.equal(codeCompletion(pr,false,resultEvidence('https://github.com/me/repo/pull/7\n')).pr,'https://github.com/me/repo/pull/7');
+ assert.equal(codeIntent('Bash',{command:'gh pr view 7'},'/repo').kind,'read');
+ assert.equal(codeIntent('Read',{file_path:'/repo/a.ts'},'/repo').kind,'read');
+ assert.equal(codeCompletion(commit,true,resultEvidence('[feature abcdef123] fix')).kind,'unknown');
+ assert.equal(codeCompletion(commit,false,{}).kind,'unknown');
+});
+test('opaque scripts, mixed commands and ambiguous output cannot invent a result',()=>{
+ for(const command of ['python3 fix.py','git status; git commit -m fix','echo "git commit"','git commit -m "$(touch x)"'])
+  assert.equal(codeIntent('Bash',{command},'/repo').kind,'unknown');
+ const intent=codeIntent('Bash',{command:'git commit -q -m fix'},'/repo');
+ assert.equal(codeCompletion(intent,false,{}).kind,'unknown');
+ assert.equal(codeCompletion(codeIntent('Bash',{command:'gh pr create'},'/repo'),false,resultEvidence('https://github.com/a/b/pull/1\nhttps://github.com/a/b/pull/2')).kind,'unknown');
+ assert.equal(codeIntent('Edit',{changes:[{path:'/repo/a.ts'},{path:'/other/b.ts'}]},'/repo').paths?.length,2);
+});
+
+import {mkdtempSync,writeFileSync,rmSync,realpathSync,mkdirSync,symlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {Store} from '../../hub/src/db.ts';
+import {Hub} from '../../hub/src/hub.ts';
+import {SkillStore} from '../../hub/src/skills.ts';
+import {codeActivities} from '../../hub/src/code-activities.ts';
+import {taskCodeView} from '../../hub/src/code-view.ts';
+import {CodeCollector} from '../../hub/src/runner/code-collector.ts';
+import {observedCodeFact} from '../../hub/src/code-activity-location.ts';
+import {Runner} from '../../hub/src/runner/runner.ts';
+import type {CodeFact} from '../../shared/code-activity.ts';
+async function fixture(run:(f:{root:string;hub:Hub;task:string;session:string;git:(...args:string[])=>string;accept:(fact:CodeFact,seq?:number)=>number})=>Promise<void>){
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'desk-code-context-'))),db=new Store(':memory:');
+ const git=(...args:string[])=>execFileSync('git',['-C',root,...args],{stdio:'pipe'}).toString().trim();
+ const hub=new Hub(db,{skills:new SkillStore(join(root,'skills')),runner:()=>({connected:true,id:'test',engines:new Set(['claude']),has:()=>false,handle:()=>{}})});
+ try{
+  git('init');git('config','user.name','Test');git('config','user.email','test@example.com');
+  writeFileSync(join(root,'a.ts'),'before\n');writeFileSync(join(root,'b.ts'),'before\n');git('add','.');git('commit','-m','base');git('remote','add','origin','https://github.com/me/repo.git');
+  const project=hub.createProject('test',root),task=hub.createTask(project.id,'context','start','default','claude').id,session=db.latestSession(task)!.id;
+  let sequence=0;const accept=(fact:CodeFact,seq=++sequence)=>codeActivities(hub).accept(session,{version:1,epoch:'test',seq,operation:'done:op'+seq,fact});
+  await run({root,hub,task,session,git,accept});
+ }finally{hub.dispose();db.database.close();rmSync(root,{recursive:true,force:true});}
+}
+test('thread opening follows edit -> exact commit -> PR -> unknown -> later edit',()=>fixture(async({root,hub,task,git,accept})=>{
+ writeFileSync(join(root,'a.ts'),'edited\n');accept({kind:'edit',cwd:root,paths:[join(root,'a.ts')]});
+ let view=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(view.opening?.mode,'working');assert.equal(view.path,'a.ts');assert.match(view.diff!,/\+edited/);
+ git('add','a.ts');git('commit','-m','my change');const sha=git('rev-parse','HEAD');accept({kind:'commit',cwd:root,commit:sha});
+ git('checkout','--orphan','unrelated');git('rm','-rf','.');writeFileSync(join(root,'other.ts'),'other\n');git('add','.');git('commit','-m','other');
+ view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.commit,sha);assert.equal(view.opening?.mode,'commit');
+ const detail=await taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,path:'a.ts'});assert.match(detail.diff!,/\+edited/);
+ await assert.rejects(taskCodeView(hub,{task_id:task,commit:sha}),/커밋을 찾을 수 없습니다/);
+ accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/7'});
+ view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.pr,'https://github.com/me/repo/pull/7');
+ accept({kind:'unknown',cwd:root});view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'pr');assert.match(view.opening!.notice!,/이후 작업/);
+ writeFileSync(join(root,'other.ts'),'next\n');accept({kind:'edit',cwd:root,paths:[join(root,'other.ts')]});
+ view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'other.ts');assert.equal(view.opening?.notice,undefined);
+}));
+test('out of order first delivery cannot reverse completed operation order',()=>fixture(async({root,hub,task,accept})=>{
+ const edit={kind:'edit' as const,cwd:root,paths:[join(root,'a.ts')]};
+ assert.equal(accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/8'},2),0);
+ assert.equal(accept(edit,1),2);
+ assert.equal((await taskCodeView(hub,{task_id:task,openingContext:true})).opening?.mode,'pr');
+ assert.equal(accept(edit,1),2);
+}));
+test('collector survives ack/restart and does not replay completed operation as new',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'desk-code-collector-'));let collector=new CodeCollector(join(dir,'code.db'));
+ try{
+  collector.observe('s',{kind:'tool',toolUseId:'edit',name:'Edit',input:{file_path:join(dir,'a.ts')}},dir);
+  const receipt=collector.observe('s',{kind:'tool_result',toolUseId:'edit',isError:false,text:''},dir)!;
+  assert.equal(receipt.fact.kind,'edit');collector.acknowledge('s',receipt.epoch,receipt.seq);collector.close();collector=new CodeCollector(join(dir,'code.db'));
+  assert.equal(collector.observe('s',{kind:'tool_result',toolUseId:'edit',isError:false,text:''},'/repo'),undefined);
+  const messages:unknown[]=[];collector.replay(m=>messages.push(m));assert.deepEqual(messages,[]);
+ }finally{collector.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('nested registered worktree and same-file partial commit keep the thread working set',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','feature');git('worktree','add','-b','feature',other);
+ writeFileSync(join(other,'a.ts'),'first\n');accept({kind:'edit',cwd:other,paths:[join(other,'a.ts')]});
+ let view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.root,other);assert.match(view.diff!,/\+first/);
+ execFileSync('git',['-C',other,'add','a.ts']);writeFileSync(join(other,'a.ts'),'remaining\n');execFileSync('git',['-C',other,'commit','-m','partial'],{stdio:'pipe'});
+ accept({kind:'commit',cwd:other,commit:execFileSync('git',['-C',other,'rev-parse','HEAD']).toString().trim()});
+ writeFileSync(join(other,'b.ts'),'second\n');accept({kind:'edit',cwd:other,paths:[join(other,'b.ts')]});
+ view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.deepEqual(new Set(view.files.map(f=>f.path)),new Set(['a.ts','b.ts']));
+}));
+test('unclassified operations cannot erase the last confirmed result after history retention',()=>fixture(async({root,hub,task,accept})=>{
+ accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/12'});
+ for(let i=0;i<110;i++)accept({kind:'unknown',cwd:root});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'pr');assert.match(view.opening!.notice!,/이후 작업/);
+}));
+test('reported work is CAS protected, idempotent and signed with every semantic field',()=>fixture(async({root,hub,task,session})=>{
+ const activities=codeActivities(hub),report={section:'code_context',action:'report_work',report_version:1,operation_id:'reported1',expected_activity_revision:'0',worktree:root,kind:'edit',paths:[join(root,'a.ts')]};
+ await activities.report(task,session,report,()=>{});const first=activities.revision(task);
+ assert.equal((await activities.report(task,session,report,()=>{})).activity_revision,first);
+ await assert.rejects(activities.report(task,session,{...report,operation_id:'reported2'},()=>{}),/최근 작업/);
+ assert.equal((await taskCodeView(hub,{task_id:task,openingContext:true})).opening?.evidence,'reported');
+}));
+import {signRequest,verifyRequest,credentialDigest,toolFields} from '../../hub/src/request-proof.ts';
+test('report proof binds each new semantic field',()=>{
+ const token='a'.repeat(43),args={section:'code_context',action:'report_work',session_id:'s',task_id:'t',report_version:1,operation_id:'op',expected_activity_revision:'1',worktree:'/repo',kind:'edit',paths:['/repo/a.ts'],commit:'a'.repeat(40),pr:'https://github.com/me/repo/pull/1',resolves_operation_ids:['done:op']};
+ const proof=signRequest(token,toolFields('desk_settings',args));
+ assert.equal(verifyRequest(credentialDigest(token),toolFields('desk_settings',args),proof),true);
+ for(const key of Object.keys(args))assert.equal(verifyRequest(credentialDigest(token),toolFields('desk_settings',{...args,[key]:'changed'}),proof),false,key);
+});
+test('opening handle is task and client scoped and preserves an old commit across later activity',()=>fixture(async({root,hub,task,git,accept})=>{
+ const sha=git('rev-parse','HEAD');accept({kind:'commit',cwd:root,commit:sha});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true},false,'client1');
+ for(let i=0;i<110;i++)accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/'+(i+1)});
+ const detail=await taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,path:'a.ts'},false,'client1');assert.equal(detail.commit,sha);
+ await assert.rejects(taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,path:'a.ts'},false,'client2'),/유효 기간/);
+ await taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,releaseOpening:true},false,'client1');
+ await assert.rejects(taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,path:'a.ts'},false,'client1'),/열어|열기|열리/);
+}));
+test('one operation in two worktrees asks instead of guessing, and opens the chosen diff',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','second');git('worktree','add','-b','second',other);
+ writeFileSync(join(root,'a.ts'),'main edit\n');writeFileSync(join(other,'a.ts'),'second edit\n');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts'),join(other,'a.ts')]}));
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'ambiguous');assert.equal(view.opening?.choices?.length,2);
+ const choice=view.opening!.choices!.find(c=>c.label===other)!;
+ const selected=await taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,openingChoice:choice.id});
+ assert.equal(selected.root,other);assert.match(selected.diff!,/\+second edit/);
+}));
+test('shell newline separators are opaque rather than silently classified as a read',()=>{
+ assert.equal(codeIntent('Bash',{command:'git status\ngit commit -m fix'},'/repo').kind,'unknown');
+});
+test('collector overflow preserves an unknown marker, bounds output and resumes only after ack',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'desk-code-overflow-'));const collector=new CodeCollector(join(dir,'state'),4);
+ try{
+  for(let i=0;i<20;i++)collector.observe('s',{kind:'tool_result',toolUseId:'id'+i,isError:false,text:''},dir);
+  const messages:any[]=[];collector.replay(m=>messages.push(m));assert.equal(messages.length,4);assert.equal(messages.at(-1).receipt.fact.kind,'unknown');
+  collector.acknowledge('s',collector.epoch,4);const after=collector.observe('s',{kind:'tool_result',toolUseId:'after',isError:false,text:''},dir);assert.equal(after?.seq,5);
+ }finally{collector.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('native runner callback records actual file completion and historical duplicates do not change the frontier',()=>fixture(async({root,hub,task,session})=>{
+ let emit!:Parameters<NonNullable<NonNullable<ConstructorParameters<typeof Runner>[2]>['start']>>[0]['emit'];
+ const activities=codeActivities(hub),messages:any[]=[];
+ const runner=new Runner('test',m=>{messages.push(m);if(m.type==='code_activity')activities.accept(session,m.receipt);},{start:options=>{emit=options.emit;return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){}};}});
+ try{
+  runner.handle({type:'start',sessionId:session,engine:'claude',cwd:root,prompt:'fixture',permissionMode:'default'});
+  emit({type:'event',sessionId:session,event:{kind:'tool',toolUseId:'edit1',name:'Edit',input:{file_path:join(root,'a.ts')}}});
+  writeFileSync(join(root,'a.ts'),'native callback edit\n');
+  emit({type:'event',sessionId:session,event:{kind:'tool_result',toolUseId:'edit1',isError:false,text:'done'}});
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.match(view.diff!,/native callback edit/);assert.equal(view.opening?.notice,undefined);
+  assert.equal(messages.filter(m=>m.type==='code_activity').length,2);
+ }finally{runner.shutdown();}
+ const collector=new CodeCollector(':memory:');
+ try{
+  collector.observe(session,{kind:'tool',toolUseId:'edit',name:'Edit',input:{file_path:join(root,'a.ts')}},root,'child:');
+  collector.observe(session,{kind:'tool_result',toolUseId:'edit',isError:false,text:''},root,'child:');
+  assert.equal(collector.observe(session,{kind:'tool_result',toolUseId:'edit',isError:false,text:''},root,'child:',true),undefined);
+ }finally{collector.close();}
+}));
+test('collector identity replacement cannot promote a late old result',()=>fixture(async({root,hub,task,session,accept})=>{
+ accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/12'});
+ codeActivities(hub).accept(session,{version:1,epoch:'replacement',seq:1,operation:'late',fact:{kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/1'}});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.pr,'https://github.com/me/repo/pull/12');assert.match(view.opening!.notice!,/순서/);
+}));
+test('markdown edits and non-Git edits open the actual source',()=>fixture(async({root,hub,task,accept})=>{
+ writeFileSync(join(root,'note.md'),'# changed markdown\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'note.md')]}));
+ const markdown=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(markdown.path,'note.md');assert.match(markdown.diff??markdown.source??'',/changed markdown/);
+ rmSync(join(root,'.git'),{recursive:true,force:true});
+ writeFileSync(join(root,'a.ts'),'plain folder edit\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts')]}));
+ const plain=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(plain.source,'plain folder edit\n');assert.equal(plain.opening?.mode,'working');
+}));
+test('deleting the checkout keeps a verified commit readable from the surviving repository',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','checkout');git('worktree','add','-b','checkout',other);
+ writeFileSync(join(other,'a.ts'),'checkout commit\n');execFileSync('git',['-C',other,'commit','-am','checkout edit'],{stdio:'pipe'});
+ const sha=execFileSync('git',['-C',other,'rev-parse','HEAD']).toString().trim();accept(observedCodeFact({kind:'commit',cwd:other,commit:sha}));
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.commit,sha);
+ git('worktree','remove',other);
+ const detail=await taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,path:'a.ts'});assert.equal(detail.commit,sha);assert.match(detail.diff!,/checkout commit/);
+}));
+
+import {DatabaseSync} from 'node:sqlite';
+test('collector upgrades an existing receipt database without losing its watermark',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'desk-code-migrate-')),path=join(dir,'state'),db=new DatabaseSync(path);
+ db.exec("CREATE TABLE stream(session TEXT PRIMARY KEY,seq INTEGER NOT NULL DEFAULT 0,acked INTEGER NOT NULL DEFAULT 0); INSERT INTO stream VALUES('s',5,5)");db.close();
+ const collector=new CodeCollector(path);
+ try{assert.equal(collector.observe('s',{kind:'tool_result',toolUseId:'next',isError:false,text:''},dir)?.seq,6);}finally{collector.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('read-only history cannot erase a later unknown barrier',()=>fixture(async({root,hub,task,accept})=>{
+ accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/12'});
+ accept({kind:'unknown',cwd:root});
+ for(let i=0;i<110;i++)accept({kind:'read',cwd:root});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(view.opening?.mode,'pr');assert.match(view.opening!.notice??'',/이후 작업/);
+}));
+test('corrected unknown paths survive retention and a later native edit',()=>fixture(async({root,hub,task,session,accept})=>{
+ writeFileSync(join(root,'a.ts'),'reported edit\n');
+ const activities=codeActivities(hub);accept({kind:'unknown',cwd:root});
+ await activities.report(task,session,{section:'code_context',action:'report_work',report_version:1,operation_id:'report-a',resolves_operation_ids:['done:op1'],expected_activity_revision:activities.revision(task),worktree:root,kind:'edit',paths:[join(root,'a.ts')]},()=>{});
+ for(let i=0;i<110;i++)accept({kind:'read',cwd:root});
+ writeFileSync(join(root,'b.ts'),'native edit\n');accept({kind:'edit',cwd:root,paths:[join(root,'b.ts')]});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.deepEqual(view.files.map(f=>f.path).sort(),['a.ts','b.ts']);
+}));
+test('a first late receipt from a replaced session cannot override the current session',()=>fixture(async({root,hub,task,session,accept})=>{
+ accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/1'});
+ const current='replacement-session';
+ hub.store.createSession({...hub.store.getSession(session)!,id:current,engine_session_id:null,created_at:'2099-01-01T00:00:00.000Z'});
+ codeActivities(hub).accept(current,{version:1,epoch:'new',seq:1,operation:'done:current',fact:{kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/2'}});
+ accept({kind:'pr',cwd:root,pr:'https://github.com/me/repo/pull/3'});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.pr,'https://github.com/me/repo/pull/2');assert.match(view.opening!.notice??'',/순서/);
+}));
+import {CodeActivities,validatedTarget} from '../../hub/src/code-activities.ts';
+test('transient validation retries automatically and a successful retry keeps operation order',()=>fixture(async({root,hub,task,session})=>{
+ let attempts=0;
+ const activities=new CodeActivities(hub,async(...args)=>{if(++attempts===1)throw Object.assign(new Error('일시적인 파일 시스템 오류'),{code:'ETIMEDOUT'});return validatedTarget(...args);});
+ try{
+  activities.accept(session,{version:1,epoch:'retry',seq:1,operation:'done:edit',fact:{kind:'edit',cwd:root,paths:[join(root,'a.ts')]}});
+  assert.equal((await activities.opening(task,'test')).mode,'unavailable');
+  const before=activities.revision(task);
+  const limit=Date.now()+3000;while(attempts<2){assert.ok(Date.now()<limit,'automatic retry did not run');await new Promise(r=>setTimeout(r,20));}
+  const view=await activities.opening(task,'test');assert.equal(view.mode,'working');assert.equal(attempts,2);assert.notEqual(view.revision,before);
+ }finally{activities.dispose();}
+}));
+test('validation retry budget survives restart and explicit retry can recover an exhausted result',()=>fixture(async({root,hub,task,session})=>{
+ let attempts=0,recovered=false;
+ const probe:typeof validatedTarget=async(...args)=>{attempts++;if(!recovered)throw Object.assign(new Error('잠시 사용할 수 없습니다'),{code:'EBUSY'});return validatedTarget(...args);};
+ let activities=new CodeActivities(hub,probe);
+ try{
+  activities.accept(session,{version:1,epoch:'retry',seq:1,operation:'done:edit',fact:{kind:'edit',cwd:root,paths:[join(root,'a.ts')]}});
+  assert.equal((await activities.opening(task,'test')).mode,'unavailable');
+  for(let i=0;i<3;i++){
+   activities.dispose();
+   // Simulate downtime passing the saved deadline, without changing the saved retry budget.
+   hub.store.database.prepare('UPDATE code_activity_validation SET retry_at=? WHERE retry_at IS NOT NULL').run(Date.now()-1);
+   activities=new CodeActivities(hub,probe);
+   assert.equal((await activities.opening(task,'test')).mode,'unavailable');
+  }
+  assert.equal(attempts,4);
+  activities.dispose();activities=new CodeActivities(hub,probe);
+  await activities.opening(task,'test');assert.equal(attempts,4,'restart must not replenish retries');
+  recovered=true;
+  assert.equal((await activities.opening(task,'test',false,true)).mode,'working');assert.equal(attempts,5);
+ }finally{activities.dispose();}
+}));
+test('permanent validation failure waits for explicit retry',()=>fixture(async({root,hub,task,session})=>{
+ let attempts=0,recovered=false;
+ const activities=new CodeActivities(hub,async(...args)=>{attempts++;if(!recovered)throw new Error('작업 폴더가 삭제되었습니다');return validatedTarget(...args);});
+ try{
+  activities.accept(session,{version:1,epoch:'retry',seq:1,operation:'done:edit',fact:{kind:'edit',cwd:root,paths:[join(root,'a.ts')]}});
+  assert.equal((await activities.opening(task,'test')).mode,'unavailable');
+  recovered=true;assert.equal((await activities.opening(task,'test')).mode,'unavailable');assert.equal(attempts,1);
+  assert.equal((await activities.opening(task,'test',false,true)).mode,'working');
+ }finally{activities.dispose();}
+}));
+import {validCodeFact} from '../../shared/code-activity.ts';
+test('creation evidence has a bounded URL size before it leaves an adapter',()=>{
+ const pr='https://github.com/'+'a'.repeat(100000)+'/repo/pull/1';
+ assert.equal(validCodeFact({kind:'pr',cwd:'/repo',pr}),false);
+ assert.equal(resultEvidence(pr).prs,undefined);
+});
+
+test('gap-delivered edit remains in cumulative working files',()=>fixture(async({root,hub,task,accept})=>{
+ writeFileSync(join(root,'a.ts'),'edit A\n');writeFileSync(join(root,'b.ts'),'edit B\n');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts')]}),2);
+ accept({kind:'read',cwd:root},1);
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'b.ts')]}),3);
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.deepEqual(view.files.map(f=>f.path).sort(),['a.ts','b.ts']);
+}));
+test('multi-worktree choice retains previous edits in chosen checkout',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','second');git('worktree','add','-b','second',other);
+ writeFileSync(join(root,'a.ts'),'earlier A\n');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts')]}));
+ await taskCodeView(hub,{task_id:task,openingContext:true});
+ writeFileSync(join(root,'b.ts'),'new B\n');writeFileSync(join(other,'b.ts'),'other B\n');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'b.ts'),join(other,'b.ts')]}));
+ const opening=await taskCodeView(hub,{task_id:task,openingContext:true});
+ const choice=opening.opening!.choices!.find(c=>c.label===root)!;
+ const view=await taskCodeView(hub,{task_id:task,openingHandle:opening.opening!.handle,openingChoice:choice.id});
+ assert.deepEqual(view.files.map(f=>f.path).sort(),['a.ts','b.ts']);
+}));
+test('commit received after worktree cleanup remains readable',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','checkout');git('worktree','add','-b','checkout',other);
+ writeFileSync(join(other,'a.ts'),'checkout commit\n');execFileSync('git',['-C',other,'commit','-am','checkout edit'],{stdio:'pipe'});
+ const sha=execFileSync('git',['-C',other,'rev-parse','HEAD']).toString().trim();
+ const fact=observedCodeFact({kind:'commit',cwd:other,commit:sha});
+ git('worktree','remove',other);
+ accept(fact);
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(view.opening?.mode,'commit');assert.equal(view.commit,sha);
+}));
+
+test('collector restart closes interrupted work before a later confirmed edit',()=>fixture(async({root,hub,task,session})=>{
+ const path=join(root,'collector.db');let collector=new CodeCollector(path);
+ const accept=(receipt:import('../../shared/code-activity.ts').CodeReceipt|undefined)=>receipt&&codeActivities(hub).accept(session,receipt);
+ try{
+  accept(collector.observe(session,{kind:'tool',toolUseId:'interrupted',name:'Edit',input:{file_path:join(root,'a.ts')}},root));
+  collector.close();collector=new CodeCollector(path);
+  collector.replay(message=>{if(message.type==='code_activity')accept(message.receipt);});
+  accept(collector.observe(session,{kind:'tool',toolUseId:'new',name:'Edit',input:{file_path:join(root,'b.ts')}},root));
+  writeFileSync(join(root,'b.ts'),'new confirmed edit\n');
+  accept(collector.observe(session,{kind:'tool_result',toolUseId:'new',isError:false,text:''},root));
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.equal(view.opening?.notice,undefined);
+ }finally{collector.close();}
+}));
+test('PR received after checkout removal keeps its verified repository scope',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','checkout');git('worktree','add','-b','checkout',other);
+ const fact=observedCodeFact({kind:'pr',cwd:other,pr:'https://github.com/me/repo/pull/12'});
+ git('worktree','remove',other);accept(fact);
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'pr');assert.deepEqual(view.opening?.prRepositories,['me/repo']);
+}));
+
+test('workspace aliases preserve edited and deleted paths without following internal symlinks',()=>fixture(async({root,hub,accept,task})=>{
+ const alias=join(root,'workspace-alias');symlinkSync(root,alias,'dir');
+ const project=hub.createProject('alias',alias),aliasTask=hub.createTask(project.id,'alias','start','default','claude').id;
+ const session=hub.store.latestSession(aliasTask)!.id;
+ const send=(seq:number,path:string)=>codeActivities(hub).accept(session,{version:1,epoch:'alias',seq,operation:'done:'+seq,fact:observedCodeFact({kind:'edit',cwd:alias,paths:[path]})});
+ writeFileSync(join(alias,'a.ts'),'alias edit\n');send(1,join(alias,'a.ts'));
+ let view=await taskCodeView(hub,{task_id:aliasTask,openingContext:true});assert.equal(view.opening?.mode,'working');assert.equal(view.path,'a.ts');assert.match(view.diff!,/alias edit/);
+ rmSync(join(alias,'b.ts'));send(2,join(alias,'b.ts'));
+ view=await taskCodeView(hub,{task_id:aliasTask,openingContext:true});assert.equal(view.opening?.mode,'working');assert.equal(view.path,'b.ts');assert.equal(view.files.find(file=>file.path==='b.ts')?.status,'deleted');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(alias,'a.ts')]}));
+ const internal=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(internal.opening?.mode,'unavailable');assert.match(internal.opening!.reason!,/심볼릭 링크/);
+}));
+test('subdirectory workspace accumulates only actual thread paths, including retained legacy evidence',()=>fixture(async({root,hub,git})=>{
+ const cwd=join(root,'src');mkdirSync(join(cwd,'src'),{recursive:true});
+ for(const path of ['a.ts','b.ts','src/a.ts'])writeFileSync(join(cwd,path),'base\n');
+ git('add','.');git('commit','-m','nested workspace');
+ const project=hub.createProject('nested',cwd),task=hub.createTask(project.id,'nested','start','default','claude').id,session=hub.store.latestSession(task)!.id;
+ const activities=codeActivities(hub);
+ const send=(seq:number,path:string)=>activities.accept(session,{version:1,epoch:'nested',seq,operation:'done:'+seq,fact:observedCodeFact({kind:'edit',cwd,paths:[join(cwd,path)]})});
+ writeFileSync(join(cwd,'a.ts'),'thread first\n');send(1,'a.ts');
+ await taskCodeView(hub,{task_id:task,openingContext:true});
+ writeFileSync(join(cwd,'src/a.ts'),'unrelated edit\n');writeFileSync(join(cwd,'b.ts'),'thread second\n');send(2,'b.ts');
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.deepEqual(view.files.map(file=>file.path).sort(),['a.ts','b.ts']);
+ const db=hub.store.database,checkout=String(db.prepare('SELECT checkout FROM code_activity_paths WHERE task=? LIMIT 1').get(task)!.checkout);
+ db.prepare('DELETE FROM code_activity_paths WHERE task=?').run(task);
+ for(const path of ['a.ts','src/a.ts','b.ts','src/b.ts'])db.prepare('INSERT INTO code_activity_paths VALUES(?,?,?,?)').run(task,checkout,path,1);
+ const restarted=new CodeActivities(hub);
+ try{const plan=await restarted.opening(task,'migration');assert.deepEqual(plan.paths?.slice().sort(),['a.ts','b.ts']);assert.equal(db.prepare('SELECT count(*) n FROM code_activity WHERE task=?').get(task)!.n,2);}finally{restarted.dispose();}
+}));
+test('verified PR survives checkout deletion and keeps local selectors usable',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','pr-checkout');git('worktree','add','-b','pr-checkout',other);
+ accept(observedCodeFact({kind:'pr',cwd:other,pr:'https://github.com/me/repo/pull/7'}));
+ const first=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(first.opening?.worktree,other);
+ git('worktree','remove',other);
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'pr');assert.equal(view.opening?.worktree,root);
+ const metadata=await taskCodeView(hub,{task_id:task,worktree:view.opening?.worktree,metadataOnly:true});assert.ok(metadata.branches?.length);
+}));
+test('earlier unknown work keeps cumulative files partial through retention, restart and worktree choice',()=>fixture(async({root,hub,task,session,git,accept})=>{
+ const other=join(root,'tmp','partial');git('worktree','add','-b','partial',other);
+ writeFileSync(join(root,'a.ts'),'opaque first edit\n');accept({kind:'unknown',cwd:root});
+ writeFileSync(join(root,'b.ts'),'known edit\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'b.ts')]}));
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.deepEqual(view.files.map(file=>file.path),['b.ts']);assert.equal(view.opening?.partial,true);assert.equal(view.opening?.notice,undefined);
+ for(let i=0;i<110;i++)accept({kind:'read',cwd:root});
+ writeFileSync(join(other,'b.ts'),'other known edit\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'b.ts'),join(other,'b.ts')]}));
+ const restarted=new CodeActivities(hub);
+ try{
+  const plan=await restarted.opening(task,'partial');assert.equal(plan.mode,'ambiguous');assert.equal(plan.partial,true);
+  const chosen=await restarted.choose(task,'partial',plan.handle!,plan.choices![0].id);assert.equal(chosen.partial,true);
+ }finally{restarted.dispose();}
+}));
+test('cumulative path truncation remains partial after a later smaller edit',()=>fixture(async({root,hub,task,accept})=>{
+ const paths=Array.from({length:1000},(_,i)=>join(root,'file-'+i+'.ts'));
+ accept(observedCodeFact({kind:'edit',cwd:root,paths}));
+ await codeActivities(hub).opening(task,'limit');
+ writeFileSync(join(root,'b.ts'),'after limit\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'b.ts')]}));
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.equal(view.opening?.partial,true);
+}));
+test('a deleted file reached through an external workspace alias keeps its diff',()=>fixture(async({root,hub,task,accept})=>{
+ const alias=root+'-alias';symlinkSync(root,alias,'dir');
+ try{
+  rmSync(join(root,'a.ts'));
+  accept(observedCodeFact({kind:'edit',cwd:alias,paths:[join(alias,'a.ts')]}));
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'working');assert.equal(view.path,'a.ts');assert.equal(view.files[0].status,'deleted');assert.match(view.diff!,/-before/);
+ }finally{rmSync(alias);}
+}));
+test('external workspace aliases do not bypass internal symlink preview restrictions',()=>fixture(async({root,hub,task,accept})=>{
+ const alias=root+'-alias';symlinkSync(root,alias,'dir');symlinkSync(root,join(root,'internal-link'),'dir');
+ try{
+  writeFileSync(join(root,'a.ts'),'edited through internal link\n');
+  accept(observedCodeFact({kind:'edit',cwd:alias,paths:[join(alias,'internal-link','a.ts')]}));
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'unavailable');assert.match(view.opening!.reason!,/심볼릭 링크/);
+ }finally{rmSync(alias);}
+}));
+
+test('choosing a worktree preserves opening uncertainty and evidence',()=>fixture(async({root,hub,task,git,accept})=>{
+ const other=join(root,'tmp','choice-notice');git('worktree','add','-b','choice-notice',other);
+ writeFileSync(join(root,'a.ts'),'main edit\n');writeFileSync(join(other,'b.ts'),'other edit\n');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts'),join(other,'b.ts')]}));
+ accept({kind:'unknown',cwd:root});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.opening?.mode,'ambiguous');assert.match(view.opening!.notice!,/이후 작업/);
+ const chosen=await taskCodeView(hub,{task_id:task,openingHandle:view.opening!.handle,openingChoice:view.opening!.choices![0].id});
+ assert.equal(chosen.opening?.notice,view.opening!.notice);assert.equal(chosen.opening?.evidence,'native');assert.equal(chosen.opening?.partial,true);
+}));
+for(const scope of ['direct','external-alias','workspace-alias'] as const)test(`collector burst retains all 105 confirmed files before retention: ${scope}`,()=>fixture(async({root,hub,task,session})=>{
+ const alias=scope==='workspace-alias'?join(root,'workspace-alias'):root+'-alias';
+ if(scope!=='direct')symlinkSync(root,alias,'dir');
+ const cwd=scope==='direct'?root:alias;
+ if(scope==='workspace-alias'){
+  const project=hub.createProject('alias burst',alias);task=hub.createTask(project.id,'alias burst','start','default','claude').id;session=hub.store.latestSession(task)!.id;
+ }
+ const collector=new CodeCollector(':memory:');
+ try{
+  for(let i=0;i<105;i++){
+   const path=join(cwd,`burst-${i}.ts`);writeFileSync(path,'confirmed edit\n');
+   for(const event of [{kind:'tool' as const,toolUseId:String(i),name:'Edit',input:{file_path:path}},{kind:'tool_result' as const,toolUseId:String(i),isError:false,text:''}]){
+    const receipt=collector.observe(session,event,cwd);if(receipt)codeActivities(hub).accept(session,receipt);
+   }
+  }
+  assert.equal(hub.store.database.prepare("SELECT count(*) n FROM code_activity_paths WHERE task=? AND path LIKE '/%'").get(task)!.n,105);
+  assert.ok(Number(hub.store.database.prepare('SELECT count(*) n FROM code_activity WHERE task=?').get(task)!.n)<=100);
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.files.length,105);assert.equal(view.opening?.partial,undefined);
+ }finally{collector.close();if(scope!=='direct')rmSync(alias);}
+}));
+
+test('pruning an edit without durable location evidence marks later files partial',()=>fixture(async({root,hub,task,accept})=>{
+ accept({kind:'edit',cwd:root,paths:[join(root,'a.ts')]});
+ for(let i=0;i<105;i++)accept({kind:'edit',cwd:root,paths:[join(root,'b.ts')]});
+ writeFileSync(join(root,'b.ts'),'confirmed later edit\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'b.ts')]}));
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.equal(view.opening?.partial,true);
+}));
+for(const ending of ['close','closed','replace'] as const)test(`runner ends interrupted code work before adapter ${ending}`,()=>fixture(async({root,hub,task,session})=>{
+ let emit!:Parameters<NonNullable<NonNullable<ConstructorParameters<typeof Runner>[2]>['start']>>[0]['emit'];
+ const activities=codeActivities(hub),messages:import('../../shared/protocol.ts').RunnerToHub[]=[];
+ const runner=new Runner('test',m=>{messages.push(m);if(m.type==='code_activity')activities.accept(session,m.receipt);},{start:options=>{emit=options.emit;return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){}};}});
+ try{
+  const start={type:'start' as const,sessionId:session,engine:'claude' as const,cwd:root,prompt:'fixture',permissionMode:'default' as const};runner.handle(start);
+  const stale=emit;
+  emit({type:'event',sessionId:session,event:{kind:'tool',toolUseId:'interrupted',name:'Edit',input:{file_path:join(root,'a.ts')}}});
+  if(ending==='close')runner.handle({type:'close',sessionId:session});
+  if(ending==='closed')emit({type:'closed',sessionId:session,busy:true});
+  runner.handle(start);
+  emit({type:'event',sessionId:session,event:{kind:'tool',toolUseId:'later',name:'Edit',input:{file_path:join(root,'b.ts')}}});
+  const before=messages.length;
+  stale({type:'closed',sessionId:session,busy:true});stale({type:'event',sessionId:session,event:{kind:'tool_result',toolUseId:'interrupted',isError:false,text:''}});
+  assert.equal(messages.length,before,'stale adapter callbacks must not close current work');
+  writeFileSync(join(root,'b.ts'),'later confirmed edit\n');emit({type:'event',sessionId:session,event:{kind:'tool_result',toolUseId:'later',isError:false,text:''}});
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.equal(view.opening?.notice,undefined);assert.equal(view.opening?.partial,true);
+  assert.ok(messages.some(m=>m.type==='code_activity'&&m.receipt.operation==='done:interrupted'&&m.receipt.fact.kind==='unknown'));
+ }finally{runner.shutdown();}
+}));
+test('collector closes only bounded pending starts and overflow cannot leave running work',()=>fixture(async({root,hub,task,session})=>{
+ const collector=new CodeCollector(':memory:'),activities=codeActivities(hub);
+ const accept=(receipt:import('../../shared/code-activity.ts').CodeReceipt|undefined)=>receipt&&activities.accept(session,receipt);
+ try{
+  for(let i=0;i<40;i++)accept(collector.observe(session,{kind:'tool',toolUseId:'pending-'+i,name:'Edit',input:{file_path:join(root,'a.ts')}},root));
+  const before:import('../../shared/protocol.ts').RunnerToHub[]=[];collector.replay(message=>before.push(message));
+  assert.equal(before.filter(message=>message.type==='code_activity'&&message.receipt.fact.kind==='running').length,32);
+  const ended=collector.finishSession(session);assert.equal(ended.length,32);ended.forEach(accept);
+  accept(collector.observe(session,{kind:'tool',toolUseId:'later',name:'Edit',input:{file_path:join(root,'b.ts')}},root));
+  writeFileSync(join(root,'b.ts'),'later completion\n');accept(collector.observe(session,{kind:'tool_result',toolUseId:'later',isError:false,text:''},root));
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.equal(view.opening?.notice,undefined);
+ }finally{collector.close();}
+}));
+test('blocked collector persists bounded close receipts across restart and emits them after ACK',()=>fixture(async({root,hub,task,session})=>{
+ const path=join(root,'bounded-code.db'),activities=codeActivities(hub);let collector=new CodeCollector(path,4);
+ const accept=(receipt:import('../../shared/code-activity.ts').CodeReceipt|undefined)=>receipt&&activities.accept(session,receipt);
+ try{
+  for(let i=0;i<40;i++)accept(collector.observe(session,{kind:'tool',toolUseId:'blocked-'+i,name:'Edit',input:{file_path:join(root,'a.ts')}},root));
+  assert.deepEqual(collector.finishSession(session),[]);collector.close();collector=new CodeCollector(path,4);
+  for(let round=0;round<10;round++){
+   const messages:Extract<import('../../shared/protocol.ts').RunnerToHub,{type:'code_activity'}>[]=[];
+   collector.replay(message=>{if(message.type==='code_activity')messages.push(message);});assert.ok(messages.length<=4);
+   if(!messages.length)break;
+   messages.forEach(message=>accept(message.receipt));
+   const receipts=collector.acknowledge(session,collector.epoch,messages.at(-1)!.receipt.seq);receipts.forEach(accept);
+   assert.ok(round<9,'closure receipts must drain');
+  }
+  const db=new DatabaseSync(path);
+  try{assert.equal(db.prepare('SELECT count(*) n FROM pending').get()!.n,0);assert.equal(db.prepare('SELECT count(*) n FROM output').get()!.n,0);}finally{db.close();}
+  accept(collector.observe(session,{kind:'tool',toolUseId:'later',name:'Edit',input:{file_path:join(root,'b.ts')}},root));
+  writeFileSync(join(root,'b.ts'),'after unblock\n');accept(collector.observe(session,{kind:'tool_result',toolUseId:'later',isError:false,text:''},root));
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(view.path,'b.ts');assert.equal(view.opening?.notice,undefined);assert.equal(view.opening?.partial,true);
+ }finally{collector.close();}
+}));

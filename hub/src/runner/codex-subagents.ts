@@ -1,3 +1,4 @@
+import {resultEvidence} from '../code-activity-evidence.ts';
 // Only threads proven to descend from this runner's root are read. Native item IDs make
 // live delivery and persisted history converge without duplicating the parent's transcript.
 import type { RunnerToHub, SubagentEvent, SubagentInfo } from '../../../shared/protocol.ts';
@@ -67,7 +68,7 @@ export class CodexSubagents {
             const page=await this.request('thread/turns/list',{threadId,cursor,limit:100,sortDirection:'asc',itemsView:'full'});
             if(!Array.isArray(page.data))throw Error('턴 목록 응답 오류');
             turns.push(...page.data);
-            for(const turn of page.data)for(const item of turn.items??[])this.item(threadId,turn.id,item,historyDone(turn,item));
+            for(const turn of page.data)for(const item of turn.items??[])this.item(threadId,turn.id,item,historyDone(turn,item),true);
             cursor=page.nextCursor??null;
             if(cursor){if(cursors.has(cursor)||cursors.size>=100)throw Error('턴 페이지 상한');cursors.add(cursor);}
           }while(cursor);
@@ -81,7 +82,7 @@ export class CodexSubagents {
         if(r.thread?.id!==threadId || !Array.isArray(r.thread.turns))throw Error('기록 응답을 확인할 수 없습니다');
         for(const turn of r.thread.turns) {
           for(const item of turn.items??[]) this.item(threadId,turn.id,item,
-            historyDone(turn,item));
+            historyDone(turn,item),true);
         }
         const last=r.thread.turns.at(-1);
         const old=this.known.get(id);if(!old)return false;
@@ -106,9 +107,9 @@ export class CodexSubagents {
     });
     this.pending.set(threadId,work);return work;
   }
-  item(threadId: string, turnId: string, item: Json, done: boolean) {
+  item(threadId: string, turnId: string, item: Json, done: boolean,historical=false) {
     const id='agent:'+threadId;if(!this.known.has(id)||typeof item?.id!=='string'||typeof turnId!=='string')return;
-    const key=turnId+'/'+item.id, step=(suffix:string,e:SubagentEvent)=>this.step(id,key+'/'+suffix,e);
+    const key=turnId+'/'+item.id, step=(suffix:string,e:SubagentEvent)=>this.step(id,key+'/'+suffix,{...e,...(historical?{historical:true as const}:{})});
     if(item.type==='userMessage') {
       const content=(item.content??[]).filter((c:Json)=>c.type==='text'&&typeof c.text==='string').map((c:Json)=>c.text).join('\n');
       if(content)step('text',{kind:'user',text:content,...(typeof item.clientId==='string' && item.clientId && {codexCallId:item.clientId})});
@@ -117,10 +118,10 @@ export class CodexSubagents {
     else {
       const name=item.type==='commandExecution'?'Bash':item.type==='fileChange'?'Edit':item.type==='mcpToolCall'?`mcp__${item.server}__${item.tool}`:item.type==='dynamicToolCall'?item.tool:item.type==='webSearch'?'WebSearch':item.type==='imageView'?'ViewImage':undefined;
       if(!name)return;
-      const input=item.type==='commandExecution'?{command:item.command,cwd:item.cwd}:item.type==='imageView'?{path:item.path}:item.arguments??item.changes??{query:item.query};
+      const input=item.type==='commandExecution'?{command:item.command,cwd:item.cwd}:item.type==='imageView'?{path:item.path}:item.type==='fileChange'?{changes:item.changes}:item.arguments??{query:item.query};
       step('call',{kind:'tool',toolUseId:key,name,input});
       if(done && item.type!=='imageView')step('result',{kind:'tool_result',toolUseId:key,isError:['failed','declined'].includes(item.status)||item.success===false||!!item.error||(item.exitCode??0)!==0,
-        text:text(item.aggregatedOutput)||text(item.error?.message)||JSON.stringify(item.result??item.contentItems??item.changes??'')});
+        codeEvidence:resultEvidence(text(item.aggregatedOutput)),text:text(item.aggregatedOutput)||text(item.error?.message)||JSON.stringify(item.result??item.contentItems??item.changes??'')});
     }
   }
   notification(method: string,p: Json,root: string) {

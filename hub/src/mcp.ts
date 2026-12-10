@@ -1,3 +1,4 @@
+import {codeActivities} from './code-activities.ts';
 import { readMessage, searchMessages } from './conversation-tools.ts';
 import { codeContext } from './code-context.ts';
 import { MAX_PROMPT_TEMPLATES_BODY, readPromptTemplates, savePromptTemplates } from './prompt-templates.ts';
@@ -42,9 +43,10 @@ const str = (description: string) => ({ type: 'string', description });
 const TOOLS = [
   {
     name:'desk_settings',
-    description:'코드 검토 설정을 조회·변경합니다. section=code_context는 현재 작업의 Git worktree 연결(생성·삭제 아님), section=prompt_templates는 연결한 작업공간의 별도 프롬프트 템플릿입니다. 먼저 action=read로 revision을 읽고 action=save로 저장합니다. 코드 연결은 session_id 또는 데스크에 붙은 task_id가 필요합니다. worktree=null은 연결 해제입니다. 템플릿 items는 전체 목록이며 삭제할 항목만 제외하고 기존 항목을 보존하세요. 모델·승인 모드는 변경하지 않습니다.',
+    description:'코드 검토 설정을 조회·변경합니다. section=code_context는 현재 작업의 Git worktree 연결(생성·삭제 아님), section=prompt_templates는 연결한 작업공간의 별도 프롬프트 템플릿입니다. 먼저 action=read로 revision을 읽고 action=save로 저장합니다. 코드 연결은 session_id 또는 데스크에 붙은 task_id가 필요합니다. worktree=null은 연결 해제입니다. 스크립트·외부 세션에서 파일 수정/커밋/PR 생성 후 action=report_work로 실제 작업 결과를 등록하세요. 먼저 read로 activity_revision을 읽고 expected_activity_revision에 넣으세요. report_version=1, operation_id, kind, worktree와 paths/commit/pr을 지정합니다. 템플릿 items는 전체 목록이며 삭제할 항목만 제외하고 기존 항목을 보존하세요. 모델·승인 모드는 변경하지 않습니다.',
     inputSchema:{type:'object',required:['section','action'],properties:{
-      section:{type:'string',enum:['code_context','prompt_templates']},action:{type:'string',enum:['read','save']},
+      section:{type:'string',enum:['code_context','prompt_templates']},action:{type:'string',enum:['read','save','report_work']},
+      report_version:{type:'integer',enum:[1]},operation_id:str('중복되지 않는 작업 ID'),expected_activity_revision:str('read가 반환한 activity_revision'),kind:{type:'string',enum:['edit','commit','pr','no-code-change']},paths:{type:'array',items:{type:'string'}},commit:str('생성한 커밋 SHA'),pr:str('생성한 GitHub PR 주소'),resolves_operation_ids:{type:'array',items:{type:'string'}},
       session_id:str('현재 엔진 세션 ID'),task_id:str('데스크에 붙은 작업 ID'),revision:str('직전 조회의 revision'),
       worktree:{type:['string','null'],description:'available 목록의 절대 경로 또는 연결 해제용 null'},
       items:{type:'array',items:{type:'object',required:['id','name','text'],properties:{id:str('변하지 않는 고유 ID'),name:str('표시 이름'),text:str('프롬프트 내용')}}},
@@ -198,8 +200,9 @@ function taskLine(t: TaskView) {
 async function callTool(hub: Hub, name: string, a: Record<string, any>, signal: AbortSignal, resumeToken?: unknown, authorize?:()=>void, shared=false) {
   switch (name) {
     case 'desk_settings': {
-      if(a.action!=='read'&&a.action!=='save')throw new HttpError(400,'action은 read 또는 save입니다');
+      if(a.action!=='read'&&a.action!=='save'&&a.action!=='report_work')throw new HttpError(400,'action은 read 또는 save입니다');
       if(a.section==='prompt_templates'){
+        if(a.action==='report_work')throw new HttpError(400,'작업 보고는 code_context에서만 지원합니다');
         authorize?.();return text(JSON.stringify(a.action==='read'?readPromptTemplates(hub.store):savePromptTemplates(hub.store,{revision:a.revision,items:a.items})));
       }
       if(a.section!=='code_context')throw new HttpError(400,'지원하지 않는 설정입니다');
@@ -222,7 +225,8 @@ async function callTool(hub: Hub, name: string, a: Record<string, any>, signal: 
         }
       };
       authorizeContext();
-      return text(JSON.stringify(await codeContext(hub,taskId,a.action==='save'?{revision:a.revision,worktree:a.worktree}:undefined,authorizeContext,shared)));
+      if(a.action==='report_work')return text(JSON.stringify(await codeActivities(hub).report(taskId,session?.id??hub.store.latestSession(taskId)!.id,a,authorizeContext,shared)));
+      return text(JSON.stringify({...await codeContext(hub,taskId,a.action==='save'?{revision:a.revision,worktree:a.worktree}:undefined,authorizeContext,shared),activity_revision:codeActivities(hub).revision(taskId)}));
     }
     case 'desk_attach': {
       const t = hub.external.attachExternal({ title: a.title, summary: a.summary, cwd: a.cwd, engine: a.engine, taskId: a.task_id });

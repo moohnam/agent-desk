@@ -312,7 +312,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           if (url.pathname === '/api/github/switch') return send(res,200,await switchGithubAccount(input.login));
           if (url.pathname === '/api/github/login') return send(res,202,startGithubLogin());
           if (url.pathname === '/api/github/prs') return send(res,200,await listGithubPrs(input.repo));
-          if (url.pathname === '/api/github/diff') return send(res,200,await githubPrDiff(input.url,input.login));
+          if (url.pathname === '/api/github/diff') return send(res,200,await githubPrDiff(input.url,input.login,input.repositories));
         }
         throw new HttpError(404,'GitHub 요청을 찾을 수 없습니다.');
       }
@@ -418,8 +418,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const b=await readJson(req);
         if(typeof b.source!=='string'||typeof b.task_id!=='string'||!b.task_id)throw new HttpError(400,'작업공간과 작업 ID가 필요합니다');
         const source=b.source||workspaces.legacyOwner('task',b.task_id)||localAuthorityId;
-        if(source){const result=await workspaces.trustedCall(source,'/v1/code-view',b);return send(res,result.status,result.body);}
-        return send(res,200,await taskCodeView(hub,b));
+        if(source){const result=await workspaces.trustedCall(source,'/v1/code-view',{...b,openingOwner:previewOwner});return send(res,result.status,result.body);}
+        return send(res,200,await taskCodeView(hub,b,false,previewOwner));
       }
       if(req.method==='POST'&&url.pathname==='/api/preview/text') {
         const b=await readJson(req);

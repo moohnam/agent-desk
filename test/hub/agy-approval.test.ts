@@ -211,7 +211,7 @@ await new Promise((done,fail)=>{
       if(['interrupted','warning','error'].includes(e.state)){runner.handle({type:'close',sessionId:'s'});fail(Error(JSON.stringify(e)));}
       if(e.state==='turn_done' && ++turns===2){runner.handle({type:'close',sessionId:'s'});done();}
     }
-  });
+  },{receiptPath:process.cwd()+'/receipts.db'});
   runner.handle({type:'start',sessionId:'s',engine:'agy',cwd:process.cwd(),prompt:'first',permissionMode:'auto'});
 });`;
     const result=spawnSync(process.execPath,['--input-type=module','-e',driver],{

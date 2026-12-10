@@ -1,3 +1,4 @@
+import {validCodeReceipt,type CodeReceipt,type CodeResultEvidence} from './code-activity.ts';
 import {validPathRequest,validPathReport,type PathRequest,type PathReport} from './path-completion.ts';
 import {validProfileAction,type ProfileAction,type ProfileReport} from './account-profiles.ts';
 // Messages between the hub and a runner. The runner is a separate daemon (daemon.ts) so that
@@ -29,12 +30,16 @@ export interface SkillSnapshot { version: 1; selected: string[]; files: SkillTra
 export const PROTOCOL_VERSION = 1;
 
 /** What a runner can do: the engines it runs, and `close`: it understands the close command. */
-export interface Capabilities { engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; agySteering?: true; agyFork?: true; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true; pathCompletion?:true }
+export interface Capabilities {
+  codeOpeningContext?:1; engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; agySteering?: true; agyFork?: true; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true; pathCompletion?:true }
 
 /** A Codex question asked in passing (delivery 'async'): the user's next message answers it. */
 export interface AsyncQuestion { title: string; options: string[] }
 
 export type HubToRunner =
+  | {type:'code_activity_sync';sessionId:string}
+  | {type:'code_activity_epoch_check';sessionId:string;previousEpoch:string;epoch:string;challenge:string}
+  | {type:'code_activity_ack';sessionId:string;epoch:string;seq:number}
   /**
    * The first message on a connection. The runner takes the connection as the hub's only with the
    * token (data/runner-token, which only this user can read), so another local process can't.
@@ -70,7 +75,7 @@ export type HubToRunner =
 export type RunnerEvent =
   | { kind: 'assistant'; text: string; streamId?: string; revision?: number; streamComplete?: true; questions?: AsyncQuestion[] }
   | { kind: 'tool'; toolUseId: string; name: string; input: unknown }
-  | { kind: 'tool_result'; toolUseId: string; isError: boolean; text: string }
+  | { kind: 'tool_result'; toolUseId: string; isError: boolean; text: string; codeEvidence?:CodeResultEvidence }
   /**
    * 'model_changed': a turn ran on another model than the session last reported (after set_model).
    * 'warning': something the user should see that doesn't stop the turn (the task status is left alone);
@@ -108,7 +113,7 @@ export interface SubagentInfo {
   detailNote?: string;
 }
 /** What a subagent was told ('user': its prompt or a follow-up), said and did, like a thread's events. */
-export type SubagentEvent = (Exclude<RunnerEvent, { kind: 'status' }> | { kind: 'user'; text: string; codexCallId?: string }) & { sourceId?: string };
+export type SubagentEvent = (Exclude<RunnerEvent, { kind: 'status' }> | { kind: 'user'; text: string; codexCallId?: string }) & { sourceId?: string; historical?:true };
 
 /** A session the runner is still running, reported when the hub (re)connects. */
 export interface LiveSession {
@@ -118,6 +123,8 @@ export interface LiveSession {
 }
 
 export type RunnerToHub =
+  | {type:'code_activity';sessionId:string;receipt:CodeReceipt}
+  | {type:'code_activity_epoch_confirm';sessionId:string;previousEpoch:string;epoch:string;challenge:string;seq:number}
   /** `protocolVersion`: absent from runners before it. */
   | { type: 'hello'; runnerId: string; host: string; capabilities: Capabilities; sessions: LiveSession[]; protocolVersion?: number; outputStream?: string }
   | {type:'path_completion';sessionId:string;report:PathReport}
@@ -210,6 +217,9 @@ export function checkHubToRunner(m: unknown): HubToRunner | string {
   if (m.type === 'send' && m.inputEventId !== undefined && !(Number.isSafeInteger(m.inputEventId) && (m.inputEventId as number) > 0)) return 'bad input event ID';
   if (m.type === 'start' && m.requestCredential !== undefined && !(typeof m.requestCredential === 'string' && /^[\w-]{43}$/.test(m.requestCredential))) return 'bad session credential';
   switch (m.type) {
+    case 'code_activity_epoch_check': return [m.previousEpoch,m.epoch,m.challenge].every(v=>typeof v==='string'&&v.length>0&&v.length<=128)?m as HubToRunner:'bad code epoch check';
+    case 'code_activity_sync': return m as HubToRunner;
+    case 'code_activity_ack': return typeof m.epoch==='string'&&Number.isSafeInteger(m.seq)&&Number(m.seq)>=0?m as HubToRunner:'bad code activity ack';
     case 'request_probe': return m.requestInputId ? m as HubToRunner : 'missing request input ID';
     case 'start':
       return str(m.engine) && str(m.cwd) && (m.cwd as string).startsWith('/') && str(m.prompt) && MODES.includes(m.permissionMode as string)
@@ -258,6 +268,8 @@ export function checkRunnerToHub(m: unknown): RunnerToHub | string {
       return m as RunnerToHub;
     }
     case 'background': return Array.isArray(m.tasks) ? m as RunnerToHub : 'background: no tasks';
+    case 'code_activity_epoch_confirm': return [m.previousEpoch,m.epoch,m.challenge].every(v=>typeof v==='string'&&v.length>0&&v.length<=128)&&Number.isSafeInteger(m.seq)&&Number(m.seq)>=0?m as RunnerToHub:'bad code epoch confirmation';
+    case 'code_activity': return validCodeReceipt(m.receipt)?m as RunnerToHub:'bad code activity';
     case 'subagent': return isObj(m.subagent) && validSubagentInfo(m.subagent) ? m as RunnerToHub : 'subagent: bad fields';
     case 'subagent_event': return str(m.subagentId) && m.subagentId && isObj(m.event) && validSubagentEvent(m.event)
       ? m as RunnerToHub : 'subagent_event: bad fields';

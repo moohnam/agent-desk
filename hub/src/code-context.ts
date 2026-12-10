@@ -82,7 +82,7 @@ export async function codeContext(hub:Hub,taskId:string,update?:{revision:unknow
   const cwd=taskCodeRoot(hub,taskId,shared);
   // Clearing a stale registration must also work after its directory disappears.
   let available:Awaited<ReturnType<typeof registeredWorktrees>>=[];
-  if(!update||update.worktree!==null)available=await registeredWorktrees(cwd);
+  if(!update||update.worktree!==null)available=await registeredWorktrees(cwd).catch(error=>{if(!update&&/not a git repository/.test(error.stderr??''))return [];throw error;});
   let current=storedCodeContext(hub,taskId);
   if(update){
     if(typeof update.revision!=='string'||update.worktree!==null&&typeof update.worktree!=='string')throw new HttpError(400,'revision과 worktree 경로 또는 null이 필요합니다');

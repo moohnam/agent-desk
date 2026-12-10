@@ -17,6 +17,7 @@ export function verifyRequest(digest: string, fields: readonly unknown[], proof:
 }
 export function toolFields(name: string,args: Record<string,unknown>) {
   if (name === 'desk_settings') {
+    if(args.action==='report_work')return [name,args.session_id,args.task_id,args.section,args.action,args.report_version,args.operation_id,args.expected_activity_revision,args.worktree,args.kind,args.paths,args.commit,args.pr,args.resolves_operation_ids];
     return [name,args.session_id,args.task_id,args.section,args.action,args.revision,args.worktree,args.items];
   }
   return [name,args.session_id,args.task_id,args.to,args.question,args.question_id,args.answer,args.timeout_sec];

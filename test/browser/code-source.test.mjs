@@ -13,7 +13,7 @@ import puppeteer from 'puppeteer-core';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 const dist=resolve(import.meta.dirname,'../../web/dist');
-async function fixture(deleted=false, browse=false){
+async function fixture(deleted=false, browse=false, context){
  const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
  const data=interactionData(2,'short');
  data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [상대 위치](a.ts:350:1) · [설정 열기](${project}/settings.json)`;
@@ -42,10 +42,19 @@ async function fixture(deleted=false, browse=false){
     if(url.pathname==='/api/tasks/t9/events')body={events:data.data[9],more:false};
     if(url.pathname==='/api/code-view'){
      calls.push(input);assert.equal(typeof input.source,'string','runner source must survive source-view options');
-     body=browse?await taskCodeView(hub,input):deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
+     body=browse?await taskCodeView(hub,{...input,openingContext:undefined}):deleted&&input.href?{...base,path:'a.ts',files:[{path:'a.ts',status:'deleted'}],line:350,diff:'@@ -1,400 +0,0 @@\n'+Array.from({length:400},(_,i)=>'-removed row '+(i+1)).join('\n')} :input.href?.endsWith('settings.json')?{root:project,head:null,git:false,files:[{path:'settings.json',status:'unchanged'}],path:'settings.json',source:'{"enabled":true}\n'}
       :input.href||input.sourceView?{...base,path:'a.ts',source,line:350}
       :input.path?{...base,path:'a.ts',diff}:base;
     }
+    if(url.pathname==='/api/code-view'&&context){
+      const opening={version:1,revision:'1',handle:'test-handle',mode:context.mode,worktree:project,...(context.mode==='commit'?{commit:'e765797'.padEnd(40,'0')}:context.mode==='pr'?{pr:'https://github.com/example/repo/pull/7',prRepositories:['fork/repo']}:{})};
+      body=context.mode==='pr'&&input.openingContext?{root:project,head:null,files:[],opening}:{...base,...(opening.commit?{commit:opening.commit}:{}),path:'a.ts',diff,...(input.openingContext?{opening}:{})};
+      if(input.openingContext&&context.notice)body.opening.notice=context.notice;
+      if(input.openingContext&&context.partial)body.opening.partial=true;
+    }
+    if(context&&url.pathname==='/api/github/accounts')body={accounts:[{login:'test',active:true,valid:true}],environmentToken:false};
+    if(context&&url.pathname==='/api/github/diff'){context.diffRequests??=[];context.diffRequests.push(input);}
+    if(context&&url.pathname==='/api/github/diff')body={diff:'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n'+diff};
     if(url.pathname==='/api/file-path')body={path:await workspaceDocumentPath(hub,url.searchParams.get('task_id'),url.searchParams.get('href'))};
     if(url.pathname==='/api/file-download'){
      const href=url.searchParams.get('href'),value=await workspaceFile(hub,url.searchParams.get('task_id'),href);downloads.push(href);
@@ -882,5 +891,42 @@ for(const scenario of ['인증 만료','조회 실패','외부 계정 전환','�
    await page.waitForSelector('.code-pr-pane [role="alert"]');
    assert.equal(await page.$('[aria-label="PR 변경 내용"]'),null);
   }
+ }finally{await browser?.close();await f.close();}
+});
+
+for(const mode of ['working','commit','pr'])test('thread context opens '+mode+' immediately and keeps manual selection',async()=>{
+ const context={mode,partial:true,notice:mode==='working'?undefined:'마지막으로 확인된 작업입니다. 이후 작업은 확인되지 않았습니다.'};
+ const f=await fixture(false,false,context);let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(8000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.$eval('[data-post="20"]',node=>node.click());await page.waitForSelector('button.code-view-toggle');await page.click('button.code-view-toggle');
+  const diffSelector=mode==='pr'?'[aria-label="선택한 PR 파일 변경 내용"]':'[aria-label="파일 diff"]';
+  await page.waitForSelector(diffSelector+' .add');
+  assert.match(await page.$eval(diffSelector,node=>node.textContent),/value1 = 1/);
+  if(mode!=='working')assert.match(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지/);
+  else assert.doesNotMatch(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지/);
+  if(mode==='working')assert.match(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/확인하지 못한 수정이 있어 파일 목록이 일부만 표시될 수 있습니다/);
+  assert.ok(f.calls.some(call=>call.openingContext===true));
+  assert.equal(f.calls.filter(call=>call.browseFiles&&!call.openingContext).length,0,'no intermediate folder request');
+  if(mode==='pr'){
+   assert.deepEqual(context.diffRequests.at(-1).repositories,['fork/repo']);
+   await page.click('[aria-label="변경 기준"]');
+   await page.locator('[aria-label="비교 대상 검색"]').fill('branch:');
+   await page.waitForFunction(()=>document.querySelector('.finder-list')?.textContent.includes('feat/account-menu'));
+   assert.ok(f.calls.some(call=>call.metadataOnly),'PR opening must load actual branch metadata');
+   await page.locator('[aria-label="비교 대상 검색"]').fill('https://github.com/other/repo/pull/9');
+   await page.keyboard.press('Enter');
+   await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('/pull/9'));
+   await page.waitForSelector('[aria-label="선택한 PR 파일 변경 내용"] .add');
+   assert.equal(context.diffRequests.at(-1).url,'https://github.com/other/repo/pull/9');
+   assert.equal(context.diffRequests.at(-1).repositories,undefined);
+  }
+  context.mode=mode==='working'?'commit':'working';
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  assert.equal(f.calls.filter(call=>call.openingContext===true).length,1,'focus cannot replace current selection');
+  await page.click('[aria-label="최근 작업 열기"]');await page.waitForFunction(()=>document.querySelector('[aria-label="파일 diff"] .add'));
+  assert.ok(f.calls.filter(call=>call.openingContext===true).length>=2);
  }finally{await browser?.close();await f.close();}
 });

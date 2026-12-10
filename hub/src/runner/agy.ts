@@ -1,3 +1,4 @@
+import {resultEvidence} from '../code-activity-evidence.ts';
 import {normalizePermission} from './permission-request.ts';
 // Antigravity CLI sessions use ACP so native permission prompts can await a Desk decision.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -233,7 +234,7 @@ export const startAgy: StartEngine = (opts) => {
     const key = u.toolCallId;
     let useId = tools.get(key);
     if (!useId) {
-      useId = randomUUID();
+      useId = `agy:${readySession}:${key}`;
       tools.set(key,useId);
       const view = toolView(u.name ?? u.title ?? 'tool',u.rawInput ?? u.args);
       event({kind:'tool',toolUseId:useId,name:view.name,input:view.input});
@@ -242,7 +243,7 @@ export const startAgy: StartEngine = (opts) => {
     activity.acpTool(u);
     if (u.status !== 'completed' && u.status !== 'failed') return;
     const output = u.rawOutput ?? u.content?.map((c: Json) => c.content?.text ?? '').join('\n') ?? '';
-    event({kind:'tool_result',toolUseId:useId,isError:u.status==='failed',text:clipResult(typeof output==='string'?output:JSON.stringify(output))});
+    event({kind:'tool_result',toolUseId:useId,isError:u.status==='failed',codeEvidence:resultEvidence(typeof output==='string'?output:JSON.stringify(output)),text:clipResult(typeof output==='string'?output:JSON.stringify(output))});
     tools.delete(key);
   };
 

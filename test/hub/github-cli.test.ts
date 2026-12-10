@@ -29,6 +29,8 @@ else if(args[0]==='api'){
   if(args[1]==='graphql'){
     process.stdout.write(JSON.stringify({data:{repository:{pullRequests:{nodes:[{number:7,title:process.env.GH_TOKEN}]}}}}));
   }
+  else if(args.includes('If-None-Match: \"json-v1\"')){process.exitCode=1;process.stdout.write('HTTP/2.0 304 Not Modified\\r\\nETag: \"json-v1\"\\r\\n\\r\\n');}
+  else if(args.includes('Accept: application/vnd.github+json'))process.stdout.write('HTTP/2.0 200 OK\\r\\nETag: "json-v1"\\r\\n\\r\\n'+JSON.stringify({base:{repo:{full_name:'example/repo'}},head:{repo:{full_name:'fork/repo'}}}));
   else if(args.includes('If-None-Match: "v1"')){process.exitCode=1;process.stdout.write('HTTP/2.0 304 Not Modified\\r\\nETag: "v1"\\r\\n\\r\\n');}
   else process.stdout.write('HTTP/2.0 200 OK\\r\\nETag: "v1"\\r\\n\\r\\n+'+user);
 }else process.exit(1);
@@ -37,8 +39,18 @@ else if(args[0]==='api'){
     assert.equal((await githubAccounts()).accounts[0].active,true);
     assert.equal((await githubPrDiff(url,'one')).diff,'+one');
     assert.equal((await githubPrDiff(url,'one')).diff,'+one');
+    await assert.rejects(githubPrDiff(url,'one',['unrelated/repo']),/저장소/);
+    assert.equal((await githubPrDiff(url,'one',['FORK/REPO'])).diff,'+one');
+    assert.equal((await githubPrDiff(url,'one',['example/repo'])).diff,'+one');
+    await assert.rejects(githubPrDiff(url,'one',[]),/저장소/);
+    await assert.rejects(githubPrDiff(url,'one',['../repo']),/저장소/);
     for(let i=0;i<2;i++)assert.deepEqual(await listGithubPrs('example/repo'),{login:'one',items:[{number:7,title:'one'}]});
     const requests=(await readFile(join(dir,'requests'),'utf8')).trim().split('\n').map(line=>JSON.parse(line) as {args:string[];token:string});
+    const metadataReads=requests.filter(request=>request.args.includes('Accept: application/vnd.github+json'));
+    assert.equal(metadataReads.length,3);
+    assert.ok(metadataReads.slice(1).every(request=>request.args.includes('If-None-Match: \"json-v1\"')));
+    assert.ok(metadataReads.every(request=>request.token==='one'));
+    assert.equal(requests.filter(request=>request.args.includes('Accept: application/vnd.github.diff')).length,4,'unrelated repositories must not read a diff');
     const lists=requests.filter(request=>request.args[1]==='graphql');
     assert.equal(lists.length,2);
     for(const request of lists){

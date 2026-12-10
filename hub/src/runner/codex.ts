@@ -1,3 +1,4 @@
+import {resultEvidence} from '../code-activity-evidence.ts';
 import {codexToolPermission} from './codex-tool-permission.ts';
 import {normalizePermission} from './permission-request.ts';
 // Codex engine adapter: drives one `codex app-server` process (JSON-RPC over stdio, one JSON
@@ -222,7 +223,7 @@ export const startCodex: StartEngine = (opts) => {
         fileChanges.set(item.id, item.changes ?? []);
         event({ kind: 'tool', toolUseId: item.id, name: 'Edit', input: {
           file_path: (item.changes ?? []).map((c: Json) => c.path).join(', '),
-          changes: (item.changes ?? []).map((c: Json) => ({ path: c.path, kind: c.kind?.type ?? c.kind })),
+          changes: (item.changes ?? []).map((c: Json) => ({ path: c.path, kind: c.kind?.type ?? c.kind, move_path:c.kind?.move_path??c.move_path })),
         } });
         break;
       case 'mcpToolCall':
@@ -250,7 +251,7 @@ export const startCodex: StartEngine = (opts) => {
       case 'commandExecution': {
         const isError = item.status !== 'completed' || (item.exitCode ?? 0) !== 0;
         const text = item.status === 'declined' ? '사용자가 거절함' : (item.aggregatedOutput ?? '');
-        event({ kind: 'tool_result', toolUseId: item.id, isError, text: clipResult(text) });
+        event({ kind: 'tool_result', toolUseId: item.id, isError, codeEvidence:resultEvidence(text), text: clipResult(text) });
         break;
       }
       case 'fileChange': {

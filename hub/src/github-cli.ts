@@ -105,12 +105,23 @@ export async function listGithubPrs(repo:unknown) {
   return {login:identity.user,items};
 }
 
-export async function githubPrDiff(url: unknown, user: unknown) {
+export async function githubPrDiff(url: unknown, user: unknown, repositories?: unknown) {
   const pr = typeof url === 'string' && /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(url);
   if (!pr || [pr[1],pr[2]].some(x=>x==='.' || x==='..')) throw new HttpError(400,'github.com의 PR 주소를 입력해 주세요.');
   if(typeof user!=='string')throw new HttpError(400,'GitHub 계정을 확인해 주세요.');
+  if (repositories!==undefined && (!Array.isArray(repositories) || !repositories.length || repositories.some(repo=>typeof repo!=='string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split('/').some((part:string)=>part==='.'||part==='..'))))
+    throw new HttpError(400,'PR 작업 저장소를 확인해 주세요.');
   const identity=await githubReadIdentity(user);
-  const diff=await conditionalRead(identity,`repos/${pr[1]}/${pr[2]}/pulls/${pr[3]}`,'application/vnd.github.diff','PR을 읽지 못했습니다. 주소와 현재 계정의 저장소 접근 권한을 확인해 주세요.');
+  const endpoint=`repos/${pr[1]}/${pr[2]}/pulls/${pr[3]}`;
+  if (repositories!==undefined) {
+    const raw=await conditionalRead(identity,endpoint,'application/vnd.github+json','PR의 작업 저장소를 확인하지 못했습니다.');
+    let metadata:{base?:{repo?:{full_name?:string}};head?:{repo?:{full_name?:string}}};
+    try { metadata=JSON.parse(raw); } catch { throw new HttpError(502,'GitHub의 PR 응답을 확인할 수 없습니다.'); }
+    const allowed=new Set((repositories as string[]).map(repo=>repo.toLowerCase()));
+    const matches=[metadata?.base?.repo?.full_name,metadata?.head?.repo?.full_name].some(repo=>typeof repo==='string'&&allowed.has(repo.toLowerCase()));
+    if (!matches) throw new HttpError(409,'이 PR은 해당 작업 저장소와 연결되지 않았습니다. PR을 직접 선택해 주세요.');
+  }
+  const diff=await conditionalRead(identity,endpoint,'application/vnd.github.diff','PR을 읽지 못했습니다. 주소와 현재 계정의 저장소 접근 권한을 확인해 주세요.');
   return {login:user,diff};
 }
 

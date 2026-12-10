@@ -18,7 +18,7 @@ export async function github<T>(path:string, body?:object, signal?:AbortSignal):
   return data;
 }
 
-export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:number;outlet:HTMLElement|null}) {
+export function GithubCodeMenu({pr,repositories,refreshKey,outlet}:{pr:string;repositories?:string[];refreshKey:number;outlet:HTMLElement|null}) {
   const [open,setOpen] = useState(false);
   const [accounts,setAccounts] = useState<Accounts>();
   const [login,setLogin] = useState<Login>();
@@ -43,7 +43,7 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
       const user = state.accounts.find(a=>a.active && a.valid);
       if (url && user) {
         setDiff(previous=>previous?.url===url && previous.login===user.login?previous:undefined);
-        const result = await github<{diff:string}>('diff',{url,login:user.login},controller.signal);
+        const result = await github<{diff:string}>('diff',{url,login:user.login,...(repositories!==undefined?{repositories}:{})},controller.signal);
         if (!controller.signal.aborted) setDiff({url,login:user.login,text:result.diff});
       } else {
         setDiff(undefined);
@@ -56,7 +56,7 @@ export function GithubCodeMenu({pr,refreshKey,outlet}:{pr:string;refreshKey:numb
     } catch (e) {
       if (!controller.signal.aborted) { setDiff(undefined); setError((e as Error).message); }
     } finally { if (!controller.signal.aborted) setBusy(false); }
-  },[]);
+  },[repositories]);
   const following=open || !!pr;
   useEffect(()=>{
     if (!following) return;
