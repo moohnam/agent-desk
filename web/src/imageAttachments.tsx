@@ -6,6 +6,8 @@ import { MAX_DRAFT_IMAGES, MAX_IMAGE_BYTES } from '../../shared/image-attachment
 
 export interface ImageAttachment { id: string; name: string; status: 'uploading' | 'ready' | 'failed'; path?: string; error?: string }
 const files = new Map<string, File>();
+/** This tab's pasted bytes, shown before the upload finishes and kept after it. */
+const previews = new Map<string, string>();
 const active = new Set<string>();
 const keyOf = (draft: string) => `images:${draft}`;
 export function draftImages(draft: string): ImageAttachment[] {
@@ -32,14 +34,18 @@ export function appendImages(draft: string, incoming: File[]) {
   const previous = draftImages(draft);
   if (incoming.length + previous.length > MAX_DRAFT_IMAGES) throw new Error(`이미지는 초안마다 최대 ${MAX_DRAFT_IMAGES}개까지 첨부할 수 있습니다`);
   if (incoming.some(file => file.size > MAX_IMAGE_BYTES)) throw new Error('이미지는 파일마다 최대 20 MiB까지 첨부할 수 있습니다');
-  const next = incoming.map(file => { const id = workspaceOperationId(); files.set(id,file); return {id,name:file.name || '클립보드 이미지',status:'uploading' as const}; });
+  const next = incoming.map(file => { const id = workspaceOperationId(); files.set(id,file); previews.set(id,URL.createObjectURL(file)); return {id,name:file.name || '클립보드 이미지',status:'uploading' as const}; });
   // Publish synchronously, before a second paste or a submit shortcut can run.
   write(draft,[...previous,...next]);
   for (const item of next) void upload(draft,item.id);
 }
 export function removeImages(draft: string, ids: string[]) {
   write(draft,draftImages(draft).filter(item => !ids.includes(item.id)));
-  ids.forEach(id => files.delete(id));
+  ids.forEach(id => { files.delete(id); const url = previews.get(id); if (url) URL.revokeObjectURL(url); previews.delete(id); });
+}
+/** Another tab or a reload has only the saved path; the hub serves it back from its uploads dir. */
+function thumbnail(image: ImageAttachment) {
+  return previews.get(image.id) ?? (image.path ? `/api/uploads?path=${encodeURIComponent(image.path)}` : undefined);
 }
 export function withImages(text: string, images: ImageAttachment[]) {
   return images.length ? `${text.trimEnd()}\n\n첨부 이미지: ${pathText(images.flatMap(image => image.path ? [image.path] : []))}` : text;
@@ -53,10 +59,16 @@ export function useImageAttachments(draft: string) {
 export function ImageAttachments({draft,images,disabled=false,onEdit}: {draft:string;images:ImageAttachment[];disabled?:boolean;onEdit?:()=>void}) {
   if (!images.length) return null;
   return <ul className="image-attachments" aria-label="첨부 이미지" aria-live="polite">
-    {images.map(image => <li key={image.id}>
-      <span>{image.name}</span><span className={image.status === 'failed' ? 'error' : 'muted'}>{image.status === 'uploading' ? (active.has(image.id) ? '올리는 중…' : '업로드 완료 대기 · 진행 중인 창을 닫았다면 제거 후 다시 붙여넣어 주세요') : image.status === 'failed' ? image.error : '첨부 준비됨'}</span>
-      {image.status === 'failed' && files.has(image.id) && <button type="button" className="link" disabled={disabled} onClick={() => { onEdit?.(); void upload(draft,image.id); }}>다시 시도</button>}
-      <button type="button" className="link" disabled={disabled} onClick={() => { onEdit?.(); removeImages(draft,[image.id]); }} aria-label={`${image.name} 첨부 제거`}>제거</button>
-    </li>)}
+    {images.map(image => {
+      const status = image.status === 'uploading' ? (active.has(image.id) ? '올리는 중…' : '업로드 완료 대기 · 진행 중인 창을 닫았다면 제거 후 다시 붙여넣어 주세요') : image.status === 'failed' ? image.error ?? '업로드 실패' : '첨부 준비됨';
+      const src = thumbnail(image);
+      return <li key={image.id} className={image.status} title={`${image.name} · ${status}`}>
+        <span className="thumb">{src ? <img src={src} alt={image.name} draggable={false} /> : <span className="thumb-empty" aria-hidden="true" />}</span>
+        <span className="name">{image.name}</span>
+        <span className={image.status === 'failed' ? 'error' : 'muted'}>{status}</span>
+        {image.status === 'failed' && files.has(image.id) && <button type="button" className="link retry" disabled={disabled} onClick={() => { onEdit?.(); void upload(draft,image.id); }}>다시 시도</button>}
+        <button type="button" className="remove" disabled={disabled} onClick={() => { onEdit?.(); removeImages(draft,[image.id]); }} aria-label={`${image.name} 첨부 제거`}>×</button>
+      </li>;
+    })}
   </ul>;
 }

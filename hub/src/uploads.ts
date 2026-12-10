@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, unlink } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
-import { basename, join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { HttpError } from './errors.ts';
 import { MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS } from '../../shared/image-attachments.ts';
@@ -106,4 +106,14 @@ export async function saveImageUpload(req: IncomingMessage, dir: string): Promis
   }
   const bytes = Buffer.concat(chunks), image = imageDimensions(bytes);
   return store((async function* () { yield bytes; })(), dir, `clipboard.${image.extension}`);
+}
+
+/** Reads back a pasted image for its composer thumbnail; only raster files inside the uploads dir. */
+export async function readImageUpload(dir: string, path: string): Promise<{bytes: Buffer; type: string}> {
+  const [root, file] = await Promise.all([realpath(dir), realpath(path)]).catch(() => { throw new HttpError(404, '첨부 이미지를 찾지 못했습니다'); });
+  if (!file.startsWith(root + sep)) throw new HttpError(403, '업로드한 이미지만 볼 수 있습니다');
+  if ((await stat(file)).size > MAX_IMAGE_BYTES) throw new HttpError(413, '이미지가 너무 큽니다');
+  const bytes = await readFile(file), type = rasterMediaType(bytes);
+  if (!type) throw new HttpError(415, '이미지 파일이 아닙니다');
+  return {bytes, type};
 }
