@@ -873,3 +873,7 @@ textarea.input { resize: none; }
 .account-choices .item { display:block; }
 .account-choices .item small { display:block; margin-top:3px; color:var(--muted); }
 @media(max-width:620px){.account-choices { position:static; width:100%; }}
+
+.image-attachments { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.image-attachments li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.image-attachments li > span:first-child { overflow-wrap: anywhere; }

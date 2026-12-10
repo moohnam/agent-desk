@@ -28,7 +28,7 @@ import { HttpError } from './errors.ts';
 import type { Hub } from './hub.ts';
 import { handleMcp, readMcpBody } from './mcp.ts';
 import { linkTarget, localOrigin, openTarget } from './open.ts';
-import { saveUpload } from './uploads.ts';
+import { saveUpload, saveImageUpload } from './uploads.ts';
 import { readEngineUsage, readUsage } from './usage.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { isNoteInput, workspaceApi, workspaceRoute } from './workspace-api.ts';
@@ -765,7 +765,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         case 'POST /uploads': {
           if (!/^application\/octet-stream\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'application/octet-stream 본문만 받습니다');
           const name = url.searchParams.get('name') ?? '';
-          return send(res, 201, { path: await saveUpload(req, uploadsDir, name) });
+          return send(res, 201, { path: url.searchParams.get('image') === '1' ? await saveImageUpload(req, uploadsDir) : await saveUpload(req, uploadsDir, name) });
         }
         case 'POST /open': {
           if (!local) throw new HttpError(403, '이 기기에서는 열 수 없습니다. Mac에서 열어 주세요.');

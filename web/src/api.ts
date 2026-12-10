@@ -392,10 +392,10 @@ export const api = {
       }).finally(offNotes);
   },
   /** Saves a file on the hub's machine (for a device without it); returns the saved path. */
-  upload: async (file: File) => {
+  upload: async (file: File, image = false) => {
     if (workspaceId) throw new Error('공유 러너에 파일을 먼저 옮긴 뒤 원격 경로를 입력하세요');
-    const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name)}`, {
-      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file,
+    const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name)}${image ? '&image=1' : ''}`, {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file, ...(image ? {signal: AbortSignal.timeout(120_000)} : {}),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);

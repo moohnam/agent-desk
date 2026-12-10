@@ -1,3 +1,6 @@
+import { appendImages, draftImages, ImageAttachments, removeImages, useImageAttachments, withImages } from './imageAttachments.tsx';
+import { remoteLocation } from '../../shared/remote.ts';
+import { replaceFieldText } from './emacsKeys.ts';
 import {pathToken,usePathCompletion} from './pathCompletion.ts';
 import { Select } from './Select.tsx';
 import { imeKey } from './keys.ts';
@@ -180,7 +183,7 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, completionSlot }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, completionSlot, imageDraft, imageDisabled, onImageEdit }: {
   value: string; onChange: (v: string) => void; onSubmit: () => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
@@ -189,9 +192,10 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView; completionProject?:Project;
   resizeFrom?: 'top' | 'bottom';
   onBeforeResize?: () => (() => void) | undefined;
-  emojiEnabled?: boolean; completionSlot?: HTMLDivElement | null;
+  emojiEnabled?: boolean; completionSlot?: HTMLDivElement | null; imageDraft?: string; imageDisabled?: boolean; onImageEdit?: () => void;
 }) {
   const value = editorText(draft);
+  const [pasteError,setPasteError] = useState('');
   const [caret, setCaret] = useState(0);
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -291,7 +295,27 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
   return (
     <ResizableEditor inputRef={inputRef} rows={rows} resizeFrom={resizeFrom} onBeforeResize={onBeforeResize}>{({ id, rows }) => (
-    <div className={`cmp-field${files.over ? ' drop-over' : ''}`} {...browserDrop}>
+    <div className={`cmp-field${files.over ? ' drop-over' : ''}`} {...browserDrop} onPasteCapture={event => {
+      if (!imageDraft) return;
+      const data = event.clipboardData;
+      const itemFiles = [...data.items].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => !!file);
+      const images = (itemFiles.length ? itemFiles : [...data.files]).filter(file => file.type.startsWith('image/'));
+      if (!images.length) return;
+      event.preventDefault(); event.stopPropagation();
+      if (!insert || imageDisabled) { setPasteError('현재 입력창에는 이미지를 첨부할 수 없습니다'); return; }
+      const input = inputRef.current;
+      const pasted = editorText(data.getData('text/plain'));
+      if (input && pasted) {
+        if ('replaceRange' in input) input.replaceRange(input.selectionStart,input.selectionEnd,pasted);
+        else replaceFieldText(input,input.selectionStart,input.selectionEnd,pasted);
+      }
+      try {
+        const root = targetTask?.cwd ?? route?.path ?? project?.root_path ?? '';
+        if (source || targetTask?.runner_id?.startsWith('remote-') || remoteLocation(root))
+          throw new Error('이미지 붙여넣기는 이 허브와 같은 머신의 러너에서만 지원합니다');
+        appendImages(imageDraft,images); onImageEdit?.(); setPasteError('');
+      } catch (error) { setPasteError(error instanceof Error ? error.message : String(error)); }
+    }}>
       <EditorInput id={id} inputRef={inputRef} value={value} rows={rows} placeholder={placeholder}
         onChange={(text, position) => { onChange(text); setCaret(position); setDismissed(false); }}
         onSelect={setCaret} onMode={setInsert}
@@ -308,6 +332,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
           }
           if (e.key === 'Escape' && mode.leave && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); }
         }} />
+      {pasteError && <div className="upload-note warn" role="alert">{pasteError}</div>}
       {!app && (
         <>
           <button type="button" className="attach" title="파일 첨부: 허브가 있는 Mac에 올리고 경로를 넣습니다"
@@ -471,6 +496,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
   onClose: () => void; onSent: (task: TaskView) => void;
   noteAttachment?: NoteContext[number]; onClearNoteAttachment?: (attachment: NoteContext[number]) => void;
 }) {
+  const images = useImageAttachments('drawer');
   const sources=useSources();
   const [target,setTarget]=useState(()=>getDraft<string>('drawer-target')??'auto');
   const showTargetSelector = !!sources.length || (!!target && target !== 'auto');
@@ -495,25 +521,28 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
   const skills = useSkills(selectedSource);
   const settings = useSettings(selectedSource);
   const inventory = useModelCatalogs(selectedSource);
-  const hint = useMemo(() => interpretNew(text, projects, tasks, skills, settings, inventory.runners, noteAttachment),
-    [text, projects, tasks, skills, settings, inventory.runners, noteAttachment]);
+  const hint = useMemo(() => interpretNew(withImages(text,images.images), projects, tasks, skills, settings, inventory.runners, noteAttachment),
+    [text, images.images, projects, tasks, skills, settings, inventory.runners, noteAttachment]);
   const recent = useMemo(() => rankProjects(projects, tasks)[0]?.project.name, [projects, tasks]);
 
   const submit = async () => {
-    if (!hint.ok || busy) return;
+    const attached = draftImages('drawer');
+    if (!hint.ok || busy || attached.some(image => image.status !== 'ready')) return;
+    if (attached.length && (selectedSource || hint.noteOnly || hint.createsNote)) { setError('첨부 이미지는 이 허브의 에이전트 작업에만 보낼 수 있습니다'); return; }
     const unchanged = revision.current;
     const submittedDraft = getDraft('drawer');
     const clearSubmitted = () => {
       // A delayed response must preserve edits made here or after reopening the drawer.
-      if (revision.current !== unchanged || latestAttachment.current !== noteAttachment || (!mounted.current && getDraft('drawer') !== submittedDraft)) return false;
+      if (draftImages('drawer').some(image => !attached.some(sent => sent.id === image.id)) || revision.current !== unchanged || latestAttachment.current !== noteAttachment || (!mounted.current && getDraft('drawer') !== submittedDraft)) return false;
       setDraft('drawer', '', { empty: true });
       setText('');
       return true;
     };
     setBusy(true); setError(null);
     try {
-      const task = await api.compose(text, target === 'auto' ? undefined : target,
+      const task = await api.compose(withImages(text,attached), target === 'auto' ? undefined : target,
         noteAttachment ? [noteAttachment] : undefined, hint.noteOnly);
+      removeImages('drawer',attached.map(image => image.id));
       if (noteAttachment) onClearNoteAttachment?.(noteAttachment);
       // onSent closes the drawer in the same render, before the effect would see the empty text.
       if (clearSubmitted() && mounted.current) onSent(task);
@@ -546,11 +575,12 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
       <div className="cmp-body">
 
         <div className="drawer-editor">
-          <ComposeField value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
+          <ComposeField imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
             projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
               : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일'} />
         </div>
+        <ImageAttachments draft="drawer" images={images.images} disabled={busy} onEdit={() => { revision.current++; }} />
         {noteAttachment && <div className="note-attachment">
           <NotePreview note={noteAttachment} />
           <button type="button" className="icon-btn" title="메모 첨부 해제" aria-label="메모 첨부 해제" disabled={busy}
@@ -565,7 +595,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
             {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
           </Select></div>}
           <span className="spacer" />
-          <button className="btn primary" disabled={!hint.ok || busy} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
+          <button className="btn primary" disabled={!hint.ok || busy || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
           <span className="cmp-shortcut" aria-label="Command Enter로 보내기"><kbd>⌘</kbd><kbd>↵</kbd></span>
         </div>
         <div className="examples">
@@ -644,6 +674,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     return () => window.removeEventListener(ANSWER_COMPOSE, focus);
   }, [answerTarget, inputRef, task.id]);
   const draftKey = `reply:${task.id}`;
+  const images = useImageAttachments(draftKey);
   const [draft, updateDraft] = useState<ReplyDraft>(() => getDraft<ReplyDraft>(draftKey) ?? { text: '' });
   const text = answerTarget ? draft.text : replyDraftText(draft);
   const setText = (value: string) => updateDraft({ text: value });
@@ -676,9 +707,9 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const otherEngine = !fresh && !!c.engine && c.engine !== taskEngine;
   const modelTag = !!(c.model || c.effort);
   const problem = c.problem ?? modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
-  const content = !!(c.body || c.skills.length);
+  const content = !!(c.body || c.skills.length || images.images.length);
   const running = isRunning(task);
-  const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length) && !(branch && !content);
+  const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length || images.images.length) && !(branch && !content);
 
   const send = async (body: string, attempt?: NonNullable<typeof scheduledAttempt.current>):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
     setBusy(true);
@@ -698,7 +729,15 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     finally { setBusy(false); }
   };
   const answerBusy = useRef(false);
+  const lastImageSet = useRef('');
   const submit = async (fromShortcut = false) => {
+    const attached = draftImages(draftKey);
+    const imageSet = attached.map(image => image.id).join(',');
+    if (imageSet !== lastImageSet.current) { edited(); lastImageSet.current = imageSet; }
+    if (attached.some(image => image.status !== 'ready')) return;
+    if (attached.length && (answerTarget || splitId(task.id)[0] || task.runner_id?.startsWith('remote-'))) {
+      onError('첨부 이미지는 이 허브의 에이전트 지시에만 보낼 수 있습니다'); return;
+    }
     if (answerTarget) {
       if (busy || answerBusy.current || !text.trim() || schedule || c.problem) return;
       answerBusy.current = true; setBusy(true); shortcut.current.reset();
@@ -723,10 +762,13 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     const submittedDraft = getDraft(draftKey);
     if (!reservation) onSend?.();
     const attempt = reservation ? scheduledAttempt.current ??= { at: reservation.at, operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
-    const r = reservation ? await send(reservation.text, attempt) : await send(text);
+    const r = reservation ? await send(withImages(reservation.text,attached), attempt) : await send(withImages(text,attached));
     if (!r) { if (request !== null) shortcut.current.finish(request); return; }
+    removeImages(draftKey,attached.map(image => image.id));
+    // Clearing a delivered attachment is not a new edit: preserve the repeat-to-send shortcut.
+    lastImageSet.current = draftImages(draftKey).map(image => image.id).join(',');
     // A closed box can clear its own draft, but must not erase one written after re-entering it.
-    if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submittedDraft)) {
+    if (!draftImages(draftKey).length && revision.current === unchanged && (mounted.current || getDraft(draftKey) === submittedDraft)) {
       setDraft(draftKey, null, { empty: true });
       scheduledAttempt.current = undefined;
       setText('');
@@ -790,12 +832,13 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       )}
       <AnswerDestination taskId={task.id} />
       <div className="to"><b>@{name}</b>에게 답글 · {task.project_name}#{task.seq}</div>
-      <ReplyComposer value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+      <ReplyComposer imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}
-        submitDisabled={busy || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
+        submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
+        <ImageAttachments draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />
         {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>

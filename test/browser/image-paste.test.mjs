@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { test, before, after } from 'node:test';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { resolve, extname, sep } from 'node:path';
+import puppeteer from 'puppeteer-core';
+import { interactionData } from '../../perf-bench/interaction-data.mjs';
+let browser;
+before(async()=>{browser=await puppeteer.launch({timeout:45000,executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--host-resolver-rules=MAP desk.test 127.0.0.1','--no-proxy-server',...(process.platform==='linux'?['--no-sandbox']:[])]});},{timeout:60000});
+after(async()=>{await browser?.close();});
+async function fixture(mode='emacs', insecure=false) {
+  const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),uploads=[],sends=[],promotes=[],scheduled=[],control={holdMessages:false,finishMessages:[]};
+  const server=createServer(async(req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'}).write('data: {"source":"","connected":true}\n\n');return;}
+    if(url.pathname==='/api/uploads') {let bytes=0;for await(const chunk of req)bytes+=chunk.length;uploads.push({url,bytes,finish:(status=201)=>res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(status===201?{path:'/fixture/uploads/clipboard.png'}:{error:'일시적인 업로드 실패'}))});return;}
+    if(req.method==='POST'&&url.pathname.endsWith('/scheduled-replies')){let raw='';for await(const chunk of req)raw+=chunk;scheduled.push({body:JSON.parse(raw),id:req.headers['x-desk-operation-id']});res.writeHead(scheduled.length<3?503:200,{'content-type':'application/json'}).end(JSON.stringify(scheduled.length<3?{error:'retry'}:{task_id:url.pathname.split('/')[3],queued_id:'scheduled-1'}));return;}
+    if(req.method==='POST'&&url.pathname.includes('/queue/')){promotes.push(url.pathname);res.writeHead(200,{'content-type':'application/json'}).end('{}');return;}
+    if(req.method==='POST'&&(url.pathname==='/api/compose'||url.pathname.endsWith('/messages'))){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));const finish=()=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(url.pathname==='/api/compose'?data(new URL('http://x/api/state')).tasks[0]:{task_id:url.pathname.split('/')[3],queued_id:'queued-1'}));if(control.holdMessages)control.finishMessages.push(finish);else finish();return;}
+    if(url.pathname.startsWith('/api/')){let body=data(url)??[];if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,source:'app',status:'running',runner_id:'local'}))};if(url.pathname.endsWith('/events'))body={events:[],more:false};res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;}
+    try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const context=await browser.createBrowserContext(),page=await context.newPage();page.setDefaultTimeout(7000);
+  await page.evaluateOnNewDocument(mode=>localStorage.setItem('agent-desk.editor-mode',mode),mode);
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(`http://${insecure?'desk.test':'127.0.0.1'}:${server.address().port}`,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('[data-post]');await page.keyboard.press('i');
+  const field=mode==='vim'?'.compose [data-desk-input]':'.compose textarea';await page.waitForSelector(field);await page.focus(field);
+  return {page,context,control,field,uploads,sends,promotes,scheduled,errors,close:async()=>{await context.close();server.closeAllConnections();await new Promise(r=>server.close(r));}};
+}
+const paste=async(f,text='@측정 이미지를 설명해 주세요')=>f.page.$eval(f.field,(el,text)=>{
+  const data=new DataTransfer();data.setData('text/plain',text);
+  data.items.add(new File([new Uint8Array([137,80,78,71])],'shot.png',{type:'image/png'}));
+  el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+},text);
+const wait=async(condition)=>{for(let i=0;i<100;i++){if(condition())return;await new Promise(r=>setTimeout(r,30));}throw Error('대기 시간 초과');};
+for(const mode of ['emacs','vim'])test(`image paste keeps mixed text, draft and explicit send (${mode})`,{timeout:30000},async()=>{
+  const f=await fixture(mode);
+  try{
+    await paste(f);await wait(()=>f.uploads.length===1);
+    assert.equal(f.uploads[0].url.searchParams.get('image'),'1');assert.equal(f.uploads[0].bytes,4);
+    await f.page.waitForSelector('.image-attachments');
+    assert.ok(await f.page.$eval('.cmp-actions .primary',el=>el.disabled));
+    await f.page.keyboard.down('Control');await f.page.keyboard.press('Enter');await f.page.keyboard.up('Control');assert.equal(f.sends.length,0);
+    await f.page.click('.cmp-head [aria-label="닫기"]');
+    f.uploads[0].finish();await new Promise(r=>setTimeout(r,100));
+    await f.page.keyboard.press('i');await f.page.waitForSelector(f.field);
+    await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));
+    assert.equal(f.sends.length,0);
+    await f.page.click('.cmp-actions .primary');await wait(()=>f.sends.length===1);
+    assert.match(f.sends[0].text,/@측정 이미지를 설명해 주세요\n\n첨부 이미지: `\/fixture\/uploads\/clipboard.png`/);
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+test('failed image remains blocked, retry is explicit and ready paths survive reload',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await paste(f);await wait(()=>f.uploads.length===1);f.uploads[0].finish(503);
+    await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('다시 시도'));
+    assert.ok(await f.page.$eval('.cmp-actions .primary',el=>el.disabled));
+    await f.page.evaluate(()=>[...document.querySelectorAll('.image-attachments button')].find(el=>el.textContent==='다시 시도').click());
+    await wait(()=>f.uploads.length===2);f.uploads[1].finish();
+    await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));
+    await f.page.reload({waitUntil:'domcontentloaded'});await f.page.waitForSelector('[data-post]');await f.page.keyboard.press('i');await f.page.waitForSelector('.image-attachments');
+    assert.match(await f.page.$eval('.image-attachments',el=>el.textContent),/첨부 준비됨/);
+    await f.page.click('.image-attachments [aria-label="shot.png 첨부 제거"]');await f.page.waitForSelector('.image-attachments',{hidden:true});
+    assert.equal(f.sends.length,0);assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+test('image-only paste after queueing is a new message, not the previous queue shortcut',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');
+    f.field='.reply-box textarea';await f.page.waitForSelector(f.field);await f.page.focus(f.field);await f.page.keyboard.type('first');
+    const send=async()=>{await f.page.keyboard.down('Control');await f.page.keyboard.press('Enter');await f.page.keyboard.up('Control');};
+    await send();await f.page.waitForFunction(()=>document.querySelector('.reply-box textarea').value==='');
+    await paste(f,'');await wait(()=>f.uploads.length===1);f.uploads[0].finish();
+    await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));
+    await send();await wait(()=>f.sends.length===2);
+    assert.match(f.sends[1].text,/첨부 이미지/);assert.deepEqual(f.promotes,[]);
+    await f.page.waitForSelector('.image-attachments',{hidden:true});
+    await send();await wait(()=>f.promotes.length===1);assert.equal(f.sends.length,2);
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+test('typing during upload and removing an in-flight image never replaces text or restores the attachment',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.keyboard.type('@');
+    await paste(f,'측정 설명');await wait(()=>f.uploads.length===1);
+    await f.page.keyboard.type(' 추가 지시');
+    await f.page.click('.image-attachments [aria-label="shot.png 첨부 제거"]');
+    f.uploads[0].finish();await new Promise(r=>setTimeout(r,100));
+    assert.equal(await f.page.$eval(f.field,el=>el.value),'@측정 설명 추가 지시');
+    assert.equal(await f.page.$('.image-attachments'),null);
+    await f.page.click('.cmp-actions .primary');await wait(()=>f.sends.length===1);
+    assert.equal(f.sends[0].text,'@측정 설명 추가 지시');assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+test('remote target rejects clipboard image bytes without losing the mixed text',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.keyboard.type('@remote:server:/repo ');
+    await paste(f,'이미지 확인');
+    await f.page.waitForFunction(()=>document.querySelector('.upload-note.warn')?.textContent.includes('같은 머신'));
+    assert.equal(f.uploads.length,0);assert.equal(await f.page.$('.image-attachments'),null);
+    assert.equal(await f.page.$eval(f.field,el=>el.value),'@remote:server:/repo 이미지 확인');assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+test('reloading an unfinished upload preserves the blocked attachment until removal or completion',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await paste(f);await wait(()=>f.uploads.length===1);
+    await f.page.reload({waitUntil:'domcontentloaded'});await f.page.waitForSelector('[data-post]');await f.page.keyboard.press('i');
+    await f.page.waitForSelector('.image-attachments');
+    assert.match(await f.page.$eval('.image-attachments',el=>el.textContent),/제거/);
+    assert.ok(await f.page.$eval('.cmp-actions .primary',el=>el.disabled));
+    await f.page.click('.image-attachments [aria-label="shot.png 첨부 제거"]');await f.page.waitForSelector('.image-attachments',{hidden:true});
+    assert.equal(f.sends.length,0);assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+test('a reply upload stays with its original thread while another thread is opened',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');f.field='.reply-box textarea';
+    await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+    const first=await f.page.$eval('.reply-box',el=>el.dataset.answerTask);
+    await paste(f,'설명');await wait(()=>f.uploads.length===1);
+    await f.page.click('[aria-label="스레드 닫기"]');await f.page.waitForSelector('.reply-box',{hidden:true});
+    await f.page.$$eval('[data-post][data-selection-task]',(els,first)=>els.find(el=>el.dataset.selectionTask!==first).click(),first);await f.page.waitForSelector(f.field);
+    const second=await f.page.$eval('.reply-box',el=>el.dataset.answerTask);assert.notEqual(first,second);
+    f.uploads[0].finish();await new Promise(r=>setTimeout(r,100));
+    assert.equal(await f.page.$('.image-attachments'),null);assert.equal(await f.page.$eval(f.field,el=>el.value),'');
+    await f.page.click('[aria-label="스레드 닫기"]');await f.page.waitForSelector('.reply-box',{hidden:true});
+    await f.page.$$eval('[data-post][data-selection-task]',(els,first)=>els.find(el=>el.dataset.selectionTask===first).click(),first);await f.page.waitForSelector('.image-attachments');
+    assert.equal(await f.page.$eval('.reply-box',el=>el.dataset.answerTask),first);
+    assert.match(await f.page.$eval('.image-attachments',el=>el.textContent),/첨부 준비됨/);
+    assert.equal(await f.page.$eval(f.field,el=>el.value),'설명');assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+test('HTTP device access can create attachment IDs without secure-context randomUUID',{timeout:30000},async()=>{
+  const f=await fixture('emacs',true);try{
+    assert.equal(await f.page.evaluate(()=>isSecureContext),false);
+    assert.equal(await f.page.evaluate(()=>typeof crypto.randomUUID),'undefined');
+    await paste(f);await wait(()=>f.uploads.length===1);f.uploads[0].finish();
+    await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));
+    await f.page.click('.cmp-actions .primary');await wait(()=>f.sends.length===1);
+    assert.match(f.sends[0].text,/첨부 이미지/);assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+test('an image added in another window during delivery remains a new request',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');f.field='.reply-box textarea';
+    await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+    const task=await f.page.$eval('.reply-box',el=>el.dataset.answerTask);
+    await paste(f,'첫 이미지');await wait(()=>f.uploads.length===1);f.uploads[0].finish();
+    await f.page.waitForFunction(task=>JSON.parse(localStorage.getItem('agent-desk.drafts.v1')||'{}')[`images:reply:${task}`]?.value[0]?.status==='ready',{},task);
+    const send=async()=>{await f.page.keyboard.down('Control');await f.page.keyboard.press('Enter');await f.page.keyboard.up('Control');};
+    f.control.holdMessages=true;await send();await wait(()=>f.sends.length===1);
+    const other=await f.context.newPage();await other.goto(f.page.url(),{waitUntil:'domcontentloaded'});
+    await other.evaluate(task=>{const k='agent-desk.drafts.v1',saved=JSON.parse(localStorage.getItem(k));saved[`images:reply:${task}`].value.push({id:'other-image',name:'other.png',status:'ready',path:'/fixture/uploads/other.png'});localStorage.setItem(k,JSON.stringify(saved));},task);
+    await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('other.png'),{polling:100});
+    f.control.holdMessages=false;f.control.finishMessages.shift()();
+    await f.page.waitForFunction(()=>!document.querySelector('.image-attachments')?.textContent.includes('shot.png'),{polling:100});
+    await f.page.bringToFront();await f.page.focus(f.field);await send();await wait(()=>f.sends.length===2||f.promotes.length>0);
+    assert.equal(f.promotes.length,0);assert.equal(f.sends.length,2);assert.match(f.sends[1].text,/other.png/);assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+test('opening an uploading draft in another tab does not publish a false interruption',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await paste(f);await wait(()=>f.uploads.length===1);
+    await f.page.waitForFunction(()=>JSON.parse(localStorage.getItem('agent-desk.drafts.v1')||'{}')['images:drawer']?.value[0]?.status==='uploading');
+    const other=await f.context.newPage();await other.goto(f.page.url(),{waitUntil:'domcontentloaded'});await other.waitForSelector('[data-post]');await other.keyboard.press('i');await other.waitForSelector('.image-attachments');
+    assert.match(await other.$eval('.image-attachments',el=>el.textContent),/업로드 완료 대기/);
+    assert.equal(await other.$('.image-attachments .error'),null);
+    assert.match(await f.page.$eval('.image-attachments',el=>el.textContent),/올리는 중/);
+    assert.equal(await f.page.$('.image-attachments .error'),null);
+    assert.ok(await other.$eval('.cmp-actions .primary',el=>el.disabled));
+    f.uploads[0].finish();
+    for(const page of [f.page,other])await page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'),{polling:100});
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+test('a saved upload without a live owner stays blocked and offers removal for re-paste',{timeout:30000},async()=>{
+  const f=await fixture();try{
+    await f.page.evaluate(()=>{const k='agent-desk.drafts.v1',saved=JSON.parse(localStorage.getItem(k)||'{}');saved['images:drawer']={at:Date.now(),value:[{id:'interrupted',name:'old.png',status:'uploading'}]};localStorage.setItem(k,JSON.stringify(saved));});
+    await f.page.reload({waitUntil:'domcontentloaded'});await f.page.waitForSelector('[data-post]');await f.page.keyboard.press('i');await f.page.waitForSelector('.image-attachments');
+    assert.match(await f.page.$eval('.image-attachments',el=>el.textContent),/제거 후 다시 붙여넣어/);
+    assert.ok(await f.page.$eval('.cmp-actions .primary',el=>el.disabled));
+    await f.page.click('.image-attachments [aria-label="old.png 첨부 제거"]');await f.page.waitForSelector('.image-attachments',{hidden:true});
+    assert.equal(f.sends.length,0);assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
+test('scheduled image retries keep the operation until an attachment edit',{timeout:30000},async()=>{
+ const f=await fixture();try{
+ await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');f.field='.reply-box textarea';await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+ await paste(f,'#later {+5m} inspect image');await wait(()=>f.uploads.length===1);f.uploads[0].finish();await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));
+ const send=async()=>{await f.page.click('.reply-tools .primary');};
+ await send();await wait(()=>f.scheduled.length===1);await f.page.waitForFunction(()=>!document.querySelector('.reply-tools .primary').disabled);
+ await send();await wait(()=>f.scheduled.length===2);await f.page.waitForFunction(()=>!document.querySelector('.reply-tools .primary').disabled);
+ assert.equal(f.scheduled[0].id,f.scheduled[1].id);assert.equal(f.scheduled[0].body.scheduled_at,f.scheduled[1].body.scheduled_at);assert.match(f.scheduled[0].body.text,/clipboard.png/);
+ await f.page.click('.image-attachments button[aria-label]');await f.page.focus(f.field);await paste(f,'');await wait(()=>f.uploads.length===2);f.uploads[1].finish();await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));
+ await send();await wait(()=>f.scheduled.length===3);assert.notEqual(f.scheduled[2].id,f.scheduled[1].id);assert.deepEqual(f.errors,[]);
+ }finally{await f.close();}
+});
+test('mixed paste replaces only selected text and preserves surrounding text',{timeout:30000},async()=>{
+ const f=await fixture();try{
+ await f.page.keyboard.type('@측정 old suffix');await f.page.$eval(f.field,el=>el.setSelectionRange(4,7));
+ await paste(f,'new');await wait(()=>f.uploads.length===1);assert.equal(await f.page.$eval(f.field,el=>el.value),'@측정 new suffix');
+ f.uploads[0].finish();await f.page.waitForFunction(()=>document.querySelector('.image-attachments')?.textContent.includes('첨부 준비됨'));await f.page.click('.cmp-actions .primary');await wait(()=>f.sends.length===1);assert.match(f.sends[0].text,/^@측정 new suffix/);assert.deepEqual(f.errors,[]);
+ }finally{await f.close();}
+});
