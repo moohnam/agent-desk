@@ -81,6 +81,14 @@ export function removeImages(draft: string, ids: string[]) {
 function thumbnail(image: ImageAttachment) {
   return previews.get(image.id) ?? (image.path ? `/api/uploads?path=${encodeURIComponent(image.path)}` : undefined);
 }
+export function SentImages({paths}: {paths: string[]}) {
+  if (!paths.length) return null;
+  return <ul className="image-attachments sent" aria-label="첨부 이미지">
+    {paths.map(path => { const name = path.split('/').at(-1) ?? path; return <li key={path} title={path}>
+      <Thumbnail src={`/api/uploads?path=${encodeURIComponent(path)}`} name={name} />
+    </li>; })}
+  </ul>;
+}
 export function withImages(text: string, images: ImageAttachment[]) {
   return images.length ? `${text.trimEnd()}\n\n첨부 이미지: ${pathText(images.flatMap(image => image.path ? [image.path] : []))}` : text;
 }

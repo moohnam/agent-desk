@@ -907,3 +907,6 @@ textarea.input { resize: none; }
 .image-preview figcaption span { overflow-wrap: anywhere; }
 .image-preview figcaption .btn { color: #fff; background: rgb(255 255 255 / .12); border-color: rgb(255 255 255 / .45); }
 .image-preview figcaption .btn:hover, .image-preview figcaption .btn:focus-visible { background: rgb(255 255 255 / .24); }
+.image-attachments.sent { margin: 8px 0 0; }
+.image-attachments.sent li { width: auto; }
+.image-attachments.sent .thumb { width: 160px; height: 120px; }

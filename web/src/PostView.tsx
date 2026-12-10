@@ -25,6 +25,8 @@ import { NotePreview } from './NotePreview.tsx';
 import type { Approval, HubEvent, Post, Question, TaskView } from './types.ts';
 import type { NoteContext, Subagent } from '../../shared/api.ts';
 import { SubagentChips } from './subagents.tsx';
+import { SentImages } from './imageAttachments.tsx';
+import { sentImages } from './sentImages.ts';
 
 interface Props {
   post: Post;
@@ -139,7 +141,11 @@ function PostViewInner(props: Props) {
   const body = useMemo(() => post.kind === 'alert' ? (
     <>{p.detail?.message ?? '작업이 중단되었습니다.'}
       {Array.isArray(p.detail?.texts) && <ul className="dropped">{p.detail.texts.map((t: string, i: number) => <li key={i}>{t}</li>)}</ul>}</>
-  ) : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
+  ) : post.kind === 'user' && !isNote ? (() => {
+    // Pasted images travel as an appended path line; show them as thumbnails instead.
+    const sent = sentImages(text);
+    return <><Markdown text={sent.text} emoji={!p.request} mentions taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} /><SentImages paths={sent.paths} /></>;
+  })() : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
     : richText(text), [post.kind, isNote, p, text, onLocalLink, props.onError]);
   const copyText = (post.kind === 'assistant' || post.kind === 'user' || post.kind === 'question') && typeof p.text === 'string' ? p.text : '';
   // Message links are copied from the card's right-click menu, so the header keeps a single copy button.
