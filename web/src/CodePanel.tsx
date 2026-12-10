@@ -24,6 +24,7 @@ const branchLabel = (ref:string) => ref.startsWith('refs/remotes/')
   : `${ref.slice('refs/heads/'.length)} (로컬)`;
 export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,onQuote,onSend}:{taskId:string;title:string;opening:ReturnType<typeof startCodeOpening>;onClose:()=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>}) {
   const [snapshot,setSnapshot]=useState<{data:CodeViewResult;revision:number;prefetched:boolean}>();
+  const [directory,setDirectory]=useState<string>();
   const [commit,setCommit]=useState('');
   const [worktree,setWorktree]=useState<string|null>('');
   const [base,setBase]=useState('');
@@ -69,7 +70,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     const picker=refreshPicker ? updatePicker().catch(e=>{if(!controller.signal.aborted)setPickerError(e.message);}) : undefined;
     const prefetched=revision===0 ? opening.takeList(panel) : undefined;
     const list=prefetched ?? api.codeView(taskId,undefined,controller.signal,undefined,commit||undefined,{
-      ...comparison,refreshMetadata:refresh,...(opening.href&&!commit&&!base&&!target?{href:opening.href}:{}),
+      ...comparison,directory,refreshMetadata:refresh,...(directory===undefined&&opening.href&&!commit&&!base&&!target?{href:opening.href}:{}),
     });
     void Promise.all([list,picker]).then(([data])=>{
       if(controller.signal.aborted)return;
@@ -95,7 +96,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     }})
       .finally(()=>{if(!controller.signal.aborted)setListing(false);});
     return()=>controller.abort();
-  },[taskId,revision,commit,base,target,worktree,opening]);
+  },[taskId,revision,commit,base,target,worktree,opening,directory]);
   useEffect(()=>{
     if(snapshot?.revision!==revision)return;
     const controller=new AbortController();
@@ -168,6 +169,10 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
   const shown=query?groups.map(([folder,items])=>[folder,items.filter(item=>item.path.toLowerCase().includes(query))] as const).filter(([,items])=>items.length):groups;
   const ordered=shown.flatMap(([,items])=>items);
   const position=ordered.findIndex(item=>keyOf(item)===selected);
+  const folder=snapshot?.data.folder;
+  const openFolder=(next:string)=>{
+    setFilter('');setViewMode('auto');setDirectory(next);setRevision(n=>n+1);
+  };
   const choose=(item:CodeViewResult['files'][number]|undefined)=>{if(item&&keyOf(item)!==selected){setContent(undefined);setViewMode('auto');setSelected(keyOf(item));}};
   const nav=useRef<HTMLElement>(null);
   useEffect(()=>{if(selected)nav.current?.querySelector(`[data-file-key="${CSS.escape(selected)}"]`)?.scrollIntoView({block:'nearest'});},[selected]);
@@ -355,7 +360,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>{pr?'PR 변경':content?.source!==undefined?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu pr={pr?.value??''} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={()=>{if(pr){setPrRefresh(n=>n+1);return;}refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>{pr?'PR 변경':content?.source!==undefined||folder?'파일 원문':'코드 변경'}</strong><span className="code-task" title={title}>{title}</span><GithubCodeMenu pr={pr?.value??''} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={()=>{if(pr){setPrRefresh(n=>n+1);return;}if(folder)setDirectory(folder.path);refreshRevision.current=revision+1;setRevision(revision+1);}}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     <div className="code-scope-bar">
       <CodeSourceButton repo={snapshot?.data.githubRepo} local={snapshot?.data.git===false?[]:choices} onPick={pickSource}
         label={pr?.label??(snapshot?.data.git===false?'PR 열기':target?branchLabel(target):commit?history.find(c=>c.id===commit)?.subject??commit.slice(0,8):'미커밋 변경')}/>
@@ -373,10 +378,12 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
     {listError&&<p role="alert">목록 갱신 실패: {listError}{snapshot?' · 마지막으로 읽은 목록입니다.':''}</p>}
     {listError===REGISTERED_WORKTREE_UNAVAILABLE&&<button onClick={()=>changeWorktree(null)}>세션 작업 폴더 보기</button>}
     <div className="code-main">
-      <nav className="code-files" aria-label="변경 파일" ref={nav}>
+      <nav className="code-files" aria-label={folder?'작업 폴더 파일':'변경 파일'} ref={nav}>
+        {folder?.path&&<button className="code-file" onClick={()=>openFolder(folder.path.split('/').slice(0,-1).join('/'))}>↑ 상위 폴더</button>}
+        {folder?.directories.map(dir=><button className="code-file" key={dir} title={dir} onClick={()=>openFolder(dir)}>▸ {dir.split('/').at(-1)}/</button>)}
         {snapshot&&snapshot.data.files.length>6&&<input className="code-file-filter" aria-label="파일 찾기" placeholder="파일 찾기" value={filter} onChange={e=>setFilter(e.target.value)}
           onKeyDown={e=>{if(e.key==='Escape'&&filter&&!imeKey(e.nativeEvent)){e.preventDefault();e.stopPropagation();setFilter('');}}}/>}
-        {!snapshot?.data.files.length&&!listing&&<p>변경 파일 없음</p>}
+        {!snapshot?.data.files.length&&!listing&&<p>{folder?'이 폴더에 표시할 코드 파일이 없습니다.':'변경 파일 없음'}</p>}
         {query&&!shown.length&&<p>맞는 파일 없음</p>}
         {shown.map(([folder,items])=><div key={folder} className="code-dir">
           {folder&&<div className="code-dir-name" title={folder}>{folder}</div>}
@@ -421,7 +428,7 @@ export const CodePanel = memo(function CodePanel({taskId,title,opening,onClose,o
               const index=rowAt(e.target);
               if(index>=0&&rows[index]?.kind!=='header')pick(index,!!active);
             }}>
-            {!loading&&!error&&!listError&&!snapshot?.data.files.length&&<p>{base&&target?'두 브랜치 사이에 변경된 파일이 없습니다.':commit?'이 커밋에서 변경된 파일이 없습니다.':'미커밋 변경이 없습니다.'}</p>}
+            {!loading&&!error&&!listError&&!snapshot?.data.files.length&&<p>{folder?'폴더를 선택해 코드 파일을 찾아보세요.':base&&target?'두 브랜치 사이에 변경된 파일이 없습니다.':commit?'이 커밋에서 변경된 파일이 없습니다.':'미커밋 변경이 없습니다.'}</p>}
             {content?.binary?<p>바이너리 파일은 코드 diff를 표시하지 않습니다.</p>:rows.slice(0,limit).map((row,index)=>{
               const html=highlight(index);
               const sign=row.kind==='add'?'+':row.kind==='delete'?'-':'';

@@ -337,6 +337,31 @@ test('source links reveal deleted lines after their parent directories are remov
   assert.match(linked.diff!,/-second line/);
 }));
 
+test('non-Git folder listings stay inside the task and fetch one directory at a time',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'desk-folder-test-'));
+ try{
+  await mkdir(join(root,'src'));
+  await writeFile(join(root,'source.ts'),'source');
+  await writeFile(join(root,'report.pdf'),'document');
+  await symlink(tmpdir(),join(root,'outside'));
+  await writeFile(join(root,'src','main.ts'),'nested');
+  const list=await readCodeView(root);
+  assert.deepEqual(list.folder,{path:'',directories:['src']});
+  assert.deepEqual(list.files,[{path:'source.ts',status:'unchanged'}]);
+  const nested=await readCodeView(root,undefined,undefined,undefined,{directory:'src'});
+  assert.deepEqual(nested.files,[{path:'src/main.ts',status:'unchanged'}]);
+  for(const directory of ['..','/','outside','.git','src/../src'])
+    await assert.rejects(readCodeView(root,undefined,undefined,undefined,{directory}));
+  await assert.rejects(readCodeView(root,undefined,undefined,'HEAD'));
+  await assert.rejects(readCodeView(root,undefined,undefined,undefined,{directory:'missing'}),{status:404});
+  await writeFile(join(root,'.git'),'gitdir: ./missing-metadata\n');
+  await assert.rejects(readCodeView(root),/메타데이터.*Git 연결을 확인/);
+  await rm(join(root,'.git'));
+  await mkdir(join(root,'.git'));
+  await assert.rejects(readCodeView(join(root,'src')),/메타데이터/);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
 test('non-Git workspaces read supported source files with bounded binary-safe reads',async()=>{
  const root=await mkdtemp(join(tmpdir(),'desk-source-test-'));
  try {

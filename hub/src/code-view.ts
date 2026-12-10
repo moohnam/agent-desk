@@ -2,7 +2,7 @@ import { registeredWorktrees, resolveRegisteredWorktree, storedCodeContext, task
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants } from 'node:fs';
-import { access, lstat, open, realpath } from 'node:fs/promises';
+import { access, lstat, open, readdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { filePath } from './open.ts';
 import { basename, dirname, isAbsolute, resolve, relative, sep } from 'node:path';
@@ -46,7 +46,27 @@ async function readUntracked(target: string, limit = MAX, reserve?: (size:number
 function textLines(bytes: Buffer) {
   const lines=bytes.toString('utf8').split('\n');if(lines.at(-1)==='')lines.pop();return lines;
 }
-export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' | 'untracked', commit?: string, options: {base?:string;target?:string;worktree?:string;refreshMetadata?:boolean;metadataOnly?:boolean;firstPreview?:boolean} = {}): Promise<CodeViewResult> {
+async function listSourceFolder(root: string, path: string): Promise<CodeViewResult> {
+  if (path && (isAbsolute(path) || path.split(sep).some(part => !part || part === '.' || part === '..' || part === '.git') || path.includes('\0')))
+    throw new HttpError(400, '작업 폴더 안의 하위 폴더를 선택해 주세요');
+  const dir = resolve(root, path);
+  if (dir.split(sep).includes('.git') || await realpath(dir) !== dir)
+    throw new HttpError(403, '이 폴더를 탐색할 수 없습니다');
+  const before = await lstat(dir);
+  const entries = await readdir(dir, {withFileTypes:true});
+  const after = await lstat(dir);
+  if (!before.isDirectory() || before.ino !== after.ino || before.dev !== after.dev || await realpath(dir) !== dir)
+    throw new HttpError(409, '폴더가 바뀌었습니다. 다시 읽어 주세요');
+  const files: CodeViewResult['files'] = [], directories: string[] = [];
+  for (const entry of entries.sort((a,b) => a.name.localeCompare(b.name))) {
+    if (entry.name === '.git') continue;
+    const child = path ? path + sep + entry.name : entry.name;
+    if (entry.isDirectory()) directories.push(child);
+    else if (entry.isFile() && isCodeFile(child)) files.push({path:child,status:'unchanged'});
+  }
+  return {root, head:null, git:false, files, folder:{path,directories}};
+}
+export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' | 'untracked', commit?: string, options: {base?:string;target?:string;worktree?:string;refreshMetadata?:boolean;metadataOnly?:boolean;firstPreview?:boolean;directory?:string;linkLookup?:boolean} = {}): Promise<CodeViewResult> {
   let root = await realpath(cwd);
   let target=resolve(root,path??'.'),rel=relative(root,target);
   if(path!==undefined&&(!rel||rel==='..'||rel.startsWith(`..${sep}`)||path.includes('\0')))
@@ -54,7 +74,7 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
   const overrides = ['-c','core.fsmonitor=false'];
   const git = async (args: string[], inline = false) => {
     const running=exec('git', ['--no-optional-locks', ...overrides, '-C', root, ...args],
-      {...(inline?{signal:AbortSignal.timeout(INLINE_GIT_MS)}:{timeout:5000}),maxBuffer:inline?INLINE_BYTES:2*1024*1024,env:{...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_TERMINAL_PROMPT:'0',GIT_LITERAL_PATHSPECS:'1'}});
+      {...(inline?{signal:AbortSignal.timeout(INLINE_GIT_MS)}:{timeout:5000}),maxBuffer:inline?INLINE_BYTES:2*1024*1024,env:{...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_TERMINAL_PROMPT:'0',GIT_LITERAL_PATHSPECS:'1',LC_ALL:'C'}});
     running.child.stdin?.end();
     return (await running).stdout;
   };
@@ -67,7 +87,32 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
       if(inside!=='true')throw new Error('No worktree');
       if(shallow==='false')graftsPath=grafts.join('\n');
     }else await git(['rev-parse','--show-toplevel']);
-  } catch { throw new HttpError(409,'이 작업 폴더는 Git 저장소가 아닙니다'); }
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & {stderr?:string};
+    if(failure.stderr?.startsWith('fatal: not a git repository:'))throw new HttpError(409,'Git 저장소 메타데이터를 찾을 수 없습니다. 작업 폴더의 Git 연결을 확인해 주세요');
+    if (!options.linkLookup && path===undefined && !commit && !options.base && !options.target && !options.worktree)
+    {
+      if (failure.code!=='ENOENT') {
+        for(let dir=root;;dir=dirname(dir)) {
+          const marker=await lstat(resolve(dir,'.git')).catch(error=>{
+            if ((error as NodeJS.ErrnoException).code==='ENOENT') return undefined;
+            throw error;
+          });
+          if(marker)throw new HttpError(409,'Git 저장소 메타데이터를 확인할 수 없습니다. 작업 폴더의 Git 연결을 확인해 주세요');
+          if(dirname(dir)===dir)break;
+        }
+      }
+      if (failure.code==='ENOENT' || failure.stderr?.startsWith('fatal: not a git repository (or any '))
+        return listSourceFolder(root, options.directory ?? '').catch(error=>{
+        const code=(error as NodeJS.ErrnoException).code;
+        if(code==='ENOENT'||code==='ENOTDIR')throw new HttpError(404,'폴더가 이동되거나 삭제됐습니다. 목록을 새로고침해 주세요');
+        if(code==='EACCES'||code==='EPERM')throw new HttpError(403,'이 폴더를 읽을 권한이 없습니다');
+        throw error;
+      });
+    }
+    throw new HttpError(409,'이 작업 폴더는 Git 저장소가 아닙니다');
+  }
+  if (options.directory!==undefined && options.directory!=='') throw new HttpError(409,'작업 폴더가 Git 저장소로 바뀌었습니다. 코드 뷰를 다시 열어 주세요');
   const worktrees=path===undefined || options.worktree!==undefined ? await registeredWorktrees(root) : [];
   if(options.worktree!==undefined){
     if(typeof options.worktree!=='string'||!worktrees.some(item=>item.path===options.worktree))throw new HttpError(403,'이 저장소에 등록된 worktree만 선택할 수 있습니다');
@@ -226,12 +271,12 @@ async function resolveCodeLinkPath(path: string): Promise<string> {
   }
 }
 /** Read a linked source file within the runner's existing task/temporary-file boundary. */
-export async function readCodeLink(cwd: string, href: string, options: {worktree?:string;source?:boolean} = {}): Promise<CodeViewResult> {
+export async function readCodeLink(cwd: string, href: string, options: {worktree?:string;source?:boolean;literalPath?:boolean} = {}): Promise<CodeViewResult> {
   const originalRoot = await realpath(cwd);
   if(options.worktree!==undefined&&!(await registeredWorktrees(originalRoot)).some(item=>item.path===options.worktree))
     throw new HttpError(403,'이 저장소에 등록된 worktree만 선택할 수 있습니다');
   const root = options.worktree === undefined ? originalRoot : await resolveRegisteredWorktree(originalRoot, options.worktree);
-  const lexical = filePath(href, root);
+  const lexical = options.literalPath ? resolve(root, href) : filePath(href, root);
   if(lexical.includes('\0'))throw new HttpError(400,'올바른 파일 경로가 필요합니다');
   const path = await resolveCodeLinkPath(lexical);
   const inside = (base:string, target:string) => { const rel=relative(base,target); return rel!=='' && !isAbsolute(rel) && rel!=='..' && !rel.startsWith(`..${sep}`); };
@@ -239,12 +284,12 @@ export async function readCodeLink(cwd: string, href: string, options: {worktree
   if ((!inside(root,path) && !inside(await realpath(tmpdir()),path)) || path.split(sep).includes('.git'))
     throw new HttpError(403,'작업 폴더 또는 임시 폴더 안의 코드 파일만 볼 수 있습니다');
   // No Git hooks or filters run while reading source. The bounded reader also verifies file identity.
-  const decoded = decodeURIComponent(href);
+  const decoded = options.literalPath ? '' : decodeURIComponent(href);
   const match = /(?:#L|:)(\d+)(?::\d+)?(?:-L?\d+)?$/.exec(decoded);
   const line = match ? Number(match[1]) : undefined;
   if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) throw new HttpError(400,'올바른 줄 번호가 필요합니다');
   let listing: CodeViewResult;
-  try { listing = await readCodeView(root,undefined,undefined,undefined,{metadataOnly:options.source}); }
+  try { listing = await readCodeView(root,undefined,undefined,undefined,{metadataOnly:options.source,linkLookup:true}); }
   catch (error) {
     if (!(error instanceof HttpError) || error.status!==409 || error.message!=='이 작업 폴더는 Git 저장소가 아닙니다') throw error;
     listing = {root,head:null,files:[],git:false};
@@ -266,6 +311,8 @@ export async function taskCodeView(hub: Hub, input: Record<string,unknown>, shar
   if(input.href!==undefined&&(typeof input.href!=='string'||input.href.length>4096))throw new HttpError(400,'올바른 파일 링크가 필요합니다');
   if(input.sourceView!==undefined&&typeof input.sourceView!=='boolean')throw new HttpError(400,'올바른 원문 보기 옵션이 필요합니다');
   if(input.kind!==undefined&&input.kind!=='tracked'&&input.kind!=='untracked')throw new HttpError(400,'잘못된 변경 종류입니다');
+  if (input.directory!==undefined && (typeof input.directory!=='string' || input.directory.length>4096))
+    throw new HttpError(400,'올바른 폴더 경로가 필요합니다');
   const cwd=taskCodeRoot(hub,input.task_id,shared);
   const context=storedCodeContext(hub,input.task_id);
   const chosen=input.worktree===undefined?context.worktree:input.worktree;
@@ -273,13 +320,16 @@ export async function taskCodeView(hub: Hub, input: Record<string,unknown>, shar
   if(input.href!==undefined || input.sourceView===true) {
     if(input.commit!==undefined||input.base!==undefined||input.target!==undefined)throw new HttpError(400,'원문은 현재 작업 폴더에서 읽습니다');
     const href=input.href??input.path;if(typeof href!=='string')throw new HttpError(400,'파일 경로가 필요합니다');
-    const result=await readCodeLink(cwd,href,{source:input.sourceView===true,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error=>{
+    const result=await readCodeLink(cwd,href,{literalPath:input.href===undefined,source:input.sourceView===true,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error=>{
+      const code=(error as NodeJS.ErrnoException).code;
+      if(code==='ENOENT'||code==='ENOTDIR')throw new HttpError(404,'파일이 이동되거나 삭제됐습니다. 목록을 새로고침해 주세요');
+      if(code==='EACCES'||code==='EPERM')throw new HttpError(403,'이 파일을 읽을 권한이 없습니다');
       if(input.worktree===undefined&&context.worktree&&error instanceof HttpError&&error.status===403&&error.message.includes('등록된 worktree'))throw new HttpError(403,REGISTERED_WORKTREE_UNAVAILABLE);
       throw error;
     });
     return {...result,registeredWorktree:context.worktree};
   }
-  const result=await readCodeView(cwd,input.path as string|undefined,input.kind as 'tracked'|'untracked'|undefined,input.commit as string|undefined,{firstPreview:input.firstPreview===true,metadataOnly:input.metadataOnly===true,refreshMetadata:input.refreshMetadata===true,base:input.base as string|undefined,target:input.target as string|undefined,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error => {
+  const result=await readCodeView(cwd,input.path as string|undefined,input.kind as 'tracked'|'untracked'|undefined,input.commit as string|undefined,{directory:input.directory as string|undefined,firstPreview:input.firstPreview===true,metadataOnly:input.metadataOnly===true,refreshMetadata:input.refreshMetadata===true,base:input.base as string|undefined,target:input.target as string|undefined,worktree:chosen===null||chosen===''?undefined:chosen as string}).catch(error => {
     if (input.worktree === undefined && context.worktree && error instanceof HttpError && error.status === 403)
       throw new HttpError(403,REGISTERED_WORKTREE_UNAVAILABLE);
     throw error;
