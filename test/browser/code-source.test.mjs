@@ -735,3 +735,152 @@ test('PR은 파일 목록과 줄 번호가 있는 diff로 표시한다',async()=
   assert.equal(await page.$eval('.code-pr-pane .code-diff',n=>n.clientHeight>0&&n.clientWidth>0),true);
  }finally{await browser?.close();await f.close();}
 });
+
+
+for(const scenario of ['기본 선택','삭제 후 대체 선택','빈 목록 후 선택']) test(`PR 파일 목록 갱신은 ${scenario}을 유지한다`, {timeout:30_000}, async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  const file=name=>`diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+${name}\n`;
+  let patch=file('a.ts')+file('b.ts');
+  await page.setRequestInterception(true);
+  page.on('request',req=>{
+   const path=new URL(req.url()).pathname;if(!path.startsWith('/api/github/'))return void req.continue();
+   let body={accounts:[{login:'personal',active:true,valid:true}],environmentToken:false};
+   if(path.endsWith('/prs'))body={items:[{number:2,title:'diff 표시'}]};
+   if(path.endsWith('/diff'))body={diff:patch};
+   void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.locator('a.local-link::-p-text(소스 열기)').click();
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
+  await page.waitForSelector('[aria-label="PR 변경 내용"]');
+  const selected=()=>page.$eval('.code-pr-pane .code-file[aria-pressed=true]',node=>node.title);
+  assert.equal(await selected(),'a.ts');
+  if(scenario==='기본 선택'){
+   patch=file('inserted.ts')+patch;
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await page.waitForSelector('.code-pr-pane .code-file[title="inserted.ts"]');
+  }else{
+   await page.locator('.code-pr-pane .code-file[title="b.ts"]').click();
+   assert.equal(await selected(),'b.ts');
+   patch=scenario==='빈 목록 후 선택'?'':file('a.ts');
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await page.waitForFunction(count=>document.querySelectorAll('.code-pr-pane .code-file').length===count,{},scenario==='빈 목록 후 선택'?0:1);
+   if(scenario==='삭제 후 대체 선택')assert.equal(await selected(),'a.ts');
+   else assert.equal(await page.$eval('[aria-label="PR 변경 내용"]',node=>node.textContent),'표시할 변경이 없습니다.');
+   patch=file('a.ts')+file('b.ts');
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await page.waitForFunction(()=>document.querySelectorAll('.code-pr-pane .code-file').length===2);
+  }
+  assert.equal(await selected(),'a.ts','갱신 전에 표시한 선택을 유지하고 사라진 선택을 되살리지 않는다');
+  assert.equal(await page.$eval('.code-pr-pane .code-line.add code',node=>node.textContent),'a.ts');
+ }finally{await browser?.close();await f.close();}
+});
+
+test('PR 포커스 재조회는 선택 파일과 펼친 줄 및 스크롤을 유지한다', {timeout:30_000}, async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  const file=(name,count)=>`diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -0,0 +1,${count} @@\n`+Array.from({length:count},(_,i)=>'+'+name+' '+(i+1)).join('\n')+'\n';
+  let patch=file('a.ts',1)+file('b.ts',750),pending;
+  await page.setRequestInterception(true);
+  page.on('request',req=>{
+   const path=new URL(req.url()).pathname;if(!path.startsWith('/api/github/'))return void req.continue();
+   let body={accounts:[{login:'personal',active:true,valid:true}],environmentToken:false};
+   if(path.endsWith('/prs'))body={items:[{number:2,title:'diff 표시'}]};
+   if(path.endsWith('/diff')){
+    if(pending)return pending.resolve(req);
+    body={diff:patch};
+   }
+   void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.locator('a.local-link::-p-text(소스 열기)').click();
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
+  await page.waitForSelector('[aria-label="PR 변경 내용"]');
+  await page.locator('.code-pr-pane .code-file:nth-child(2)').click();
+  await page.locator('.code-pr-pane .code-more').click();await page.locator('.code-pr-pane .code-more').click();
+  await page.$eval('.code-pr-pane .code-diff',node=>node.scrollTop=2000);
+  const state=()=>page.$eval('.code-pr-pane',node=>({selected:node.querySelector('.code-file[aria-pressed=true]')?.title,rows:node.querySelectorAll('.code-line').length,scroll:node.querySelector('.code-diff')?.scrollTop}));
+  const before=await state();assert.equal(before.selected,'b.ts');assert.equal(before.rows,751);assert.ok(before.scroll>0);
+  pending=Promise.withResolvers();
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  const request=await pending.promise;
+  assert.deepEqual(await state(),before,'재조회 중에도 읽던 diff를 유지한다');
+  pending=undefined;
+  await request.respond({status:200,contentType:'application/json',body:JSON.stringify({diff:patch})});
+  await page.waitForFunction(()=>!document.querySelector('.code-pr-pane [role="status"]'));
+  assert.deepEqual(await state(),before,'같은 diff 응답 후에도 읽던 위치를 유지한다');
+  patch=file('inserted.ts',1)+patch;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.waitForSelector('.code-pr-pane .code-file[title="inserted.ts"]');
+  assert.equal((await state()).selected,'b.ts','앞에 파일이 추가되어도 선택 파일을 유지한다');
+  patch+='diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-regular\ndiff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target\n\\ No newline at end of file\n';
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(()=>document.querySelectorAll('.code-pr-pane .code-file[title="link"]').length===2);
+  await page.locator('.code-pr-pane .code-file:last-child').click();
+  assert.equal(await page.$eval('.code-pr-pane .code-line.add code',node=>node.textContent),'target','같은 경로의 두 번째 형식 변경 블록도 선택한다');
+ }finally{await browser?.close();await f.close();}
+});
+
+
+for(const scenario of ['인증 만료','조회 실패','외부 계정 전환','명시적 계정 전환','PR 전환']) test(`PR 재조회에서 ${scenario} 시 이전 diff를 제거한다`, {timeout:30_000}, async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  let active='personal',valid=true,fail=false,pending;
+  const diff='diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
+  await page.setRequestInterception(true);
+  page.on('request',req=>{
+   const path=new URL(req.url()).pathname;if(!path.startsWith('/api/github/'))return void req.continue();
+   if(path.endsWith('/switch'))active=JSON.parse(req.postData()).login;
+   let status=200,body={accounts:['personal','work'].map(login=>({login,active:login===active,valid})),environmentToken:false};
+   if(path.endsWith('/prs'))body={items:[{number:2,title:'기존 PR'},{number:3,title:'다음 PR'}]};
+   if(path.endsWith('/diff')){
+    if(pending)return pending.resolve(req);
+    body=fail?{error:'diff 조회 실패'}:{diff};if(fail)status=503;
+   }
+   void req.respond({status,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.locator('a.local-link::-p-text(소스 열기)').click();
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
+  await page.waitForSelector('[aria-label="PR 변경 내용"]');
+  if(scenario==='명시적 계정 전환'){
+   await page.locator('[aria-label="코드 뷰 더 보기"]').click();
+   await page.waitForSelector('.code-github button:enabled');
+   pending=Promise.withResolvers();
+   await page.locator('.code-github button::-p-text(@work)').click();
+  }else if(scenario==='PR 전환'){
+   await page.locator('[aria-label="변경 기준"]').click();
+   await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');
+   await page.waitForSelector('[data-value$="/3"]');
+   pending=Promise.withResolvers();
+   await page.locator('[data-value$="/3"]').click();
+  }else{
+   if(scenario==='인증 만료')valid=false;
+   if(scenario==='조회 실패')fail=true;
+   if(scenario==='외부 계정 전환'){active='work';pending=Promise.withResolvers();}
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  }
+  if(pending){
+   const request=await pending.promise;
+   await page.waitForFunction(()=>!document.querySelector('[aria-label="PR 변경 내용"]'));
+   if(scenario!=='PR 전환')assert.equal(JSON.parse(request.postData()).login,'work');
+   else assert.match(JSON.parse(request.postData()).url,/\/3$/);
+   pending=undefined;
+   await request.respond({status:200,contentType:'application/json',body:JSON.stringify({diff:diff.replace('+new','+current')})});
+   await page.waitForFunction(()=>document.querySelector('.code-pr-pane .code-line.add code')?.textContent==='current');
+  }else{
+   await page.waitForSelector('.code-pr-pane [role="alert"]');
+   assert.equal(await page.$('[aria-label="PR 변경 내용"]'),null);
+  }
+ }finally{await browser?.close();await f.close();}
+});
