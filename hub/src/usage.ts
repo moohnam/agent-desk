@@ -175,6 +175,10 @@ const READERS: Record<EngineName, () => Promise<Omit<EngineUsage, 'engine' | 'fe
 /** The last reading per engine and Claude profile. Engines are read separately: agy alone takes several seconds. */
 const last = new Map<string, { at: number; pending: boolean; value: Promise<EngineUsage> }>();
 
+export function invalidateEngineUsage(engine: EngineName, profileDirectory?: string) {
+  last.delete(JSON.stringify([engine, profileDirectory ?? null]));
+}
+
 /** One engine's usage; a failure comes back as `error`, not as a rejection. */
 export function readEngineUsage(engine: EngineName, refresh = false, profileDirectory?: string): Promise<EngineUsage> {
   const key = JSON.stringify([engine, profileDirectory ?? null]);

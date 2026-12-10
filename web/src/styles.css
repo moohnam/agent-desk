@@ -917,3 +917,6 @@ textarea.input { resize: none; }
 @media (min-width: 761px) and (max-width: 900px) {
   .workspace:has(> .compose) > .deck-space > .attachment-image-pane:not(.fullscreen) { left: calc(min(440px, 92vw) + 8px); }
 }
+
+.account-identity { color: var(--muted); overflow-wrap: anywhere; }
+.account-usage { display: grid; gap: 2px; }

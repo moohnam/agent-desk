@@ -14,10 +14,10 @@ import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, defaultEffort, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
   phone?: boolean; menuOpen?: boolean;
   accountMenuSlot?:HTMLDivElement|null; onAccountChosen?:()=>void;
-  task: TaskView | undefined; project: Project | undefined; model: string | undefined; events: HubEvent[];
+  task: TaskView | undefined; project: Project | undefined; model: string | undefined; defaultEffort?: string; events: HubEvent[];
   now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (button: HTMLButtonElement) => void;
   onNotice: (message: string) => void; onRenamed: (taskId: string, title: string, revision: number) => void;
   projects?: Project[]; onMoved?: () => void;
@@ -140,7 +140,7 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
               {ENGINE_LABEL[engineOf(task.engine)]}{model ? ` · ${modelShort(model)}` : ''}
               {/* Switched by a tag, but no turn has run on it yet. */}
               {task.model && !modelMatches(task.model,model) ? ` → ${modelLabel(task.model)} (다음 턴)` : ''}
-              {task.effort ? ` · effort ${task.effort}` : ''}</span>
+              {task.effort ? ` · effort ${task.effort}` : defaultEffort ? ` · effort ${defaultEffort} (기본)` : ''}</span>
             {(task.engine!=='claude'||task.source==='external'||profileSelection&&profileSelection.key===profileKey&&profileSelection.id!==undefined)&&<ThreadUsage task={task} model={model} profileId={task.engine==='claude' ? profileSelection?.id ?? undefined : undefined} />}
             {task.source==='app'&&<TaskAccountProfile slot={accountMenuSlot} onChosen={onAccountChosen} task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({key:profileKey!,id})} />}
             {turns > 0 && <span>턴 {turns}</span>}

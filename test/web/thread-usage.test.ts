@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { threadUsageTarget, threadWindows } from '../../web/src/threadUsage.ts';
+import { missingWindows, threadUsageTarget, threadWindows } from '../../web/src/threadUsage.ts';
 import { claudeWindows, codexWindows, agyWindows } from '../../hub/src/usage.ts';
 import type { EngineUsage } from '../../shared/api.ts';
 
@@ -29,4 +29,11 @@ test('runner matching requires exact identity and source, never local/default fa
   assert.equal(threadUsageTarget(targets,'','missing'),undefined);
   assert.equal(threadUsageTarget([{id:'local',label:'old'}],'','mac'),undefined);
   assert.equal(threadUsageTarget([...targets,targets[0]],'','mac'),undefined);
+});
+
+test('a missing Claude 5-hour window is named instead of dropped', () => {
+  const base: EngineUsage = {engine:'claude',plan:'max',fetchedAt:new Date().toISOString(),windows:claudeWindows({limits:[{kind:'weekly_all',group:'weekly',percent:44,resets_at:null,scope:null}]})};
+  assert.deepEqual(missingWindows(base),['5시간']);
+  assert.deepEqual(missingWindows({...base,windows:claudeWindows({five_hour:{utilization:8},seven_day:{utilization:46}})}),[]);
+  assert.deepEqual(missingWindows({...base,engine:'codex'}),[]);
 });

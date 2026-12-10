@@ -188,14 +188,14 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         case 'POST /account-profiles':{
           if(typeof body.runner!=='string'||body.request?.action==='select'||body.request?.session!==undefined)throw new HttpError(400,'러너 계정 관리 요청이 잘못되었습니다');
           const runner=body.runner==='local'?(hub.connectorRuntimeId??'local'):body.runner;
-          return reply(202,hub.remotes.profileOperation(runner,body.request));
+          return reply(202,hub.remotes.profileOperation(runner,body.request,hub.servingPeer));
         }
         case 'POST /tasks/:id/account-profiles':{
           const session=hub.store.latestSession(id);
           if(!session||session.source!=='app')throw new HttpError(409,'AD에서 실행한 세션을 선택하세요');
           if(session.engine!=='claude')throw new HttpError(409,'계정 프로필 기능은 추후 지원 예정입니다');
           if(!['list','select'].includes(body.action))throw new HttpError(400,'계정 선택 요청이 잘못되었습니다');
-          return reply(202,hub.remotes.profileOperation(session.runner_id,{action:body.action,id:body.id,session:session.id}));
+          return reply(202,hub.remotes.profileOperation(session.runner_id,{action:body.action,id:body.id,session:session.id},hub.servingPeer));
         }
         case 'GET /models':
           return reply(200, hub.refreshModelCatalogs(url.searchParams.get('refresh') === '1'));

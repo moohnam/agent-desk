@@ -1,5 +1,7 @@
 import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
+import * as layout from '../../web/src/layout.ts';
+import { createModelLookup } from '../../web/src/feedDerivations.ts';
 import assert from 'node:assert/strict';
 import * as federation from '../../web/src/federation.ts';
 import * as draftRetention from '../../web/src/draftRetention.ts';
@@ -30,7 +32,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
   imports = {'react-dom':{createPortal:(node:unknown)=>node},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
-  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},...imports};
+  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;
@@ -271,8 +273,8 @@ function threadTitleHarness() {
   });
   const task = (id: string) => ({ id, title: `기존 ${id}`, project_id: 'project', project_name: 'project', seq: 1,
     status: 'done', engine: 'codex', source: 'app', live: false, runner_connected: true });
-  const render = (current: any, projects: any[] = []) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, projects, model: undefined,
-    events: [], now: 0, draft: false, handoff: null, onClose() {}, onPin() {}, onHandoff() {}, onMenu() {},
+  const render = (current: any, projects: any[] = [], events: HubEvent[] = [], observation?: {model?: string; effort?: string}) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, projects, model: observation?.model, defaultEffort: observation?.effort,
+    events, now: 0, draft: false, handoff: null, onClose() {}, onPin() {}, onHandoff() {}, onMenu() {},
     onNotice: (message: string) => notices.push(message), onRenamed: (id: string, title: string, revision: number) => renamed.push({ id, title, revision }) }).props));
   const find = (node: any, match: (node: any) => boolean): any => {
     if (!node || typeof node !== 'object') return undefined;
@@ -1807,4 +1809,21 @@ test('completion notifications use the latest streamed snapshot and older cards 
     render();
     assert.equal(notices.at(-1)?.body,'다음 응답');
   } finally { h.unmount(); }
+});
+
+
+test('thread header keeps default effort when the session event remains outside recent thread history', () => {
+  const x = threadTitleHarness(), lookup = createModelLookup();
+  const started = {id: 1, task_id: 'task', session_id: 'session', ts: '2026-12-10T00:00:00Z', kind: 'status', payload: {state: 'started', detail: {model: 'claude-opus-5-5', reasoning_effort: 'medium'}}} satisfies HubEvent;
+  const recent = Array.from({length: 500}, (_, i) => ({id: i + 2, task_id: 'task', session_id: 'session', ts: '2026-12-10T00:00:00Z', kind: 'assistant', payload: {text: 'fixture'}} satisfies HubEvent));
+  const observations = lookup([started, ...recent], recent);
+  const observation = observations.get('task');
+  const text = (node: any): string => typeof node === 'string' ? node : !node || typeof node !== 'object' ? '' : [node.props?.children].flat(Infinity).map(text).join('');
+  const rendered = text(x.render({...x.task('task'), engine: 'claude'}, [], recent, observation));
+  assert.match(rendered, /claude-opus-5-5/);
+  assert.match(rendered, /effort medium \(기본\)/);
+  const explicit = text(x.render({...x.task('task'), engine: 'claude', effort: 'high'}, [], recent, observation));
+  assert.match(explicit, /effort high/);
+  assert.doesNotMatch(explicit, /effort medium/);
+  x.h.unmount();
 });

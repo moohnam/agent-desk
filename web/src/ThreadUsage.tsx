@@ -5,7 +5,7 @@ import { checkUsageReading, checkUsageTargets, type UsageReading } from '../../s
 import type { TaskView } from './types.ts';
 import { splitId } from './federation.ts';
 import { readUsageApi } from './usageReader.ts';
-import { threadUsageTarget, threadWindows } from './threadUsage.ts';
+import { missingWindows, threadUsageTarget, threadWindows } from './threadUsage.ts';
 import './thread-usage.css';
 
 export function ThreadUsage({ task, model, profileId }: { task: TaskView; model: string | undefined; profileId?: string }) {
@@ -146,6 +146,7 @@ export function ThreadUsage({ task, model, profileId }: { task: TaskView; model:
       {stale && <span>연결 대기 또는 조회 실패 · 마지막 조회값</span>}
       {windows.map((w, i) => <span key={i}>{w.label}: {Math.round((100 - w.usedPercent!) * 10) / 10}% 남음<br />
         초기화 {w.resetsAt ? new Date(w.resetsAt).toLocaleString('ko-KR') : '정보 없음'}</span>)}
+      {missingWindows(value).map(label => <span key={label}>{label}: 서버에서 받은 정보 없음</span>)}
       <span>조회 {new Date(value.fetchedAt).toLocaleString('ko-KR')}</span>
     </span>, document.body)}
   </span>;

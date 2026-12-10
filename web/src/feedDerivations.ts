@@ -5,7 +5,7 @@ import type { ColumnDef, HubEvent, PlacedPost, Post, TaskView } from './types.ts
 /** Event arrays are immutable. Unchanged feeds need only their small per-task model map. */
 export function createModelLookup() {
   const cache = new WeakMap<HubEvent[], Map<string, ModelObservation>>();
-  let previous = new Map<string, string>();
+  let previous = new Map<string, ModelObservation>();
   return (...lists: HubEvent[][]) => {
     const latest = new Map<string, ModelObservation>();
     for (const list of lists) {
@@ -15,8 +15,11 @@ export function createModelLookup() {
         if (!latest.has(task) || observation.id > latest.get(task)!.id) latest.set(task, observation);
       }
     }
-    const next = new Map([...latest].map(([task, observation]) => [task, observation.model]));
-    if (next.size === previous.size && [...next].every(([id, model]) => previous.get(id) === model)) return previous;
+    const next = latest;
+    if (next.size === previous.size && [...next].every(([task, observation]) => {
+      const old = previous.get(task);
+      return old?.id === observation.id && old.model === observation.model && old.effort === observation.effort;
+    })) return previous;
     previous = next;
     return next;
   };

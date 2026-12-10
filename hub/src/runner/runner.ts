@@ -3,7 +3,7 @@ import {McpRegistrationStore} from './mcp-registration.ts';
 import {PathCompletion} from './path-completion.ts';
 import {homedir} from 'node:os';
 import {AccountProfiles} from './account-profiles.ts';
-import type {ProfileAction} from '../../../shared/account-profiles.ts';
+import {usageIdentities,type ProfileAction} from '../../../shared/account-profiles.ts';
 import { signRequest } from '../request-proof.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
@@ -20,7 +20,7 @@ import { startCodex } from './codex.ts';
 import { materializeSkillSnapshot, pruneSkillSnapshots } from './skill-input.ts';
 import type { RunnerMcp } from './managed-mcp.ts';
 import { checkUsageRequest, usageKey, type UsageReport, type UsageRequest } from '../../../shared/runner-usage.ts';
-import { readRunnerUsage } from '../usage.ts';
+import { readRunnerUsage, invalidateEngineUsage } from '../usage.ts';
 
 
 const ENGINES: Record<Engine, StartEngine> = { claude: startClaude, codex: startCodex, agy: startAgy, pi: startPi };
@@ -89,6 +89,7 @@ export class Runner {
 
   private async profileCommand(requestId:string,request:ProfileAction,retainedSessionIds?:string[],existingSession=false){
     try{
+      const before=usageIdentities(this.profiles.view());
       let loginCommand:string|undefined;
       let createdProfileId:string|undefined;
       const session='session' in request?request.session:undefined;
@@ -106,7 +107,8 @@ export class Runner {
           createdProfileId=this.profiles.create(request.name).id;
           loginCommand=this.profiles.loginCommand(createdProfileId);
           break;
-        case 'check':await this.profiles.check(request.id);break;
+        case 'list':if(request.identify&&!session)await this.profiles.identify();break;
+        case 'check':await this.profiles.check(request.id,true);break;
         case 'login':loginCommand=this.profiles.loginCommand(request.id);break;
         case 'remove':
           if(this.switchingProfiles.size || [...this.sessions.values()].some(entry=>entry.autoHandoff))throw new Error('계정 변경 중입니다. 완료 후 다시 제거하세요');
@@ -153,7 +155,13 @@ export class Runner {
           break;
         }
       }
-      this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view:this.profiles.view(session,existingSession),...(createdProfileId&&{createdProfileId}),...(loginCommand&&{loginCommand})}});
+      const view=this.profiles.view(session,existingSession);
+      for(const [id,identity] of usageIdentities(view)){
+        if(before.get(id)===identity)continue;
+        invalidateEngineUsage('claude',id?this.profiles.directory(id):undefined);
+        this.usage.delete(usageKey('claude',id||undefined));
+      }
+      this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,view,...(createdProfileId&&{createdProfileId}),...(loginCommand&&{loginCommand})}});
     }catch(error){this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,error:errorText(error)}});}
   }
 
