@@ -20,7 +20,8 @@
     "runner:shared": "node hub/src/runner/shared.ts",
     "runner:local": "node hub/src/runner/local.ts",
     "runner:stop": "kill $(cat data/runner.pid)",
-    "perf:bench": "node perf-bench/run.mjs"
+    "perf:bench": "node perf-bench/run.mjs",
+    "test:mcp-engine": "node --test test/engine/*.test.mjs"
   },
   "engines": {
     "node": ">=26"

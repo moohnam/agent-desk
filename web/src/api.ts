@@ -291,6 +291,9 @@ async function accountRequest(path:string,body:unknown,source='') {
 }
 
 export const api = {
+  mcpConnections:(taskId:string,revoke?:{key:string;generation:number},signal?:AbortSignal)=>call<{registration:import('../../shared/mcp-consent.ts').McpRegistration;state:string}[]>(revoke?'POST':'GET',`/tasks/${taskId}/mcp-consents`,revoke,signal),
+  mcpConnectionReview:(approvalId:string,signal?:AbortSignal)=>call<import('../../shared/mcp-consent.ts').McpConnectionReview>('GET',`/approvals/${approvalId}/mcp-consent`,undefined,signal),
+  approveMcpConnection:(approvalId:string,review:import('../../shared/mcp-consent.ts').McpConsentConfirmation,operationId:string)=>call<{ok:true}>('POST',`/approvals/${approvalId}/mcp-consent`,review,undefined,undefined,operationId),
   completePath:(directory:string,prefix:string,directoriesOnly:boolean,source:string,runnerId:string|undefined,signal:AbortSignal)=>requestWithTimeout(async bounded=>{
     const {requestId}=await call<{requestId:string}>('POST','/path-completions',{directory,prefix,directoriesOnly,runnerId},bounded,source);
     if(typeof requestId!=='string')throw Error('경로 자동완성을 사용하려면 허브와 러너를 업데이트하세요');
@@ -303,9 +306,9 @@ export const api = {
   },signal,'GET',12000),
   accountProfiles:(runner:string,request:import('../../shared/account-profiles.ts').ProfileAction)=>accountRequest('/account-profiles',{runner,request}),
   taskAccountProfiles:(task:string,action:'list'|'select',id?:string)=>accountRequest(`/tasks/${encodeURIComponent(task)}/account-profiles`,{action,id},splitId(task)[0]),
-  permissionRules: (taskId:string,rules?:import('../../shared/permissions.ts').PermissionRules,approvalId?:string,signal?:AbortSignal,operationId?:string)=>{
+  permissionRules: (taskId:string,rules?:import('../../shared/permissions.ts').PermissionRules,approvalId?:string,signal?:AbortSignal,operationId?:string,mcpReview?:import('../../shared/mcp-consent.ts').McpConsentConfirmation)=>{
     if(approvalId&&splitId(approvalId)[0]!==splitId(taskId)[0])return Promise.reject(new Error('서로 다른 작업공간의 승인입니다'));
-    return call<import('../../shared/permissions.ts').PermissionView>(rules?'PUT':'GET',`/tasks/${taskId}/permission-rules`,rules?{rules,...(approvalId?{approvalId:splitId(approvalId)[1]}:{})}:undefined,signal,undefined,operationId);
+    return call<import('../../shared/permissions.ts').PermissionView>(rules?'PUT':'GET',`/tasks/${taskId}/permission-rules`,rules?{rules,...(mcpReview?{mcpReview}:{}),...(approvalId?{approvalId:splitId(approvalId)[1]}:{})}:undefined,signal,undefined,operationId);
   },
   promptTemplates: (source='',input?:import('../../shared/prompt-templates.ts').PromptTemplates,signal?:AbortSignal,operationId?:string)=>call<import('../../shared/prompt-templates.ts').PromptTemplates>(input?'PUT':'GET','/prompt-templates',input,signal,source,operationId),
   codeView: (taskId: string, path?: string, signal?: AbortSignal, kind?: 'tracked' | 'untracked', commit?: string, comparison?: {openingContext?:boolean;retryOpening?:boolean;openingChoice?:string;openingHandle?:string;renewOpening?:boolean;releaseOpening?:boolean;base?:string;target?:string;worktree?:string|null;refreshMetadata?:boolean;directory?:string;browseFiles?:boolean;metadataOnly?:boolean;firstPreview?:boolean;href?:string;sourceView?:boolean}) => {

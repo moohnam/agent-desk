@@ -1,3 +1,4 @@
+import {workspaceApi} from '../../hub/src/workspace-api.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -10,7 +11,8 @@ import {SkillStore} from '../../hub/src/skills.ts';
 import type {RunnerMessageListener,RunnerPort} from '../../hub/src/runner/client.ts';
 import type {HubToRunner,RunnerToHub} from '../../shared/protocol.ts';
 
-function fixture() {
+function fixture(engine:'agy'|'codex'|'claude'='agy',delayApproval=false) {
+ let releaseApproval:(()=>void)|undefined;
  const dir=mkdtempSync(join(tmpdir(),'desk-approval-reconnect-'));
  let hub!:Hub,store!:Store,receive!:RunnerMessageListener,online=false,drop=false,throwWrite=false,dropAck=false;
  const emitters=new Map<string,(m:RunnerToHub)=>void>();
@@ -18,9 +20,9 @@ function fixture() {
  const sent:HubToRunner[]=[];
  const runner=new Runner('fixture',m=>{if(online&&!(dropAck&&m.type==='event'&&m.event.kind==='status'&&m.event.state==='request_receipt'&&m.event.detail?.phase==='approval_resolved'))receive(m);},{receiptPath:join(dir,'receipts.db'),start:o=>{
   emitters.set(o.sessionId,o.emit);
-  return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},close(){},resolveApproval(id,allow,message,answers){resolved.push({type:'approval_result',sessionId:o.sessionId,approvalId:id,allow,message,answers});}};
+  return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},close(){},resolveApproval(id,allow,message,answers){const finish=()=>resolved.push({type:'approval_result',sessionId:o.sessionId,approvalId:id,allow,message,answers});if(delayApproval)return new Promise<void>(resolve=>{releaseApproval=()=>{finish();resolve()}});finish();}};
  }});
- const port:RunnerPort={get connected(){return online;},id:'fixture',engines:new Set(['agy']),has:id=>online&&runner.snapshot().some(s=>s.sessionId===id),handle(cmd){
+ const port:RunnerPort={get connected(){return online;},id:'fixture',engines:new Set([engine]),has:id=>online&&runner.snapshot().some(s=>s.sessionId===id),handle(cmd){
   sent.push(cmd);
   if(cmd.type==='approval_result'){
    // A separate DB connection must see the decision before transport observes it.
@@ -32,11 +34,11 @@ function fixture() {
  }};
  const open=()=>{store=new Store(join(dir,'desk.db'));hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),graceMs:5,runner:listener=>{receive=listener;return port;}});};
  open();
- const hello=(atomic=false)=>{online=true;const report=()=>receive({type:'hello',runnerId:'fixture',host:'test',capabilities:{engines:['agy']},sessions:structuredClone(runner.snapshot())});if(atomic)hub.atomic(report);else report();};
- hello();const task=hub.compose(`@fixture:${dir} #agy #ask test`),sessionId=store!.latestSession(task.id)!.id;
+ const hello=(atomic=false)=>{online=true;const report=()=>receive({type:'hello',runnerId:'fixture',host:'test',capabilities:{engines:[engine]},sessions:structuredClone(runner.snapshot())});if(atomic)hub.atomic(report);else report();};
+ hello();const task=hub.compose(`@fixture:${dir} #${engine} #ask test`),sessionId=store!.latestSession(task.id)!.id;
  const emit=(m:RunnerToHub)=>emitters.get(sessionId)!(m);
  emit({type:'busy',sessionId,busy:true});
- return {get hub(){return hub!;},get store(){return store!;},taskId:task.id,sessionId,runner,resolved,sent,hello,emit,
+ return {get hub(){return hub!;},get store(){return store!;},taskId:task.id,sessionId,runner,resolved,sent,hello,emit,releaseApproval:()=>releaseApproval?.(),
   ask(id:string,permission?: import('../../shared/permissions.ts').PermissionRequest){emit({type:'approval_request',sessionId,approvalId:id,toolName:'Bash',input:{command:'git status'},permission});},
   restart(){online=false;hub.dispose();store.database.close();open();},
   drop(value=true){drop=value;},throwWrite(value=true){throwWrite=value;},dropAck(value=true){dropAck=value;},disconnect(){online=false;},
@@ -125,4 +127,130 @@ test('tool rules and approval proof keep only hub-keyed digests; clients cannot 
  f.ask('old-input',request);assert.equal(f.store.getApproval('old-input')?.status,'pending');
  f.ask('new-input',{...request,input:{secret:'replacement'}});assert.equal(f.store.getApproval('new-input')?.status,'allowed');
  f.hello();assert.equal(f.resolved.length,2,'reconnect compares freshly hashed request with stored digest and never repeats execution');
+});
+
+const mcpRegistration={key:'a'.repeat(64),fingerprint:'b'.repeat(64),generation:1,name:'fixture-mcp',source:'plugin' as const};
+function mcpRequest(){return {version:1 as const,engine:'codex',method:'codex.mcp',supported:true,kind:'tool' as const,lifetime:'once' as const,connection:'test-connection',tool:'probe',input:{marker:'test'},mcp:{...mcpRegistration}};}
+test('MCP connection consent is separate from one-shot approval and existing Whitelist',t=>{
+ const f=fixture('codex');t.after(()=>f.close());
+ const view=f.hub.permissionRules(f.taskId);
+ f.hub.savePermissionRules(f.taskId,{...view,items:[{id:'mcp',scope:'hub',scopeId:'hub',runnerId:'fixture',engines:'*',kind:'tool',target:'probe',connection:'test-connection',match:'inputs'}]});
+ f.ask('once',mcpRequest());assert.equal(f.resolved.length,0);
+ f.hub.resolveApproval('once',true);f.ask('first-connection',mcpRequest());assert.equal(f.resolved.length,1);
+ f.ask('old-ask',mcpRequest());
+ f.hub.approveMcpConnection('first-connection',f.hub.mcpConnectionReview('first-connection'));assert.equal(f.resolved.length,2);assert.equal(f.store.getApproval('old-ask')?.status,'pending');
+ f.ask('new-matched',mcpRequest());assert.equal(f.resolved.length,3);assert.equal(f.store.getApproval('new-matched')?.status,'allowed');
+});
+test('MCP auto waits for explicit connection consent, then resumes only original auto waiters',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.ask('ask-waiter',mcpRequest());
+ f.store.updateSession(f.sessionId,{permission_mode:'auto'});
+ f.ask('auto-first',mcpRequest());f.ask('auto-second',mcpRequest());assert.equal(f.resolved.length,0);
+ f.hub.approveMcpConnection('auto-first',f.hub.mcpConnectionReview('auto-first'));assert.deepEqual(f.resolved.map(x=>x.approvalId),['auto-first','auto-second']);
+ assert.equal(f.store.getApproval('ask-waiter')?.status,'pending');
+ f.ask('auto-new',mcpRequest());assert.equal(f.store.getApproval('auto-new')?.status,'allowed');
+});
+test('new MCP generation rejects stale connection approval without rolling back a newer observation',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.ask('old',mcpRequest());
+ const newer=mcpRequest();newer.mcp.generation=2;newer.mcp.fingerprint='c'.repeat(64);f.ask('new',newer);
+ assert.throws(()=>f.hub.approveMcpConnection('old',f.hub.mcpConnectionReview('old')),/달라졌/);assert.equal(f.resolved.length,0);
+ f.hub.approveMcpConnection('new',f.hub.mcpConnectionReview('new'));assert.equal(f.store.getApproval('new')?.status,'allowed');
+ assert.equal(f.store.getApproval('old')?.status,'pending');
+});
+test('MCP connection consent rolls back if the selected request cannot be delivered',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.store.updateSession(f.sessionId,{permission_mode:'auto'});f.ask('first',mcpRequest());
+ f.disconnect();assert.throws(()=>f.hub.approveMcpConnection('first',f.hub.mcpConnectionReview('first')));
+ f.hello();f.ask('next',mcpRequest());assert.equal(f.resolved.length,0);assert.equal(f.store.getApproval('next')?.status,'pending');
+});
+test('foreign-engine MCP evidence cannot establish or invalidate a connection observation',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.ask('valid',mcpRequest());
+ const foreign=mcpRequest();foreign.engine='claude';foreign.mcp.generation=99;f.ask('foreign',foreign);
+ assert.equal(f.store.getApproval('foreign')?.permission,undefined);
+ f.hub.approveMcpConnection('valid',f.hub.mcpConnectionReview('valid'));assert.equal(f.store.getApproval('valid')?.status,'allowed');
+ assert.throws(()=>f.hub.approveMcpConnection('foreign',f.hub.mcpConnectionReview('foreign')));
+});
+test('a pending auto request switched to ask is not resumed by another connection consent',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.store.updateSession(f.sessionId,{permission_mode:'auto'});
+ f.ask('chosen',mcpRequest());f.ask('other',mcpRequest());f.store.updateSession(f.sessionId,{permission_mode:'default'});
+ f.hub.approveMcpConnection('chosen',f.hub.mcpConnectionReview('chosen'));assert.deepEqual(f.resolved.map(x=>x.approvalId),['chosen']);assert.equal(f.store.getApproval('other')?.status,'pending');
+});
+
+test('AGY keeps its existing approval path and cannot establish MCP connection consent',t=>{
+ const f=fixture();t.after(()=>f.close());f.ask('agy-mcp',{...mcpRequest(),engine:'agy'});
+ assert.equal(f.store.getApproval('agy-mcp')?.permission,undefined);
+ assert.throws(()=>f.hub.approveMcpConnection('agy-mcp',f.hub.mcpConnectionReview('agy-mcp')),/연결 요청/);
+ f.hub.resolveApproval('agy-mcp',true);assert.equal(f.resolved.length,1);
+});
+
+
+test('MCP consent requires the displayed rules revision and preserves pending requests on change',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.ask('review',mcpRequest());
+ const review=f.hub.mcpConnectionReview('review');
+ const rules=f.hub.permissionRules(f.taskId);
+ f.hub.savePermissionRules(f.taskId,{...rules,items:[{id:'existing',scope:'hub',scopeId:'hub',runnerId:'fixture',engines:'*',kind:'tool',target:'probe',connection:'test-connection',match:'inputs'}]});
+ assert.throws(()=>f.hub.approveMcpConnection('review',review),/최신 내용/);
+ assert.equal(f.resolved.length,0);assert.equal(f.store.getApproval('review')?.status,'pending');
+ const updated=f.hub.mcpConnectionReview('review');assert.deepEqual(updated.rules.map(r=>r.id),['existing']);
+ f.hub.approveMcpConnection('review',updated);assert.equal(f.resolved.length,1);
+});
+test('MCP consent rejects a confirmation for another target generation',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.ask('review',mcpRequest());
+ const review=f.hub.mcpConnectionReview('review');
+ assert.throws(()=>f.hub.approveMcpConnection('review',{...review,registration:{...review.registration,generation:2}}),/최신 내용/);
+ assert.equal(f.resolved.length,0);assert.equal(f.store.getApproval('review')?.status,'pending');
+});
+
+
+test('revoking connection consent preserves Whitelist and requires a new explicit confirmation',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.store.updateSession(f.sessionId,{permission_mode:'auto'});
+ f.ask('initial',mcpRequest());f.hub.approveMcpConnection('initial',f.hub.mcpConnectionReview('initial'));
+ const saved=f.hub.mcpConnections(f.taskId);assert.equal(saved.length,1);assert.equal(saved[0].state,'approved');
+ f.hub.revokeMcpConnection(f.taskId,saved[0].registration.key,saved[0].registration.generation);
+ assert.equal(f.hub.mcpConnections(f.taskId)[0].state,'required');
+ f.ask('next',mcpRequest());assert.equal(f.store.getApproval('next')?.status,'pending');assert.equal(f.resolved.length,1);
+});
+
+
+test('workspace MCP review/confirmation routes validate snapshots and return only private existing rules',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.ask('route',mcpRequest());
+ const url=new URL('http://fixture/approvals/route/mcp-consent');
+ const review=workspaceApi(f.hub,'GET',url);assert.equal(review.status,200);assert.equal(review.body.registration.key,mcpRegistration.key);
+ assert.throws(()=>workspaceApi(f.hub,'POST',url,{}),/최신 내용/);
+ const result=workspaceApi(f.hub,'POST',url,review.body);assert.equal(result.status,200);assert.equal(f.resolved.length,1);
+ const connections=workspaceApi(f.hub,'GET',new URL(`http://fixture/tasks/${f.taskId}/mcp-consents`));assert.equal(connections.body[0].state,'approved');
+ const revoked=workspaceApi(f.hub,'POST',new URL(`http://fixture/tasks/${f.taskId}/mcp-consents`),{key:mcpRegistration.key,generation:1});assert.equal(revoked.body[0].state,'required');
+});
+
+
+test('reviewed legacy Claude endpoint rules migrate without widening scope or deleting inputs',t=>{
+ const f=fixture('claude');t.after(()=>f.close());
+ const legacy='claude:mcp:sha256:'+'f'.repeat(64),request={...mcpRequest(),engine:'claude',mcp:{...mcpRegistration,legacyConnection:legacy}};
+ const before=f.hub.permissionRules(f.taskId);
+ f.hub.savePermissionRules(f.taskId,{...before,items:[{id:'old',scope:'thread',scopeId:f.taskId,runnerId:'fixture',engines:['claude'],kind:'tool',target:'probe',connection:legacy,match:'inputs'}]});
+ f.ask('migration',request);const review=f.hub.mcpConnectionReview('migration');assert.equal(review.rules.length,1);
+ f.hub.approveMcpConnection('migration',review);
+ const rules=f.hub.permissionRules(f.taskId);assert.equal(rules.items[0].connection,request.connection);assert.equal(rules.items[0].scope,'thread');assert.equal(rules.items[0].id,'old');
+ f.ask('after',request);assert.equal(f.store.getApproval('after')?.status,'allowed');
+});
+
+
+test('runner keeps delivery until async revalidation and late cancellation is visible without revoking consent',async t=>{
+ const f=fixture('codex',true);t.after(()=>f.close());f.ask('async',mcpRequest());
+ f.hub.approveMcpConnection('async',f.hub.mcpConnectionReview('async'));
+ assert.ok(f.store.approvalDelivery('async',f.sessionId));
+ assert.ok(f.runner.snapshot()[0].approvals.some(a=>a.approvalId==='async'));
+ f.emit({type:'approval_cancelled',sessionId:f.sessionId,approvalId:'async'});
+ f.releaseApproval();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.store.getApproval('async')?.status,'cancelled');assert.equal(f.store.approvalDelivery('async',f.sessionId),undefined);
+ assert.equal(f.hub.mcpConnections(f.taskId)[0].state,'approved');
+});
+
+
+test('first MCP approval can explicitly confirm connection and save a Whitelist rule atomically',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.ask('combined',mcpRequest());
+ const view=f.hub.permissionRules(f.taskId),review=f.hub.mcpConnectionReview('combined');
+ const input={...view,items:[{id:'combined-rule',scope:'thread',scopeId:f.taskId,runnerId:'fixture',engines:['codex'],kind:'tool',target:'probe',match:'inputs',connection:'test-connection'}]};
+ assert.throws(()=>f.hub.savePermissionRules(f.taskId,{...input,items:[]},'combined',review),/현재 요청/);
+ assert.equal(f.hub.mcpConnections(f.taskId)[0].state,'required');assert.equal(f.resolved.length,0);
+ f.hub.savePermissionRules(f.taskId,input,'combined',review);assert.equal(f.resolved.length,1);assert.equal(f.hub.mcpConnections(f.taskId)[0].state,'approved');
+ f.ask('after-combined',mcpRequest());assert.equal(f.store.getApproval('after-combined')?.status,'allowed');
 });

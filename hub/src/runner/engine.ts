@@ -21,6 +21,7 @@ export interface StartOptions {
   onRequestStarted?(id:string):void;
   connectorMcp?: {url:string;token:string};
   mcp?: RunnerMcp;
+  mcpObserver?:import('./mcp-registration.ts').McpObserver;
   emit: (m: RunnerToHub) => void;
 }
 export type StartEngine = (opts: StartOptions) => EngineAdapter;

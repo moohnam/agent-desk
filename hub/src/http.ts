@@ -628,7 +628,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
             });
           }
           return hub.withInputPeer(directPeer, () => hub.atomic(() => {
-            if (route === 'PUT /tasks/:id/permission-rules')
+            if (route === 'PUT /tasks/:id/permission-rules'||route==='POST /approvals/:id/mcp-consent'||route==='GET /approvals/:id/mcp-consent')
               return hub.withConnectorIdentity(connectorAuthority.identity(),()=>workspaceApi(hub, req.method!, workspaceUrl, body));
             if (!connectorUserInput(req.method!, workspaceUrl.pathname) || isNoteInput(req.method!, workspaceUrl.pathname, body, hub))
               return workspaceApi(hub, req.method!, workspaceUrl, body);
@@ -641,7 +641,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           }));
         };
         const operationId=req.headers['x-desk-operation-id'];
-        const result=(route==='POST /tasks/:id/messages'||route==='POST /tasks/:id/async-answers')&&typeof operationId==='string'&&directPeer
+        const result=(route==='POST /tasks/:id/messages'||route==='POST /tasks/:id/async-answers'||route==='POST /approvals/:id/mcp-consent')&&typeof operationId==='string'&&directPeer
           ?messageReceipt(hub,directPeer,operationId,workspaceUrl.pathname,body,perform):perform();
         return send(res, result.status, result.body);
       }

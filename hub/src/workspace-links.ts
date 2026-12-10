@@ -776,7 +776,7 @@ export class WorkspaceLinks {
     const link = this.link(id);const op=operation(input);const old=this.result(op.id);
     if('__desk_request_mentions' in op.body||'__desk_instructions' in op.body||'__desk_skill_ref' in op.body||'__desk_skill_bundle' in op.body||'__desk_connector_grant' in op.body||'__desk_connector_selection' in op.body||'__desk_connector_identity' in op.body||'__desk_schedule_accepted_at' in op.body)
       throw new HttpError(400,'내부 지침·스킬 필드는 작업공간 연결에서만 설정합니다');
-    const permissionWrite=workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules';
+    const permissionWrite=['PUT /tasks/:id/permission-rules','POST /approvals/:id/mcp-consent'].includes(workspaceRoute(op.method,op.path)??'');
     if(permissionWrite&&permissionIdentity)op.body={...op.body,__desk_connector_identity:permissionIdentity};
     const hash=digest(canonical(op));
     if(this.db.prepare('SELECT 1 FROM workspace_permission_direct WHERE id=?').get(op.id))throw new HttpError(409,'같은 명령 ID는 비영속 입력 저장에 사용됐습니다');
@@ -874,7 +874,7 @@ export class WorkspaceLinks {
             failure('receipt_unavailable');
             return 'unavailable';
           };
-          if(workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'&&op.body.approvalId&&canonical(op.body.__desk_connector_identity??null)!==canonical(this.connectorAuthority?.identity()??null)){
+          if((workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'&&op.body.approvalId||workspaceRoute(op.method,op.path)==='POST /approvals/:id/mcp-consent')&&canonical(op.body.__desk_connector_identity??null)!==canonical(this.connectorAuthority?.identity()??null)){
             const state=await receipt();
             if(state==='unavailable')break;
             if(state==='missing')await complete(409,{error:'외부 연결 계정이 바뀌었습니다. 현재 계정을 확인하고 다시 저장해 주세요'});
@@ -1071,7 +1071,7 @@ export class WorkspaceLinks {
     const requestId=req.headers['x-desk-operation-id'];
     const limit = workspaceRoute(req.method!,path) === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined;
     const op=operation({id:typeof requestId==='string'?requestId:randomUUID(),method:req.method!,path,body:(suppliedBody??await readBody(req,limit))??{}});
-    const permissionIdentity=workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'?this.connectorAuthority?.identity():undefined;
+    const permissionIdentity=['PUT /tasks/:id/permission-rules','POST /approvals/:id/mcp-consent'].includes(workspaceRoute(op.method,op.path)??'')?this.connectorAuthority?.identity():undefined;
     if(workspaceRoute(op.method,op.path)==='PUT /tasks/:id/permission-rules'&&permissionRulesContainInput(op.body.rules)){
       const result=await this.permissionDirect(id,op,permissionIdentity);return json(res,result.status,result.body);
     }
