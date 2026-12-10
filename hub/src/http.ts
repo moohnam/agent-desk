@@ -28,7 +28,7 @@ import { HttpError } from './errors.ts';
 import type { Hub } from './hub.ts';
 import { handleMcp, readMcpBody } from './mcp.ts';
 import { linkTarget, localOrigin, openTarget } from './open.ts';
-import { saveUpload, saveImageUpload } from './uploads.ts';
+import { readImageUpload, saveUpload, saveImageUpload } from './uploads.ts';
 import { readEngineUsage, readUsage } from './usage.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { isNoteInput, workspaceApi, workspaceRoute } from './workspace-api.ts';
@@ -796,6 +796,11 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           if (!/^application\/octet-stream\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'application/octet-stream 본문만 받습니다');
           const name = url.searchParams.get('name') ?? '';
           return send(res, 201, { path: url.searchParams.get('image') === '1' ? await saveImageUpload(req, uploadsDir) : await saveUpload(req, uploadsDir, name) });
+        }
+        case 'GET /uploads': {
+          const image = await readImageUpload(uploadsDir, url.searchParams.get('path') ?? '');
+          res.writeHead(200, { 'content-type': image.type, 'content-length': image.bytes.length, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });
+          return void res.end(image.bytes);
         }
         case 'POST /open': {
           if (!local) throw new HttpError(403, '이 기기에서는 열 수 없습니다. Mac에서 열어 주세요.');
