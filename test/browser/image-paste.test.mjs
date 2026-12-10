@@ -431,6 +431,28 @@ for(const surface of ['compose','reply'])for(const method of ['picker','drop'])t
   }finally{await f.close();}
 });
 
+for(const surface of ['compose','reply'])test(`simultaneous ordinary uploads preserve every path in ${surface}`,{timeout:30000},async()=>{
+  const f=await fixture();try{
+    if(surface==='reply'){
+      await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');
+      f.field='.reply-box textarea';await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+    }
+    const button=surface==='compose'?'.cmp-actions .primary':'.reply-tools .primary';
+    await f.page.keyboard.type('@측정 replace tail');
+    await f.page.$eval(f.field,el=>el.setSelectionRange(4,11));
+    for(let n=0;n<4;n++)await attachFiles(f,n%2?'drop':'picker',[{name:`file${n}.txt`,type:'text/plain'}]);
+    await wait(()=>f.uploads.length===4);assert.ok(await f.page.$eval(button,el=>el.disabled));
+    for(let n=3;n>=0;n--)f.uploads[n].finish(201,`/fixture/uploads/file${n}.txt`);
+    await f.page.waitForFunction(button=>!document.querySelector(button)?.disabled,{},button);
+    const text=await f.page.$eval(f.field,el=>el.value);
+    for(let n=0;n<4;n++)assert.ok(text.includes(`\`/fixture/uploads/file${n}.txt\``),text);
+    assert.ok(text.includes('tail'));assert.equal(text.includes('replace'),false);
+    await f.page.click(button);await wait(()=>f.sends.length===1);
+    for(let n=0;n<4;n++)assert.ok(f.sends[0].text.includes(`\`/fixture/uploads/file${n}.txt\``));
+    assert.deepEqual(f.errors,[]);
+  }finally{await f.close();}
+});
+
 for(const method of ['picker','drop'])test(`mixed file upload gate ${method} remains blocked when image finishes first`,{timeout:30000},async()=>{
   const f=await fixture();try{
     await f.page.keyboard.type('@측정 첨부 확인');

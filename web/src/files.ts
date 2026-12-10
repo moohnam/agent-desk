@@ -89,12 +89,17 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
     const end = focused ? ta.selectionEnd : value.length;
     const before = value.slice(0, at), after = value.slice(end);
     const text = `${before && !/\s$/.test(before) ? ' ' : ''}${raw ?? pathText(paths)}${/^\s/.test(after) ? '' : ' '}`;
+    // Uploads can complete in one React batch; the next insert needs the updated text and caret.
+    const next = before + text + after;
+    latest.current.value = next;
     if ('replaceRange' in ta) {
       ta.replaceRange(at, end, text);
       ta.focus();
     } else {
-      onChange(before + text + after);
       const pos = at + text.length;
+      ta.value = next;
+      ta.setSelectionRange(pos, pos);
+      onChange(next);
       requestAnimationFrame(() => { if (inputRef.current === ta) { ta.focus(); ta.setSelectionRange(pos, pos); } });
     }
   };
