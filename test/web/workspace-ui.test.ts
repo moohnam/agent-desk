@@ -1814,8 +1814,8 @@ test('completion notifications use the latest streamed snapshot and older cards 
 
 test('thread header keeps default effort when the session event remains outside recent thread history', () => {
   const x = threadTitleHarness(), lookup = createModelLookup();
-  const started = {id: 1, task_id: 'task', kind: 'status', payload: {state: 'started', detail: {model: 'claude-opus-5-5', reasoning_effort: 'medium'}}} as HubEvent;
-  const recent = Array.from({length: 500}, (_, i) => ({id: i + 2, task_id: 'task', kind: 'assistant', payload: {text: 'fixture'}} as HubEvent));
+  const started = {id: 1, task_id: 'task', session_id: 'session', ts: '2026-12-10T00:00:00Z', kind: 'status', payload: {state: 'started', detail: {model: 'claude-opus-5-5', reasoning_effort: 'medium'}}} satisfies HubEvent;
+  const recent = Array.from({length: 500}, (_, i) => ({id: i + 2, task_id: 'task', session_id: 'session', ts: '2026-12-10T00:00:00Z', kind: 'assistant', payload: {text: 'fixture'}} satisfies HubEvent));
   const observations = lookup([started, ...recent], recent);
   const observation = observations.get('task');
   const text = (node: any): string => typeof node === 'string' ? node : !node || typeof node !== 'object' ? '' : [node.props?.children].flat(Infinity).map(text).join('');
