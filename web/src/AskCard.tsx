@@ -117,7 +117,7 @@ export function AskCard({ post, approval, onError }: {
         ))}
         {outcome !== 'answered' && (
           <div className="approve-actions"><span className="resolution no">
-            {outcome === 'replied' ? '답글로 답함' : outcome === 'empty' ? '답 없이 넘어감' : outcome === 'skipped' ? '답하지 않음' : outcome === 'cancelled' ? '취소됨' : '닫힘'}
+            {outcome === 'replied' ? '입력창에서 답함' : outcome === 'empty' ? '답 없이 넘어감' : outcome === 'skipped' ? '답하지 않음' : outcome === 'cancelled' ? '취소됨' : '닫힘'}
           </span></div>
         )}
       </div>
@@ -178,7 +178,7 @@ export function AskCard({ post, approval, onError }: {
             ) : inReply ? (
               <div>
                 <button className="link" disabled={busy || sending} data-question={i === 0 && opts.length === 0 ? approval!.id : undefined}
-                  onClick={() => write(q.question)}>답글창에서 답하기</button>
+                  onClick={() => write(q.question)}>입력창에서 답하기</button>
                 {pick.other && <div className="resolution">작성한 답: {pick.other}</div>}
               </div>
             ) : <textarea {...inputProps} rows={2} onChange={(e) => set(i, x => ({ ...x, other: e.target.value }))} />)}

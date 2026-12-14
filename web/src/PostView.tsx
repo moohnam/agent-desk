@@ -206,7 +206,7 @@ function PostViewInner(props: Props) {
           <span className="name">{props.speaker?.name ?? author(post, task)}</span>
           {post.kind !== 'user' && model && !props.speaker && <span className="handle">{modelShort(model)}</span>}
           {tag}
-          {props.draft && <span className="draft-badge" title="이 작업에 보내지 않은 답글이 있습니다 (이 기기에 저장됨)"><PenLine /> 작성 중</span>}
+          {props.draft && <span className="draft-badge" title="이 작업에 전송하지 않은 메시지가 있습니다 (이 기기에 저장됨)"><PenLine /> 작성 중</span>}
           <span className="spacer" />
           <time className="time" dateTime={postTime} title={`${post.event.edited_at ? '수정 ' : ''}${new Date(postTime).toLocaleString('ko-KR')}`}>
             <RelTime iso={postTime} />
@@ -371,7 +371,7 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
                 pick(i, '');
               }}><span className="mark">{custom ? '●' : '○'}</span><span>기타</span></button>}
           </div>}
-          {!locked && (inReply ? <button className="link" onClick={() => write(q.title)}>답글창에서 답하기</button>
+          {!locked && (inReply ? <button className="link" onClick={() => write(q.title)}>입력창에서 답하기</button>
             : (!q.options.length || custom) && <textarea className="input" rows={2} aria-label={q.title} placeholder="답 입력…" value={picks[i] ?? ''}
               ref={element => { if (element && focusOther.current === i) { focusOther.current = undefined; element.focus(); } }}
               onChange={event => pick(i, event.target.value)} />)}
@@ -384,7 +384,7 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
           <button className="yes" disabled={!text} onClick={submit}>답하기</button>
         </div>
       )}
-      {locked && <div className="resolution muted">{answer !== undefined ? '답함' : waiting ? (waiting.async_question_id === post.id ? `“${waiting.text}” 답변 대기 중` : '답글 대기 중 · 대기열에서 확인하거나 취소할 수 있습니다') : sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : pending === undefined ? '질문별 미답 상태를 확인하려면 서버를 업데이트해 주세요' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
+      {locked && <div className="resolution muted">{answer !== undefined ? '답함' : waiting ? (waiting.async_question_id === post.id ? `“${waiting.text}” 답변 대기 중` : '메시지 전송 대기 중 · 대기열에서 확인하거나 취소할 수 있습니다') : sent ? (questions.length > 1 ? '답변을 모두 보냈습니다' : `“${sent}” 보냄`) : pending === undefined ? '질문별 미답 상태를 확인하려면 서버를 업데이트해 주세요' : '지금 답을 기다리는 질문이 아닙니다'}</div>}
     </div>
   );
 }
@@ -417,7 +417,7 @@ function QuestionCard({ post, question, full, onToggle, onError }: {
         </div>
       ) : (
         <div className="answer" onClick={(e) => e.stopPropagation()}>
-          <button className="link" data-question={question!.id} onClick={() => write(String(p.text ?? '에이전트의 질문'))}>답글창에서 답하기</button>
+          <button className="link" data-question={question!.id} onClick={() => write(String(p.text ?? '에이전트의 질문'))}>입력창에서 답하기</button>
         </div>
       )}
     </div>

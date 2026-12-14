@@ -78,7 +78,7 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
   const toggle = (id: number) => setExpanded((prev) => { const next = new Set(prev); if (!next.delete(id)) next.add(id); return next; });
   const promote = async (target: { taskId: string; queuedId: string } | null) => {
     if (!target) return;
-    try { await api.sendQueuedNow(target.taskId, target.queuedId); if (mounted.current) setNote('방금 대기열에 넣은 질문을 바로 보냈습니다.'); }
+    try { await api.sendQueuedNow(target.taskId, target.queuedId); if (mounted.current) setNote('방금 대기열에 넣은 질문을 바로 전송했습니다.'); }
     catch (error) { onError(error instanceof Error ? error.message : String(error)); }
   };
   const submit = async (fromShortcut = false) => {
@@ -107,7 +107,7 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
         if (mounted.current) { setText(''); onSourcesSent(ids); }
       }
       if (mounted.current) { setReceived(result.task); setTaskId(result.task.id); setNote(result.queued_id
-        ? fromShortcut ? '대기열에 넣었습니다. 입력을 바꾸지 않고 ⌘/Ctrl+Enter를 한 번 더 누르면 지금 보냅니다.' : '대기열에 넣었습니다.'
+        ? fromShortcut ? '대기열에 넣었습니다. 입력을 바꾸지 않고 ⌘/Ctrl+Enter를 한 번 더 누르면 즉시 전송합니다.' : '대기열에 넣었습니다.'
         : ''); }
       if (request !== null) await promote(shortcut.current.finish(request, result.queued_id));
     } catch (error) {
@@ -146,13 +146,13 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
       {(task?.queued?.length ?? 0) > 0 && <ol className="queued" aria-label="대기 중인 채널 질문">{task!.queued.map((q, i) => <li key={q.id}>
         <span className="n">대기 {i + 1}</span><span className="t" title={q.text}>{q.text}</span>
         {q.channel_entry_count !== undefined && <span className="small">자료 {q.channel_entry_count}개</span>}
-        <button className="link" onClick={() => void promote({ taskId: task!.id, queuedId: q.id })}>지금 보내기</button>
+        <button className="link" onClick={() => void promote({ taskId: task!.id, queuedId: q.id })}>지금 전송</button>
         <button className="link" onClick={() => { shortcut.current.reset(); void api.cancelQueued(task!.id, q.id).catch((error) => onError(error.message)); }}>취소</button>
       </li>)}</ol>}
       <ReplyComposer value={text} onChange={(value) => { edited(); setText(value); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onBrowse} onBlur={() => shortcut.current.reset()}
         inputRef={inputRef} projects={projects} tasks={[...tasks.values()]} completionTask={task??undefined} completionProject={projects.find(p=>p.id===projectId)}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : sources.size ? '선택한 글에 대해 질문하거나 정리를 요청하세요…' : '이전 대화에 이어 질문하세요…'}
-        submitLabel={busy ? '보내는 중…' : answerTarget ? '답변 반영' : task?.status === 'running' ? '대기' : '보내기'}
+        submitLabel={busy ? '전송 중…' : answerTarget ? '답변 반영' : task?.status === 'running' ? '대기' : '전송'}
         submitDisabled={busy || !channel || !text.trim() || (!task && !projects.some(p => p.id === projectId))}
         onSendClick={() => void submit()} stopRef={stopRef}
         onStop={task?.status === 'running' ? () => void api.interrupt(task.id).catch(error => onError(error.message)) : undefined}>

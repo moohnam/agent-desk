@@ -182,7 +182,7 @@ export class ExternalSessions {
     this.core.addEvent(sessionId, task.id, 'status', { kind: 'status', state: 'handoff', detail: {
       engine, engine_session_id: found.id, cwd, imported: history.length,
     } });
-    const note = `터미널 ${ENGINE_LABEL[engine]} 세션을 넘겨받았습니다${history.length ? ` (기록 ${history.length}건)` : ''}. 답글을 쓰면 같은 대화로 이어집니다.`;
+    const note = `터미널 ${ENGINE_LABEL[engine]} 세션을 넘겨받았습니다${history.length ? ` (기록 ${history.length}건)` : ''}. 메시지를 전송하면 같은 대화로 이어집니다.`;
     this.core.addEvent(sessionId, task.id, 'assistant', { text: a.summary?.trim() ? `${note}\n\n${a.summary.trim()}` : note, via: 'handoff' });
     this.core.setStatus(task.id, sessionId, 'idle');
     return { task: this.core.taskView(this.core.store.getTask(task.id)!), sessionId: found.id, imported: history.length, already: false };

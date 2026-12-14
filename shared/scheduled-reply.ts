@@ -4,8 +4,8 @@ import { InputLimitError } from './input-limits.ts';
 const scheduleStart = /(?<!\S)#later\s*\{/i;
 
 export const hasScheduledReply = (text: string) => scheduleStart.test(text) && scheduleStart.test(codeMask(text));
-export const scheduledReplyHint = '#later {시각}은 스레드 답글에서 예약으로 보내세요';
-export const scheduledReplyPlainText = '예약할 메시지는 본문으로 작성해 주세요. 스킬·외부 조회·실행 설정 태그는 일반 답글에서 사용할 수 있습니다';
+export const scheduledReplyHint = '#later {시각}은 스레드 입력창에서 전송을 예약할 때 사용하세요';
+export const scheduledReplyPlainText = '예약할 메시지는 본문으로 작성해 주세요. 스킬·외부 조회·실행 설정 태그는 일반 메시지에서 사용할 수 있습니다';
 
 export function scheduledReplyInstant(value: unknown) {
   if (typeof value !== 'string' || !/^\d{4}-/.test(value)) return NaN;

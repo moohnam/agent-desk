@@ -868,7 +868,7 @@ test('a gateway forwards its scheduled reply after the due time without falling 
   const scheduled_at=new Date(Date.now()+2000).toISOString();
   const session_id=f.runtime.hub.store.latestSession(task.id)!.id;
   const op={id:randomUUID(),method:'POST',path:`/tasks/${task.id}/scheduled-replies`,body:{text:'continue',scheduled_at,session_id}};
-  assert.throws(()=>links.enqueue(link.id,{ ...op,path:`/tasks/${task.id}/messages`,body:{text:'#now\n#later {+2m} continue'} }),/예약으로/);
+  assert.throws(()=>links.enqueue(link.id,{ ...op,path:`/tasks/${task.id}/messages`,body:{text:'#now\n#later {+2m} continue'} }),/스레드 입력창에서 전송을 예약/);
   links.enqueue(link.id,op);
   assert.equal(f.runtime.hub.store.scheduledReplies(task.id).length,0);
   t.mock.timers.tick(3000);

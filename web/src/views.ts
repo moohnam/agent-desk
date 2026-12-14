@@ -116,7 +116,7 @@ export function viewColumns(view: Exclude<View, 'custom'>, tasks: Map<string, Ta
       { id: 'v:s:wait', title: '응답 대기', note: '승인·질문을 기다리는 작업', filter: { taskIds: ids('wait') } },
       { id: 'v:s:run', title: '실행 중', note: '실행 중이거나 서브 에이전트가 일하는 작업', filter: { taskIds: ids('run') } },
       { id: 'v:s:trouble', title: '멈춤·오류', note: '오류 · 3분 넘게 응답 없음', filter: { taskIds: ids('trouble') } },
-      { id: 'v:s:draft', title: '작성 중', note: '보내지 않은 답글이 있는 작업', filter: { taskIds: ids('draft') } },
+      { id: 'v:s:draft', title: '작성 중', note: '전송하지 않은 메시지가 있는 작업', filter: { taskIds: ids('draft') } },
       { id: 'v:s:done', title: '완료', note: '끝났거나 다음 지시를 기다리는 작업', filter: { taskIds: ids('done') } },
     ];
     return cols.map((c) => ({ ...c, byTask: byTask[c.id] ?? true }));

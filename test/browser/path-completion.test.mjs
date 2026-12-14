@@ -131,7 +131,7 @@ test('composer completes project folders and body paths using the runner filesys
     await editor.keyboard.press('Tab');
     assert.equal(await editor.$eval(field,node=>node.value),'#gpt-6.4-sol ');
     // A model change alone is immediate on a running task. Ordinary text is queued.
-    await editor.waitForFunction(selector=>document.querySelector(selector)?.textContent==='답글',{},button);
+    await editor.waitForFunction(selector=>document.querySelector(selector)?.textContent==='전송',{},button);
     await editor.keyboard.type('hello');
     await editor.waitForFunction(selector=>document.querySelector(selector)?.textContent==='대기',{},button);
     const [posted]=await Promise.all([

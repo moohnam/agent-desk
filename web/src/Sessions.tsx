@@ -46,14 +46,14 @@ export function SessionsPanel({ tasks, onOpen }: {
         <time dateTime={lastActive(t)}>{relTime(lastActive(t))}</time>
       </>}
       {confirm === t.id ? null : closable ? (
-        <button className="icon-btn" title="세션 닫기: 기록은 남고, 답글을 보내면 이어서 재개" aria-label="세션 닫기" onClick={() => close(t)}><X /></button>
+        <button className="icon-btn" title="세션 닫기: 기록은 남고, 메시지를 전송하면 이어서 재개" aria-label="세션 닫기" onClick={() => close(t)}><X /></button>
       ) : <span />}
     </li>
   );
   return (
     <div className="sessions">
       <h3>열린 세션 {open.length}개</h3>
-      <p className="muted small">데스크가 띄운 엔진 프로세스입니다. 닫아도 기록은 남고, 답글을 보내면 같은 대화로 다시 시작합니다.
+      <p className="muted small">데스크가 띄운 엔진 프로세스입니다. 닫아도 기록은 남고, 메시지를 전송하면 같은 대화로 다시 시작합니다.
         {' '}한가한 세션은 30분 뒤 저절로 닫힙니다.</p>
       {open.length ? <ul>{open.map((t) => row(t, true))}</ul> : <p className="muted">열린 세션이 없습니다.</p>}
       {terminal.length > 0 && <>

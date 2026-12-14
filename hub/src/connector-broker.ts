@@ -19,7 +19,7 @@ interface JobRow {
   acknowledged: number; consumed: number;
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
-const EXPIRED_GRANT_MESSAGE = '이 요청의 외부 조회 권한이 만료되었습니다. 원래 요청을 보낸 허브의 대화 입력창에서 다시 보내세요. 대기 메시지가 있다면 먼저 내용을 복사하고 해당 메시지를 취소하세요. ‘지금 보내기’만 다시 눌러서는 갱신되지 않습니다';
+const EXPIRED_GRANT_MESSAGE = '이 요청의 외부 조회 권한이 만료되었습니다. 원래 요청을 보낸 허브의 대화 입력창에서 다시 보내세요. 대기 메시지가 있다면 먼저 내용을 복사하고 해당 메시지를 취소하세요. ‘지금 전송’만 다시 눌러서는 갱신되지 않습니다';
 const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\u0000-\u001f]/.test(value);
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';

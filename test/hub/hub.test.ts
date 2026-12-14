@@ -149,7 +149,7 @@ test('scheduled replies support cancel and send now without changing plain later
   assert.throws(() => hub.scheduleReply(taskId, 'invalid', '+010000-01-01T00:00:00.000Z'), /형식/);
   assert.throws(() => hub.scheduleReply(taskId, 'invalid', at, undefined, 'replaced'), /세션이 바뀌었습니다/);
   for (const text of ['#later {+2m} continue', '진행 #later {+5m} 상황', '진행 상황 #later {+5}']) {
-    assert.throws(() => hub.sendMessage(taskId, text), /예약으로/);
+    assert.throws(() => hub.sendMessage(taskId, text), /스레드 입력창에서 전송을 예약/);
   }
   hub.cancelQueued(taskId, cancelled.queued_id);
   hub.sendQueuedNow(taskId, immediate.queued_id);
