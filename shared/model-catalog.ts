@@ -127,8 +127,9 @@ export function catalogsForTarget(runners: RunnerModelCatalog[], target?: {runne
   if (target?.rootPath) {
     const address=/^([^/]+):(?:\/|~\/)/.exec(target.rootPath)?.[1];
     if (address) {
-      const exact=runners.filter(r=>r.label===address);
-      const matches=exact.length?exact:runners.filter(r=>r.label.split('@').at(-1)===address);
+      const remotes=runners.filter(r=>r.runnerId.startsWith('remote-'));
+      const exact=remotes.filter(r=>r.label===address);
+      const matches=exact.length?exact:remotes.filter(r=>r.label.split('@').at(-1)===address);
       return matches.map(r=>r.catalogs);
     }
     return runners.filter(r=>!r.runnerId.startsWith('remote-')).map(r=>r.catalogs);

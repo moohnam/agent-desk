@@ -20,7 +20,7 @@ import {
 import type { Approval, ChannelMessageInput, MessageReceipt, NoteContext, Settings, TaskView } from '../../shared/api.ts';
 import type { UserPayload } from '../../shared/events.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
-import { normalizeTagInput } from '../../shared/tag-syntax.ts';
+import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
 import { hasScheduledReply, scheduledReplyHint, scheduledReplyInstant, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { channelContext, channelPrompt } from './channel-context.ts';
 import { DeskCore, OWNER } from './core.ts';
@@ -528,6 +528,8 @@ export class Hub extends DeskCore {
     const route = parseComposeTarget(text);
     if (hasScheduledReply(route.text)) throw new HttpError(400, scheduledReplyHint);
     const mention = route.mention;
+    // Check size and Markdown depth before an invalid or unknown path can mask an input error.
+    if (mention?.path) codeMask(text);
     if (mention?.no && mention.path) throw new HttpError(400, '작업 번호와 경로는 함께 쓸 수 없습니다');
     const path = mention?.path ? this.projectPath(mention.path) : undefined;
     let project = mention && this.store.findProjectByName(mention.name);
