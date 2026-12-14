@@ -19,8 +19,6 @@ export interface HandoffState {
   /** The panel shows (instead of the reply box), and the thread's posts get checkboxes. */
   open: boolean;
   stage: 'pick' | 'edit' | 'confirm';
-  /** Missing in older drafts: restart the current thread, as before. */
-  destination?: 'restart' | 'fork';
   /** Reuse this exact operation after an acknowledgement is lost, including after reload. */
   forkDelivery?: { id: string; text: string };
   /** Event ids of the picked posts. */
@@ -38,6 +36,12 @@ export interface HandoffState {
 
 const key = (taskId: string) => `handoff:${taskId}`;
 const listeners = new Set<() => void>();
+const activeDeliveries = new Set<string>();
+export const handoffDelivering = (taskId: string) => activeDeliveries.has(taskId);
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
 const emit = () => listeners.forEach((l) => l());
 
 export const getHandoff = (taskId: string) => getDraft<HandoffState>(key(taskId));
@@ -71,7 +75,7 @@ export const pickable = (e: HubEvent) => quoteEvent(e) !== null;
 /** The task's handoff state, kept in step with this window and the others. */
 export function useHandoff(taskId: string | null): HandoffState | undefined {
   useDraftSync(taskId ? key(taskId) : '', emit);
-  return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); },
+  return useSyncExternalStore(subscribe,
     () => (taskId ? getHandoff(taskId) : undefined));
 }
 
@@ -88,7 +92,9 @@ export function HandoffPanel({ task, state: s, model, events, onError, onDone }:
   const summaryInput = useRef<HTMLTextAreaElement>(null);
   const finalInput = useRef<HTMLTextAreaElement>(null);
   const up = (patch: Partial<HandoffState>) => updateHandoff(task.id, patch);
-  const [sending, setSending] = useState(false);
+  const [requesting, setRequesting] = useState(false);
+  const delivering = useSyncExternalStore(subscribe, () => handoffDelivering(task.id));
+  const sending = requesting || delivering;
   const running = busy(task);
   const queuedRequest = (task.queued ?? []).some((q) => q.kind === 'handoff');
   const queuedReset = (task.queued ?? []).some((q) => q.kind === 'reset');
@@ -108,12 +114,12 @@ export function HandoffPanel({ task, state: s, model, events, onError, onDone }:
 
   const request = async (a: { picked?: number[]; feedback?: string; current?: string }) => {
     const after = events.reduce((m, e) => Math.max(m, e.id), 0);
-    setSending(true);
+    setRequesting(true);
     try {
       await api.requestHandoff(task.id, a);
       up({ after, ...(a.feedback ? {} : { stage: 'edit' as const }) });
     } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
-    finally { setSending(false); }
+    finally { setRequesting(false); }
   };
 
   // The picked posts' whole text for the appendix (the thread may hold them clipped or not at all).
@@ -132,11 +138,13 @@ export function HandoffPanel({ task, state: s, model, events, onError, onDone }:
   const composed = handoffMessage(s.summary, s.appendix && quotes?.ids === ids ? quotes.posts : [], s.next);
   const final = s.forkDelivery?.text ?? s.final ?? composed;
 
-  const deliver = async () => {
-    if (!final.trim() || sending) return;
-    setSending(true);
+  const deliveryDisabled = sending || !appendixReady || !final.trim();
+  const deliver = async (destination: 'restart' | 'fork') => {
+    if (deliveryDisabled || handoffDelivering(task.id) || (destination === 'restart' && s.forkDelivery)) return;
+    activeDeliveries.add(task.id);
+    emit();
     try {
-      if (s.destination === 'fork') {
+      if (destination === 'fork') {
         const delivery = s.forkDelivery ?? { id: workspaceOperationId(), text: final };
         up({ forkDelivery: delivery });
         const r = await api.forkContext(task.id, delivery.text, delivery.id);
@@ -148,7 +156,7 @@ export function HandoffPanel({ task, state: s, model, events, onError, onDone }:
         onDone(r.queued ? '지금 턴이 끝나면 새 세션으로 넘깁니다. 대기열에서 취소할 수 있습니다.' : '새 세션에서 정리본으로 이어 갑니다.');
       }
     } catch (e) {
-      if (s.destination === 'fork' && e instanceof SharedPending) {
+      if (destination === 'fork' && e instanceof SharedPending) {
         setHandoff(task.id, null);
         onDone(e.message);
       } else {
@@ -156,7 +164,7 @@ export function HandoffPanel({ task, state: s, model, events, onError, onDone }:
         onError(e instanceof Error ? e.message : String(e));
       }
     }
-    finally { setSending(false); }
+    finally { activeDeliveries.delete(task.id); emit(); }
   };
 
   const engine = ENGINE_LABEL[engineOf(task.engine)];
@@ -229,13 +237,6 @@ export function HandoffPanel({ task, state: s, model, events, onError, onDone }:
       {s.stage === 'confirm' && (<>
         {s.forkDelivery && <div className="reply-note">전달 결과를 확인하는 중입니다. 다시 누르면 같은 요청의 결과를 확인합니다.</div>}
         <div className="handoff-opts">
-          <label>이어서 시작할 곳{' '}
-            <select className="input" aria-label="이어서 시작할 곳" value={s.destination ?? 'restart'} disabled={sending || !!s.forkDelivery}
-              onChange={(e) => up({ destination: e.target.value as 'restart' | 'fork' })}>
-              <option value="restart">현재 스레드에서 재시작</option>
-              <option value="fork">새 스레드로 포크 (원본 보존)</option>
-            </select>
-          </label>
           <label><input type="checkbox" checked={s.appendix} disabled={!s.picked.length || sending || !!s.forkDelivery}
             onChange={(e) => up({ appendix: e.target.checked })} /> 부록: 고른 글 원문 넣기 ({s.picked.length}개)</label>
           <input className="input" value={s.next} disabled={sending || !!s.forkDelivery} placeholder="이어서 할 일 (비워도 됨)" onChange={(e) => up({ next: e.target.value })} />
@@ -245,20 +246,20 @@ export function HandoffPanel({ task, state: s, model, events, onError, onDone }:
             <button className="link" disabled={sending || !!s.forkDelivery} onClick={() => up({ final: null })}>다시 구성</button></div>
         )}
         <ResizableEditor inputRef={finalInput} rows={12} heightKind="handoff">{({ id, rows }) => <div className="cmp-field">
-          <textarea ref={finalInput} id={id} className="input handoff-text" rows={rows} value={appendixReady ? final : '원문을 불러오는 중…'} readOnly={!appendixReady || !!s.forkDelivery}
+          <textarea ref={finalInput} id={id} className="input handoff-text" rows={rows} value={appendixReady ? final : '원문을 불러오는 중…'} readOnly={sending || !appendixReady || !!s.forkDelivery}
             aria-label="새 세션에 전달할 메시지" onChange={(e) => up({ final: e.target.value })} />
         </div>}</ResizableEditor>
         <div className="reply-note">
           새 세션: {engine}{model ? ` · ${modelShort(model)}` : ''}{task.model && !modelMatches(task.model,model) ? ` → ${modelLabel(task.model)}` : ''}
           {task.effort ? ` · effort ${task.effort}` : ''}{task.permission_mode ? ` · ${MODE_LABEL[task.permission_mode]}` : ''}
-          {' · '}{s.destination === 'fork' ? '원래 스레드와 세션을 보존하고 이 메시지로 새 스레드를 바로 시작합니다.'
-            : running ? '지금 턴이 끝나면 넘깁니다.' : '지금 세션을 닫고 이 메시지로 새 세션을 시작합니다.'} 새 세션의 에이전트는 이 메시지만 받습니다.
+          {' · '}포크하면 원래 스레드를 보존하고 새 스레드를 시작합니다. 재구성하면 {running ? '지금 턴이 끝난 뒤 ' : ''}현재 스레드에서 새 세션을 시작합니다. 새 세션의 에이전트는 이 메시지만 받습니다.
         </div>
         <div className="reply-tools">
           <button className="link" disabled={sending || !!s.forkDelivery} onClick={() => up({ stage: 'edit' })}>← 정리본</button>
           <span className="spacer" />
-          <button className="btn primary" disabled={sending || !appendixReady || !final.trim()} onClick={() => void deliver()}>
-            {s.destination === 'fork' ? s.forkDelivery ? '전달 결과 다시 확인' : '새 스레드로 포크' : running ? '전달 (턴 끝난 뒤)' : '전달'}</button>
+          <button className="btn" disabled={deliveryDisabled} onClick={() => void deliver('fork')}>
+            {s.forkDelivery ? '포크 결과 다시 확인' : '포크'}</button>
+          <button className="btn primary" disabled={deliveryDisabled || !!s.forkDelivery} onClick={() => void deliver('restart')}>재구성</button>
         </div>
       </>)}
     </div>

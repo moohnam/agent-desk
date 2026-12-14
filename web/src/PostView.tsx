@@ -3,6 +3,7 @@ import { MessageLinkMenu } from './MessageLinkMenu.tsx';
 import { createPortal } from 'react-dom';
 import { imeKey } from './keys.ts';
 import { useAnswerWriter, answerOperation } from './answerComposer.tsx';
+import {RequestDirection} from './RequestGrants.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
 import { openLink } from './documentLinks.ts';
 import { Bookmark, ChevronRight, Paperclip, PenLine, Trash2 } from 'lucide-react';
@@ -229,7 +230,9 @@ function PostViewInner(props: Props) {
         {post.kind === 'user' && p.handoff === 'reset' && <div className="replying">↻ 새 세션: 이전 대화 없이 이 정리본으로 이어 갑니다</div>}
         {post.kind === 'user' && p.forked_from && <div className="replying">⑂ {p.forked_from.seq ? `#${p.forked_from.seq} ` : ''}“{p.forked_from.title}”에서 포크</div>}
 
-        {canEditNote && editing ? <NoteEditor post={post} onClose={() => setEditing(false)} onError={props.onError} /> : post.kind === 'approval' && isAsk(p.toolName) ? (
+        {canEditNote && editing ? <NoteEditor post={post} onClose={() => setEditing(false)} onError={props.onError} /> : post.kind === 'approval' && approval && window.__AGENT_DESK_THREAD_WINDOW__ && window.__AGENT_DESK_WINDOWS__ ? (
+          <button className="btn" onClick={() => { void window.__AGENT_DESK_WINDOWS__!.openMain({ queue: true }).catch(error => props.onError?.(String(error))); }}>메인 창에서 승인 요청 보기</button>
+        ) : post.kind === 'approval' && isAsk(p.toolName) ? (
           <AskCard post={post} approval={approval} onError={props.onError} />
         ) : post.kind === 'approval' ? (
           <ApprovalCard task={task} onError={props.onError} post={post} approval={approval} unsettled={props.unsettled} expanded={expanded} onAllow={props.onAllow} onDeny={props.onDeny} />
@@ -273,6 +276,7 @@ function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDe
     <div className={`approve-card${outcome ? ' resolved' : ''}`}>
       {p.toolName === REQUEST_TOOL ? (<>
         <div className="what" title={p.input?.title}>{p.input?.to}에게 {outcome ? '보낼 질문' : '질문을 보내려 합니다'}</div>
+        <RequestDirection pair={approval?.input?.request_pair ?? p.input?.request_pair}/>
         <RequestMessage text={String(p.input?.description ?? '')} taskId={post.taskId} onError={onError} />
       </>) : (<>
         <div className="what">{p.toolName} {outcome ? '실행 요청' : '실행을 요청합니다'}</div>

@@ -268,7 +268,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       return res.end();
     }
     const local = client.kind === 'local';
-    const previewOwner = client.kind === 'device' ? `device/${client.device.id}` : client.kind;
+    const clientPrincipal = client.kind === 'device' ? `device/${client.device.id}` : client.kind;
 
     try {
       if (parts[0] === 'api' && parts[1] === 'connectors') {
@@ -315,7 +315,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           if(url.pathname==='/api/github/render'){
             if(typeof input.task_id!=='string'||typeof input.source!=='string')throw new HttpError(400,'작업을 선택해 주세요');
             const file=await githubPrRender(input.id,input.path,input.login);
-            const href=await previews.snapshot(input.source,input.task_id,file.name,file.bytes,()=>client.kind==='local',previewOwner,async asset=>(await githubPrRender(input.id,input.path,input.login,asset)).bytes);
+            const href=await previews.snapshot(input.source,input.task_id,file.name,file.bytes,()=>client.kind==='local',clientPrincipal,async asset=>(await githubPrRender(input.id,input.path,input.login,asset)).bytes);
             return send(res,200,{href});
           }
           if (url.pathname === '/api/github/diff') return send(res,200,await githubPrDiff(input.url,input.login,input.repositories));
@@ -405,7 +405,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '문서 요청 형식이 잘못되었습니다.');
         if (typeof body.id!=='string'||typeof body.version!=='string'||!/^[a-f0-9]{64}$/.test(body.version))
           throw new HttpError(400,'확인한 문서 버전이 필요합니다.');
-        const document=await previews.interactive(body.id,body.version,previewOwner);
+        const document=await previews.interactive(body.id,body.version,clientPrincipal);
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         res.setHeader('cache-control','no-store');
         return send(res,200,document);
@@ -424,8 +424,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const b=await readJson(req);
         if(typeof b.source!=='string'||typeof b.task_id!=='string'||!b.task_id)throw new HttpError(400,'작업공간과 작업 ID가 필요합니다');
         const source=b.source||workspaces.legacyOwner('task',b.task_id)||localAuthorityId;
-        if(source){const result=await workspaces.trustedCall(source,'/v1/code-view',{...b,openingOwner:previewOwner});return send(res,result.status,result.body);}
-        return send(res,200,await taskCodeView(hub,b,false,previewOwner));
+        if(source){const result=await workspaces.trustedCall(source,'/v1/code-view',{...b,openingOwner:clientPrincipal});return send(res,result.status,result.body);}
+        return send(res,200,await taskCodeView(hub,b,false,clientPrincipal));
       }
       if(req.method==='POST'&&url.pathname==='/api/code-render') {
         const b=await readJson(req);
@@ -433,19 +433,19 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const source=b.source||workspaces.legacyOwner('task',b.task_id)||localAuthorityId;
         let result:import('../../shared/code-view.ts').CodeViewResult;
         if(source){
-          const response=await workspaces.trustedCall(source,'/v1/code-view',{...b,renderFile:true,openingOwner:previewOwner});
+          const response=await workspaces.trustedCall(source,'/v1/code-view',{...b,renderFile:true,openingOwner:clientPrincipal});
           if(response.status!==200)return send(res,response.status,response.body);
           result=response.body as typeof result;
-        }else result=await taskCodeView(hub,{...b,renderFile:true},false,previewOwner);
+        }else result=await taskCodeView(hub,{...b,renderFile:true},false,clientPrincipal);
         if(!result.rendered)throw new HttpError(409,'허브와 러너를 업데이트한 뒤 다시 렌더링해 주세요');
         if(b.expectedCommit!==result.commit||b.expectedBase!==result.baseId||b.expectedTarget!==result.targetId||(!result.commit&&!result.baseId&&b.expectedHead!==result.head))
           throw new HttpError(409,'코드 비교 기준이 바뀌었습니다. 코드뷰를 새로고침해 주세요');
         const token=access.token;
         const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))&&(!source||workspaces.list().some(w=>w.id===source));
-        const href=await previews.snapshot(b.source,b.task_id,result.rendered.name,Buffer.from(result.rendered.base64,'base64'),allowed,previewOwner,async renderAsset=>{
+        const href=await previews.snapshot(b.source,b.task_id,result.rendered.name,Buffer.from(result.rendered.base64,'base64'),allowed,clientPrincipal,async renderAsset=>{
           let asset:import('../../shared/code-view.ts').CodeViewResult;
-          if(source){const response=await workspaces.trustedCall(source,'/v1/code-view',{task_id:b.task_id,renderResource:result.rendered!.resource,renderAsset,openingOwner:previewOwner});if(response.status!==200)throw new HttpError(response.status,'부속 파일을 읽지 못했습니다');asset=response.body as typeof asset;}
-          else asset=await taskCodeView(hub,{task_id:b.task_id,renderResource:result.rendered!.resource,renderAsset},false,previewOwner);
+          if(source){const response=await workspaces.trustedCall(source,'/v1/code-view',{task_id:b.task_id,renderResource:result.rendered!.resource,renderAsset,openingOwner:clientPrincipal});if(response.status!==200)throw new HttpError(response.status,'부속 파일을 읽지 못했습니다');asset=response.body as typeof asset;}
+          else asset=await taskCodeView(hub,{task_id:b.task_id,renderResource:result.rendered!.resource,renderAsset},false,clientPrincipal);
           if(!asset.rendered||asset.rendered.revision!==result.rendered!.revision)throw new HttpError(409,'문서의 비교 기준이 바뀌었습니다');
           return Buffer.from(asset.rendered.base64,'base64');
         });
@@ -454,7 +454,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       if(req.method==='POST'&&url.pathname==='/api/preview/text') {
         const b=await readJson(req);
         if(typeof b.id!=='string'||typeof b.before!=='number')throw new HttpError(400,'텍스트 미리보기와 위치가 필요합니다');
-        return send(res,200,await previews.textPage(b.id,b.before,previewOwner));
+        return send(res,200,await previews.textPage(b.id,b.before,clientPrincipal));
       }
       if (req.method === 'POST' && url.pathname === '/api/preview') {
         const b=await readJson(req);
@@ -465,7 +465,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const token=access.token;
         const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))
           && (!source||workspaces.list().some(w=>w.id===source));
-        const document=await previews.prepare(b.href.startsWith('/_code_snapshot/')?b.source:source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,previewOwner);
+        const document=await previews.prepare(b.href.startsWith('/_code_snapshot/')?b.source:source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,clientPrincipal);
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         return send(res,200,document);
       }
@@ -648,8 +648,9 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           return await workspaces.proxy(owner??localAuthorityId,workspaceUrl.pathname+url.search,req,res,undefined,body);
         }
         const body = req.method === 'GET' ? {} : await readJson(req,route === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined);
+        const directApi = () => workspaceApi(hub,req.method!,workspaceUrl,body,undefined,clientPrincipal);
         const perform = () => {
-          if (!directWorkspace || !directPeer) return workspaceApi(hub, req.method!, workspaceUrl, body);
+          if (!directWorkspace || !directPeer) return directApi();
           if (route === 'POST /tasks/:id/scheduled-replies') {
             const requestId = req.headers['x-desk-operation-id'];
             return directWorkspace.execute(directPeer, {
@@ -659,13 +660,13 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           }
           return hub.withInputPeer(directPeer, () => hub.atomic(() => {
             if (route === 'PUT /tasks/:id/permission-rules'||route==='POST /approvals/:id/mcp-consent'||route==='GET /approvals/:id/mcp-consent')
-              return hub.withConnectorIdentity(connectorAuthority.identity(),()=>workspaceApi(hub, req.method!, workspaceUrl, body));
+              return hub.withConnectorIdentity(connectorAuthority.identity(),()=>directApi());
             if (!connectorUserInput(req.method!, workspaceUrl.pathname) || isNoteInput(req.method!, workspaceUrl.pathname, body, hub))
-              return workspaceApi(hub, req.method!, workspaceUrl, body);
+              return directApi();
             const scopes=connectorInputScopes(req.method!,workspaceUrl.pathname,body);
             const grant = scopes.length ? connectorAuthority.issue({ workspaceId: directWorkspace.id, requestId: randomUUID(),scopes }) : undefined;
             const result = hub.withConnectorIdentity(connectorAuthority.identity(),()=>hub.withConnectorContext(grant ? { ...grant, sourcePeerId: directPeer } : null,
-              () => workspaceApi(hub, req.method!, workspaceUrl, body)));
+              () => directApi()));
             if (grant && result.status >= 400) connectorAuthority.revoke(grant.capability);
             return result;
           }));

@@ -22,3 +22,7 @@ export function toolFields(name: string,args: Record<string,unknown>) {
   }
   return [name,args.session_id,args.task_id,args.to,args.question,args.question_id,args.answer,args.timeout_sec];
 }
+
+export function crossGrantFields(id:string, session:string, fromWorkspace:string, toWorkspace:string, target:string, text:string) {
+  return ['request-grant',id,session,fromWorkspace,toWorkspace,target,text];
+}

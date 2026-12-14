@@ -1,4 +1,6 @@
+import type { MainWindowTarget, ThreadWindowTarget } from './threadWindows.ts';
 import { AttachmentImageContext, AttachmentImagePane, type AttachmentImage } from './AttachmentImagePane.tsx';
+import {RequestGrantDialog, RequestGrantList, RequestGrantOpener} from './RequestGrants.tsx';
 import { isPermissionApproval } from './PermissionApproval.tsx';
 import { SelectionActions } from './SelectionActions.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
@@ -44,8 +46,8 @@ import { NoteReply } from './Note.tsx';
 import type { NoteContext } from '../../shared/api.ts';
 import { SkillsDialog } from './Skills.tsx';
 import { stalledMinutes, taskRunning } from './format.ts';
-import { HandoffPanel, toggleHandoff, togglePick, useHandoff } from './Handoff.tsx';
-import { getDraft, setSharedDraft, pruneDrafts, useDraftTasks } from './drafts.ts';
+import { HandoffPanel, handoffDelivering, toggleHandoff, togglePick, useHandoff } from './Handoff.tsx';
+import { flushDrafts, getDraft, setSharedDraft, pruneDrafts, useDraftTasks } from './drafts.ts';
 import { keepTaskDraft } from './draftRetention.ts';
 import { DEFAULT_WIDTH, SAVE_DELAY, useColumnWidths, useColumns } from './columns.ts';
 import { buildPosts, placeThread } from './posts.ts';
@@ -101,6 +103,8 @@ const ColumnDeck = memo(function ColumnDeck({ inactive, phone, elementRef, child
 }, (a, b) => a.inactive && b.inactive && a.phone === b.phone);
 
 export function App() {
+  const windows = window.__AGENT_DESK_WINDOWS__;
+  const [detached] = useState(() => windows && window.__AGENT_DESK_THREAD_WINDOW__);
   const editorMode = useEditorMode();
   const [codeRequest,setCodeRequest]=useState<ReturnType<typeof startCodeOpening> | null>(null);
   const codeTask=codeRequest?.taskId;
@@ -133,7 +137,7 @@ export function App() {
   const [permissionContext,setPermissionContext]=useState<{taskId:string;approvalId?:string;opening:string}>();
   const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
   const guardPermission=(action:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}});return true};
-  const [threadTask, setThreadTask] = useState<string | null>(null);
+  const [threadTask, setThreadTask] = useState<string | null>(detached?.taskId ?? null);
   const references = useThreadReferences(threadTask, hub.gone);
   const [attachmentImage,setAttachmentImage] = useState<{image:AttachmentImage;fullscreen:boolean} | null>(null);
   useEffect(() => { setAttachmentImage(null); }, [threadTask]);
@@ -142,7 +146,7 @@ export function App() {
   /** The thread column sits right of this column (or last, when unset or deleted). */
   const [threadAfter, setThreadAfter] = useState<string | null>(null);
   /** The post a thread opens at (top of the view); null opens at the newest post. */
-  const [threadFocus, setThreadFocus] = useState<number | null>(null);
+  const [threadFocus, setThreadFocus] = useState<number | null>(detached?.postId ?? null);
   const openedThreadFrame = useRef<number | null>(null);
   const threadInteracted = useRef(false);
   const readerSelection = useRef<number | null>(null);
@@ -158,10 +162,14 @@ export function App() {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [flash, setFlash] = useState<number | null>(null);
   const [drawer, setDrawerState] = useState(() => {
+    if (detached) return false;
     try { const v = localStorage.getItem(DRAWER_KEY); if (v != null) return v === '1' && !isNarrow(); } catch { /* ignore */ }
     return !isNarrow();
   });
   const [denying, setDenying] = useState<Approval | null>(null);
+  const [grantApprovalId,setGrantApprovalId]=useState<string>();
+  const [grantListTask,setGrantListTask]=useState<string>();
+  const grantApproval=grantApprovalId?hub.approvals.get(grantApprovalId):undefined;
   const denyingFromQueue = useRef(false);
   const [columnDialog, setColumnDialog] = useState<{ column?: ColumnDef } | null>(null);
   const [accountMenuSlot,setAccountMenuSlot]=useState<HTMLDivElement|null>(null);
@@ -239,7 +247,7 @@ export function App() {
     : view === 'project' ? Math.max(0, new Set([...visibleTasks.values()].map((t) => t.project_id)).size - viewLimit) : 0;
   const setColumns: typeof setCustom = editable ? setCustom : () => setToast(FIXED_NOTE);
   const switchView = (v: View) => {
-    if (v === view) return;
+    if (detached || v === view) return;
     if(guardPermission(()=>switchView(v)))return;
     messageNavigation.reset();
     closeCode();
@@ -272,6 +280,7 @@ export function App() {
   }, [flash]);
 
   const setDrawer = (open: boolean) => {
+    if (detached) return;
     if (!open) focusDrawer.current = false;
     setDrawerState(open);
     try { localStorage.setItem(DRAWER_KEY, open ? '1' : '0'); } catch { /* ignore */ }
@@ -382,10 +391,11 @@ export function App() {
     setToast(floating ? '스레드를 오른쪽 절반에 보기' : '스레드를 컬럼으로 보기');
     setFloatPref(floating);
   };
-  const floatThread = floatPref && !phone && !!threadTask;
+  const floatThread = (!!detached || floatPref && !phone) && !!threadTask;
   const parsedSearch = useMemo(() => parseSearch(searchApplied, hub.projects, hub.tasks.values()),
     [searchApplied, hub.projects, hub.tasks]);
   const deckDefs = useMemo(() => {
+    if (detached) return search == null ? [] : [{ id: SEARCH, title: '검색', filter: parsedSearch.filter }];
     if (phone) return phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [PHONE_FEED];
     if (search == null) return columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
     const k = columns.findIndex((c) => !c.channelId && isAllFilter(c.filter));
@@ -436,6 +446,7 @@ export function App() {
 
   /** Deck index of the thread column when it sits right of column `after`. */
   const threadSlot = (after: string | null) => {
+    if (detached) return deckDefs.length;
     if (phone) return 1;
     const k = deckDefs.findIndex((c) => c.id === after);
     return k < 0 ? deckDefs.length : k + 1;
@@ -599,6 +610,7 @@ export function App() {
   }, [queue]);
   // Mode owns the keys until explicitly left, even if a refresh temporarily empties the queue.
   const openResponseQueue = () => {
+    if (detached) { void windows!.openMain({ queue: true }).catch(fail); return; }
     if (queueActive) setQueueActive(false);
     else if (queue.length) setQueueActive(true);
     else setToast('응답 대기가 없습니다.');
@@ -650,8 +662,8 @@ export function App() {
   const paneCover = workspaceWidth - paneWidth < DECK_MIN_PX;
   const canReference = floatThread && !paneCover;
   const codeVisible = !attachmentImage && !!codeTask && codeTask === threadTask && hub.tasks.has(codeTask);
-  const canPinPosts = canReference || phone;
-  const documentOverlay = !canReference && (phone || !!references.files?.length || codeVisible);
+  const canPinPosts = !!detached || canReference || phone;
+  const documentOverlay = !canReference && (!!detached || phone || !!references.files?.length || codeVisible);
   const canRead = canReference || documentOverlay;
   const referencesVisible = !attachmentImage && !codeVisible && canRead && references.open && !!threadTask && hub.tasks.has(threadTask);
   // The subagent pane takes the same place: opening the pinned posts or the code view closes it.
@@ -875,15 +887,23 @@ export function App() {
   });
 
   const notifyState = useNotifyState();
-  useDeskNotifications(hub, (taskId) => openThread(taskId),workspaceRequests.requests);
+  useDeskNotifications(hub, (taskId) => openThread(taskId),workspaceRequests.requests, !detached);
   /**
    * Opens a task's thread. `from`: the column it was opened from; the thread column moves right of
    * it (otherwise it stays where it is). `post`: start reading at that post's top; otherwise the
    * thread lands on its newest post. Reopening the open thread lands again.
    */
-  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean } = {}) => {
+  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean; main?: boolean } = {}) => {
     if (hub.gone.has(taskId)) return;
     if(taskId!==threadTask&&guardPermission(()=>openThread(taskId,at)))return;
+    if (detached && taskId !== detached.taskId) {
+      void windows!.openMain({ taskId, postId: at.post }).catch(fail);
+      return;
+    }
+    if (!detached && !at.main && windows && window.__AGENT_DESK_DETACHED_TASKS__?.includes(taskId)) {
+      void windows.detach({ taskId, postId: at.post }).catch(fail);
+      return;
+    }
     if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
     threadInteracted.current = false;
@@ -900,12 +920,44 @@ export function App() {
     // On a phone the thread fills the screen, so the system back gesture should close it.
     if (phone && !history.state?.thread) history.pushState({ thread: true }, '');
   };
+  const [pendingFile, setPendingFile] = useState<{ taskId: string; href: string } | null>(() => detached?.fileHref ? { taskId: detached.taskId, href: detached.fileHref } : null);
+  const nativeOpen = useRef<(target: MainWindowTarget) => void>(() => {});
+  nativeOpen.current = target => {
+    if (detached && target.taskId !== detached.taskId) return;
+    if (target.taskId && target.fileHref) {
+      setPendingFile({ taskId: target.taskId, href: target.fileHref });
+      return;
+    }
+    if (detached && target.postId == null) return;
+    if (target.queue) {
+      setQueueActive(true);
+    } else if (target.taskId) {
+      openThread(target.taskId, { post: target.postId, main: true });
+    }
+  };
+  useEffect(() => {
+    if (!windows) return;
+    const receive = (event: Event) => nativeOpen.current((event as CustomEvent<MainWindowTarget>).detail);
+    const name = detached ? 'desk-thread-open' : 'desk-main-open';
+    window.addEventListener(name, receive);
+    void windows.sync().catch(fail);
+    return () => window.removeEventListener(name, receive);
+  }, [windows, detached]);
+  const restoredPane = useRef(false);
+  useEffect(() => {
+    if (!detached || restoredPane.current || !hub.tasks.has(detached.taskId)) return;
+    restoredPane.current = true;
+    if (detached.fileHref || pendingFile) return;
+    if (detached.referencesVisible) references.show(true);
+    else if (detached.codeVisible) setCodeRequest(startCodeOpening(detached.taskId));
+    else if (detached.subagentsVisible) setSubagentTask(detached.taskId);
+  }, [detached, hub.tasks, pendingFile, references]);
   const permissionOpenHandler=useRef<(taskId:string,approvalId?:string)=>void>(()=>{});
   permissionOpenHandler.current=(taskId,approvalId)=>{
     const task=hub.tasks.get(taskId);
     if(!task||task.source==='external'||task.kind==='note')return;
     if(approvalId){const approval=hub.approvals.get(approvalId);if(!approval||approval.task_id!==taskId||!approval.permission?.supported||!isPermissionApproval(approval))return;}
-    const go=()=>{openThread(taskId);setPermissionContext({taskId,approvalId,opening:crypto.randomUUID()})};
+    const go=()=>{openThread(taskId,{ main:true });setPermissionContext({taskId,approvalId,opening:crypto.randomUUID()})};
     if(guardPermission(go))return;go();
   };
   useEffect(()=>{const listener=(event:Event)=>{const detail=(event as CustomEvent).detail;if(typeof detail?.taskId==='string')permissionOpenHandler.current(detail.taskId,detail.approvalId)};window.addEventListener('desk-whitelist',listener);return()=>window.removeEventListener('desk-whitelist',listener)},[]);
@@ -920,6 +972,7 @@ export function App() {
   useEffect(() => {
     const receive = (event: Event) => messageReceiver.current((event as CustomEvent<string>).detail);
     const native = async () => {
+      if (detached) return;
       const invoke = (window as unknown as { __TAURI__?: { core?: { invoke: (command: string) => Promise<string | null> } } }).__TAURI__?.core?.invoke;
       const href = await invoke?.('desk_message_take').catch(() => null);
       if (href) messageReceiver.current(href);
@@ -943,6 +996,14 @@ export function App() {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
     if (!task) return;
+    if (windows && detached?.taskId !== taskId && window.__AGENT_DESK_DETACHED_TASKS__?.includes(taskId)) {
+      void windows.detach({taskId, fileHref:href}).catch(fail);
+      return;
+    }
+    if (detached && detached.taskId !== taskId) {
+      void windows!.openMain({taskId, fileHref:href}).catch(fail);
+      return;
+    }
     if (search != null) searchFileOpened.current = true;
     setAttachmentImage(null);
     const cwd=task.cwd ?? projectsById.get(task.project_id)?.root_path;
@@ -952,6 +1013,12 @@ export function App() {
       references.show(false);setCodeRequest(startCodeOpening(taskId,href));
     } else { closeCode(); references.addFile(taskId,href); }
   };
+  useEffect(() => {
+    if (!pendingFile || !hub.tasks.has(pendingFile.taskId)) return;
+    const { taskId, href } = pendingFile;
+    setPendingFile(null);
+    if (isDocumentLink(href) || isCodeLink(href)) openFileInPane(taskId, href);
+  }, [pendingFile, hub.tasks]);
   useEffect(()=>{
     const receive=(event:Event)=>{
       const {taskId,href}=(event as CustomEvent<{taskId:string;href:string}>).detail;
@@ -975,7 +1042,7 @@ export function App() {
     setThreadTask(null);
     if (activeCol?.id === THREAD) setActive(Math.max(threadSlot(threadAfter) - 1, 0));
   };
-  const closeThread = () => {if(guardPermission(closeThread))return;history.state?.thread ? history.back() : dropThread()};
+  const closeThread = () => {if(guardPermission(closeThread))return;if(detached){void windows!.close().catch(fail);return;}history.state?.thread ? history.back() : dropThread()};
   // The thread's task was deleted (here or in another window).
   useEffect(() => { if (threadTask && (hub.gone.has(threadTask) || hub.removalsReady && hub.hiddenTasks.has(threadTask))) closeThread(); }, [hub.gone, hub.hiddenTasks, hub.removalsReady]);
   /** Deletes a task or a project for good (the menu asks twice first). */
@@ -998,6 +1065,8 @@ export function App() {
     const n = [...hub.tasks.values()].filter((t) => t.project_id === project.id).length;
     return { label: `프로젝트 삭제 (@${project.name}, 작업 ${n}개)`, onRemove: () => remove('project', project.id) };
   };
+  const currentThread = useRef(threadTask);
+  currentThread.current = threadTask;
   const dropThreadRef = useRef(dropThread);
   dropThreadRef.current = dropThread;
   const permissionHistory=useRef({open:!!permissionContext,close:closeThread});
@@ -1184,8 +1253,9 @@ export function App() {
   }, [threadPosts]);
   /** Opens the task's thread with the cursor in that question's answer box (or first option). */
   const answerQuestion = (taskId: string, questionId: string) => {
+    if (detached) { openResponseQueue(); return; }
     setQueueActive(false);
-    openThread(taskId);
+    openThread(taskId, { main: true });
     questionFocus.current = { taskId, questionId };
     requestAnimationFrame(() => requestAnimationFrame(tryFocusQuestion));
   };
@@ -1278,12 +1348,14 @@ export function App() {
   const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) =>
     resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);
   const beginDeny = (a: Approval, fromQueue = false) => {
+    if (detached) { openResponseQueue(); return; }
     if (!approvalReady(a) || fromQueue && !queueDecisionReady()) return;
     denyingFromQueue.current = fromQueue;
     setDenying(a);
   };
   // An agent's question can't be approved blindly: `y` takes the user to its options instead.
   const allow = (a: Approval, fromQueue = false) => {
+    if (detached) { openResponseQueue(); return; }
     if (!approvalReady(a)) return;
     if (isAsk(a.tool_name)) answerQuestion(a.task_id, a.id);
     else void resolveApproval(a, true, undefined, fromQueue).catch(fail);
@@ -1854,7 +1926,7 @@ export function App() {
           <NoteReply key={threadTaskView.id} task={threadTaskView} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ) : handoff?.open && threadTaskView.source !== 'external' ? (
           <HandoffPanel key={threadTaskView.id} task={threadTaskView} state={handoff} model={models.get(threadTaskView.id)?.model} events={threadEvents}
-            onError={setToast} onDone={(message, taskId) => { setToast(message); if (taskId) openThread(taskId); }} />
+            onError={setToast} onDone={(message, taskId) => { setToast(message); if (taskId) { if (detached) void windows!.openMain({ taskId }).catch(fail); else openThread(taskId); } }} />
         ) : (
           <ReplyBox key={threadTaskView.id} task={threadTaskView} projects={hub.projects} tasks={taskList} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ))}
@@ -1867,7 +1939,7 @@ export function App() {
   };
 
   return (
-    <AttachmentImageContext value={(image,fullscreen=false) => setAttachmentImage({image,fullscreen})}><div className="app">
+    <RequestGrantOpener value={setGrantApprovalId}><AttachmentImageContext value={(image,fullscreen=false) => setAttachmentImage({image,fullscreen})}><div className={detached ? 'app detached-thread' : 'app'}>
       <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
         onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
           const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
@@ -1878,7 +1950,7 @@ export function App() {
           setToast('해당 스레드의 답글 초안에 인용했습니다.');
         }}/>
 
-      <header className="topbar">
+      {!detached && <header className="topbar">
         <div className="brand">
           <button type="button" className="icon-btn brand-refresh" title="앱 새로고침" aria-label="앱 새로고침" onClick={() => window.location.reload()}
             onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
@@ -1938,17 +2010,17 @@ export function App() {
           {hub.local && <button className="btn" title="다른 기기 연결: 접속 요청, 연결한 기기, QR 코드" aria-label="다른 기기 연결" onClick={() => setAccessOpen(true)}><Smartphone /></button>}
           <button className="btn help-btn" title="단축키 (?)" aria-label="단축키" onClick={() => setHelp(true)}><Keyboard /></button>
         </div>
-      </header>
+      </header>}
 
       {hub.connected && hub.runnerConnected === false && (
         <div className="runner-warn" role="alert">러너 연결이 끊겼습니다. 실행 중인 세션 상태를 확인할 수 없습니다.</div>
       )}
 
-      <ApprovalQueue onError={setToast} items={queue} visibleCount={visibleQueue.length} tasks={hub.tasks} queueActive={queueActive} locationLabel={queueLocationLabel}
+      {!detached && <ApprovalQueue onError={setToast} items={queue} visibleCount={visibleQueue.length} tasks={hub.tasks} queueActive={queueActive} locationLabel={queueLocationLabel}
         decisionStates={queueDecisionStates} onAllow={a => allow(a, true)} onDeny={a => beginDeny(a, true)}
-        onOpen={openQueueItem} onFocus={setQueueActive} />
+        onOpen={openQueueItem} onFocus={setQueueActive} />}
 
-      <div className={`workspace${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>
+      <div className={`workspace${detached && search == null && !(attachmentImage || referencesVisible || codeVisible || subagentsVisible) ? ' thread-only' : ''}${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>
         {!hub.removalsReady && <p className="empty" role="status">삭제 처리 상태를 확인하고 있습니다…</p>}
         {drawer && (
           <ComposeDrawer projects={hub.projects} tasks={taskList} inputRef={composeRef}
@@ -1990,12 +2062,12 @@ export function App() {
           projectColor={projectColor(threadTaskView.project_id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
         <ColumnDeck inactive={!!attachmentImage || referencesVisible || codeVisible || subagentsVisible} phone={phone} elementRef={deckRef}>
           {deck.map((col, i) => (col.id === SEARCH || (floatThread && col.id === THREAD) ? null : renderColumn(col, i)))}
-          {!phone && editable && (
+          {!detached && !phone && editable && (
             <button className="add-col" title="컬럼 추가 (c)" onClick={() => setColumnDialog({})}>
               <Plus aria-label="컬럼 추가" /><kbd>c</kbd>
             </button>
           )}
-          {olderCols > 0 && (
+          {!detached && olderCols > 0 && (
             <button className="add-col more-tasks" title={`더 이전 ${view === 'project' ? '프로젝트' : '작업'} 보기 (마지막 컬럼에서 l)`} onClick={() => showOlder()}>
               <ArrowRight aria-hidden />이전 {view === 'project' ? '프로젝트' : '작업'}<small>{Math.min(VIEW_MAX, olderCols)}개 더 · 남은 {olderCols}개</small>
             </button>
@@ -2008,7 +2080,7 @@ export function App() {
           // Covering the whole workspace, the thread steps aside (keeping its place) while the focus is in the deck.
           <div inert={drawerOverlays || documentOverlay && (referencesVisible || codeVisible)} className={`thread-split${paneCover ? ` cover${activeCol?.id === THREAD ? '' : ' away'}` : ''}`}
             style={paneCover ? undefined : { flexBasis: paneWidth }}>
-            {!paneCover && <SplitHandle split={split} onResize={resizeSplit} />}
+            {!paneCover && (!detached || referencesVisible || codeVisible || subagentsVisible) && <SplitHandle split={split} onResize={resizeSplit} />}
             {renderColumn(deck[threadIdx], threadIdx)}
           </div>
         )}
@@ -2016,10 +2088,12 @@ export function App() {
       </div>
 
       {toast && <div className="toast" role="status">{toast}</div>}
-      {hub.local && !accessOpen && hub.access && <AccessRequests requests={hub.access.requests} onError={setToast} />}
+      {!detached && hub.local && !accessOpen && hub.access && <AccessRequests requests={hub.access.requests} onError={setToast} />}
 
       {menu && menuCol >= 0 && (
-        <ColumnMenu trigger={menu.trigger} mobileThreadActions={phone && menu.colId === THREAD ? <>
+        <ColumnMenu trigger={menu.trigger} onRequestGrants={menu.colId===THREAD&&threadTaskView&&threadTaskView.kind!=='note'?()=>{
+          setMenu(null);setGrantListTask(threadTaskView.id);
+        }:undefined} mobileThreadActions={phone && menu.colId === THREAD ? <>
           {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
           <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>
         </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
@@ -2032,7 +2106,19 @@ export function App() {
           addTo={menu.colId === THREAD && threadTask ? custom.filter((c) => c.filter.taskIds?.length && !c.filter.taskIds.includes(threadTask)) : []}
           onAddTo={(colId) => { if (threadTask) addToColumn(colId, threadTask); setMenu(null); }}
           onPin={() => { if (threadTask) pinTask(threadTask); setMenu(null); }}
-          floating={floatThread} onFloat={phone ? undefined : () => { changeThreadLayout(!floatPref); setMenu(null); }}
+          onDetach={windows && !detached && menu.colId === THREAD && threadTask ? () => {
+            const target: ThreadWindowTarget = { taskId: threadTask, postId: selection[THREAD], referencesVisible, codeVisible, subagentsVisible };
+            setMenu(null);
+            const separate = () => {
+              if (handoffDelivering(target.taskId)) { setToast('컨텍스트 전송이 끝나면 창을 분리할 수 있습니다.'); return; }
+              if (!flushDrafts()) { setToast('초안을 저장하지 못해 스레드를 현재 창에 유지합니다.'); return; }
+              void windows.detach(target).then(() => {
+                if (currentThread.current === target.taskId) dropThreadRef.current();
+              }).catch(fail);
+            };
+            if (!guardPermission(separate)) separate();
+          } : undefined}
+          floating={floatThread} onFloat={phone || detached ? undefined : () => { changeThreadLayout(!floatPref); setMenu(null); }}
           byTask={menuDef >= 0 && !columns[menuDef].channelId ? !!columns[menuDef].byTask : undefined}
           onByTask={() => { toggleByTask(menu.colId); setMenu(null); }}
           onSplit={() => { splitColumn(menu.colId); setMenu(null); }}
@@ -2046,6 +2132,10 @@ export function App() {
       {renamingProject && hub.projects.some(p => p.id === renamingProject) && <ProjectRenameDialog
         key={renamingProject} project={hub.projects.find(p => p.id === renamingProject)!}
         onClose={() => setRenamingProject(null)} onRenamed={hub.updateProject} onNotice={setToast} />}
+      {grantApproval?.input?.request_pair?.can_grant === true && <RequestGrantDialog key={grantApproval.id} approval={grantApproval}
+        onApprove={(minutes,expiresAt)=>resolveQueueDecision(grantApproval.id,hub.approvals.has(grantApproval.id),()=>api.allowRequestGrant(grantApproval.id,minutes,expiresAt))}
+        onClose={()=>setGrantApprovalId(undefined)}/>}
+      {grantListTask&&<RequestGrantList key={grantListTask} taskId={grantListTask} onClose={()=>setGrantListTask(undefined)}/>}
       {denying && <DenyDialog key={denying.id} approval={denying} onClose={() => setDenying(null)} onDone={() => setDenying(current => current?.id === denying.id ? null : current)}
         onResolve={(approval, message) => resolveApproval(approval, false, message || undefined, denyingFromQueue.current)} />}
       {columnDialog && (
@@ -2087,6 +2177,6 @@ export function App() {
         onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
       {workspaceOpen && <WorkspaceDialog value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
-    </div></AttachmentImageContext>
+    </div></AttachmentImageContext></RequestGrantOpener>
   );
 }

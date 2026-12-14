@@ -22,6 +22,25 @@ export interface WireEvent<P = unknown> {
   id: number; session_id: string; task_id: string; ts: string; kind: EventKind; payload: P; edited_at?: string;
 }
 
+export interface AgentRequestEndpoint {
+  workspace_id: string;
+  task_id: string;
+  label: string;
+  title: string;
+}
+export interface AgentRequestPair {
+  from: AgentRequestEndpoint;
+  to: AgentRequestEndpoint;
+  can_grant: boolean;
+}
+export interface AgentRequestGrant {
+  id: string;
+  from: AgentRequestEndpoint;
+  to: AgentRequestEndpoint;
+  approved_by: string;
+  expires_at: string;
+}
+
 export interface Approval<I = unknown> {
   permission?: import('./permissions.ts').PermissionRequest;
   queue_order?: number;

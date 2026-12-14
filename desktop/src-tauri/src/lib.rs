@@ -1,7 +1,7 @@
 //! Agent Desk desktop shell.
 //!
 //! Loads the hub (overridable via AGENT_DESK_URL) in a
-//! single window and forwards Finder drag & drop to the page as DOM CustomEvents carrying
+//! main window plus detached thread windows and forwards Finder drag & drop to the page as DOM CustomEvents carrying
 //! the files' absolute paths. A local hub not yet running is started (and starts the runner) from
 //! this repository; both keep running after the app quits, for phones and running agents.
 
@@ -10,12 +10,14 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 mod message_links;
 mod dropped_images;
+mod thread_windows;
+#[cfg(all(feature = "native-window-tests", target_os = "macos"))]
+pub mod window_smoke;
 use dropped_images::DroppedImages;
 #[cfg(target_os = "macos")]
 mod navigation;
 
-use tauri::{DragDropEvent, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_opener::OpenerExt;
+use tauri::Manager;
 use url::Url;
 
 #[cfg(target_os = "macos")]
@@ -45,16 +47,16 @@ async fn desk_notify_permission() -> bool {
 struct PendingMessage(Mutex<Option<String>>);
 
 #[tauri::command]
-fn desk_message_take(pending: tauri::State<'_, PendingMessage>) -> Option<String> {
+fn desk_message_take(window: tauri::WebviewWindow, pending: tauri::State<'_, PendingMessage>,
+    windows: tauri::State<'_, thread_windows::ThreadWindows>) -> Option<String> {
+    if window.label() != "main" || windows.images(&window).is_err() { return None; }
     pending.0.lock().ok()?.take()
 }
 
 #[tauri::command]
-async fn desk_take_dropped_image(id: String, window: tauri::WebviewWindow, images: tauri::State<'_, DroppedImages>) -> Result<tauri::ipc::Response, String> {
-    if window.label() != "main" || !window.url().map(|url| images.permits(&url)).unwrap_or(false) {
-        return Err("앱 입력창에서만 드롭한 이미지를 읽을 수 있습니다".into());
-    }
-    let images = images.inner().clone();
+async fn desk_take_dropped_image(id: String, window: tauri::WebviewWindow,
+    windows: tauri::State<'_, thread_windows::ThreadWindows>) -> Result<tauri::ipc::Response, String> {
+    let images = windows.images(&window)?;
     tauri::async_runtime::spawn_blocking(move || images.take(&id).map(tauri::ipc::Response::new))
         .await.map_err(|error| error.to_string())?
 }
@@ -237,6 +239,10 @@ mod preview_capability_tests {
     }
 }
 
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -254,7 +260,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .manage(PendingMessage::default())
-        .invoke_handler(tauri::generate_handler![desk_notify, desk_notify_permission, desk_message_take, desk_take_dropped_image, hub_startup::desk_startup])
+        .invoke_handler(tauri::generate_handler![desk_notify, desk_notify_permission, desk_message_take, desk_take_dropped_image, thread_windows::desk_window_action, hub_startup::desk_startup])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
@@ -263,11 +269,15 @@ pub fn run() {
             }
             let menu = tauri::menu::Menu::default(app.handle())?;
             let reload = tauri::menu::MenuItem::with_id(app, "desk-reload", "새로 고침", true, Some("CmdOrCtrl+R"))?;
-            menu.append(&tauri::menu::Submenu::with_items(app, "보기", true, &[&reload])?)?;
+            let main_window = tauri::menu::MenuItem::with_id(app, "desk-main-window", "메인 창 열기", true, Some("CmdOrCtrl+Shift+M"))?;
+            menu.append(&tauri::menu::Submenu::with_items(app, "보기", true, &[&reload, &main_window])?)?;
             app.set_menu(menu)?;
             app.on_menu_event(|app, event| {
+                if event.id().as_ref() == "desk-main-window" {
+                    let _ = thread_windows::show_main(app);
+                }
                 if event.id().as_ref() == "desk-reload" {
-                    if let Some(window) = app.get_webview_window("main") {
+                    if let Some(window) = app.webview_windows().into_values().find(|window| window.is_focused().unwrap_or(false)) {
                         if let Err(error) = window.reload() {
                             eprintln!("[agent-desk] reload failed: {error}");
                         }
@@ -277,9 +287,7 @@ pub fn run() {
             let startup = Arc::new(DesktopHub::new());
             let hub = startup.url.clone();
             app.manage(startup.clone());
-            let dropped = DroppedImages::new(hub.clone());
-            app.manage(dropped.clone());
-            let mut image_reader = None;
+            let mut native_capabilities = false;
             // App entry paths can show notifications or change this window's zoom.
             // The local "hub not running" page gets zoom only, never notification permissions.
             // Tauri panics on a pattern it can't parse, and an IPv6 host ([::1]) is one: such a
@@ -289,91 +297,43 @@ pub fn run() {
                     tauri::ipc::CapabilityBuilder::new("hub-notifications")
                         .remote(pattern)
                         .local(false)
-                        .window("main")
+                        .windows(["main", "thread-*"])
                         .permission("allow-desk-notify")
                         .permission("allow-desk-message-take")
                         .permission("allow-desk-take-dropped-image")
+                        .permission("allow-desk-window-action")
                         .permission("allow-desk-notify-permission")
                         .permission("core:webview:allow-set-webview-zoom"),
                 )?;
-                image_reader = Some(dropped.clone());
+                native_capabilities = true;
             } else {
                 eprintln!("[agent-desk] notifications off: hub address {hub} is not a plain host name or IPv4 address");
             }
             app.add_capability(
                 tauri::ipc::CapabilityBuilder::new("local-window-zoom")
                     .local(true)
-                    .window("main")
+                    .windows(["main", "thread-*"])
                     .permission("allow-desk-startup")
                     .permission("core:webview:allow-set-webview-zoom"),
             )?;
-            let nav_hub = hub.clone();
-            let nav_dropped = dropped.clone();
-            let nav_handle = app.handle().clone();
-            let popup_handle = app.handle().clone();
-
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Agent Desk")
-                .inner_size(1500.0, 950.0)
-                .min_inner_size(800.0, 500.0)
-                .zoom_hotkeys_enabled(true)
-                .initialization_script(init_script(&hub))
-                .on_navigation(move |url| {
-                    nav_dropped.clear();
-                    match url.scheme() {
-                        "http" | "https" => {
-                            if same_origin(url, &nav_hub) {
-                                true
-                            } else {
-                                let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
-                                false
-                            }
-                        }
-                        _ => true,
-                    }
-                })
-                // target=_blank / window.open -> system browser instead of a new app window.
-                .on_new_window(move |url, _features| {
-                    if matches!(url.scheme(), "http" | "https" | "mailto") {
-                        let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
-                    }
-                    tauri::webview::NewWindowResponse::Deny
-                })
-                .build()?;
-
-            let target = window.clone();
+            app.manage(thread_windows::ThreadWindows::new(hub, native_capabilities));
+            thread_windows::create_window(app.handle(), "main", true)?;
             startup.monitor();
-            window.on_window_event(move |event| {
-                if matches!(event, WindowEvent::Destroyed) { dropped.clear(); startup.close(); }
-                if let WindowEvent::DragDrop(dd) = event {
-                    if !target.url().map(|url| dropped.permits(&url)).unwrap_or(false) { return; }
-                    let js = match dd {
-                        DragDropEvent::Enter { .. } => drag_js(true),
-                        DragDropEvent::Over { .. } => return,
-                        DragDropEvent::Leave => drag_js(false),
-                        DragDropEvent::Drop { paths, .. } => {
-                            let js = if paths.is_empty() {
-                                let (saved, web) = web_drag();
-                                drop_js(&saved, web, image_reader.as_ref())
-                            } else {
-                                drop_js(paths, None, image_reader.as_ref())
-                            };
-                            format!("{}\n{}", js, drag_js(false))
-                        }
-                        _ => return,
-                    };
-                    if let Err(e) = target.eval(&js) {
-                        eprintln!("[agent-desk] eval failed: {e}");
-                    }
-                }
-            });
 
             let _ = app.get_webview_window("main").map(|w| w.set_focus());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(desktop_context())
         .expect("error while building Agent Desk")
         .run(|app, event| {
+            thread_windows::handle_run_event(app, &event);
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Arc<DesktopHub>>().close();
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                let _ = thread_windows::show_main(app);
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = event {
                 for url in urls {

@@ -458,6 +458,17 @@ export const api = {
   deleteTask: (taskId: string) => call('DELETE', `/tasks/${taskId}`),
   deleteProject: (projectId: string) => call('DELETE', `/projects/${projectId}`),
   /** `answers`: picks for an agent's multiple-choice question, keyed by question text. */
+  requestGrants: async (taskId:string, signal?:AbortSignal) => {
+    const result=await call<{grants:import('../../shared/api.ts').AgentRequestGrant[]}>('GET', `/tasks/${taskId}/request-grants`, undefined, signal);
+    if(!Array.isArray(result?.grants))throw new Error('작업공간에서 문의 허용 목록을 확인할 수 없습니다.');
+    return result;
+  },
+  revokeRequestGrant: async (taskId:string, grantId:string) => {
+    const result=await call<{ok:true}>('DELETE', `/tasks/${taskId}/request-grants/${encodeURIComponent(grantId)}`);
+    if(result?.ok!==true)throw new Error('철회 결과를 확인할 수 없습니다. 목록을 새로고침해 주세요.');
+  },
+  allowRequestGrant: (approvalId:string, requestGrantMinutes:number, requestGrantExpiresAt:number) =>
+    call('POST', `/approvals/${approvalId}`, {allow:true, requestGrantMinutes, requestGrantExpiresAt}),
   resolve: (approvalId: string, allow: boolean, message?: string, answers?: Record<string, string>) =>
     call('POST', `/approvals/${approvalId}`, { allow, message, answers }),
   answer: (questionId: string, answer: string) => call('POST', `/questions/${questionId}`, { answer }),

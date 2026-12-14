@@ -95,6 +95,8 @@ const routes = [
   'POST /tasks/:id/interrupt',
   'POST /tasks/:id/close',
   'POST /approvals/:id',
+  'GET /tasks/:id/request-grants',
+  'DELETE /tasks/:id/request-grants/:id',
   'GET /approvals/:id/mcp-consent',
   'POST /approvals/:id/mcp-consent',
   'POST /questions/:id',
@@ -164,7 +166,7 @@ export function needsDefaultInstructions(method: string, path: string, body: Rec
   // A project-only mention or channel can create its first conversation; the remote store decides.
   return route === 'POST /compose' && !composed.mention?.no;
 }
-export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<string, any> = {}, scheduleAcceptedAt?: number): WorkspaceResult {
+export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<string, any> = {}, scheduleAcceptedAt?: number, approvalActor?:string): WorkspaceResult {
   const parts = ['api', ...url.pathname.split('/').filter(Boolean)];
   const id = parts[2];
   const route = workspaceRoute(method, url.pathname);
@@ -358,11 +360,15 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         case 'POST /tasks/:id/close':
           hub.closeSession(id);
           return reply(202, { ok: true });
+        case 'GET /tasks/:id/request-grants':return reply(200,{grants:hub.requests.listGrants(id)});
+        case 'DELETE /tasks/:id/request-grants/:id':hub.requests.revokeGrant(id,parts[4]);return reply(200,{ok:true});
         case 'GET /approvals/:id/mcp-consent':return reply(200,hub.mcpConnectionReview(id));
         case 'POST /approvals/:id/mcp-consent':{hub.approveMcpConnection(id,{registration:body.registration,rulesRevision:body.rulesRevision});return reply(200,{ok:true});}
         case 'POST /approvals/:id': {
           const b = body;
-          hub.resolveApproval(id, b.allow === true, b.message, answersOf(b.answers));
+          const grant = b.requestGrantMinutes===undefined && b.requestGrantExpiresAt===undefined ? undefined
+            : {minutes:b.requestGrantMinutes,expiresAt:b.requestGrantExpiresAt,actor:approvalActor};
+          hub.resolveApproval(id, b.allow === true, b.message, answersOf(b.answers), false, grant);
           return reply(200, { ok: true });
         }
         case 'POST /questions/:id': {

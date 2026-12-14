@@ -38,8 +38,10 @@ export class DeskCore {
     try { return work(); } finally { this.eventTime = previous; }
   }
 
+  readonly workspaceId: string;
   constructor(store: Store, skills: SkillStore) {
     this.store = store;
+    this.workspaceId = store.workspaceId;
     this.skills = skills;
   }
 

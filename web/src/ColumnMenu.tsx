@@ -9,12 +9,12 @@ import { SORT_LABEL, type View, type ViewSort } from './views.ts';
 export const AUTO_ORDER: Partial<Record<View, string>> = { project: '최근 만든 작업순' };
 
 /** The ⋯ menu: width presets plus column actions, anchored under its button. */
-export function ColumnMenu({ trigger, mobileThreadActions, accountMenuRef, x, y, width, thread, floating, onFloat, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
-  mobileThreadActions?: ReactNode; trigger?: HTMLButtonElement;
+export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, accountMenuRef, x, y, width, thread, floating, onFloat, onDetach, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+  onRequestGrants?: () => void; mobileThreadActions?: ReactNode; trigger?: HTMLButtonElement;
   accountMenuRef?:(el:HTMLDivElement|null)=>void;
   x: number; y: number; width: number; thread: boolean; canLeft: boolean;
   /** Thread: whether it takes the right half beside the deck; `onFloat` toggles that (not on a phone). */
-  floating?: boolean; onFloat?: () => void;
+  floating?: boolean; onFloat?: () => void; onDetach?: () => void;
   /** A column of a built view (F2–F4): only width and grouping change. */
   fixed: boolean; canRight: boolean;
   /** F2 moves columns too. `sort`: their sort in force (null: automatic or moved); undefined elsewhere. */
@@ -38,6 +38,7 @@ export function ColumnMenu({ trigger, mobileThreadActions, accountMenuRef, x, y,
       {confirmRemove ? '한 번 더 누르면 영구 삭제' : remove.label}
     </button>
   );
+  const requestGrants=onRequestGrants&&<button className="item" role="menuitem" onClick={onRequestGrants}>후속 문의 허용 목록</button>;
   const mobile = !!mobileThreadActions;
   useEffect(() => {
     if (mobile) ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
@@ -61,7 +62,7 @@ export function ColumnMenu({ trigger, mobileThreadActions, accountMenuRef, x, y,
   const left = Math.max(8, Math.min(x - 236, window.innerWidth - 244));
   if (mobileThreadActions) return (
     <div ref={ref} className="menu mobile-thread-menu" role="menu" aria-label="스레드 더보기" style={{ left, top: y + 4 }}>
-      {mobileThreadActions}
+      {mobileThreadActions}{requestGrants}
       <div ref={accountMenuRef} />
     </div>
   );
@@ -78,6 +79,8 @@ export function ColumnMenu({ trigger, mobileThreadActions, accountMenuRef, x, y,
       {thread ? (
         <>
           <div ref={accountMenuRef} />
+          {onDetach && <button className="item" role="menuitem" onClick={onDetach}>새 창으로 분리</button>}
+          {requestGrants}
           {onFloat && <button className="item" role="menuitemcheckbox" aria-checked={floating} onClick={onFloat}>
             {floating ? '✓ ' : ''}오른쪽 절반에 보기</button>}
           <button className="item" onClick={onPin}>새 컬럼으로 고정 <kbd>p</kbd></button>

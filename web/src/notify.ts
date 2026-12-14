@@ -154,7 +154,7 @@ const clip = (text: unknown, max = 180) => {
  * `open`: the task's thread, for a click on a browser notification.
  */
 export function useDeskNotifications(hub: { synced: number; tasks: Map<string, TaskView>; approvals: Map<string, Approval>; questions: Map<string, Question>;
-  onEvent: (fn: (e: HubEvent) => void) => () => void; access: AccessView | null; gone: Set<string> }, open: (taskId: string) => void, workspaceRequests: WorkspaceConnectRequest[] = []) {
+  onEvent: (fn: (e: HubEvent) => void) => () => void; access: AccessView | null; gone: Set<string> }, open: (taskId: string) => void, workspaceRequests: WorkspaceConnectRequest[] = [], enabled = true) {
   const prev = useRef<{ access: Set<string>; workspace: Set<string>; approvals: Set<string>; questions: Set<string>; tasks: Map<string, TaskNotificationSnapshot> } | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -203,7 +203,7 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
     return () => { offEvents(); offChanges(); };
   }, [hub.onEvent, hub.gone]);
   useEffect(() => {
-    if (!hub.synced) return;
+    if (!enabled || !hub.synced) return;
     const before = prev.current;
     const transitions = new Map([...hub.tasks].map(([id, t]) => [id, taskNotificationTransition(t, before?.tasks.get(id), latestInput.current.get(id))]));
     const now = {

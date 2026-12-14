@@ -40,7 +40,7 @@ function load(): [string, Draft][] {
 }
 
 /** Writes this window's changes over what is stored now, so other windows' drafts stay as they are. */
-function save(): boolean {
+export function flushDrafts(): boolean {
   if (timer) { clearTimeout(timer); timer = null; }
   if (!dirty.size) return true;
   const stored = new Map(load());
@@ -54,8 +54,8 @@ function save(): boolean {
     return true;
   } catch { return false; }
 }
-addEventListener('pagehide', save);
-addEventListener('desk-before-legacy-migration', (event) => { if (!save()) event.preventDefault(); });
+addEventListener('pagehide', flushDrafts);
+addEventListener('desk-before-legacy-migration', (event) => { if (!flushDrafts()) event.preventDefault(); });
 
 // Another window saved: take its drafts, except keys changed here and not saved yet.
 addEventListener('storage', (e) => {
@@ -88,7 +88,7 @@ function notify() {
 function changed(...keys: string[]) {
   keys.forEach((k) => dirty.add(k));
   notify();
-  if (!timer) timer = setTimeout(save, SAVE_MS);
+  if (!timer) timer = setTimeout(flushDrafts, SAVE_MS);
 }
 
 export function getDraft<T>(key: string): T | undefined {
