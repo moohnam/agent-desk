@@ -1,3 +1,4 @@
+import { setRememberEditorHeight, useEditorHeight } from './editorHeight.ts';
 import { Select } from './Select.tsx';
 import { useConfirm } from './useConfirm.tsx';
 import { useDiffWrap, setDiffWrap } from './diffWrap.ts';
@@ -14,6 +15,7 @@ import { ConnectorsPanel } from './Connectors.tsx';
 import { WorkspaceDeliveries } from './Workspaces.tsx';
 import { SettingsPanelContext, type PanelGuard } from './settingsPanel.tsx';
 import { setEditorMode, useEditorMode } from './editorMode.ts';
+import { setEnterSends, useEnterSends } from './composeSubmit.ts';
 import type { Channel, TaskView } from './types.ts';
 import { Updates } from './Updates.tsx';
 import type { UpdatesState } from './useUpdates.ts';
@@ -60,8 +62,10 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
 }) {
   const { confirm, confirmation } = useConfirm();
   const diffWrap=useDiffWrap();
+  const editorHeight=useEditorHeight();
   const [section,setSection]=useState<typeof SECTIONS[number]['id']>('appearance');
   const editorMode = useEditorMode();
+  const enterSends = useEnterSends();
   const [notice,setNotice]=useState('');
   const guards=useRef(new Map<string,PanelGuard>());
   const register=useCallback((id:string,state:PanelGuard)=>{guards.current.set(id,state);return()=>{guards.current.delete(id);};},[]);
@@ -86,7 +90,9 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
       <div className="settings-pages">
         {notice&&<p className="muted small" role="status">{notice}</p>}
         <section className="settings-content" hidden={section!=='appearance'} aria-label="화면·입력">
+          <label className="settings-row"><span><strong>조절한 입력창 높이 기억</strong><span className="muted small">입력창 용도별 높이를 이 기기에 저장해 다시 사용할 때 적용합니다.</span></span><input aria-label="조절한 입력창 높이 기억" type="checkbox" checked={editorHeight.remember} onChange={event=>setRememberEditorHeight(event.target.checked)}/></label>
           <label className="settings-row"><strong>코드 diff 긴 줄 자동 줄바꿈</strong><input aria-label="코드 diff 긴 줄 자동 줄바꿈" type="checkbox" checked={diffWrap} onChange={e=>setDiffWrap(e.target.checked)}/></label>
+          <label className="settings-row"><span><strong>Enter로 보내기</strong><span className="muted small">새 작업·답글에서 Enter로 보내고 Shift+Enter로 줄을 바꿉니다. ⌘/Ctrl+Enter도 사용할 수 있습니다.</span></span><input aria-label="Enter로 보내기" type="checkbox" checked={enterSends} onChange={e=>setEnterSends(e.target.checked)}/></label>
           <label className="settings-row">
             <strong>대화·메모 편집 키</strong>
             <Select className="input" value={editorMode} onChange={event => setEditorMode(event.target.value === 'vim' ? 'vim' : 'emacs')}>

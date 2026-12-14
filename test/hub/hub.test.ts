@@ -1723,7 +1723,7 @@ test('pi settings apply to the next input of existing and resumed conversations,
   } finally {hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-for(const operation of ['fork','reset'])for(const cleared of [false,true])test(`Pi settings govern ${operation} input (cleared=${cleared})`,()=>{
+for(const operation of ['fork','reset','context-fork'])for(const cleared of [false,true])test(`Pi settings govern ${operation} input (cleared=${cleared})`,()=>{
  const {hub,runner,dir}=setup();
  try {
  runner.engines.add('pi');runner.hello();
@@ -1735,12 +1735,13 @@ for(const operation of ['fork','reset'])for(const cleared of [false,true])test(`
  hub.setSettings({pi:{model:cleared?null:'model:pi:lmstudio/large'}});
  if(cleared){
   const count=runner.sent.length;
-  assert.throws(()=>operation==='fork'?hub.sendMessage(task.id,'#fork next'):hub.resetContext(task.id,'next'),/모델을 먼저 선택/);
+  assert.throws(()=>operation==='fork'?hub.sendMessage(task.id,'#fork next'):operation==='context-fork'?hub.forkContext(task.id,'next'):hub.resetContext(task.id,'next'),/모델을 먼저 선택/);
   assert.equal(runner.sent.length,count,'invalid settings cannot close or restart the conversation');
   assert.equal(hub.store.latestSession(task.id)?.id,first.sessionId);
   return;
  }
  if(operation==='fork'){hub.sendMessage(task.id,'#fork next');assert.equal(runner.last('start')?.fork,true);}
+ else if(operation==='context-fork')hub.forkContext(task.id,'next');
  else hub.resetContext(task.id,'next');
  assert.equal(runner.last('start')?.model,'model:pi:lmstudio/large');
  assert.equal(hub.store.getSession(runner.last('start')!.sessionId)?.model,'model:pi:lmstudio/large');
@@ -2162,4 +2163,72 @@ for(const shutdown of [false,true])test(`unconfirmed AGY forks preserve queued i
   runner.say({type:'busy',sessionId:childSession,busy:false});
   assert.equal(hub.store.queued({taskId:child}).length,0);
   assert.equal(runner.last('start')?.resume,'child-agy');
+});
+
+
+test('handoff context fork starts fresh and preserves the busy source session, queue and scheduled replies', (t) => {
+  const { hub, runner, taskId, sessionId, dir } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  hub.sendMessage(taskId, '#later original follow-up');
+  hub.scheduleReply(taskId, 'scheduled follow-up', new Date(Date.now() + 60_000).toISOString());
+  const original = hub.store.latestSession(taskId)!;
+  const queued = hub.taskView(hub.store.getTask(taskId)!).queued;
+  const commands = runner.sent.length;
+  const text = '    #fork #auto #new\n\n코드 블록을 그대로 사용하세요.\n';
+  const response = workspaceApi(hub, 'POST', new URL(`/tasks/${taskId}/context-fork`, 'http://workspace'), { text });
+  assert.equal(response.status, 202);
+  const childId = response.body.task_id;
+  assert.notEqual(childId, taskId);
+  const child = hub.store.latestSession(childId)!;
+  const start = runner.last('start')!;
+  assert.equal(runner.sent.length, commands + 1, 'only the new session is started');
+  assert.equal(start.sessionId, child.id);
+  assert.equal(start.prompt, text, 'handoff text and tags are sent literally');
+  assert.equal(start.resume, undefined, 'the old native conversation is not resumed');
+  assert.equal(start.fork, undefined, 'this does not clone the native conversation');
+  assert.equal(start.permissionMode, original.permission_mode);
+  assert.equal(start.model, original.model ?? undefined);
+  assert.equal(start.effort, original.effort ?? undefined);
+  assert.equal(start.cwd, original.cwd);
+  assert.equal(child.runner_id, original.runner_id);
+  assert.equal(hub.store.getTask(childId)!.project_id, hub.store.getTask(taskId)!.project_id);
+  assert.equal(hub.store.latestSession(taskId)!.id, sessionId);
+  assert.equal(status(hub, taskId), 'running');
+  assert.deepEqual(hub.taskView(hub.store.getTask(taskId)!).queued, queued);
+  const input = hub.store.listEvents(childId).find(e => e.kind === 'user')!.payload as any;
+  assert.equal(input.handoff, 'reset');
+  assert.equal(input.text, text);
+  assert.equal(input.forked_from.task_id, taskId);
+  assert.ok(kinds(hub, taskId).includes('status:forked'));
+  assert.ok(!kinds(hub, taskId).includes('status:context_reset'));
+  runner.say({ type: 'busy', sessionId, busy: false });
+  assert.equal(runner.last('send')!.sessionId, sessionId);
+  assert.equal(runner.last('send')!.text, 'original follow-up');
+});
+
+test('handoff fork validates content and source before starting a new task', (t) => {
+  const { hub, runner, taskId, sessionId, dir } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const url = new URL(`/tasks/${taskId}/context-fork`, 'http://workspace');
+  const count = runner.sent.length;
+  assert.throws(() => workspaceApi(hub, 'POST', url, { text: 1 }), /문자열/);
+  assert.throws(() => workspaceApi(hub, 'POST', url, { text: '   ' }), /넘길 내용/);
+  hub.store.database.prepare("UPDATE session SET source='external' WHERE id=?").run(sessionId);
+  assert.throws(() => workspaceApi(hub, 'POST', url, { text: 'summary' }), /터미널 세션/);
+  assert.equal(runner.sent.length, count);
+  assert.equal(hub.store.latestSession(taskId)!.id, sessionId);
+});
+
+test('the original context reset API still queues and restarts the same task', (t) => {
+  const { hub, runner, taskId, sessionId, dir } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const response = workspaceApi(hub, 'POST', new URL(`/tasks/${taskId}/reset`, 'http://workspace'), { text: '정리본' });
+  assert.deepEqual(response.body, { queued: true });
+  assert.equal(hub.store.latestSession(taskId)!.id, sessionId);
+  runner.say({ type: 'busy', sessionId, busy: false });
+  const start = runner.last('start')!;
+  assert.notEqual(start.sessionId, sessionId);
+  assert.equal(hub.store.getSession(start.sessionId)!.task_id, taskId);
+  assert.equal(start.prompt, '정리본');
+  assert.ok(runner.sent.some(c => c.type === 'close' && c.sessionId === sessionId));
 });

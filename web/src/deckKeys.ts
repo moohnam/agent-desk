@@ -131,6 +131,7 @@ export interface DeckKeyContext {
   togglePostReference?: (post: Post) => void;
   toggleReferences?: () => void;
   closeCode?: () => void;
+  closeReferences?: () => void;
   /** Opens or closes the subagent pane beside the thread. */
   toggleSubagents?: () => void;
   /** The open subagent pane's keys (SubagentPanel.tsx). */
@@ -178,8 +179,9 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       if (ev.repeat) return;
       const target = ev.target instanceof Element ? ev.target : null;
       const drawerHasKeys = drawer && (isNarrow() || !!target?.closest('.compose'));
-      // The foreground composer owns Escape before the code pane behind it.
-      if (!help && !drawerHasKeys && !queueActive && c.closeCode) { ev.preventDefault(); c.closeCode(); return; }
+      // The foreground composer owns Escape before a reading pane behind it.
+      const closePane = c.closeCode ?? c.closeReferences;
+      if (!help && !drawerHasKeys && !queueActive && closePane) { ev.preventDefault(); closePane(); return; }
       if (target?.closest('select')) return;
       const close = help ? () => setHelp(false) : drawerHasKeys ? () => setDrawer(false)
         : queueActive ? () => setQueueActive(false) : activeCol?.id === SEARCH ? closeSearch

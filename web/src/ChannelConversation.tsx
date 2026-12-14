@@ -106,7 +106,9 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
         setDraft(draftKey, null, { empty: true });
         if (mounted.current) { setText(''); onSourcesSent(ids); }
       }
-      if (mounted.current) { setReceived(result.task); setTaskId(result.task.id); setNote(result.queued_id ? '대기열에 넣었습니다. 입력을 바꾸지 않고 ⌘Enter를 한 번 더 누르면 지금 보냅니다.' : ''); }
+      if (mounted.current) { setReceived(result.task); setTaskId(result.task.id); setNote(result.queued_id
+        ? fromShortcut ? '대기열에 넣었습니다. 입력을 바꾸지 않고 ⌘/Ctrl+Enter를 한 번 더 누르면 지금 보냅니다.' : '대기열에 넣었습니다.'
+        : ''); }
       if (request !== null) await promote(shortcut.current.finish(request, result.queued_id));
     } catch (error) {
       if (request !== null) shortcut.current.finish(request);
@@ -147,7 +149,7 @@ export function ChannelConversation({ channel, channelId, projects, tasks, appro
         <button className="link" onClick={() => void promote({ taskId: task!.id, queuedId: q.id })}>지금 보내기</button>
         <button className="link" onClick={() => { shortcut.current.reset(); void api.cancelQueued(task!.id, q.id).catch((error) => onError(error.message)); }}>취소</button>
       </li>)}</ol>}
-      <ReplyComposer value={text} onChange={(value) => { edited(); setText(value); }} onSubmit={() => void submit(true)} onEscape={onBrowse} onBlur={() => shortcut.current.reset()}
+      <ReplyComposer value={text} onChange={(value) => { edited(); setText(value); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onBrowse} onBlur={() => shortcut.current.reset()}
         inputRef={inputRef} projects={projects} tasks={[...tasks.values()]} completionTask={task??undefined} completionProject={projects.find(p=>p.id===projectId)}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : sources.size ? '선택한 글에 대해 질문하거나 정리를 요청하세요…' : '이전 대화에 이어 질문하세요…'}
         submitLabel={busy ? '보내는 중…' : answerTarget ? '답변 반영' : task?.status === 'running' ? '대기' : '보내기'}

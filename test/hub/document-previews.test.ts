@@ -433,10 +433,26 @@ test('PDF and raster image previews preserve bytes, scope and capability revocat
 });
 
 function withoutSelectionBridge(body:string){
- const match=body.match(/<script nonce="([^"]+)">([\s\S]*?)<\/script>$/);
+ const match=body.match(/<script nonce="([^"]+)">([\s\S]*?)<\/script>/);
  assert.ok(match,'trusted selection bridge is present');assert.equal(match[2],DOCUMENT_SELECTION_SCRIPT);
- return body.slice(0,match.index);
+ return body.slice(0,match.index)+body.slice(match.index!+match[0].length);
 }
+test('HTML installs document keys before parser-blocking content while preserving bytes and charset',async()=>{
+ const source='\uFEFF<!doctype html><html><head id="preserved-head"><meta charset="utf-8"><link rel="stylesheet" href="slow.css"></head><body>본문<script>window.example=true</script></body></html>';
+ const cache=new DocumentPreviews(async(_s,_t,_h,_b,receive)=>receive(new Response(source,{headers:{'x-desk-filename':'report.html','content-length':String(Buffer.byteLength(source))}})));
+ try {
+  const ready=await cache.prepare('','t','report.html',false,()=>true,undefined,'owner');
+  const active=await cache.interactive(ready.url.split('/')[2],ready.scriptVersion!,'owner');
+  for(const url of [ready.url,active.url]){
+   const {body,headers}=await capturePreview(cache,url);
+   assert.ok(body.indexOf('<script nonce=')<body.indexOf('<link'));
+   if(url===active.url)assert.match(body,/<head id="preserved-head"><script nonce=/);
+   assert.match(body,/^\uFEFF?<!doctype html>/i);
+   assert.equal(headers['content-type'],'text/html; charset=utf-8');
+  }
+  assert.equal(withoutSelectionBridge((await capturePreview(cache,active.url)).body),source);
+ }finally{await cache.close();}
+});
 test('static HTML executes only the nonce-scoped selection bridge and retains opaque origin',async()=>{
  const {body,headers}=await previewResponse('<p>select me</p><script>window.untrusted=true</script>');
  const nonce=body.match(/<script nonce="([^"]+)">/)?.[1];assert.ok(nonce);

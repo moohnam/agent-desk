@@ -10,6 +10,7 @@ import * as feedCache from '../../web/src/feedCache.ts';
 import * as noteEvents from '../../web/src/noteEvents.ts';
 import * as keys from '../../web/src/keys.ts';
 import * as editorIndent from '../../web/src/editorIndent.ts';
+import * as composeSubmit from '../../web/src/composeSubmit.ts';
 import * as remote from '../../shared/remote.ts';
 import * as emacsKeys from '../../web/src/emacsKeys.ts';
 import * as slackEmoji from '../../web/src/slackEmoji.ts';
@@ -30,7 +31,7 @@ import * as searchQuery from '../../shared/search-query.ts';
 // Execute the real browser modules with deterministic hooks and browser boundaries.
 function load(file: string, imports: Record<string, unknown>, globals: Record<string, unknown> = {}, extra = ''): any {
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
-  imports = {'react-dom':{createPortal:(node:unknown)=>node},...imports};
+  imports = {'./editorHeight.ts':{useEditorHeight:()=>({remember:false,rows:{}}),saveEditorHeight(){},trackEditorHeight(){return ()=>{};}},'react-dom':{createPortal:(node:unknown)=>node},'./composeSubmit.ts':{...composeSubmit,useEnterSends:()=>false},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
   imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
@@ -86,6 +87,44 @@ function hooks() {
 function workspace(id: string) {
   return { workspaceId: id, workspaceKey: (key: string) => id ? `${key}.workspace.${id}` : key };
 }
+
+test('Enter sending preference persists, follows other tabs and survives unavailable storage', () => {
+  const events: Record<string, (event: any) => void> = {};
+  let stored: string | null = null, blocked = false, notices = 0;
+  let unsubscribe: (() => void) | undefined;
+  const store = load('composeSubmit.ts', {
+    react: { useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => boolean) => {
+      unsubscribe ??= subscribe(() => { notices++; });
+      return snapshot();
+    } },
+  }, {
+    localStorage: { getItem: () => stored, setItem: (_key: string, value: string) => {
+      if (blocked) throw new Error('storage unavailable');
+      stored = value;
+    } },
+    window: { addEventListener: (name: string, listener: (event: any) => void) => { events[name] = listener; },
+      removeEventListener: (name: string) => { delete events[name]; } },
+  });
+  assert.equal(store.useEnterSends(), false);
+  store.setEnterSends(true);
+  assert.equal(stored, 'on');
+  assert.equal(store.useEnterSends(), true);
+  assert.equal(notices, 1);
+  events.storage({ key: 'unrelated', newValue: 'off' });
+  assert.equal(store.useEnterSends(), true);
+  stored = 'off'; events.storage({ key: 'agent-desk.enter-sends', newValue: stored });
+  assert.equal(store.useEnterSends(), false);
+  unsubscribe!(); unsubscribe = undefined;
+  stored = 'on';
+  assert.equal(store.useEnterSends(), true, 'a setting changed while no subscriber existed is refreshed');
+  blocked = true;
+  store.setEnterSends(false);
+  unsubscribe!(); unsubscribe = undefined;
+  assert.equal(store.useEnterSends(), false, 'failed writes remain usable in this tab');
+  events.storage({ key: null, newValue: null });
+  assert.equal(store.useEnterSends(), false);
+  unsubscribe!();
+});
 
 test('clearing the reference pane closes it, resets the document focus and preserves another thread', () => {
   const h = hooks(), saved = new Map<string, string>(), gone = new Set<string>();
@@ -465,6 +504,41 @@ test('different workspaces neither claim each other’s questions nor suppress b
   window.__TAURI__ = { core: { invoke: async (_cmd: string, args: { id: string }) => { nativeIds.push(args.id); } } };
   for (const item of [local, shared, other]) item.deliver({ id: 'ask:42', title: '', body: '' }, () => {});
   assert.equal(new Set(nativeIds).size, 3);
+});
+
+test('native editor guards WebKit Enter after a trusted IME commit without delaying Chrome or normal typing', () => {
+  for (const browser of ['WebKit', 'Chrome']) for (const trusted of [false, true]) {
+    const h = hooks();
+    const jsx = (type: unknown, props: unknown) => ({ type, props });
+    let now = 1000, enters = 0, letters = 0, stopped = 0;
+    const { EditorInput } = load('EditorInput.tsx', {
+      react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+      './editorMode.ts': { useEditorMode: () => 'emacs' }, './editorIndent.ts': editorIndent,
+    }, {
+      navigator: { userAgent: browser === 'WebKit' ? 'AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15' : 'AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36' },
+      performance: { now: () => now },
+    });
+    const render = () => h.render(() => EditorInput({ inputRef: { current: null }, id: 'reply', rows: 2, value: '한글',
+      onChange() {}, onKey: (event: KeyboardEvent) => { if (event.key === 'Enter') enters++; else letters++; },
+    })).props.children[0].props;
+    const key = (name: string) => ({ key: name, nativeEvent: { key: name },
+      currentTarget: { value: '한글', selectionStart: 2, selectionEnd: 2 }, stopPropagation() { stopped++; } });
+    const field = render();
+    field.onCompositionStart();
+    field.onKeyDown(key('Enter'));
+    assert.equal(enters, 0, 'active composition needs no keyboard IME flag');
+    field.onCompositionEnd({ nativeEvent: { isTrusted: trusted } });
+    field.onKeyDown(key('Enter'));
+    const protectedCommit = browser === 'WebKit' && trusted;
+    assert.equal(enters, protectedCommit ? 0 : 1);
+    assert.equal(stopped, protectedCommit ? 1 : 0);
+    field.onKeyDown(key('a'));
+    assert.equal(letters, 1, 'ordinary typing is never delayed');
+    now += 100;
+    field.onKeyDown(key('Enter'));
+    assert.equal(enters, protectedCommit ? 1 : 2, 'a later deliberate Enter works');
+    h.unmount();
+  }
 });
 
 test('loading Vim keeps a focused draft intact and carries Escape into normal mode', async () => {

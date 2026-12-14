@@ -4,6 +4,9 @@ import { holdsImeEscape, imeKey, releaseImeEscape, startEscapeStroke } from './k
 import { breakLine, indentationKey, indentTextarea } from './editorIndent.ts';
 import { replaceFieldText } from './emacsKeys.ts';
 
+const webkit = typeof navigator !== 'undefined' && /AppleWebKit/.test(navigator.userAgent) &&
+  !/(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent);
+
 export type DeskInput = HTMLTextAreaElement | {
   element: HTMLElement;
   selectionStart: number;
@@ -49,6 +52,7 @@ export function EditorInput(props: EditorProps) {
   const [failed, setFailed] = useState(false);
   const [composing, setComposing] = useState(false);
   const composingNow = useRef(false);
+  const compositionEnd = useRef(-Infinity);
   const [startInInsert, setStartInInsert] = useState(true);
   const escapeArmed = useRef(false);
   const imeEscapeDown = useRef<number>(undefined);
@@ -101,7 +105,10 @@ export function EditorInput(props: EditorProps) {
       }}
       onPointerDown={() => { escapeArmed.current = false; }}
       onCompositionStart={() => { composingNow.current = true; setComposing(true); }}
-      onCompositionEnd={() => { composingNow.current = false; setComposing(false); }}
+      onCompositionEnd={e => {
+        composingNow.current = false; setComposing(false);
+        if (e.nativeEvent.isTrusted) compositionEnd.current = performance.now();
+      }}
       onKeyUp={e => { imeEscapeDown.current = releaseImeEscape(imeEscapeDown.current, e.nativeEvent); }}
       onKeyDown={e => {
         const escape = e.key === 'Escape' || (e.code === 'Escape' && imeKey(e.nativeEvent));
@@ -129,8 +136,15 @@ export function EditorInput(props: EditorProps) {
         }
         if (tabFocus.current && e.key === 'Tab') { tabFocus.current = false; return; }
         if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) tabFocus.current = false;
+        if (composingNow.current) return;
+        // WebKit can emit an unmarked Enter immediately after a trusted IME commit.
+        // Match VimInput's guard without delaying ordinary keys or Chromium input.
+        if (e.key === 'Enter' && webkit && performance.now() - compositionEnd.current < 100) {
+          e.stopPropagation();
+          return;
+        }
         props.onKey?.(e.nativeEvent, { insert: !readOnly, leave: !pending });
-        if (readOnly || composingNow.current) return;
+        if (readOnly) return;
         const key = indentationKey(e.nativeEvent);
         if (!key) return;
         const input = e.currentTarget;

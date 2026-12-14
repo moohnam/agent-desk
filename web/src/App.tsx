@@ -201,6 +201,8 @@ export function App() {
   const [searchApplied, setSearchApplied] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const searchOrigin = useRef<string | undefined>(undefined);
+  const searchReturn = useRef<{task: string | null; after: string | null; post: number | null; drawer: boolean; focus: HTMLElement | null} | null>(null);
+  const searchFileOpened = useRef(false);
   const restoreWithoutReveal = useRef<string | undefined>(undefined);
   useEffect(() => {
     const t = setTimeout(() => setSearchApplied(search ?? ''), SEARCH_DEBOUNCE_MS);
@@ -247,6 +249,7 @@ export function App() {
     // The open thread belonged to the old view's columns; the new view starts without it.
     if (threadTask) { if (history.state?.thread) history.back(); else setThreadTask(null); }
     searchOrigin.current = undefined;
+    searchReturn.current = null; searchFileOpened.current = false;
     restoreWithoutReveal.current = undefined;
     setSearch(null); setSearchApplied('');
     setActive(0);
@@ -940,6 +943,7 @@ export function App() {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
     if (!task) return;
+    if (search != null) searchFileOpened.current = true;
     setAttachmentImage(null);
     const cwd=task.cwd ?? projectsById.get(task.project_id)?.root_path;
     setDrawer(false);
@@ -1472,6 +1476,10 @@ export function App() {
   const openSearch = () => {
     setAttachmentImage(null);
     if (phone) { setToast('검색은 PC 화면에서 쓸 수 있습니다.'); return; }
+    if (search == null) {
+      searchReturn.current = {task: threadTask, after: threadAfter, post: selection[THREAD] ?? threadFocus, drawer, focus: document.activeElement instanceof HTMLElement ? document.activeElement : null};
+      searchFileOpened.current = false;
+    }
     if (activeCol?.id !== SEARCH) searchOrigin.current = activeCol?.id;
     glideStop.current?.();
     if (referencesVisible || codeVisible || subagentsVisible) { closeCode(); closeSubagents(); references.show(false); }
@@ -1490,8 +1498,8 @@ export function App() {
       if (task) input.setSelectionRange(input.value.length, input.value.length);
     });
   };
-  const closeSearch = () => {
-    if (activeCol?.id === SEARCH) {
+  const closeSearch = (restoreOrigin = false) => {
+    if (restoreOrigin || activeCol?.id === SEARCH) {
       const withoutSearch = deck.filter((c) => c.id !== SEARCH);
       const origin = Math.max(0, withoutSearch.findIndex((c) => c.id === searchOrigin.current));
       if (withoutSearch[origin]) {
@@ -1500,8 +1508,34 @@ export function App() {
       }
     }
     searchOrigin.current = undefined;
+    searchReturn.current = null;
+    searchFileOpened.current = false;
     setSearch(null);
     setSearchApplied('');
+  };
+  /** Close the reading surface, retaining pinned items and returning from a search-file detour. */
+  const closeFilePane = () => {
+    closeCode();
+    references.show(false);
+    const origin = search != null && searchFileOpened.current ? searchReturn.current : null;
+    if (origin) {
+      if (threadTask !== origin.task) {
+        messageNavigation.reset();
+        setThreadTask(origin.task && hub.tasks.has(origin.task) ? origin.task : null);
+      }
+      setThreadAfter(origin.after);
+      setThreadFocus(origin.post);
+      if (origin.post != null) select(THREAD, origin.post);
+      setDrawer(origin.drawer);
+      closeSearch(true);
+    }
+    requestAnimationFrame(() => {
+      const focus = origin?.focus;
+      if (focus?.isConnected && !focus.closest('[inert]')) {
+        (document.activeElement as HTMLElement | null)?.blur();
+        focus.focus({preventScroll: true});
+      } else threadFeedRef.current?.focus({preventScroll: true});
+    });
   };
   /** Leaves the search field for its results, selecting the first. */
   const searchResults = () => {
@@ -1536,8 +1570,9 @@ export function App() {
       setToast('고정한 항목이 없습니다. 글의 고정 버튼을 누르거나 파일 링크를 여세요.');
       return;
     }
-    if (!references.open) { setDrawer(false); setActive(threadSlot(threadAfter)); }
-    references.show(!references.open);
+    if (references.open) { closeFilePane(); return; }
+    setDrawer(false); setActive(threadSlot(threadAfter));
+    references.show(true);
   };
   const toggleSubagents = () => {
     setAttachmentImage(null);
@@ -1611,15 +1646,25 @@ export function App() {
       queueAllow: a => allow(a, true), queueDeny: a => beginDeny(a, true),
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
-      closeCode: codeVisible ? closeCode : subagentsVisible ? closeSubagents : undefined,
+      closeCode: codeVisible ? closeFilePane : subagentsVisible ? closeSubagents : undefined,
+      closeReferences: referencesVisible ? closeFilePane : undefined,
       toggleSubagents: subagentsShown ? toggleSubagents : undefined,
       subagentPane: subagentsVisible ? subagentKeys : undefined,
-      setWidth, widthOf, toggleReferences: codeVisible ? closeCode : canRead ? toggleReferences : undefined,
+      setWidth, widthOf, toggleReferences: codeVisible ? closeFilePane : canRead ? toggleReferences : undefined,
       togglePostReference: canPinPosts ? togglePostReference : undefined,
     };
     const onKey = (ev: KeyboardEvent) => onDeckKey(ev, keys);
+    const onDocumentKey = (event: MessageEvent) => {
+      if (event.data?.type !== 'desk-document-escape' || !referencesVisible) return;
+      const frame = [...document.querySelectorAll<HTMLIFrameElement>('.thread-references:not([inert]) iframe[data-selection-task]')]
+        .find(frame => frame.contentWindow === event.source);
+      if (!frame || document.activeElement !== frame || !frame.getClientRects().length || frame.closest('[inert]')) return;
+      // Bubble through the same selection/menu handlers before the deck closes its reading pane.
+      frame.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true, cancelable: true}));
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('message', onDocumentKey);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('message', onDocumentKey); };
   });
 
   const threadTaskView = threadTask ? hub.tasks.get(threadTask) : undefined;
@@ -1714,7 +1759,7 @@ export function App() {
       } : undefined;
   const toggleThreadCode = () => {
     setAttachmentImage(null);
-    if (codeVisible) closeCode();
+    if (codeVisible) closeFilePane();
     else if (threadTask) setCodeRequest(startCodeOpening(threadTask));
   };
   const searchCovered = !!attachmentImage || codeVisible || referencesVisible || subagentsVisible || (activeCol?.id === THREAD && (!floatThread || paneCover));
@@ -1809,7 +1854,7 @@ export function App() {
           <NoteReply key={threadTaskView.id} task={threadTaskView} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ) : handoff?.open && threadTaskView.source !== 'external' ? (
           <HandoffPanel key={threadTaskView.id} task={threadTaskView} state={handoff} model={models.get(threadTaskView.id)?.model} events={threadEvents}
-            onError={setToast} onDone={setToast} />
+            onError={setToast} onDone={(message, taskId) => { setToast(message); if (taskId) openThread(taskId); }} />
         ) : (
           <ReplyBox key={threadTaskView.id} task={threadTaskView} projects={hub.projects} tasks={taskList} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ))}
@@ -1924,12 +1969,12 @@ export function App() {
           visible={referencesVisible}
           ids={references.ids} files={references.files} order={references.order} fileFocus={references.fileFocus} onMove={references.move} onResolveFile={references.resolveFile}
           onRemoveFile={references.removeFile} events={threadEvents} reload={hub.synced} onRemove={references.toggle} onClear={references.clear}
-          onClose={() => references.show(false)} onReveal={(id) => {
+          onClose={closeFilePane} onReveal={(id) => {
             if (documentOverlay) references.show(false);
             openThread(threadTaskView.id, { post: id });
           }} onError={setToast} />}
-        {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeCode}>
-          <DeferredCodePanel key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeCode}
+        {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeFilePane}>
+          <DeferredCodePanel key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
             onDocument={href=>{closeCode();references.addFile(codeTask,href);}}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{

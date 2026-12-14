@@ -120,7 +120,7 @@ export function NoteEditor({ post, onClose, onError }: { post: Post; onClose: ()
 
   return <>{confirmation}<form onSubmit={(event) => { event.preventDefault(); void submit(); }}
     onKeyDown={(event) => closeOnEscape(event, cancel)}>
-    <ResizableEditor inputRef={inputRef} rows={4} resizeFrom="bottom">{({ id, rows }) => <div className="cmp-field">
+    <ResizableEditor inputRef={inputRef} rows={4} heightKind="note-edit">{({ id, rows }) => <div className="cmp-field">
       <EditorInput id={id} rows={rows} inputRef={inputRef} autoFocus value={text} disabled={busy} label="메모 글 수정"
         onChange={edit} onKey={(event) => noteKey(event, submit)} />
     </div>}</ResizableEditor>

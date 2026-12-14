@@ -105,6 +105,22 @@ for (const mode of ['direct', 'split-local', 'shared'] as const) {
           assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
         } finally {globalThis.fetch=originalFetch;hub.sendMessage=originalSend;}
       }
+      await t.test('context fork retries return one child and keep the original session', async () => {
+        const send = () => fetch(origin + prefix + `/tasks/${task.id}/context-fork`, {
+          method: 'POST', headers: { 'content-type': 'application/json', 'x-desk-operation-id': 'context-fork-retry-0001' },
+          body: JSON.stringify({ text: '전달할 정리본 #fork #new' }),
+        });
+        const before = store.listTasks().length;
+        const first = await send(), firstBody = await first.json() as { task_id: string };
+        assert.equal(first.status, 202);
+        assert.equal(typeof firstBody.task_id, 'string');
+        const repeated = await send();
+        assert.equal(repeated.status, 202);
+        assert.deepEqual(await repeated.json(), firstBody);
+        assert.equal(store.listTasks().length, before + 1);
+        assert.equal(store.latestSession(task.id)!.id, session.id);
+        assert.notEqual(firstBody.task_id, task.id);
+      });
       const question = store.addEvent(session.id, task.id, 'assistant', { text: 'question', questions: [{ question: 'question' }] });
       const postAnswer = (event_id: number, text = 'answer') => fetch(origin + prefix + `/tasks/${task.id}/async-answers`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_id, text }),

@@ -1289,6 +1289,42 @@ export class Hub extends DeskCore {
     return { queued: false };
   }
 
+  /** Starts a separate task with only the handoff text, preserving the original session and queue. */
+  forkContext(taskId: string, text: string) { return this.atomic(() => {
+    requireAdmission();
+    if (!text?.trim()) throw new HttpError(400, '새 세션에 넘길 내용을 쓰세요');
+    const parent = this.appSession(taskId);
+    const engine = engineOf(parent.engine);
+    const { model, effort } = engine === 'pi' ? this.settings().pi : parent;
+    if (engine === 'pi' && !model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
+    this.checkCatalog(engine, model, effort, undefined, parent.runner_id);
+    const parentTask = this.store.getTask(taskId)!;
+    const ts = now();
+    const task = this.store.createTask({
+      id: randomUUID(), project_id: parentTask.project_id, title: `${parentTask.title.slice(0, 48)} · 컨텍스트 재구성`,
+      status: 'running', checkpoint_md: null, created_by: OWNER, created_at: ts, updated_at: ts,
+    });
+    const sessionId = randomUUID();
+    this.store.createSession({
+      id: sessionId, task_id: task.id, engine, engine_session_id: null, cwd: parent.cwd, source: 'app', status: 'running',
+      runner_id: parent.runner_id, created_at: ts, permission_mode: parent.permission_mode, model, effort,
+    });
+    this.addEvent(sessionId, task.id, 'user', {
+      text, skills: [], handoff: 'reset', delivery: 'fork', mode: parent.permission_mode,
+      forked_from: { task_id: taskId, title: parentTask.title, seq: parentTask.seq },
+    });
+    this.addEvent(parent.id, taskId, 'status', { kind: 'status', state: 'forked', detail: { task_id: task.id, title: task.title, seq: task.seq } });
+    this.store.origins.claim(sessionId);
+    this.runner.handle({
+      type: 'start', sessionId, assistantStreaming: true, requestCredential: this.requests.sessionCredential(sessionId),
+      connectorMcp: this.startConnector(sessionId), instructions: this.startInstructions(sessionId, parent.id), engine, cwd: parent.cwd ?? '',
+      prompt: text+(this.connectorBroker?.inputNote(sessionId)??''), permissionMode: parent.permission_mode,
+      model: model ?? undefined, effort: effort ?? undefined, skills: [], skillsHome: this.skills.home,
+    });
+    this.busy.add(sessionId);
+    return { task_id: task.id };
+  }); }
+
   private reset(old: Session, text: string, queuedAt?: string, watermark?: number | null) {
     const engine = engineOf(old.engine);
     const { model, effort } = engine === 'pi' ? this.settings().pi : old;
