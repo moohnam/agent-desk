@@ -249,7 +249,7 @@ async function callTool(hub: Hub, name: string, a: Record<string, any>, signal: 
     }
     case 'desk_request': {
       if (a.timeout_sec === undefined) hub.requests.checkAsyncCaller(a,resumeToken);
-      const r = hub.atomic(() => hub.requests.request({ to: a.to, text: a.question, fromTaskId: a.task_id, sessionId: a.session_id, resumeProof: a.timeout_sec === undefined ? resumeToken : undefined }));
+      const r = hub.atomic(() => hub.requests.request({ to: a.to, text: a.question, fromTaskId: a.task_id, sessionId: a.session_id, callerProof:resumeToken, timeoutSec:a.timeout_sec, resumeProof: a.timeout_sec === undefined ? resumeToken : undefined }));
       if (a.timeout_sec === undefined) return requestResult(hub,r);
       return requestResult(hub, await hub.requests.waitRequest(r.id, waitSec(a.timeout_sec) * 1000, signal));
     }

@@ -13,6 +13,8 @@ test('handoff keeps fork drafts on unsupported hubs and supports both fork and e
   const root = await mkdtemp(resolve(repo, 'tmp/handoff-browser-'));
   const writes = [];
   let quoteReads = 0;
+  let releaseReset;
+  const resetResponse = new Promise(resolve => { releaseReset = resolve; });
   let rejectFork = true, loseResponse = false, sharedPending = false;
   const fixture = `import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -22,7 +24,8 @@ const task={id:'source',title:'원래 작업',engine:'codex',status:'running',so
 if(!getHandoff('source'))setHandoff('source',initial);
 function App(){const state=useHandoff('source');const [error,setError]=useState('');const [done,setDone]=useState(null);
 return <><button onClick={()=>{setHandoff('source',initial);setDone(null);setError('')}}>다시 열기</button>
-{state&&<HandoffPanel task={task} state={state} events={[]} onError={setError} onDone={(message,id)=>setDone({message,id})}/>}
+{state&&!state.open&&<button onClick={()=>setHandoff('source',{...state,open:true})}>패널 열기</button>}
+{state?.open&&<HandoffPanel task={task} state={state} events={[]} onError={setError} onDone={(message,id)=>setDone({message,id})}/>}
 <div role="alert">{error}</div><output>{JSON.stringify(done)}</output></>};
 createRoot(document.getElementById('root')).render(<App/>);`;
   await writeFile(resolve(root, 'main.tsx'), fixture);
@@ -39,6 +42,7 @@ createRoot(document.getElementById('root')).render(<App/>);`;
           }
           let text = ''; for await (const chunk of req) text += chunk;
           writes.push({ path: req.url, body: JSON.parse(text), id: req.headers['x-desk-operation-id'] });
+          if (req.url.endsWith('/reset')) await resetResponse;
           if (loseResponse) { req.socket.destroy(); return; }
           if (sharedPending) { res.writeHead(202, { 'content-type': 'application/json' }).end(JSON.stringify({ shared_pending: true, operation_id: req.headers['x-desk-operation-id'] })); return; }
           if (req.url.endsWith('/context-fork') && rejectFork) {
@@ -56,52 +60,58 @@ createRoot(document.getElementById('root')).render(<App/>);`;
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('[aria-label="이어서 시작할 곳"]');
+    await page.waitForSelector('textarea');
     const click = label => page.$$eval('button', (buttons, text) => buttons.find(b => b.textContent.trim() === text).click(), label);
-    assert.equal(await page.$eval('select', e => e.value), 'restart', 'older drafts retain the existing restart default');
-    await page.select('select', 'fork');
-    await page.waitForFunction(() => document.body.textContent.includes('원래 스레드와 세션을 보존'));
+    const restartDisabled = () => page.$$eval('button', buttons => buttons.find(b => b.textContent === '재구성').disabled);
+    assert.equal(await page.$('select'), null);
+    assert.deepEqual(await page.$$eval('.reply-tools .btn', buttons => buttons.map(b => b.textContent.trim())), ['포크', '재구성']);
     await page.waitForFunction(() => document.querySelector('textarea')?.value.includes('선택한 원문'));
     const final = await page.$eval('textarea', e => e.value);
-    await click('새 스레드로 포크');
+    await click('포크');
     await page.waitForFunction(() => document.querySelector('[role="alert"]').textContent.includes('지원하지 않습니다'));
     assert.equal(await page.$eval('textarea', e => e.value), final);
-    assert.equal(await page.$eval('select', e => e.value), 'fork');
+    assert.equal(await restartDisabled(), false);
     assert.deepEqual(writes.map(w => w.path), ['/api/tasks/source/context-fork'], 'unsupported fork never falls back to reset');
     rejectFork = false; loseResponse = true;
-    await click('새 스레드로 포크');
+    await click('포크');
     await page.waitForFunction(() => document.querySelector('[role="alert"]').textContent.includes('fetch'));
     const lostId = writes.at(-1).id;
     const readsBeforeReload = quoteReads;
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('select');
-    assert.equal(await page.$eval('select', e => e.value), 'fork');
+    await page.waitForSelector('textarea');
+    assert.equal(await restartDisabled(), true);
     assert.equal(await page.$eval('textarea', e => e.value), final);
     assert.equal(quoteReads, readsBeforeReload, '재확인에는 제출 시점의 원문을 사용한다');
     loseResponse = false;
-    await click('전달 결과 다시 확인');
-    assert.equal(writes.at(-1).id, lostId, 'lost acknowledgement reuses the persisted operation ID');
+    await click('포크 결과 다시 확인');
     await page.waitForFunction(() => document.querySelector('output').textContent.includes('forked'));
+    assert.equal(writes.at(-1).id, lostId, 'lost acknowledgement reuses the persisted operation ID');
     assert.equal(await page.$('textarea'), null, 'successful fork clears the draft');
     assert.equal(writes.at(-1).body.text, final);
     await click('다시 열기');
-    await page.waitForSelector('select');
+    await page.waitForSelector('textarea');
     sharedPending = true;
-    await page.select('select', 'fork');
     await page.waitForFunction(() => document.querySelector('textarea')?.value.includes('선택한 원문'));
-    await click('새 스레드로 포크');
+    await click('포크');
     await page.waitForFunction(() => document.querySelector('output').textContent.includes('자동 전달'));
     assert.equal(await page.$('textarea'), null, 'durably accepted shared input clears the draft');
     sharedPending = false;
     await click('다시 열기');
-    await page.waitForSelector('select');
-    assert.equal(await page.$eval('select', e => e.value), 'restart');
+    await page.waitForSelector('textarea');
     await page.waitForFunction(() => document.querySelector('textarea')?.value.includes('선택한 원문'));
-    await click('전달 (턴 끝난 뒤)');
+    await click('재구성');
+    await page.waitForFunction(() => document.querySelector('textarea').readOnly);
+    await page.click('[aria-label="패널 닫기"]');
+    await click('패널 열기');
+    await page.waitForSelector('textarea');
+    assert.equal(await page.$eval('textarea', e => e.readOnly), true);
+    assert.equal(await page.$$eval('.reply-tools .btn', buttons => buttons.every(b => b.disabled)), true);
+    releaseReset();
     await page.waitForFunction(() => document.querySelector('output').textContent.includes('대기열에서 취소'));
     assert.equal(writes.at(-1).path, '/api/tasks/source/reset');
     assert.equal(writes.filter(w => w.path.endsWith('/reset')).length, 1);
   } finally {
+    releaseReset();
     await browser?.close(); await server.close(); await rm(root, { recursive: true, force: true });
   }
 });

@@ -65,6 +65,8 @@ export function maskSecretAnswers(input: unknown, answers: Answers | undefined):
   return Object.fromEntries(Object.entries(answers).map(([q, a]) => [q, secret.has(q) ? '••••' : a]));
 }
 
+type RequestGrantDecision = {minutes?:number; expiresAt?:number; actor?:string};
+
 export class Hub extends DeskCore {
   private scheduledReplyTimer?: NodeJS.Timeout;
   private approvalReplayDepth = 0;
@@ -1492,8 +1494,8 @@ export class Hub extends DeskCore {
     if(this.remotes.canQueue(command.sessionId))send();else this.afterCommit(send);
   }
   /** `answers`: the user's picks when the approval is an agent's question (ASK_USER). `replied`: answered by a message. */
-  resolveApproval(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false) {
-    return this.atomic(() => this.resolveApprovalInner(approvalId, allow, message, answers, replied));
+  resolveApproval(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false, requestGrant?:RequestGrantDecision) {
+    return this.atomic(() => this.resolveApprovalInner(approvalId, allow, message, answers, replied,undefined,requestGrant));
   }
   /** All existing scopes for this registration are shown: consent is hub-wide, not thread-wide. */
   mcpConnectionReview(approvalId:string):McpConnectionReview{
@@ -1578,11 +1580,16 @@ export class Hub extends DeskCore {
       return result;
     });
   }
-  private resolveApprovalInner(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false, proof?:PermissionProof) {
+  private resolveApprovalInner(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false, proof?:PermissionProof, requestGrant?:RequestGrantDecision) {
     const approval = this.store.getApproval(approvalId);
     if (!approval || approval.status !== 'pending') throw new HttpError(404, 'no pending approval');
     this.assertApprovalReply(approval);
-    if (approval.tool_name === REQUEST_TOOL) { this.requests.resolveRequest(approval, allow, message); return; }
+    if (approval.tool_name === REQUEST_TOOL) {
+      this.requests.resolveRequest(approval, allow, message, requestGrant?.minutes,
+        requestGrant?.actor ?? this.store.origins.current()?.ownerId ?? this.inputPeer.getStore() ?? 'local',requestGrant?.expiresAt);
+      return;
+    }
+    if(requestGrant)throw new HttpError(400,'에이전트 문의에만 허용 기간을 지정할 수 있습니다');
     this.requireRunner(approval.session_id);
     this.store.setApprovalStatus(approvalId, allow ? 'allowed' : 'denied');
     this.mcpConsents.forgetWaiter(approvalId);

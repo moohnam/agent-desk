@@ -1,4 +1,4 @@
-import { signRequest, toolFields } from './request-proof.ts';
+import { crossGrantFields, signRequest, toolFields } from './request-proof.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -24,10 +24,8 @@ export function handleWorkspaceBroker(hub: Hub, action: string, body: Record<str
   const peerOf = (taskId: string): Lookup | undefined => {
     const task = hub.store.getTask(taskId), session = task && hub.store.latestSession(task.id);
     if (!task || !session) return undefined;
-    const identity = hub.store.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_identity'").get()
-      ? hub.store.database.prepare('SELECT id FROM workspace_identity').get() as {id:string}|undefined : undefined;
     return { mention_bindings_supported:true, peer: { task_id: task.id, session_id: session.id,
-      project_id:task.project_id, ...(identity && {workspace_id:identity.id}),
+      project_id:task.project_id, workspace_id:hub.workspaceId,
       project_name: hub.store.getProject(task.project_id)?.name ?? '?', seq: task.seq,
       title: task.title, cwd: session.cwd }, source: session.source,
       last_user_event_id: hub.store.lastEventOf(task.id, 'user')?.id ?? null,
@@ -93,14 +91,19 @@ export function handleWorkspaceBroker(hub: Hub, action: string, body: Record<str
     if (body.user_event_id !== null && !Number.isSafeInteger(body.user_event_id))
       throw new HttpError(400, '질문을 시작한 사용자 메시지 ID가 필요합니다');
     const r = hub.requests.requestCross(id, { text: body.text, fromTaskId: body.task_id, sessionId: body.session_id,
-      target: body.target as CrossPeer, originSession:body.origin_session,proof:body.proof,explicitMention: true, userEventId: body.user_event_id });
+      target: body.target as CrossPeer, originSession:body.origin_session,grantProof:body.grant_proof,proof:body.proof,explicitMention: true, userEventId: body.user_event_id });
     if (peerId) {
       hub.store.database.prepare('INSERT OR IGNORE INTO request_origin_peer VALUES (?,?)').run(id,peerId);
       checkOriginPeer();
     }
-    return { status: 200, body: {...r, armed:hub.requests.resumeState(id) === 'waiting'} };
+    return { status: 200, body: {...r, armed:hub.requests.resumeState(id) === 'waiting', grant_check:!!hub.requests.crossDeliveryGrant(id)} };
+  }
+  if(action==='authorize-send'){
+    checkOriginPeer();
+    return {status:200,body:hub.requests.authorizeCrossSend(id)};
   }
   if (action === 'receive') {
+    if(body.to_workspace_id && body.to_workspace_id!==hub.workspaceId)throw new HttpError(409,'수신 작업공간이 문의 대상과 다릅니다');
     if (!body.from || typeof body.from !== 'object' || typeof body.to_task_id !== 'string')
       throw new HttpError(400, '전달 정보가 필요합니다');
     return { status: 200, body: hub.requests.receiveCross(id, { text: body.text, from: body.from as CrossPeer,
@@ -158,6 +161,12 @@ class RequestBroker {
     return task;
   }
   private sources() { return this.links.list().map(l => l.id); }
+  private registeredPair(origin:string, target:string, fromWorkspace:string|undefined, toWorkspace:string|undefined) {
+    if(!fromWorkspace || !toWorkspace)return false;
+    const links=this.links.list();
+    return links.find(link=>link.id===origin)?.workspace_id===fromWorkspace
+      && links.find(link=>link.id===target)?.workspace_id===toWorkspace;
+  }
   private row(id: string) { return this.db.prepare('SELECT * FROM broker_request WHERE id=?').get(id) as BrokerRow | undefined; }
   private pending() { return this.db.prepare("SELECT * FROM broker_request WHERE status NOT IN ('answered','denied','failed')")
     .all() as BrokerRow[]; }
@@ -218,9 +227,13 @@ class RequestBroker {
       const id = randomUUID(), at = new Date().toISOString();
       // Older origins only compare names; an unbound event must use their approval path.
       const userEventId = from.result.mention_bindings_supported ? from.result.last_user_event_id : null;
+      const fromWorkspace=from.result.peer.workspace_id, toWorkspace=to.result.peer.workspace_id;
+      const grantProof=a.session_id && fromWorkspace && toWorkspace
+        && this.registeredPair(from.source,to.source,fromWorkspace,toWorkspace) ? signRequest(resumeToken,
+        crossGrantFields(id,from.result.peer.session_id,fromWorkspace,toWorkspace,to.result.peer.task_id,a.question.trim())) : undefined;
       this.db.prepare('INSERT INTO broker_request VALUES (?,?,?,?,?,?,?,?,?,?,?)')
         .run(id, fingerprint, from.source, to.source,
-          JSON.stringify({ ...from.result.peer, proof:a.session_id && a.timeout_sec === undefined ? signRequest(resumeToken,['cross',id,from.result.peer.session_id,to.result.peer.task_id,a.question.trim()]) : undefined, user_event_id: userEventId }), JSON.stringify(to.result.peer),
+          JSON.stringify({ ...from.result.peer, grant_proof:grantProof, proof:a.session_id && a.timeout_sec === undefined ? signRequest(resumeToken,['cross',id,from.result.peer.session_id,to.result.peer.task_id,a.question.trim()]) : undefined, user_event_id: userEventId }), JSON.stringify(to.result.peer),
           String(a.question ?? '').trim(), 'new', null, at, at);
       row = this.row(id)!;
     }
@@ -271,13 +284,13 @@ class RequestBroker {
     try {
       let row = this.row(id);
       if (!row || terminal(row.status)) return;
-      const {proof,armed:_,user_event_id,...from} = JSON.parse(row.from_json) as CrossPeer & {proof?:string;armed?:boolean;user_event_id?:number};
+      const {proof,grant_proof,recheck:_,armed:_armed,user_event_id,...from} = JSON.parse(row.from_json) as CrossPeer & {proof?:string;grant_proof?:string;recheck?:boolean;armed?:boolean;user_event_id?:number};
       const to = JSON.parse(row.to_json) as CrossPeer;
       if (row.status === 'new') {
         if (await this.hasCycle(row)) { this.set(id,'failed','서로 답을 기다리는 질문이 생겨 전달하지 못했습니다.'); return; }
         const origin = await this.call(row.origin, 'submit', { id, text: row.text, task_id: from.task_id, target: to,
-          origin_session:from.session_id,proof,user_event_id:user_event_id ?? null }) as AgentRequest & {armed?:boolean};
-        this.db.prepare('UPDATE broker_request SET from_json=? WHERE id=?').run(JSON.stringify({...from,user_event_id,armed:!!origin.armed}),id);
+          origin_session:from.session_id,proof,grant_proof,user_event_id:user_event_id ?? null }) as AgentRequest & {armed?:boolean;grant_check?:boolean};
+        this.db.prepare('UPDATE broker_request SET from_json=? WHERE id=?').run(JSON.stringify({...from,user_event_id,recheck:origin.grant_check===true,armed:!!origin.armed}),id);
         this.set(id, origin.status);
       }
       row = this.row(id)!;
@@ -288,23 +301,28 @@ class RequestBroker {
         this.set(id, origin.status);
       }
       row = this.row(id)!;
-      if (row.status === 'queued' || row.status === 'running') {
-        if (row.status === 'queued') {
-          let delivered = true;
-          try { await this.call(row.target, 'status', { id }); }
-          catch (error) {
-            if (!(error instanceof HttpError && error.status === 404)) throw error;
-            delivered = false;
-          }
-          if (!delivered && await this.hasCycle(row)) {
-            const answer = '서로 답을 기다리는 질문이 생겨 전달하지 못했습니다.';
-            const origin = await this.call(row.origin, 'settle', { id, status: 'failed', answer }) as AgentRequest;
-            this.set(id, origin.status, origin.answer);
+      if (row.status === 'queued') {
+        let target:AgentRequest|undefined;
+        try { target=await this.call(row.target,'status',{id}) as AgentRequest; }
+        catch(error){ if(!(error instanceof HttpError && error.status===404))throw error; }
+        if(target && (target.from_task_id!==from.task_id || target.from_session_id!==from.session_id || target.to_task_id!==to.task_id || target.text!==row.text))
+          throw new HttpError(400,'수신 기록의 문의 내용이 일치하지 않습니다');
+        if (!target) {
+          if(await this.hasCycle(row)){
+            const answer='서로 답을 기다리는 질문이 생겨 전달하지 못했습니다.';
+            const origin=await this.call(row.origin,'settle',{id,status:'failed',answer}) as AgentRequest;
+            this.set(id,origin.status,origin.answer);
             return;
           }
+          if (JSON.parse(row.from_json).recheck) {
+            if(!this.registeredPair(row.origin,row.target,from.workspace_id,to.workspace_id))
+              throw new HttpError(410,'문의에 지정한 작업공간 연결이 바뀌었습니다');
+            const origin=await this.call(row.origin,'authorize-send',{id}) as AgentRequest;
+            if(origin.status!=='queued'){this.set(id,origin.status,origin.answer);return;}
+          }
+          target=await this.call(row.target,'receive',{id,text:row.text,from:{...from,requireSignedReply:JSON.parse(row.from_json).armed===true},to_task_id:to.task_id,to_workspace_id:to.workspace_id}) as AgentRequest;
         }
-        const target = await this.call(row.target, 'receive', { id, text: row.text, from:{...from,requireSignedReply:JSON.parse(row.from_json).armed===true}, to_task_id: to.task_id }) as AgentRequest;
-        this.set(id, target.status === 'answered' || target.status === 'failed' ? 'settling' : 'running');
+        this.set(id,terminal(target.status)?'settling':'running');
       }
       row = this.row(id)!;
       if (row.status === 'running' || row.status === 'settling') {

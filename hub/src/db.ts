@@ -2,6 +2,7 @@ import { HttpError } from './errors.ts';
 import { InputOrigin } from './input-origin.ts';
 import { initQueueOrder, queueOrder, type QueueKind } from './queue-order.ts';
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Approval, Channel, ChannelContext, ChannelEntry, ChannelEntryInput, ChannelIngestReceipt, FeedFilter, NoteContext, Project, QueuedKind, Question, Task, TaskStatus, WireEvent } from '../../shared/api.ts';
@@ -280,6 +281,16 @@ function readTask(row: unknown): Task | undefined {
 export class Store {
   readonly origins: InputOrigin;
   private db: DatabaseSync;
+  private identity?: string;
+  /** Stable canonical identity for both local and shared workspace requests. */
+  get workspaceId() {
+    if (!this.identity) {
+      this.db.exec('CREATE TABLE IF NOT EXISTS workspace_identity(id TEXT PRIMARY KEY)');
+      this.db.prepare('INSERT INTO workspace_identity(id) SELECT ? WHERE NOT EXISTS(SELECT 1 FROM workspace_identity)').run(randomUUID());
+      this.identity = (this.db.prepare('SELECT id FROM workspace_identity').get() as {id:string}).id;
+    }
+    return this.identity;
+  }
   /** Remote delivery records share the same transaction as the events they apply. */
   get database() { return this.db; }
 
@@ -899,7 +910,7 @@ export class Store {
   getRequest(id: string): AgentRequest | undefined {
     return this.db.prepare('SELECT * FROM request WHERE id = ?').get(id) as unknown as AgentRequest | undefined;
   }
-  updateRequest(id: string, r: Partial<Pick<AgentRequest, 'status' | 'answer' | 'queued_id' | 'prompt_event_id' | 'to_session_id' | 'answered_at'>>) {
+  updateRequest(id: string, r: Partial<Pick<AgentRequest, 'status' | 'answer' | 'approval_id' | 'queued_id' | 'prompt_event_id' | 'to_session_id' | 'answered_at'>>) {
     const keys = Object.keys(r) as (keyof typeof r)[];
     if (!keys.length) return;
     this.db.prepare(`UPDATE request SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => r[k] ?? null), id);

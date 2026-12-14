@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { signRequest } from '../../hub/src/request-proof.ts';
+import { signRequest, toolFields } from '../../hub/src/request-proof.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
-import type { IncomingMessage, ServerResponse, Server } from 'node:http';
+import { request as httpRequest, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { Store } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
@@ -15,6 +15,7 @@ import { HttpError } from '../../hub/src/errors.ts';
 import type { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import { WorkspaceLinks as WorkspaceLinksRuntime } from '../../hub/src/workspace-links.ts';
 import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
+import { workspaceApi } from '../../hub/src/workspace-api.ts';
 import { Access } from '../../hub/src/access.ts';
 import { createHttpServer } from '../../hub/src/http.ts';
 
@@ -37,8 +38,8 @@ function peer(o: ReturnType<typeof owner>) {
   return { workspace_id:o.dir, project_id:o.task.project_id, task_id: o.task.id, session_id: o.session.id, project_name: o.task.project_name,
     seq: o.task.seq, title: o.task.title, cwd: o.session.cwd };
 }
-function rpc(links: WorkspaceLinks, body: unknown) {
-  const req = { method: 'POST' } as IncomingMessage;
+function rpc(links: WorkspaceLinks, body: unknown, credential?:string) {
+  const req = { method: 'POST', headers:credential?{'x-desk-session':credential}:{} } as IncomingMessage;
   const res = new EventEmitter() as ServerResponse & { output?: string };
   res.writeHead = (() => res) as ServerResponse['writeHead'];
   res.end = ((chunk?: string) => { res.output = chunk; res.emit('close'); return res; }) as ServerResponse['end'];
@@ -553,4 +554,144 @@ test('HTTP gateway sends a cross-source MCP request through authenticated worksp
     await stop(originServer); await stop(targetServer); if (offlineListening) await stop(offlineServer);
     from.close(); to.close(); offline.close(); rmSync(gatewayDir, { recursive: true, force: true });
   }
+});
+
+test('a timed local request grant applies only to a verified caller and the approved direction', async()=>{
+  const from=owner('grant-local');
+  try{
+    const {hub,store,session,task}=from;
+    const to=hub.createTask(task.project_id,'대상','준비','default','claude');
+    store.updateSession(session.id,{engine_session_id:'grant-local-engine'});
+    const toSession=store.latestSession(to.id)!;
+    store.updateSession(toSession.id,{engine_session_id:'receiver'});
+    const token=hub.requests.sessionCredential(session.id);
+    const ask=(question:string, signed=true, target=to.id)=>{
+      const args={session_id:'grant-local-engine',to:target,question,timeout_sec:1};
+      return hub.atomic(()=>hub.requests.request({sessionId:args.session_id,to:target,text:question,timeoutSec:1,
+        callerProof:signed?signRequest(token,toolFields('desk_request',args)):undefined}));
+    };
+    const first=ask('첫 질문');
+    const api=(method:string,path:string,body={})=>workspaceApi(hub,method,new URL(path,'http://workspace'),body);
+    const approve=(id:string,minutes:number,expires?:number)=>api('POST','/approvals/'+id,{allow:true,requestGrantMinutes:minutes,requestGrantExpiresAt:expires});
+    assert.throws(()=>approve(first.approval_id!,0),/기간/);
+    assert.throws(()=>approve(first.approval_id!,60,Date.now()-1),/기한/);
+    const deadline=Date.now()+60*60_000;
+    approve(first.approval_id!,60,deadline);
+    const [grant]=hub.requests.listGrants(task.id);
+    assert.deepEqual(api('GET','/tasks/'+task.id+'/request-grants').body,{grants:[grant]});
+    assert.equal(grant.to.task_id,to.id);
+    assert.equal(grant.from.workspace_id,from.dir);
+    assert.equal(Date.parse(grant.expires_at),deadline);
+    assert.equal(hub.requests.replyRequest(first.id,'첫 답변','receiver').status,'answered');
+    const reverseArgs={session_id:'receiver',to:task.id,question:'반대 방향'};
+    const reverse=hub.requests.request({sessionId:'receiver',to:task.id,text:reverseArgs.question,
+      callerProof:signRequest(hub.requests.sessionCredential(toSession.id),toolFields('desk_request',reverseArgs))});
+    assert.ok(reverse.approval_id);
+    hub.resolveApproval(reverse.approval_id!,false);
+    const second=ask('두 번째');
+    assert.equal(second.approval_id,null);
+    const unsigned=ask('서명 없음',false);
+    assert.ok(unsigned.approval_id);
+    assert.throws(()=>approve(unsigned.approval_id!,240),/발신 세션/);
+    const other=hub.createTask(task.project_id,to.title,'준비','default','claude');
+    assert.ok(ask('다른 작업',true,other.id).approval_id);
+    api('DELETE','/tasks/'+task.id+'/request-grants/'+grant.id);
+    assert.deepEqual(hub.requests.listGrants(task.id),[]);
+    assert.ok(ask('철회 뒤').approval_id);
+    assert.equal(hub.requests.replyRequest(second.id,'답변','receiver').status,'answered');
+  }finally{from.close();}
+});
+
+test('remote grant is checked after reconnect and a received question survives revocation',async()=>{
+  const from=owner('grant-origin'), to=owner('grant-target'), gateway=new Store(':memory:');
+  from.store.updateSession(from.session.id,{engine_session_id:'grant-origin-engine'});
+  to.store.updateSession(to.session.id,{engine_session_id:'grant-target-engine'});
+  const token=from.hub.requests.sessionCredential(from.session.id);
+  let unavailable=false, loseReceipt=false, receiveCount=0;
+  const links={database:gateway.database,list:()=>[{id:'origin',workspace_id:from.dir},{id:'target',workspace_id:to.dir}],
+    trustedCall:async(source:string,path:string,body:Record<string,unknown>)=>{
+      const hub=source==='origin'?from.hub:to.hub, action=path.split('/').at(-1)!;
+      if(source==='target'&&action==='status'&&unavailable)return {status:503,body:{error:'offline'}};
+      try{
+        const result=hub.atomic(()=>handleWorkspaceBroker(hub,action,body,'test-gateway'));
+        if(action==='receive'){
+          receiveCount++;
+          if(loseReceipt){loseReceipt=false;return {status:503,body:{error:'receipt lost'}};}
+        }
+        return result;
+      }catch(e){return {status:e instanceof HttpError?e.status:500,body:{error:String(e)}};}
+    }} as unknown as WorkspaceLinks;
+  const request=async(question:string)=>{
+    const answer=await rpc(links,{id:1,method:'tools/call',params:{name:'desk_request',arguments:{
+      to:to.task.id,session_id:'grant-origin-engine',question,timeout_sec:1}}},token);
+    return /question_id: "([^"]+)"/.exec(answer.content[0].text)![1];
+  };
+  const drive=(id:string)=>rpc(links,{id:2,method:'tools/call',params:{name:'desk_wait_answer',arguments:{question_id:id,timeout_sec:1}}});
+  try{
+    const first=await request('첫 질문');
+    from.hub.resolveApproval(from.store.getRequest(first)!.approval_id!,true,undefined,undefined,false,{minutes:60});
+    await drive(first);
+    assert.equal(receiveCount,1);
+    unavailable=true;
+    const delayed=await request('수신 단절 중 질문');
+    assert.equal(from.store.getRequest(delayed)?.status,'queued');
+    // A gateway restart may replay submit after its ephemeral proof was removed.
+    const replay=handleWorkspaceBroker(from.hub,'submit',{id:delayed,task_id:from.task.id,origin_session:from.session.id,
+      target:peer(to),text:'수신 단절 중 질문',user_event_id:null},'test-gateway');
+    assert.equal(replay.body.grant_check,true);
+    const [grant]=from.hub.requests.listGrants(from.task.id);
+    from.store.database.prepare('UPDATE request_grant SET expires=? WHERE id=?').run(Date.now()-1,grant.id);
+    unavailable=false;
+    await drive(delayed);
+    const card=from.store.getRequest(delayed)!;
+    assert.equal(card.status,'approval');
+    assert.equal(to.store.getRequest(delayed),undefined);
+    from.hub.resolveApproval(card.approval_id!,true,undefined,undefined,false,{minutes:240});
+    await drive(delayed);
+    loseReceipt=true;
+    const accepted=await request('접수 후 철회');
+    assert.equal(to.store.getRequest(accepted)?.status,'running');
+    const count=receiveCount;
+    from.hub.requests.revokeGrant(from.task.id,from.hub.requests.listGrants(from.task.id)[0].id);
+    to.hub.requests.replyRequest(accepted,'기존 문의 답신','grant-target-engine');
+    await drive(accepted);
+    assert.equal(from.store.getRequest(accepted)?.status,'answered');
+    assert.equal(receiveCount,count);
+  }finally{await closeRequestBroker(links);gateway.database.close();from.close();to.close();}
+});
+
+test('direct timed approvals retain the authenticated device, shared token or local owner', async()=>{
+  const source=owner('direct-approval-actor');
+  const {hub,store,task,session}=source;
+  const access=new Access(join(source.dir,'token'),0,join(source.dir,'devices.json'),['desk.test']);
+  const cookie=access.addDevice('테스트 모바일','127.0.0.1')[0].split(';')[0];
+  const deviceId=access.view().devices[0].id;
+  const server=createHttpServer(hub,access,join(source.dir,'uploads'));
+  try{
+    await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    const {port}=server.address() as {port:number};
+    const target=hub.createTask(task.project_id,'대상','준비','default','claude');
+    store.updateSession(session.id,{engine_session_id:'actor-engine'});
+    const token=hub.requests.sessionCredential(session.id);
+    const clients:{actor:string;headers:Record<string,string>}[]=[
+      {actor:'device/'+deviceId,headers:{host:'desk.test',cookie}},
+      {actor:'shared',headers:{host:'desk.test',authorization:'Bearer '+access.token}},
+      {actor:'local',headers:{host:'localhost'}},
+    ];
+    for(const [index,client] of clients.entries()){
+      const args={session_id:'actor-engine',to:target.id,question:'문의 '+index};
+      const inquiry=hub.requests.request({sessionId:args.session_id,to:args.to,text:args.question,
+        callerProof:signRequest(token,toolFields('desk_request',args))});
+      const status=await new Promise<number|undefined>((resolve,reject)=>{
+        const req=httpRequest({hostname:'127.0.0.1',port,path:'/api/approvals/'+inquiry.approval_id,method:'POST',
+          headers:{...client.headers,'content-type':'application/json'}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));});
+        req.on('error',reject);
+        req.end(JSON.stringify({allow:true,requestGrantMinutes:60,approved_by:'client-supplied',actor:'client-supplied'}));
+      });
+      assert.equal(status,200);
+      const [grant]=hub.requests.listGrants(task.id);
+      assert.equal(grant.approved_by,client.actor);
+      hub.requests.revokeGrant(task.id,grant.id);
+    }
+  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));source.close();}
 });

@@ -3,6 +3,7 @@ import {Modal} from './Modal.tsx';
 import {api,workspaceOperationId} from './api.ts';
 import type {McpConnectionReview} from '../../shared/mcp-consent.ts';
 import { REQUEST_TOOL } from '../../shared/compose.ts';
+import {RequestGrantButton} from './RequestGrants.tsx';
 import { isAsk } from './AskCard.tsx';
 import { openPermissionPanel } from './PermissionPanel.tsx';
 import type { Approval, TaskView } from './types.ts';
@@ -19,6 +20,7 @@ export function permissionUnavailableReason(approval: Approval, task?: TaskView)
   return undefined;
 }
 export function permissionAllowLabel(approval?: Approval, fallback = '허가') {
+  if(approval?.tool_name===REQUEST_TOOL)return '이번 문의만 승인';
   return approval?.permission?.lifetime === 'turn' ? '이번 턴에 허가' : fallback;
 }
 /** Shared affordance: unavailable requests stay visible with an explicit explanation. */
@@ -27,6 +29,7 @@ export function PermissionApproval({ approval, task, disabled, tabIndex }: {
 }) {
   const id = useId();
   const [connectionOpen,setConnectionOpen]=useState(false);
+  if (approval.tool_name === REQUEST_TOOL) return <RequestGrantButton approval={approval} disabled={disabled} tabIndex={tabIndex}/>;
   if (!isPermissionApproval(approval)) return approval.permission?.reasonCode === 'user_input' ? <span className="small muted">{approval.permission.reason ?? '사용자 입력 요청은 Whitelist 대상이 아닙니다.'}</span> : null;
   const reason = permissionUnavailableReason(approval, task);
   const turn = approval.permission?.lifetime === 'turn';

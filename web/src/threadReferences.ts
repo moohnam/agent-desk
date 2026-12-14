@@ -115,9 +115,22 @@ export function useThreadReferences(taskId: string | null, gone: Set<string>) {
   const [state, setState] = useState<ThreadReferences>(() => {
     try { return readReferences(localStorage.getItem(REFERENCES_KEY)); } catch { return {}; }
   });
+  const previousState = useRef(state);
   useEffect(() => {
-    const stored = Object.fromEntries(Object.entries(state).map(([task, { identities: _, ...selection }]) => [task, selection]));
-    try { localStorage.setItem(REFERENCES_KEY, JSON.stringify(stored)); } catch { /* private mode or full storage */ }
+    // Only write the tasks edited here. Another thread window may have pinned files meanwhile.
+    const previous = previousState.current;
+    previousState.current = state;
+    if (previous === state) return;
+    try {
+      const stored = readReferences(localStorage.getItem(REFERENCES_KEY));
+      for (const id of Object.keys(previous)) if (!Object.hasOwn(state, id)) delete stored[id];
+      for (const [id, selection] of Object.entries(state)) {
+        if (previous[id] === selection) continue;
+        const { identities: _, ...entry } = selection;
+        stored[id] = entry;
+      }
+      localStorage.setItem(REFERENCES_KEY, JSON.stringify(stored));
+    } catch { /* private mode or full storage */ }
   }, [state]);
   useEffect(() => {
     if (!gone.size) return;
@@ -149,7 +162,12 @@ export function useThreadReferences(taskId: string | null, gone: Set<string>) {
     // Called before opening a different thread. A subsequent addFile in the same event wins.
     enter: (task: string) => {
       setFileFocus(undefined);
-      setState(s => Object.hasOwn(s, task) && s[task].open ? { ...s, [task]: { ...s[task], open: false } } : s);
+      let saved: ReferenceSelection | undefined;
+      try { saved = readReferences(localStorage.getItem(REFERENCES_KEY))[task]; } catch { /* use current memory */ }
+      setState(s => {
+        const current = saved ?? s[task];
+        return current ? { ...s, [task]: { ...current, open: false } } : s;
+      });
     },
     addFile: (task:string,href:string) => {
       setFileFocus({taskId:task,href,revision:++fileRevision.current});

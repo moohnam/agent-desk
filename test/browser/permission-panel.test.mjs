@@ -10,6 +10,7 @@ import {interactionData} from '../../perf-bench/interaction-data.mjs';
 test('Whitelist panel preserves thread geometry/draft and guards dirty navigation and save failure',{timeout:60000},async()=>{
  const data=interactionData(24,'long'),dist=resolve(import.meta.dirname,'../../web/dist');
  let mcpRevision='mcp-r1',mcpPosts=0;const submissions=[];
+ const requestDecisions=[],revoked=[];let activeGrants=[];
  const mcpRegistration={key:'a'.repeat(64),generation:1,fingerprint:'b'.repeat(64),name:'fixture-mcp',source:'plugin'};
  let rules={revision:'initial',items:[]},fail=false,puts=0,lastSubmitted;const streams=new Set();let holdNext=false,releaseRead,readStarted;
  const server=createServer(async(req,res)=>{
@@ -18,6 +19,13 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   if(url.pathname.startsWith('/api/')){
    let body=data(url)??[];
    if(/\/tasks\/t[0-9]+\/events$/.test(url.pathname)){const index=Number(url.pathname.split('/')[3].slice(1));body={events:data.data[index],more:false};}
+   if(req.method==='POST'&&url.pathname.includes('/approvals/desk-')){
+    let raw='';for await(const chunk of req)raw+=chunk;requestDecisions.push(JSON.parse(raw));body={ok:true};
+   }
+   if(url.pathname.endsWith('/request-grants'))body={grants:activeGrants};
+   if(req.method==='DELETE'&&url.pathname.includes('/request-grants/')){
+    const id=url.pathname.split('/').at(-1);revoked.push(id);activeGrants=activeGrants.filter(g=>g.id!==id);body={ok:true};
+   }
    if(url.pathname.endsWith('/mcp-consent')){
     if(req.method==='POST'){let raw='';for await(const c of req)raw+=c;mcpPosts++;if(JSON.parse(raw).rulesRevision!==mcpRevision){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'최신 내용을 다시 확인해 주세요'}));return;}body={ok:true};}
     else body={registration:mcpRegistration,rulesRevision:mcpRevision,state:'required',rules:[{id:'known',scope:'hub',scopeId:'hub',runnerId:'runner',engines:['codex'],kind:'tool',target:'probe',connection:'verified',match:'inputs'}]};
@@ -142,7 +150,43 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   pushApproval({...approval,id:'input-request',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
   pushApproval({...approval,id:'desk-question',tool_name:'desk_request'});
   await page.waitForSelector('.queue-row');assert.equal(await page.$('.queue-row .permission-approval'),null);
+  assert.equal(await page.$('.queue-row button[aria-label="후속 문의 허용"]'),null);
+  await page.click('.queue-row .yes');
+  await page.waitForFunction(()=>document.querySelector('.queue-row .yes').disabled);
+  assert.deepEqual(requestDecisions,[{allow:true}]);
   pushApproval({...approval,id:'desk-question',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
+  const from={workspace_id:'구현 작업공간',task_id:taskId,title:'구현',label:'프로젝트#8'};
+  const to={workspace_id:'검토 작업공간',task_id:'target',title:'검토',label:'프로젝트#7'};
+  const inquiry={...approval,id:'desk-recurring',tool_name:'desk_request',input:{to:'@프로젝트#7',description:'검토 결과를 알려주세요.',request_pair:{from,to,can_grant:true}}};
+  pushApproval(inquiry);const inquiryPost=pushCard(inquiry);
+  await page.waitForSelector(`[data-post="${inquiryPost}"] button[aria-label="후속 문의 허용"]`);
+  await page.click('.queue-row button[aria-label="후속 문의 허용"]');
+  const dialog='[role=dialog][aria-label="후속 문의 허용"]';
+  await page.waitForSelector(dialog+' time');
+  const expiryTime=()=>page.$eval(dialog+' time',node=>Date.parse(node.dateTime));
+  const firstExpiry=await expiryTime();
+  assert.ok(Math.abs(firstExpiry-Date.now()-3600000)<35000);
+  assert.match(await page.$eval(dialog,el=>el.textContent),/구현.*프로젝트#8.*구현 작업공간.*검토.*프로젝트#7.*검토 작업공간/);
+  assert.match(await page.$eval(dialog,el=>el.textContent),/검토 결과를 알려주세요/);
+  await chooseSelect(page,dialog+' select','240');
+  assert.ok(Math.abs((await expiryTime())-firstExpiry-3*3600000)<35000);
+  await chooseSelect(page,dialog+' select','custom');
+  assert.equal(await page.$eval(dialog+' button.primary',el=>el.disabled),true);
+  await page.type(dialog+' input[type=number]','90');
+  assert.deepEqual(requestDecisions,[{allow:true}]);
+  const displayedDeadline=await page.$eval(dialog,el=>{
+   const end=Date.parse(el.querySelector('time').dateTime);el.querySelector('button.primary').click();return end;
+  });
+  await page.waitForSelector(dialog,{hidden:true});
+  assert.deepEqual(requestDecisions.at(-1),{allow:true,requestGrantMinutes:90,requestGrantExpiresAt:displayedDeadline});
+  pushApproval({...inquiry,status:'allowed'});await page.waitForSelector('.queue-row',{hidden:true});
+  activeGrants=[{id:'grant1',from,to,expires_at:new Date(Date.now()+5400000).toISOString(),approved_by:'operator'}];
+  await page.click('.thread [aria-label="컬럼 메뉴"]');await clickText('.menu button','후속 문의 허용 목록');
+  const list='[role=dialog][aria-label="후속 문의 허용 목록"]';
+  await page.waitForSelector(list+' time');assert.match(await page.$eval(list,el=>el.textContent),/구현.*검토/);
+  await clickText(list+' button','허용 철회');
+  await page.waitForFunction(sel=>document.querySelector(sel)?.textContent.includes('허용이 없습니다'),{},list);
+  assert.deepEqual(revoked,['grant1']);await page.keyboard.press('Escape');
   pushApproval({...approval,id:'turn-request',permission:{...approval.permission,kind:'turn',lifetime:'turn',targets:[{path:'/work',action:'write',tree:true}]}});
   await page.waitForFunction(()=>document.querySelector('.queue-row .yes')?.textContent==='이번 턴에 허가');
   assert.match(await page.$eval('.queue-row .permission-approval-note',e=>e.textContent),/현재 턴/);

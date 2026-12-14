@@ -2,8 +2,8 @@
 // the desk, the user allows it unless they named the target, and the target explicitly replies by ID.
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { credentialDigest, verifyRequest, toolFields } from './request-proof.ts';
-import type { Approval, Task } from '../../shared/api.ts';
+import { credentialDigest, crossGrantFields, verifyRequest, toolFields } from './request-proof.ts';
+import type { AgentRequestEndpoint, AgentRequestPair, AgentRequestGrant, Approval, Task } from '../../shared/api.ts';
 import { REQUEST_TOOL, mentionsIn } from '../../shared/compose.ts';
 import type { DeskCore } from './core.ts';
 import { now, type AgentRequest, type Session } from './db.ts';
@@ -36,7 +36,15 @@ export class AgentRequests {
   constructor(core: DeskCore, delivery: Delivery) {
     this.core = core;
     this.delivery = delivery;
-    core.store.database.exec(`CREATE TABLE IF NOT EXISTS request_cross (
+    core.store.database.exec(`CREATE TABLE IF NOT EXISTS request_grant(
+        id TEXT PRIMARY KEY, from_workspace TEXT NOT NULL, from_task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+        to_workspace TEXT NOT NULL, to_task TEXT NOT NULL, endpoints TEXT NOT NULL, approved_by TEXT NOT NULL,
+        expires INTEGER NOT NULL, UNIQUE(from_workspace,from_task,to_workspace,to_task));
+      CREATE TABLE IF NOT EXISTS request_grant_event(
+        seq INTEGER PRIMARY KEY, grant_id TEXT NOT NULL, kind TEXT NOT NULL, request_id TEXT, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS request_grant_delivery(
+        id TEXT PRIMARY KEY REFERENCES request(id) ON DELETE CASCADE, grant_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS request_cross (
       id TEXT PRIMARY KEY, role TEXT NOT NULL, peer_json TEXT NOT NULL, target_label TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS request_origin_peer(id TEXT PRIMARY KEY REFERENCES request(id) ON DELETE CASCADE,peer TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS request_verified(id TEXT PRIMARY KEY REFERENCES request(id) ON DELETE CASCADE);
@@ -184,17 +192,107 @@ export class AgentRequests {
     return row && { role: row.role, peer: JSON.parse(row.peer_json) as CrossPeer, target_label: row.target_label };
   }
 
+  private localEndpoint(task: Task): AgentRequestEndpoint {
+    return {workspace_id:this.core.workspaceId, task_id:task.id, label:this.core.taskLabel(task), title:task.title};
+  }
+
+  private authenticated(from: Session, fields: readonly unknown[], proof: unknown) {
+    return from.source === 'app' && this.core.store.latestSession(from.task_id)?.id === from.id && this.proven(from,fields,proof);
+  }
+
+  private grantFor(pair: AgentRequestPair) {
+    if (!pair.can_grant) return undefined;
+    return this.core.store.database.prepare(`SELECT id FROM request_grant WHERE from_workspace=? AND from_task=?
+      AND to_workspace=? AND to_task=? AND expires>?`).get(pair.from.workspace_id,pair.from.task_id,pair.to.workspace_id,pair.to.task_id,Date.now()) as {id:string}|undefined;
+  }
+
+  listGrants(taskId: string): AgentRequestGrant[] {
+    const rows = this.core.store.database.prepare('SELECT id,endpoints,approved_by,expires FROM request_grant WHERE from_task=? AND expires>? ORDER BY expires')
+      .all(taskId,Date.now()) as {id:string;endpoints:string;approved_by:string;expires:number}[];
+    return rows.map(row=>({id:row.id,...JSON.parse(row.endpoints),approved_by:row.approved_by,expires_at:new Date(row.expires).toISOString()}));
+  }
+
+  private recordGrant(id:string, kind:'approved'|'revoked'|'send', requestId?:string) {
+    this.core.store.database.prepare('INSERT INTO request_grant_event(grant_id,kind,request_id,at) VALUES(?,?,?,?)')
+      .run(id,kind,requestId??null,now());
+  }
+
+  revokeGrant(taskId: string, id: string) {
+    this.core.atomic(()=>{
+      const removed=this.core.store.database.prepare('DELETE FROM request_grant WHERE from_task=? AND id=?').run(taskId,id);
+      if(removed.changes)this.recordGrant(id,'revoked');
+    });
+  }
+
+  private saveGrant(r: AgentRequest, approval: Approval, minutes: number, actor: string, deadline?:number) {
+    const at = Date.now();
+    if(deadline!==undefined && (!Number.isSafeInteger(deadline) || deadline<=at))
+      throw new HttpError(400,'표시된 허용 기한이 지났거나 잘못되었습니다. 기간을 다시 확인하세요');
+    const expires = Math.min(at + minutes * 60_000, deadline ?? Infinity);
+    if (!Number.isSafeInteger(minutes) || minutes<1 || !Number.isFinite(new Date(expires).getTime()))
+      throw new HttpError(400,'문의 허용 기간은 1분 이상의 유효한 정수여야 합니다');
+    const pair = (approval.input as {request_pair?:AgentRequestPair})?.request_pair;
+    if (!pair?.can_grant || pair.from.task_id!==r.from_task_id || pair.to.task_id!==r.to_task_id ||
+        pair.from.workspace_id!==this.core.workspaceId || !pair.to.workspace_id)
+      throw new HttpError(409,'발신 세션과 대상 작업공간을 확인한 문의만 기간을 지정할 수 있습니다');
+    const saved=this.core.store.database.prepare(`INSERT INTO request_grant VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(from_workspace,from_task,to_workspace,to_task) DO UPDATE SET id=CASE WHEN request_grant.expires>? THEN request_grant.id ELSE excluded.id END, endpoints=excluded.endpoints,
+      approved_by=excluded.approved_by,expires=excluded.expires RETURNING id`).get(randomUUID(),this.core.workspaceId,r.from_task_id,
+      pair.to.workspace_id,r.to_task_id,JSON.stringify({from:pair.from,to:pair.to}),actor,expires,at) as {id:string};
+    this.recordGrant(saved.id,'approved',r.id);
+  }
+
+  private approvalCard(r: AgentRequest, pair: AgentRequestPair) {
+    const approval:Approval = {id:randomUUID(),session_id:r.from_session_id,task_id:r.from_task_id,tool_name:REQUEST_TOOL,
+      input:{to:'@'+pair.to.label,title:pair.to.title,description:r.text,request_pair:pair},status:'pending',created_at:now()};
+    this.core.store.createApproval(approval);
+    this.delivery.bindApproval?.(approval.id,r.from_session_id);
+    this.core.publish({type:'approval',approval});
+    this.core.addEvent(r.from_session_id,r.from_task_id,'approval',{approvalId:approval.id,toolName:REQUEST_TOOL,input:approval.input,decision:'pending'});
+    this.core.transition(r.from_task_id,r.from_session_id,'approval_pending');
+    return approval.id;
+  }
+
+  private crossPair(from: Task, target: CrossPeer, authenticated: boolean): AgentRequestPair {
+    return {from:this.localEndpoint(from),to:{workspace_id:target.workspace_id??'',task_id:target.task_id,
+      label:`${target.project_name}#${target.seq}`,title:target.title},can_grant:authenticated && !!target.workspace_id};
+  }
+
+  crossDeliveryGrant(id:string) {
+    return this.core.store.database.prepare('SELECT grant_id FROM request_grant_delivery WHERE id=?').get(id) as {grant_id:string}|undefined;
+  }
+
+  /** Called only after the target confirms this ID has never been received. */
+  authorizeCrossSend(id:string) {
+    const db=this.core.store.database;
+    const r=this.core.store.getRequest(id);
+    const cross=this.cross(id);
+    if (!r || cross?.role!=='origin') throw new HttpError(404,'발신 문의를 찾을 수 없습니다');
+    if (r.status!=='queued') return r;
+    const binding=this.crossDeliveryGrant(id);
+    if (!binding) return r;
+    const pair=this.crossPair(this.core.store.getTask(r.from_task_id)!,cross.peer,true);
+    if (this.grantFor(pair)?.id===binding.grant_id) {
+      this.recordGrant(binding.grant_id,'send',id);
+      return r;
+    }
+    const approval_id=this.approvalCard(r,pair);
+    this.core.store.updateRequest(id,{status:'approval',approval_id});
+    db.prepare('DELETE FROM request_grant_delivery WHERE id=?').run(id);
+    return this.core.store.getRequest(id)!;
+  }
+
   /** The origin owns the approval and final answer, even when the target belongs to another workspace. */
   requestCross(id: string, a: { text: string; fromTaskId?: string; sessionId?: string; target: CrossPeer;
-    proof?: unknown; originSession?: string; explicitMention: boolean; userEventId?: number | null }): AgentRequest {
+    proof?: unknown; grantProof?: unknown; originSession?: string; explicitMention: boolean; userEventId?: number | null }): AgentRequest {
     if (!a.text?.trim()) throw new HttpError(400, 'question이 필요합니다');
     const from = this.requester(a);
-    if (from.task_id === a.target.task_id) throw new HttpError(400, '자기 작업에는 물을 수 없습니다');
+    if (from.task_id === a.target.task_id && (!a.target.workspace_id || a.target.workspace_id===this.core.workspaceId)) throw new HttpError(400, '자기 작업에는 물을 수 없습니다');
     const label = `${a.target.project_name}#${a.target.seq}`;
     const old = this.core.store.getRequest(id);
     if (old) {
       const meta = this.cross(id);
-      if (meta?.role !== 'origin' || old.from_task_id !== from.task_id || old.to_task_id !== a.target.task_id || old.text !== a.text.trim())
+      if (meta?.role !== 'origin' || old.from_task_id !== from.task_id || old.to_task_id !== a.target.task_id || meta.peer.workspace_id!==a.target.workspace_id || old.text !== a.text.trim())
         throw new HttpError(409, '같은 요청 ID의 내용이 바뀌었습니다');
       return old;
     }
@@ -206,23 +304,16 @@ export class AgentRequests {
     if (a.originSession && from.id !== a.originSession) throw new HttpError(410,'문의를 시작한 세션이 교체되었습니다');
     if (from.id === a.originSession && a.userEventId === (this.core.store.lastEventOf(from.task_id,'user')?.id ?? null))
       this.authorizeResume(id,from,['cross',id,from.id,a.target.task_id,r.text],a.proof);
-    // Only a verified mention in the user's current message can skip approval.
-    const allowed = a.explicitMention && this.allowedCrossMention(from.task_id, a.target, a.userEventId);
-    if (allowed) r.status = 'queued';
-    else {
-      const approval: Approval = { id: randomUUID(), session_id: from.id, task_id: from.task_id,
-        tool_name: REQUEST_TOOL, input: { to: `@${label}`, title: a.target.title, description: r.text },
-        status: 'pending', created_at: now() };
-      r.approval_id = approval.id;
-      this.core.store.createApproval(approval);
-      this.delivery.bindApproval?.(approval.id, from.id);
-      this.core.publish({ type: 'approval', approval });
-      this.core.addEvent(from.id, from.task_id, 'approval',
-        { approvalId: approval.id, toolName: REQUEST_TOOL, input: approval.input, decision: 'pending' });
-      this.core.transition(from.task_id, from.id, 'approval_pending');
-    }
+    const authenticated=!!a.target.workspace_id && from.id===a.originSession && this.authenticated(from,
+      crossGrantFields(id,from.id,this.core.workspaceId,a.target.workspace_id,a.target.task_id,r.text),a.grantProof);
+    const pair=this.crossPair(this.core.store.getTask(from.task_id)!,a.target,authenticated);
+    const mentioned=a.explicitMention && this.allowedCrossMention(from.task_id,a.target,a.userEventId);
+    const grant=mentioned ? undefined : this.grantFor(pair);
+    if (mentioned || grant) r.status='queued';
+    else r.approval_id=this.approvalCard(r,pair);
     this.core.store.origins.with(this.core.store.origins.current() ?? this.core.store.origins.run(r.from_session_id),()=>this.core.store.origins.remember(r.id));
     this.core.store.createRequest(r);
+    if(grant)this.core.store.database.prepare('INSERT INTO request_grant_delivery(id,grant_id) VALUES(?,?)').run(id,grant.id);
     this.core.store.database.prepare('INSERT INTO request_cross VALUES (?,?,?,?)')
       .run(id, 'origin', JSON.stringify(a.target), label);
     return this.core.store.getRequest(id)!;
@@ -254,7 +345,7 @@ export class AgentRequests {
     const old = this.core.store.getRequest(id);
     if (old) {
       const meta = this.cross(id);
-      if (meta?.role !== 'target' || old.from_task_id !== a.from.task_id || old.to_task_id !== task.id || old.text !== a.text.trim())
+      if (meta?.role !== 'target' || meta.peer.workspace_id!==a.from.workspace_id || old.from_task_id !== a.from.task_id || old.to_task_id !== task.id || old.text !== a.text.trim())
         throw new HttpError(409, '같은 요청 ID의 내용이 바뀌었습니다');
       return old;
     }
@@ -289,7 +380,7 @@ export class AgentRequests {
    * desk runs). It goes to the target after the user names it with @ or allows it on a card.
    * A live target receives it in its current turn; the target replies by request ID.
    */
-  request(a: { to: string; text: string; fromTaskId?: string; sessionId?: string; resumeProof?: unknown }): AgentRequest {
+  request(a: { to: string; text: string; fromTaskId?: string; sessionId?: string; resumeProof?: unknown; callerProof?:unknown; timeoutSec?:number }): AgentRequest {
     if (!a.text?.trim()) throw new HttpError(400, 'question이 필요합니다');
     const from = this.requester(a);
     const to = this.requestTarget(a.to);
@@ -297,7 +388,7 @@ export class AgentRequests {
     const userEventId = this.core.store.lastUserMessageId(from.task_id) ?? 0;
     const question = a.text.trim();
     const open = this.core.store.openRequests().find((r) => r.from_task_id === from.task_id
-      && r.to_task_id === to.task.id && r.text === question);
+      && r.to_task_id === to.task.id && r.text === question && !this.crossRole(r.id));
     if (open) return open;
     const previous = this.core.store.database.prepare(`SELECT request_id FROM request_dedupe
       WHERE from_task_id=? AND user_event_id=? AND to_task_id=? AND text=?`)
@@ -317,25 +408,19 @@ export class AgentRequests {
     this.core.store.origins.with(this.core.store.origins.current() ?? this.core.store.origins.run(r.from_session_id),()=>this.core.store.origins.remember(r.id));
     if (a.sessionId && from.engine_session_id === a.sessionId.trim())
       this.authorizeResume(r.id,from,toolFields('desk_request',{session_id:a.sessionId,task_id:a.fromTaskId,to:a.to,question:a.text}),a.resumeProof);
-    if (this.allowedByUser(from.task_id, to.task)) {
-      this.core.store.createRequest(r);
-      this.core.store.database.prepare('INSERT OR REPLACE INTO request_dedupe VALUES (?,?,?,?,?)')
-        .run(from.task_id, userEventId, to.task.id, question, r.id);
+    const pair:AgentRequestPair={from:this.localEndpoint(this.core.store.getTask(from.task_id)!),to:this.localEndpoint(to.task),
+      can_grant:!!a.sessionId && this.authenticated(from,toolFields('desk_request',{session_id:a.sessionId,task_id:a.fromTaskId,
+        to:a.to,question:a.text,timeout_sec:a.timeoutSec}),a.callerProof??a.resumeProof)};
+    const mentioned=this.allowedByUser(from.task_id,to.task);
+    const grant=mentioned ? undefined : this.grantFor(pair);
+    const allowed=mentioned || !!grant;
+    if (!allowed) r.approval_id=this.approvalCard(r,pair);
+    this.core.store.createRequest(r);
+    this.core.store.database.prepare('INSERT OR REPLACE INTO request_dedupe VALUES (?,?,?,?,?)')
+      .run(from.task_id,userEventId,to.task.id,question,r.id);
+    if (allowed) {
+      if(grant)this.recordGrant(grant.id,'send',r.id);
       this.deliverRequest(r);
-    } else {
-      const approval: Approval = {
-        id: randomUUID(), session_id: from.id, task_id: from.task_id, tool_name: REQUEST_TOOL,
-        input: { to: `@${this.core.taskLabel(to.task)}`, title: to.task.title, description: r.text }, status: 'pending', created_at: now(),
-      };
-      this.core.store.createApproval(approval);
-      this.delivery.bindApproval?.(approval.id, from.id);
-      this.core.store.createRequest({ ...r, approval_id: approval.id });
-      this.core.store.database.prepare('INSERT OR REPLACE INTO request_dedupe VALUES (?,?,?,?,?)')
-        .run(from.task_id, userEventId, to.task.id, question, r.id);
-      this.core.publish({ type: 'approval', approval });
-      this.core.addEvent(from.id, from.task_id, 'approval',
-        { approvalId: approval.id, toolName: REQUEST_TOOL, input: approval.input, decision: 'pending' });
-      this.core.transition(from.task_id, from.id, 'approval_pending');
     }
     return this.core.store.getRequest(r.id)!;
   }
@@ -413,9 +498,7 @@ export class AgentRequests {
     const p = event.payload as import('../../shared/events.ts').UserPayload | undefined;
     if (!p?.text || p.request) return false;
     if (p.request_mentions !== undefined) {
-      const identity = this.core.store.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_identity'").get()
-        ? this.core.store.database.prepare('SELECT id FROM workspace_identity').get() as {id:string}|undefined : undefined;
-      if (!identity || !p.request_mentions.some(binding => binding.workspace_id === identity.id
+      if (!p.request_mentions.some(binding => binding.workspace_id === this.core.workspaceId
         && binding.project_id === to.project_id && binding.name.toLowerCase() === this.core.store.getProject(to.project_id)?.name.toLowerCase())) return false;
     }
     const own = this.core.store.getTask(fromTaskId)!.project_id;
@@ -601,8 +684,13 @@ export class AgentRequests {
   }
 
   /** The user allowed or denied a request's card. */
-  resolveRequest(approval: Approval, allow: boolean, message?: string) {
+  resolveRequest(approval: Approval, allow: boolean, message?: string, minutes?:number, actor='local', deadline?:number) {
     const r = this.core.store.openRequests().find((x) => x.approval_id === approval.id);
+    if(deadline!==undefined && minutes===undefined)throw new HttpError(400,'문의 허용 기간을 지정해야 합니다');
+    if (minutes!==undefined) {
+      if (!allow || !r || r.status!=='approval') throw new HttpError(400,'승인 대기 중인 문의만 기간을 지정할 수 있습니다');
+      this.saveGrant(r,approval,minutes,actor,deadline);
+    }
     const crossOrigin = r && this.cross(r.id)?.role === 'origin';
     this.core.store.setApprovalStatus(approval.id, allow ? 'allowed' : 'denied');
     this.core.publish({ type: 'approval', approval: { ...approval, status: allow ? 'allowed' : 'denied' } });

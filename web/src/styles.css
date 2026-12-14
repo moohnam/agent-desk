@@ -160,6 +160,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .queue-row .queue-meta .qtag { flex: none; }
 .queue-row .tool { grid-column: 2 / -1; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.5; }
 .queue-row .request-message { grid-column: 2 / -1; min-width: 0; max-height: min(160px, 20dvh); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.request-direction { display: block; overflow-wrap: anywhere; }
 .request-preview { min-width: 0; overflow-wrap: anywhere; }
 .request-preview details { margin-top: 6px; }
 .request-preview summary { cursor: pointer; color: var(--muted); font-size: 12px; }
@@ -920,3 +921,6 @@ textarea.input { resize: none; }
 
 .account-identity { color: var(--muted); overflow-wrap: anywhere; }
 .account-usage { display: grid; gap: 2px; }
+
+.detached-thread .workspace.thread-only > .thread-split { flex: 1; }
+.detached-thread .workspace.thread-only > .deck-space { display: none; }

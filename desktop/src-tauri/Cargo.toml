@@ -4,6 +4,9 @@ version = "0.1.0"
 description = "Agent Desk desktop shell (macOS, local build)"
 edition = "2021"
 
+[features]
+native-window-tests = []
+
 [lib]
 name = "agent_desk_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -35,3 +38,9 @@ strip = true
 [[test]]
 name = "navigation_menu"
 harness = false
+
+# Isolated real WKWebView fixture; never starts or updates the user's hub.
+[[test]]
+name = "thread_windows"
+harness = false
+required-features = ["native-window-tests"]

@@ -73,11 +73,9 @@ export class SharedWorkspace {
     this.localAuthority = opts.localAuthority === true;
     ensureSharedSkillTables(this.db);
     this.db.exec(`PRAGMA synchronous=FULL;
-      CREATE TABLE IF NOT EXISTS workspace_identity (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS workspace_peer (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS workspace_receipt (id TEXT PRIMARY KEY, peer_id TEXT NOT NULL, digest TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL);`);
-    if (!this.db.prepare('SELECT id FROM workspace_identity').get()) this.db.prepare('INSERT INTO workspace_identity VALUES (?)').run(randomUUID());
-    this.id = (this.db.prepare('SELECT id FROM workspace_identity').get() as { id: string }).id;
+    this.id = (hub?.store ?? store!).workspaceId;
     this.ssh = new SshAuthority(this.db,this.id);
     this.enrollment = new SshEnrollment(this.db,this.ssh);
     this.db.exec(`CREATE TABLE IF NOT EXISTS workspace_runtime_peer (peer_id TEXT PRIMARY KEY)`);
