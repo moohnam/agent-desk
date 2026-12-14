@@ -1,4 +1,4 @@
-import { EFFORT_TAGS, ENGINE_LABEL, RESERVED_TAGS, SKILL_NAME, catalogModelName, variantModelName, modelEngine, modelReference, type Effort, type EngineName, type ModelName } from './compose.ts';
+import { EFFORT_TAGS, ENGINE_LABEL, RESERVED_TAGS, MODEL_TAG, catalogModelName, variantModelName, modelEngine, modelReference, type Effort, type EngineName, type ModelName } from './compose.ts';
 
 /** Exact provider IDs are separate from the desk's stable alias/family tags. null means unknown. */
 export interface CatalogModel { id: string; label: string; resolvedId?: string; aliases?: string[]; efforts: Effort[] | null; defaultEffort?: Effort; isDefault?: boolean }
@@ -91,7 +91,7 @@ export function catalogModelTags(catalogs: ModelCatalogs[], skills: Iterable<str
         ...(family ? [[family,catalogModelName(catalog.engine,model.id)] as [string,ModelName]] : []),
         ...(variant ? [[variant[2],variantModelName(variant[1])] as [string,ModelName]] : [])];
       for (const [tag,choice] of tags) {
-        if (!SKILL_NAME.test(tag) || blocked.has(tag)) continue;
+        if (!MODEL_TAG.test(tag) || blocked.has(tag)) continue;
         const values = candidates.get(tag) ?? new Set<ModelName>();
         values.add(choice); candidates.set(tag,values);
       }

@@ -81,7 +81,7 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     }
     return { start: caret - q.length, items, total: ranked.length };
   }
-  const hash = /(^|\s)#([a-z0-9-]*)$/i.exec(before);
+  const hash = /(^|\s)#([a-z0-9.-]*)$/i.exec(before);
   if (hash && !inDraftCode(before)) {
     const q = hash[2].toLowerCase();
     const creatingNote = mentions === 'route' && /^\s*(?:@[^\s:@#]+\s+)?$/.test(before.slice(0, hash.index + hash[1].length));

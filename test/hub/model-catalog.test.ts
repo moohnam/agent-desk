@@ -250,3 +250,20 @@ test('a local legacy runner rejects exact and variant references before any wire
   assert.deepEqual(writes,[]);
   RunnerClient.prototype.handle.call(port,{...start,model:'opus'});assert.equal(writes.length,1,'legacy aliases keep their wire contract');
 });
+
+test('dotted catalog IDs become tags only with inner dots, and skills stay dot-free',()=>{
+  const sol=(id:string):CatalogModel=>({id,label:id,efforts:['low','medium','high','xhigh']});
+  const tags=catalogModelTags([{codex:catalog('codex',[sol('gpt-6.1-sol'),sol('gpt-6-sol')])}]);
+  assert.equal(tags['gpt-6.1-sol'],'model:codex:gpt-6.1-sol');
+  assert.equal(tags['gpt-6-sol'],'model:codex:gpt-6-sol');
+  const parsed=parseCompose('#gpt-6.1-sol #xhigh 고쳐줘',[],true,tags);
+  assert.equal(parsed.model,'model:codex:gpt-6.1-sol');assert.equal(parsed.effort,'xhigh');assert.equal(parsed.body,'고쳐줘');
+  assert.equal(modelEngine(parsed.model!),'codex');
+  // A trailing or doubled dot is never part of a tag; the text stays literal.
+  assert.equal(parseCompose('고쳐줘 #gpt-6.1-sol.',[],true,tags).model,undefined);
+  assert.equal(parseCompose('고쳐줘 #sol.',[],true,tags).model,undefined);
+  assert.equal(parseCompose('#gpt-6..1-sol 고쳐줘',[],true,tags).body,'#gpt-6..1-sol 고쳐줘');
+  // Unknown dotted tags and dotted words that look like skills stay in the body.
+  const other=parseCompose('#foo.bar 확인',['foo'],true,tags);
+  assert.deepEqual(other.skills,[]);assert.equal(other.body,'#foo.bar 확인');
+});
