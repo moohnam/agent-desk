@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {MAX_INPUT_BYTES, MAX_INPUT_DEPTH} from '../../shared/input-limits.ts';
 import {catalogModelName,modelEngine,modelReference,parseCompose,type EngineName} from '../../shared/compose.ts';
 import {catalogModel,catalogProblem,catalogEffort,catalogModelTags,catalogsForTarget,checkModelCatalogs,type CatalogModel,type EngineModelCatalog,type ModelCatalogs,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import {ModelCatalogCache,agyCatalog,claudeCatalog,codexCatalog,readCodexModels} from '../../hub/src/runner/model-catalog.ts';
@@ -82,7 +83,7 @@ test('legacy families pick numeric latest without Flash to Hydrogen remapping; e
 });
 
 test('dynamic tags avoid controls, skills and cross-engine conflicts, while same-engine runner versions remain usable',()=>{
-  const local:RunnerModelCatalog={runnerId:'local-a',label:'local',connected:true,catalogs:{claude:catalog('claude',[fable('5-1'),{id:'auto',label:'auto',efforts:null}])}};
+  const local:RunnerModelCatalog={runnerId:'local-a',label:'remote',connected:true,catalogs:{claude:catalog('claude',[fable('5-1'),{id:'auto',label:'auto',efforts:null}])}};
   const remote:RunnerModelCatalog={runnerId:'remote-a',label:'user@remote',connected:true,catalogs:{claude:catalog('claude',[fable('5-2')])}};
   const both=[local,remote];
   const combined=catalogModelTags(both.map(r=>r.catalogs));assert.ok(combined.fable);assert.equal(combined.auto,undefined);
@@ -93,6 +94,7 @@ test('dynamic tags avoid controls, skills and cross-engine conflicts, while same
   const remoteTags=catalogModelTags(catalogsForTarget(both,{rootPath:'user@remote:/project'}));
   assert.equal(modelReference(localTags.fable)?.id,fable('5-1').id);
   assert.equal(modelReference(remoteTags.fable)?.id,fable('5-2').id);
+  assert.deepEqual(catalogsForTarget(both,{rootPath:'remote:/project'}),[remote.catalogs]);
   assert.equal(catalogModelTags([{claude:catalog('claude',[fable()]),agy:catalog('agy',[{id:'fable',label:'other',efforts:null}])}]).fable,undefined);
   assert.deepEqual(parseCompose('#fable 작업',['fable'],true,combined).skills,['fable']);
 });
@@ -105,17 +107,17 @@ test('wire validation rejects malformed catalog metadata while old runner hello 
   assert.equal(typeof checkRunnerToHub({type:'hello',runnerId:'r',host:'r',sessions:[],capabilities:{engines:['claude'],modelCatalogs:{claude:null}}}),'string');
 });
 
-function fixture() {
+function fixture(host = 'local', pathAddress?: string) {
   const dir=mkdtempSync(join(tmpdir(),'desk-model-catalog-'));
   const store=new Store(':memory:');
   const sent:HubToRunner[]=[];
   let say!:(m:RunnerToHub)=>void;
   const live=new Set<string>();
-  const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:onMessage=>{
+  const hub=new Hub(store,{pathAddress,skills:new SkillStore(join(dir,'skills')),runner:onMessage=>{
     say=onMessage;
     return {connected:true,id:'local-test',engines:new Set(['claude','codex','agy']),has:id=>live.has(id),handle:cmd=>{sent.push(cmd);if(cmd.type==='start')live.add(cmd.sessionId);}};
   }});
-  const hello=(catalogs?:ModelCatalogs)=>say({type:'hello',runnerId:'local-test',host:'local',capabilities:{engines:['claude','codex','agy'],close:true,...(catalogs?{modelCatalogs:catalogs}:{})},sessions:[...live].map(sessionId=>({sessionId,busy:true,approvals:[]}))});
+  const hello=(catalogs?:ModelCatalogs)=>say({type:'hello',runnerId:'local-test',host,capabilities:{engines:['claude','codex','agy'],close:true,...(catalogs?{modelCatalogs:catalogs}:{})},sessions:[...live].map(sessionId=>({sessionId,busy:true,approvals:[]}))});
   hello();
   return {hub,store,dir,sent,say,hello,close:()=>{hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}};
 }
@@ -175,6 +177,69 @@ test('remote catalog versions route independently and old runners still accept o
     assert.equal(f.hub.taskView(f.store.getTask(remote.id)!).model,catalogModelName('claude',fable('5-2').id));
     assert.throws(()=>f.hub.createTask(remote.project_id,'','#opus new'),/목록에/);
   } finally {f.close();}
+});
+
+test('compose chooses whether to continue a project using its runner’s model tags', () => {
+  const f = fixture('worker');
+  try {
+    const localId = 'gpt-6.2-sol', remoteId = 'gpt-6.1-sol';
+    f.hello({codex: catalog('codex', [{id: localId, label: 'Local Sol', efforts: null}]),
+      agy: catalog('agy', [{id: 'shared.1', label: 'Local AGY', efforts: null}])});
+    const peer = f.hub.remotes.register('worker').runner;
+    f.hub.remotes.exchange(peer.id, {
+      version: 1, journalId: 'fixture', commandAck: 0, events: [], more: false, sessions: [], engines: ['codex'],
+      modelCatalogs: {codex: catalog('codex', [{id: remoteId, aliases: ['shared.1'], label: 'Remote Sol', efforts: null}])},
+    });
+
+    const first = f.hub.compose(`@local:${f.dir} 첫 작업`);
+    assert.equal(f.hub.compose(`@local #${remoteId} 계속`).id, first.id);
+    assert.equal(f.hub.compose(`@local#${first.seq} #${remoteId} 번호로 계속`).id, first.id);
+    assert.deepEqual(f.store.queued({taskId: first.id}).map(entry => entry.body), [
+      `#${remoteId} 계속`, `#${remoteId} 번호로 계속`,
+    ]);
+    const forced = f.hub.compose(`@local #new #${remoteId} 새 작업`);
+    assert.notEqual(forced.id, first.id);
+    const selected = f.hub.compose(`@local #${localId} 모델 선택`);
+    assert.notEqual(selected.id, forced.id);
+    assert.deepEqual(f.sent.filter(m => m.type === 'start').map(m => [m.engine, m.model, m.prompt]), [
+      ['claude', undefined, '첫 작업'],
+      ['claude', undefined, `#${remoteId} 새 작업`],
+      ['codex', catalogModelName('codex', localId), '모델 선택'],
+    ]);
+    const remote = f.hub.compose('@remote:worker:/project #shared.1 원격 작업');
+    assert.equal(remote.model, catalogModelName('codex', remoteId));
+  } finally { f.close(); }
+});
+
+test('shared workspace model suggestions for bare paths agree with the model sent to its runner', () => {
+  const f = fixture('worker', 'worker');
+  try {
+    const id = 'gpt-6.1-sol';
+    const peer = f.hub.remotes.register('worker').runner;
+    f.hub.remotes.exchange(peer.id, {
+      version: 1, journalId: 'fixture', commandAck: 0, events: [], more: false, sessions: [], engines: ['codex'],
+      modelCatalogs: {codex: catalog('codex', [{id, label: id, efforts: null}])},
+    });
+    const runners = f.hub.modelCatalogs();
+    const tags = catalogModelTags(catalogsForTarget(runners, {rootPath:'/project'}));
+    const text = `@new:/project #${id} 확인`;
+    const preview = parseCompose(text, [], true, tags);
+    assert.equal(preview.model, catalogModelName('codex', id));
+    assert.equal(preview.body, '확인');
+    assert.equal(f.hub.compose(text).model, preview.model);
+    assert.deepEqual(catalogsForTarget(runners, {rootPath:'other:/project'}), []);
+    assert.deepEqual(catalogsForTarget(runners, {runnerId:'local-test',rootPath:'/project'}), [runners.find(r=>r.runnerId==='local-test')!.catalogs]);
+  } finally { f.close(); }
+});
+
+test('compose validates input limits before reporting an unregistered remote path', () => {
+  const f = fixture();
+  try {
+    const route = '@new:unregistered:/project ';
+    assert.throws(() => f.hub.compose(route + 'x'.repeat(MAX_INPUT_BYTES)), {status: 400, message: /64KiB/});
+    assert.throws(() => f.hub.compose(route + '\n' + '> '.repeat(MAX_INPUT_DEPTH + 1) + 'x'), {status: 400, message: /32단계/});
+    assert.throws(() => f.hub.compose(route + '작업'), {status: 409, message: /등록/});
+  } finally { f.close(); }
 });
 
 test('Claude aliases normalize to canonical exact selections and never drift after a catalog refresh',()=>{
@@ -249,4 +314,21 @@ test('a local legacy runner rejects exact and variant references before any wire
   assert.throws(()=>RunnerClient.prototype.handle.call(port,{type:'set_model',sessionId:'resume',model:'variants:agy:gemini-4-hydrogen'}),/실제 모델 ID/);
   assert.deepEqual(writes,[]);
   RunnerClient.prototype.handle.call(port,{...start,model:'opus'});assert.equal(writes.length,1,'legacy aliases keep their wire contract');
+});
+
+test('dotted catalog IDs become tags only with inner dots, and skills stay dot-free',()=>{
+  const sol=(id:string):CatalogModel=>({id,label:id,efforts:['low','medium','high','xhigh']});
+  const tags=catalogModelTags([{codex:catalog('codex',[sol('gpt-6.1-sol'),sol('gpt-6-sol')])}]);
+  assert.equal(tags['gpt-6.1-sol'],'model:codex:gpt-6.1-sol');
+  assert.equal(tags['gpt-6-sol'],'model:codex:gpt-6-sol');
+  const parsed=parseCompose('#gpt-6.1-sol #xhigh 고쳐줘',[],true,tags);
+  assert.equal(parsed.model,'model:codex:gpt-6.1-sol');assert.equal(parsed.effort,'xhigh');assert.equal(parsed.body,'고쳐줘');
+  assert.equal(modelEngine(parsed.model!),'codex');
+  // A trailing or doubled dot is never part of a tag; the text stays literal.
+  assert.equal(parseCompose('고쳐줘 #gpt-6.1-sol.',[],true,tags).model,undefined);
+  assert.equal(parseCompose('고쳐줘 #sol.',[],true,tags).model,undefined);
+  assert.equal(parseCompose('#gpt-6..1-sol 고쳐줘',[],true,tags).body,'#gpt-6..1-sol 고쳐줘');
+  // Unknown dotted tags and dotted words that look like skills stay in the body.
+  const other=parseCompose('#foo.bar 확인',['foo'],true,tags);
+  assert.deepEqual(other.skills,[]);assert.equal(other.body,'#foo.bar 확인');
 });

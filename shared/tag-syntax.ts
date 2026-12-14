@@ -3,7 +3,8 @@ import { parse, postprocess, preprocess } from '@agent-desk/micromark-code';
 import { gfm } from 'micromark-extension-gfm';
 import { math } from 'micromark-extension-math';
 
-export const tagPattern = /(^|\s)#([a-z0-9][a-z0-9-]*)(?=\s|$)/gi;
+// Allow inner dots followed by a letter or digit; trailing punctuation stays literal.
+export const tagPattern = /(^|\s)#([a-z0-9](?:[a-z0-9-]|\.(?=[a-z0-9]))*)(?=\s|$)/gi;
 export const normalizeTagInput = (text: string) => text.replace(/\r\n?/g, '\n');
 
 /** Routing syntax is shared with permission admission, before either interprets tags. */

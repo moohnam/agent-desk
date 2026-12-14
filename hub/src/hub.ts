@@ -20,7 +20,7 @@ import {
 import type { Approval, ChannelMessageInput, MessageReceipt, NoteContext, Settings, TaskView } from '../../shared/api.ts';
 import type { UserPayload } from '../../shared/events.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
-import { normalizeTagInput } from '../../shared/tag-syntax.ts';
+import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
 import { hasScheduledReply, scheduledReplyHint, scheduledReplyInstant, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { channelContext, channelPrompt } from './channel-context.ts';
 import { DeskCore, OWNER } from './core.ts';
@@ -272,7 +272,8 @@ export class Hub extends DeskCore {
   /** Same workspace/authority scope as the new-task defaults. */
   refreshModelCatalogs(force=false): RunnerModelCatalog[] { this.remotes.refreshModels(force); return this.modelCatalogs(); }
   modelCatalogs(): RunnerModelCatalog[] {
-    const remote = this.remotes.list().map(r => ({runnerId:r.id,label:r.address,connected:r.connected,supported:this.remotes.catalogsSupported(r.id),engines:r.engines,catalogs:this.remotes.catalogsFor(r.id)}));
+    const remote = this.remotes.list().map(r => ({runnerId:r.id,label:r.address,connected:r.connected,
+      ...(r.address === this.pathAddress && {defaultForPaths:true}),supported:this.remotes.catalogsSupported(r.id),engines:r.engines,catalogs:this.remotes.catalogsFor(r.id)}));
     return this.runner.id && this.runner.engines.size ? [{runnerId:this.runner.id,label:this.localModelLabel,
       connected:this.runner.connected,supported:this.localModelsSupported,engines:[...this.runner.engines],catalogs:structuredClone(this.localModelCatalogs)},...remote] : remote;
   }
@@ -525,13 +526,17 @@ export class Hub extends DeskCore {
       this.publishTask(task.id);
       return this.taskView(task);
     }
-    if (hasScheduledReply(parseComposeTarget(text).text)) throw new HttpError(400, scheduledReplyHint);
-    const c = this.parse(text, true);
-    if (!c.mention) throw new HttpError(400, '@프로젝트로 대상을 지정하거나 @이름:/경로로 새 프로젝트를 정의하세요');
-    let project = this.store.findProjectByName(c.mention.name);
-    if (c.mention.path) {
-      if (c.mention.no) throw new HttpError(400, '작업 번호와 경로는 함께 쓸 수 없습니다');
-      const path = this.projectPath(c.mention.path);
+    const route = parseComposeTarget(text);
+    if (hasScheduledReply(route.text)) throw new HttpError(400, scheduledReplyHint);
+    const mention = route.mention;
+    // Check size and Markdown depth before an invalid or unknown path can mask an input error.
+    if (mention?.path) codeMask(text);
+    if (mention?.no && mention.path) throw new HttpError(400, '작업 번호와 경로는 함께 쓸 수 없습니다');
+    const path = mention?.path ? this.projectPath(mention.path) : undefined;
+    let project = mention && this.store.findProjectByName(mention.name);
+    const c = this.parse(text, true, {rootPath: path ?? project?.root_path});
+    if (!mention) throw new HttpError(400, '@프로젝트로 대상을 지정하거나 @이름:/경로로 새 프로젝트를 정의하세요');
+    if (path) {
       if (project && project.root_path !== path) {
         throw new HttpError(409, `@${project.name}은 이미 ${project.root_path}로 등록되어 있습니다`);
       }
@@ -542,17 +547,17 @@ export class Hub extends DeskCore {
       const remote = !!remoteLocation(path);
       let made = false;
       if (newProject && !remote) { try { statSync(path); } catch { made = true; } }
-      project ??= this.createProject(c.mention.name, path, true);
+      project ??= this.createProject(mention.name, path, true);
       const view = this.createTaskInner(project.id, '', text, c.mode ?? DEFAULT_MODE, undefined, true, context, newProject && remote);
       const session = made ? this.store.latestSession(view.id) : undefined;
       if (session) this.addEvent(session.id, view.id, 'status', { kind: 'status', state: 'mkdir', detail: { path } });
       return view;
     }
-    if (!project) throw new HttpError(404, `등록되지 않은 프로젝트입니다: @${c.mention.name}. @${c.mention.name}:/경로로 정의하세요`);
+    if (!project) throw new HttpError(404, `등록되지 않은 프로젝트입니다: @${mention.name}. @${mention.name}:/경로로 정의하세요`);
     if (c.delivery === 'new') return this.createTask(project.id, '', text, c.mode, undefined, true, context);
-    if (c.mention.no) {
-      const task = this.store.taskBySeq(project.id, c.mention.no);
-      if (!task) throw new HttpError(404, `@${project.name}#${c.mention.no} 작업이 없습니다`);
+    if (mention.no) {
+      const task = this.store.taskBySeq(project.id, mention.no);
+      if (!task) throw new HttpError(404, `@${project.name}#${mention.no} 작업이 없습니다`);
       return this.taskView(this.store.getTask(this.sendMessage(task.id, text, true, undefined, context))!);
     }
     const last = this.store.latestTaskOfProject(project.id);

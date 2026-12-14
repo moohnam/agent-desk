@@ -83,7 +83,7 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     }
     return { start: caret - q.length, items, total: ranked.length };
   }
-  const hash = /(^|\s)#([a-z0-9-]*)$/i.exec(before);
+  const hash = /(^|\s)#([a-z0-9.-]*)$/i.exec(before);
   if (hash && !inDraftCode(before)) {
     const q = hash[2].toLowerCase();
     const creatingNote = mentions === 'route' && /^\s*(?:@[^\s:@#]+\s+)?$/.test(before.slice(0, hash.index + hash[1].length));
@@ -225,7 +225,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const modelTags = useMemo(() => {
     const mention = mentions === 'route' ? parseCompose(value).mention : undefined;
     const project = mention && projects.find(p=>p.name.toLowerCase()===mention.name.toLowerCase());
-    return catalogModelTags(catalogsForTarget(inventory.runners,{runnerId,rootPath:mention?.path ?? project?.root_path}),skillNames(skills));
+    return catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:runnerId && splitId(runnerId)[1],rootPath:mention?.path ?? project?.root_path}),skillNames(skills));
   },[inventory.runners,source,runnerId,value,projects,mentions,skills]);
   const regular = useMemo(() => suggest(value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled),
     [value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled]);
@@ -739,7 +739,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   useDraftSync<ReplyDraft>(draftKey, (v) => { edited(); updateDraft(v ?? { text: '' }); });
   const skills = useSkills(splitId(task.id)[0]);
   const inventory = useModelCatalogs(splitId(task.id)[0]);
-  const modelTags = catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:task.runner_id}),skillNames(skills));
+  const modelTags = catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:task.runner_id && splitId(task.runner_id)[1]}),skillNames(skills));
   const schedule = parseScheduledReply(text);
   const scheduled = schedule && 'at' in schedule ? schedule : undefined;
   const c = parseCompose(scheduled?.text ?? text, skillNames(skills), false,modelTags);

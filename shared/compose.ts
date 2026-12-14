@@ -1,5 +1,5 @@
 import { checkInputSize, InputLimitError } from './input-limits.ts';
-import { normalizeTagInput, splitComposeTarget } from './tag-syntax.ts';
+import { normalizeTagInput, splitComposeTarget, tagPattern } from './tag-syntax.ts';
 import { CONNECTOR_SCOPES, maskCodeBlocks, maskControlTags } from './connector-tags.ts';
 // Parses the compose box syntax shared by the hub and the web UI (no Node imports here).
 //   @name          continue the latest task of an existing project
@@ -159,6 +159,8 @@ export const TAG_HELP: { tag: string; help: string }[] = [
 ];
 /** Skill names: what a #tag can hold, and a safe directory name. */
 export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** Catalog model tags also allow inner dots (`gpt-6.1-sol`); skill names never do. */
+export const MODEL_TAG = /^(?=.{1,64}$)[a-z0-9](?:[a-z0-9-]|\.(?=[a-z0-9]))*$/;
 
 export interface ComposeMention { name: string; no?: number; path?: string }
 
@@ -181,7 +183,7 @@ export interface Composed {
 export const REQUEST_TOOL = 'desk_request';
 
 const MENTION = /(^|\s)@([^\s:@#]+)(?:#(\d+))?(?::(\S+))?/;
-const TAG = /(^|\s)#([a-z0-9][a-z0-9-]*)(?=\s|$)/gi;
+const TAG = new RegExp(tagPattern.source, 'gi');
 const NOTE_TAG = /^#note(?=\s|$)/;
 const NOTE_TARGET = /^@([^\s:@#]+)(?:#(\d+))?(?::(\S+))?(?=\s|$)/;
 

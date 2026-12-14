@@ -10,6 +10,7 @@ import {interactionData} from '../../perf-bench/interaction-data.mjs';
 import {SharedRuntime} from '../../hub/src/runner/shared-runtime.ts';
 import {workspaceApi} from '../../hub/src/workspace-api.ts';
 import {parseCompose} from '../../shared/compose.ts';
+import {chooseSelect} from './select-control.mjs';
 
 test('composer completes project folders and body paths using the runner filesystem', {timeout:45000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'ad-path-ui-'));
@@ -36,8 +37,29 @@ test('composer completes project folders and body paths using the runner filesys
    }catch(e){res.writeHead(400,{'content-type':'application/json'}).end(JSON.stringify({error:e.message}));}return;
   }
   if(url.pathname.startsWith('/api/')){
+   const modelProbe=req.headers['x-probe']==='workspace-models';
+   const shared=modelProbe && url.pathname.startsWith('/api/workspaces/shared/');
+   if(shared)url.pathname=url.pathname.replace('/workspaces/shared','');
    let body=data(url)??[];
    if(url.pathname==='/api/state')body={...body,projects:body.projects.map(p=>({...p,root_path:root})),tasks:body.tasks.map(t=>({...t,cwd:join(root,'worktree'),runner_id:runtime.runnerId}))};
+   if(modelProbe){
+    if(url.pathname==='/api/workspaces')body=[{id:'shared',name:'모델 시험',view_index:1}];
+    if(url.pathname==='/api/state')body={...body,projects:shared?body.projects:[],tasks:shared?[{
+     ...body.tasks[0],engine:'codex',source:'app',status:'running',runner_id:'remote-task',queued:[],
+    }]:[]};
+    if(url.pathname==='/api/feed')body=shared?body.filter(event=>event.task_id==='t0'):[];
+    if(url.pathname==='/api/feed/count')body={posts:shared?data.data[0].length:0,tasks:shared?1:0};
+    if(shared && url.pathname==='/api/tasks/t0/events')body={events:data.data[0],more:false};
+    if(shared && req.method==='POST' && url.pathname==='/api/tasks/t0/messages')body={ok:true,task_id:'t0'};
+    if(url.pathname==='/api/models'){
+     const at='2026-01-01T00:00:00Z';
+     const runner=(runnerId,label,id)=>({runnerId,label,connected:true,engines:['codex'],
+      catalogs:{codex:{engine:'codex',checkedAt:at,updatedAt:at,models:[{id,label:id,efforts:null}]}}});
+     body=shared?[{...runner('remote-test','worker','gpt-6.1-sol'),defaultForPaths:true},
+      runner('remote-task','task-worker','gpt-6.4-sol')]:[runner('local-test','local','gpt-6.2-sol')];
+    }
+    if(shared && req.method==='POST' && url.pathname==='/api/compose')body={shared_pending:true};
+   }
    if(req.headers['x-probe']==='channel'){
     const channel={id:'news',name:'테스트 채널',source:'push',enabled:true,read_through_id:0,latest_entry_id:1,unread_count:1};
     if(url.pathname==='/api/state'){body.channels=[channel];body.projects.push({...body.projects[0],id:'second',name:'두번째',root_path:join(root,'second')});}
@@ -56,6 +78,70 @@ test('composer completes project folders and body paths using the runner filesys
   await page.waitForSelector('[aria-label="새 작업"]');await page.click('[aria-label="새 작업"]');await page.waitForSelector('.compose textarea');
   const fill=async text=>{await page.$eval('.compose textarea',(el,text)=>{const set=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;set.call(el,text);el.setSelectionRange(text.length,text.length);el.dispatchEvent(new Event('input',{bubbles:true}));},text);await page.focus('.compose textarea');};
   const options=async label=>page.waitForFunction(label=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes(label)),{},label);
+  await t.test('the selected shared workspace supplies model tags for a new project with an unqualified path',async()=>{
+   const context=await browser.createBrowserContext();
+   try{
+    const editor=await context.newPage();
+    editor.setDefaultTimeout(8000);
+    await editor.setExtraHTTPHeaders({'x-probe':'workspace-models'});
+    await editor.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+    await editor.waitForSelector('[aria-label="새 작업"]');await editor.click('[aria-label="새 작업"]');
+    const target='[aria-label="새 지시의 실행 대상"]', field='.compose textarea';
+    await chooseSelect(editor,target,'shared');
+    await editor.type(field,'@new:/project #gpt-6.');
+    const option='.compose [role=option]';
+    await editor.waitForFunction(selector=>document.querySelector(selector)?.textContent.includes('#gpt-6.1-sol'),{},option);
+    assert.equal(await editor.$$eval(option,items=>items.length),1);
+    await editor.keyboard.press('Tab');
+    await editor.keyboard.type('hello');
+    const draft='@new:/project #gpt-6.1-sol hello';
+    assert.equal(await editor.$eval(field,el=>el.value),draft);
+    const preview=(label,value)=>editor.waitForFunction((label,value)=>{
+     const row=[...document.querySelectorAll('.compose .preview dt')].find(el=>el.textContent===label);
+     return row?.nextElementSibling?.textContent.startsWith(value);
+    },{},label,value);
+    await preview('모델','gpt-6.1-sol (태그)');await preview('할 일','hello');
+    await chooseSelect(editor,target,'');
+    await preview('할 일','#gpt-6.1-sol hello');await preview('엔진','Claude');
+    await chooseSelect(editor,target,'shared');await preview('모델','gpt-6.1-sol (태그)');
+    const [posted]=await Promise.all([
+     editor.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname.endsWith('/compose')),
+     editor.click('.compose .cmp-actions .primary'),
+    ]);
+    assert.equal(new URL(posted.url()).pathname,'/api/workspaces/shared/compose');
+    assert.equal(JSON.parse(posted.postData()).text,draft);
+   }finally{await context.close();}
+  });
+  await t.test('a shared task reply completes and applies only models from its own runner',async()=>{
+   const context=await browser.createBrowserContext();
+   try{
+    const editor=await context.newPage();
+    editor.setDefaultTimeout(8000);
+    await editor.setExtraHTTPHeaders({'x-probe':'workspace-models'});
+    await editor.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+    await editor.waitForSelector('[data-post]');await editor.keyboard.press('r');
+    const box='.reply-box[data-answer-task="w:shared:t0"]';
+    const field=box+' textarea', button=box+' .reply-tools .primary';
+    await editor.waitForSelector(field);
+    await editor.type(field,'#gpt-6.');
+    const option=box+' [role=option]';
+    await editor.waitForSelector(option);
+    const labels=await editor.$$eval(option,nodes=>nodes.map(node=>node.textContent));
+    assert.equal(labels.length,1);assert.match(labels[0],/^#gpt-6\.4-sol/);
+    await editor.keyboard.press('Tab');
+    assert.equal(await editor.$eval(field,node=>node.value),'#gpt-6.4-sol ');
+    // A model change alone is immediate on a running task. Ordinary text is queued.
+    await editor.waitForFunction(selector=>document.querySelector(selector)?.textContent==='답글',{},button);
+    await editor.keyboard.type('hello');
+    await editor.waitForFunction(selector=>document.querySelector(selector)?.textContent==='대기',{},button);
+    const [posted]=await Promise.all([
+     editor.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname.endsWith('/messages')),
+     editor.click(button),
+    ]);
+    assert.equal(new URL(posted.url()).pathname,'/api/workspaces/shared/tasks/t0/messages');
+    assert.equal(JSON.parse(posted.postData()).text,'#gpt-6.4-sol hello');
+   }finally{await context.close();}
+  });
   await t.test('scrolling the drawer keeps suggestions with the editor',async()=>{
    const original=page.viewport();
    try {

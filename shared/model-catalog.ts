@@ -1,4 +1,4 @@
-import { EFFORT_TAGS, ENGINE_LABEL, RESERVED_TAGS, SKILL_NAME, catalogModelName, variantModelName, modelEngine, modelReference, type Effort, type EngineName, type ModelName } from './compose.ts';
+import { EFFORT_TAGS, ENGINE_LABEL, RESERVED_TAGS, MODEL_TAG, catalogModelName, variantModelName, modelEngine, modelReference, type Effort, type EngineName, type ModelName } from './compose.ts';
 
 /** Exact provider IDs are separate from the desk's stable alias/family tags. null means unknown. */
 export interface CatalogModel { id: string; label: string; resolvedId?: string; aliases?: string[]; efforts: Effort[] | null; defaultEffort?: Effort; isDefault?: boolean }
@@ -8,7 +8,7 @@ export interface EngineModelCatalog {
   checkedAt: string; updatedAt: string | null; error?: string;
 }
 export type ModelCatalogs = Partial<Record<EngineName, EngineModelCatalog>>;
-export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; supported?: boolean; engines?: string[]; catalogs: ModelCatalogs }
+export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; defaultForPaths?: boolean; supported?: boolean; engines?: string[]; catalogs: ModelCatalogs }
 export const validModelId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/@\[\]-]{0,199}$/.test(value);
 
 /** The wire is untrusted, including optional fields advertised by old/new remote runners. */
@@ -91,7 +91,7 @@ export function catalogModelTags(catalogs: ModelCatalogs[], skills: Iterable<str
         ...(family ? [[family,catalogModelName(catalog.engine,model.id)] as [string,ModelName]] : []),
         ...(variant ? [[variant[2],variantModelName(variant[1])] as [string,ModelName]] : [])];
       for (const [tag,choice] of tags) {
-        if (!SKILL_NAME.test(tag) || blocked.has(tag)) continue;
+        if (!MODEL_TAG.test(tag) || blocked.has(tag)) continue;
         const values = candidates.get(tag) ?? new Set<ModelName>();
         values.add(choice); candidates.set(tag,values);
       }
@@ -127,10 +127,13 @@ export function catalogsForTarget(runners: RunnerModelCatalog[], target?: {runne
   if (target?.rootPath) {
     const address=/^([^/]+):(?:\/|~\/)/.exec(target.rootPath)?.[1];
     if (address) {
-      const exact=runners.filter(r=>r.label===address);
-      const matches=exact.length?exact:runners.filter(r=>r.label.split('@').at(-1)===address);
+      const remotes=runners.filter(r=>r.runnerId.startsWith('remote-'));
+      const exact=remotes.filter(r=>r.label===address);
+      const matches=exact.length?exact:remotes.filter(r=>r.label.split('@').at(-1)===address);
       return matches.map(r=>r.catalogs);
     }
+    const workspaceRunner = runners.find(r => r.defaultForPaths === true);
+    if (workspaceRunner) return [workspaceRunner.catalogs];
     return runners.filter(r=>!r.runnerId.startsWith('remote-')).map(r=>r.catalogs);
   }
   return runners.map(r=>r.catalogs);
