@@ -426,9 +426,9 @@ function deliveryText(task: TaskView, d: Delivery | undefined): string | null {
   if (task.runner_id?.startsWith('remote-') && task.runner_connected === false) return '러너 재연결 후 순서대로 전달 (#now도 대기열에 보관)';
   if (d === 'fork') return '이 작업의 대화를 이어받은 새 작업으로 동시에 진행';
   if (d === 'new') return '같은 프로젝트에서 새 작업 시작 (이전 대화 없이)';
-  if (!isRunning(task)) return d ? `실행 중이 아니라 바로 보냅니다 (#${d} 무시)` : null;
+  if (!isRunning(task)) return d ? `실행 중인 턴이 없어 바로 전송합니다 (#${d} 무시)` : null;
   if (d === 'now') return '실행 중인 턴에 바로 끼워넣기';
-  return `지금 턴이 끝난 뒤 보내기${(task.queued ?? []).length ? ` · 앞에 ${(task.queued ?? []).length}개 대기 중` : ''}${d ? '' : ' (기본)'}`;
+  return `현재 턴이 끝난 뒤 전송${(task.queued ?? []).length ? ` · 앞에 ${(task.queued ?? []).length}개 대기 중` : ''}${d ? '' : ' (기본)'}`;
 }
 
 function interpretNew(text: string, projects: Project[], tasks: TaskView[], skills: Skill[], settings: Settings,
@@ -656,7 +656,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
           {ENGINES.map((e) => <Fragment key={e}><code>{modelTagsOf(e)}</code><span>{modelHelpOf(e)} (작업에 유지)</span></Fragment>)}
           <code>#low … #max</code><span>effort 고르기 (작업에 유지, {effortNote()})</span>
           <code>#스킬이름</code><span>데스크 스킬을 이 메시지에만 사용</span>
-          <code>#later</code><span>실행 중이면 지금 턴 뒤에 보내기 · 스레드 답글에서 #later {'{+2m}'}로 전송 예약</span>
+          <code>#later</code><span>실행 중이면 현재 턴이 끝난 뒤 전송 · 스레드 입력창에서 #later {'{+2m}'}로 전송 예약</span>
           <code>#now</code><span>실행 중인 턴에 바로 끼워넣기</span>
           <code>#fork</code><span>작업의 대화를 이어받은 새 작업으로 동시에 진행</span>
         </div>
@@ -665,11 +665,11 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
   );
 }
 
-// ── 스레드 답글 상자 ──
+// ── 스레드 입력창 ──
 
 function SubmitShortcut({ className }: { className?: string }) {
   const enterSends = useEnterSends();
-  return <span className={className} aria-label={enterSends ? 'Enter로 보내기 · Shift+Enter로 줄바꿈' : 'Command 또는 Control Enter로 보내기'}>
+  return <span className={className} aria-label={enterSends ? 'Enter로 전송 · Shift+Enter로 줄바꿈' : 'Command 또는 Control Enter로 전송'}>
     {!enterSends && <kbd>⌘</kbd>}<kbd>↵</kbd>{enterSends && <> · <kbd>⇧</kbd><kbd>↵</kbd> 줄바꿈</>}
   </span>;
 }
@@ -864,8 +864,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
                 <button className="icon-btn" disabled={i === waitingCount - 1} title="나중에 보내기"
                   aria-label="나중에 보내기" onClick={() => api.moveQueued(task.id, q.id, i + 1).catch((e) => onError(e.message))}><ArrowDown /></button></>}
                 {!q.kind && <>
-                  <button className="link" title={running ? '실행 중인 턴에 바로 끼워넣기 (#now)' : '바로 보내기'}
-                    onClick={() => { shortcut.current.reset(); api.sendQueuedNow(task.id, q.id).catch((e) => onError(e.message)); }}>지금 보내기</button>
+                  <button className="link" title={running ? '실행 중인 턴에 바로 끼워넣기 (#now)' : '바로 전송'}
+                    onClick={() => { shortcut.current.reset(); api.sendQueuedNow(task.id, q.id).catch((e) => onError(e.message)); }}>지금 전송</button>
                   {q.channel_entry_count === undefined && q.note_context_count === undefined &&
                     <button className="link" title="대기열에서 빼서 입력창에서 고치기" onClick={() => void editQueued(q)}>편집</button>}
                   {q.channel_entry_count !== undefined && <span className="muted small">채널 자료 {q.channel_entry_count}개</span>}
@@ -878,11 +878,11 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         </ol>
       )}
       <AnswerDestination taskId={task.id} />
-      <div className="to"><b>@{name}</b>에게 답글 · {task.project_name}#{task.seq}</div>
+      <div className="to"><b>@{name}</b>에게 전송 · {task.project_name}#{task.seq}</div>
       <ReplyComposer attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
-        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
-        submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}
+        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : running ? '실행 중… 현재 턴이 끝나면 메시지를 전송합니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '메시지 입력…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
+        submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
         {warning && <div className="reply-note warn">{warning}</div>}

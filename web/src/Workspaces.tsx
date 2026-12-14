@@ -83,7 +83,7 @@ function Deliveries({workspaceId,onClose,inline=false}:{workspaceId:string;onClo
   const content=<div className="form">
     <p className="muted small">아직 전달하지 못했거나 처리에 실패한 최근 100건입니다. 연결이 복구되면 대기 입력을 순서대로 전달합니다.</p>
     {!items.length&&<p>미전달·실패한 요청이 없습니다.</p>}
-    {items.map(i=><div key={i.id} className="field-group"><strong>{i.status===null?'연결 대기':'처리 실패'}</strong><p className="small">{i.path.includes('/messages')?'답글':i.path==='/compose'?'새 지시':i.path.includes('/approvals/')?'승인·질문 답변':'작업 조작'} · {i.id.slice(0,8)}</p>{i.error&&<p className="error">{i.error}</p>}{i.text&&<button className="btn" onClick={()=>{void navigator.clipboard.writeText(i.text!).catch(()=>setError('본문을 복사하지 못했습니다'));}}>실패한 입력 복사</button>}</div>)}
+    {items.map(i=><div key={i.id} className="field-group"><strong>{i.status===null?'연결 대기':'처리 실패'}</strong><p className="small">{i.path.includes('/messages')?'메시지 전송':i.path==='/compose'?'새 지시':i.path.includes('/approvals/')?'승인·질문 답변':'작업 조작'} · {i.id.slice(0,8)}</p>{i.error&&<p className="error">{i.error}</p>}{i.text&&<button className="btn" onClick={()=>{void navigator.clipboard.writeText(i.text!).catch(()=>setError('본문을 복사하지 못했습니다'));}}>실패한 입력 복사</button>}</div>)}
     {error&&<p className="error">{error}</p>}
   </div>;
   return inline?content:<Modal title="공유 러너 전달 내역" onClose={onClose}>{content}</Modal>;

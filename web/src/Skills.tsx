@@ -175,7 +175,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
           <section className="sk-main">
             <div className="sk-head">
               <code>{creating ? '새 스킬 · 저장 전' : `#${skill.name}`}</code>
-              <span className="muted">작성창·답글에 쓰면 그 메시지에만 이 스킬을 적용합니다 (Claude·Codex 공통)</span>
+              <span className="muted">새 작업이나 스레드 입력창에 쓰면 그 메시지에만 이 스킬을 적용합니다 (Claude·Codex 공통)</span>
               <span className="spacer" />
               {!creating && !saving && !recovery && <DeleteButton label="스킬 삭제" onDelete={removeSkill} />}
             </div>

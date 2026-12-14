@@ -149,7 +149,7 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
               : task.runner_id ? <span title={`러너 ID: ${task.runner_id}`}>러너 {task.runner_label ?? task.runner_id} · {task.runner_connected ? '연결됨' : '연결 대기 · 마지막 확인 상태'}</span>
               : <span>러너 {task.source === null ? '미지정' : '정보 없음'}</span>}
             {!!task.delivery_pending && <span>러너 미수신 {task.delivery_pending}개</span>}
-            {!task.live && !task.delivery_pending && task.runner_connected !== false && task.source !== 'external' && <span title="세션이 닫혀 있습니다. 답글을 보내면 이어서 다시 시작합니다.">세션 닫힘</span>}
+            {!task.live && !task.delivery_pending && task.runner_connected !== false && task.source !== 'external' && <span title="세션이 닫혀 있습니다. 메시지를 전송하면 이어서 다시 시작합니다.">세션 닫힘</span>}
           </>}
       </>}>
         <button className="back" title="스레드 닫기 (q)" aria-label="스레드 닫기" onClick={onClose}><ArrowLeft /></button>

@@ -554,7 +554,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
         {onQuote&&onSend&&<CodeActions taskId={taskId} quote={active?selectedQuote():undefined} quoteWithoutSource={active?selectedQuote(false):undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
           onQuote={text=>{onQuote(text);setRange(undefined);}} onSend={onSend} onClear={clear}
           onCopy={control=>writeClipboardText(picked.map(row=>(content?.source!==undefined?'':row.kind==='add'?'+':row.kind==='delete'?'-':' ')+row.text).join('\n'),control)}/>}
-        {onQuote&&onSend&&!active&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 답글에 인용하거나 바로 보낼 수 있습니다</p>}
+        {onQuote&&onSend&&!active&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 입력창에 인용하거나 바로 전송할 수 있습니다</p>}
       </section>
     </div>
     </>}

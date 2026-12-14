@@ -322,7 +322,7 @@ export class Hub extends DeskCore {
     // App sessions the runner no longer has died with it (runner restart, crash): say so instead of going quiet.
     for (const r of lost) {
       this.addEvent(r.id, r.task_id, 'status', { kind: 'status', state: 'error', detail: {
-        message: '세션이 비정상 종료되었습니다. 답글을 보내면 이어서 재개합니다.', reason: 'session_lost',
+        message: '세션이 비정상 종료되었습니다. 메시지를 전송하면 이어서 재개합니다.', reason: 'session_lost',
       } });
     }
     for(const a of expired) {
@@ -1800,7 +1800,7 @@ export class Hub extends DeskCore {
         } else if (midTurn) {
           this.addEvent(session.id, taskId, 'status', { kind: 'status', state: 'error', detail: {
             message: m.reason === 'shutdown' ? '러너 종료로 실행 중이던 턴이 중단되었습니다. 대기 중인 입력은 보관했습니다.'
-              : '작업 도중 세션이 예기치 않게 종료되었습니다. 답글을 보내면 이어서 재개합니다.',
+              : '작업 도중 세션이 예기치 않게 종료되었습니다. 메시지를 전송하면 이어서 재개합니다.',
             reason: m.reason === 'shutdown' ? 'runner_shutdown' : 'closed_mid_turn',
           } });
           this.transition(taskId, session.id, 'failed');

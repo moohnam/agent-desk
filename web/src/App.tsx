@@ -1947,7 +1947,7 @@ export function App() {
           setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:id,empty:false});
           openThread(id);
           requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
-          setToast('해당 스레드의 답글 초안에 인용했습니다.');
+          setToast('해당 스레드의 메시지 초안에 인용했습니다.');
         }}/>
 
       {!detached && <header className="topbar">
@@ -1980,7 +1980,7 @@ export function App() {
             title="응답 대기열 키보드 모드 켜기 / 끄기 (a)" onMouseDown={e => { if (queueActive) e.preventDefault(); }} onClick={openResponseQueue} />
           <Chip kind="run" n={counts.running} label="실행 중" title="실행 중인 작업을 차례로 보기" onClick={() => jumpTo('running')} />
           <Chip kind="stall" n={counts.stalled} label="멈춤" title="3분 넘게 응답이 없는 실행 중 작업을 차례로 보기" onClick={() => jumpTo('stalled')} />
-          <Chip kind="draft" n={visibleDrafts.length} label="작성 중" title="보내지 않은 답글이 있는 스레드를 차례로 열기" onClick={jumpDraft} />
+          <Chip kind="draft" n={visibleDrafts.length} label="작성 중" title="전송하지 않은 메시지가 있는 스레드를 차례로 열기" onClick={jumpDraft} />
           <Chip kind="err" n={counts.error} label="오류" title="오류 난 작업을 차례로 보기" onClick={() => jumpTo('error')} />
         </nav>
         <div className="top-actions">

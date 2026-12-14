@@ -5,7 +5,7 @@ import type { TaskView } from './types.ts';
 
 /** Marks a task holding unsent text in its reply or answer box. */
 export function DraftBadge() {
-  return <span className="draft-badge" title="보내지 않은 답글이 있습니다 (이 기기에 저장됨)"><PenLine /> 작성 중</span>;
+  return <span className="draft-badge" title="전송하지 않은 메시지가 있습니다 (이 기기에 저장됨)"><PenLine /> 작성 중</span>;
 }
 
 const STATUS_ICON = { wait: MessageCircleQuestion, run: LoaderCircle, stall: Pause, draft: PenLine, err: CircleAlert };

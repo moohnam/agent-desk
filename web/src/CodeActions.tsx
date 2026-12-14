@@ -64,7 +64,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
       else {setPending(undefined);setDelivered(submitted);}
       if(currentMessage.current===submitted)setNotice(result?.shared_pending ? '공유 러너 전달 대기열에 접수했습니다. 연결이 돌아오면 전송 결과를 확인해 주세요.'
         : result?.queued_id ? '메시지 대기열에 넣었습니다. 보낼 수 있을 때 전달합니다.'
-        : '전송했습니다. 기존 답글 초안은 유지됩니다.');
+        : '전송했습니다. 기존 메시지 초안은 유지됩니다.');
     } catch (e) {setPending(undefined);if(currentMessage.current===submitted)setError(e instanceof Error?e.message:String(e));}
     finally{lock.current=false;setBusy(false);}
   };
@@ -74,7 +74,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
     <div className="row">
       <Quote size={14} aria-hidden/><b>{count}줄 선택</b><span className="code-range" title={range}>{range}</span><span className="spacer"/>
       <TemplatePicker items={items} value={selected} loading={loading} disabled={busy} onChange={id=>{setSelected(id);setNotice('');}} onAdd={()=>setManage('add')} onManage={()=>setManage('manage')}/>
-      <button className="quote-code" disabled={disabled} onClick={()=>onQuote(message)}>답글에 인용</button>
+      <button className="quote-code" disabled={disabled} onClick={()=>onQuote(message)}>입력창에 인용</button>
       <button className="send-code" disabled={disabled||delivered===message} onClick={()=>void send()}>{pending===message?'전송 결과 확인':'바로 전송'}</button>
       {delivered===message&&<button disabled={busy} onClick={()=>{setDelivered(undefined);setNotice('새 요청을 준비했습니다. 바로 전송을 누르면 같은 내용을 다시 보냅니다.');}}>같은 내용으로 새 요청</button>}
       <button className="icon" aria-label="선택한 줄 복사" title="선택한 줄 복사" onClick={e=>{const control=e.currentTarget;void onCopy(control).then(ok=>setNotice(ok?'선택한 줄을 복사했습니다.':'복사하지 못했습니다.'));}}><Copy size={14}/></button>

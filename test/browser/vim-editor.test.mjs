@@ -2840,9 +2840,9 @@ test('Enter sending is opt-in and preserves existing editor behavior', { timeout
       assert.equal(await value(), 'first\n');
       assert.equal(sends.length, 0);
       await page.$eval('.settings-button', button => button.click());
-      await page.waitForSelector('[aria-label="Enter로 보내기"]');
-      assert.equal(await page.$eval('[aria-label="Enter로 보내기"]', element => element.checked), false);
-      await page.click('[aria-label="Enter로 보내기"]');
+      await page.waitForSelector('[aria-label="Enter로 전송"]');
+      assert.equal(await page.$eval('[aria-label="Enter로 전송"]', element => element.checked), false);
+      await page.click('[aria-label="Enter로 전송"]');
       await page.keyboard.press('Escape');
       await page.waitForSelector('[aria-modal="true"]', { hidden: true });
       await page.focus(field);
