@@ -272,7 +272,8 @@ export class Hub extends DeskCore {
   /** Same workspace/authority scope as the new-task defaults. */
   refreshModelCatalogs(force=false): RunnerModelCatalog[] { this.remotes.refreshModels(force); return this.modelCatalogs(); }
   modelCatalogs(): RunnerModelCatalog[] {
-    const remote = this.remotes.list().map(r => ({runnerId:r.id,label:r.address,connected:r.connected,supported:this.remotes.catalogsSupported(r.id),engines:r.engines,catalogs:this.remotes.catalogsFor(r.id)}));
+    const remote = this.remotes.list().map(r => ({runnerId:r.id,label:r.address,connected:r.connected,
+      ...(r.address === this.pathAddress && {defaultForPaths:true}),supported:this.remotes.catalogsSupported(r.id),engines:r.engines,catalogs:this.remotes.catalogsFor(r.id)}));
     return this.runner.id && this.runner.engines.size ? [{runnerId:this.runner.id,label:this.localModelLabel,
       connected:this.runner.connected,supported:this.localModelsSupported,engines:[...this.runner.engines],catalogs:structuredClone(this.localModelCatalogs)},...remote] : remote;
   }

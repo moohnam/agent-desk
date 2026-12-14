@@ -107,13 +107,13 @@ test('wire validation rejects malformed catalog metadata while old runner hello 
   assert.equal(typeof checkRunnerToHub({type:'hello',runnerId:'r',host:'r',sessions:[],capabilities:{engines:['claude'],modelCatalogs:{claude:null}}}),'string');
 });
 
-function fixture(host = 'local') {
+function fixture(host = 'local', pathAddress?: string) {
   const dir=mkdtempSync(join(tmpdir(),'desk-model-catalog-'));
   const store=new Store(':memory:');
   const sent:HubToRunner[]=[];
   let say!:(m:RunnerToHub)=>void;
   const live=new Set<string>();
-  const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:onMessage=>{
+  const hub=new Hub(store,{pathAddress,skills:new SkillStore(join(dir,'skills')),runner:onMessage=>{
     say=onMessage;
     return {connected:true,id:'local-test',engines:new Set(['claude','codex','agy']),has:id=>live.has(id),handle:cmd=>{sent.push(cmd);if(cmd.type==='start')live.add(cmd.sessionId);}};
   }});
@@ -208,6 +208,27 @@ test('compose chooses whether to continue a project using its runner’s model t
     ]);
     const remote = f.hub.compose('@remote:worker:/project #shared.1 원격 작업');
     assert.equal(remote.model, catalogModelName('codex', remoteId));
+  } finally { f.close(); }
+});
+
+test('shared workspace model suggestions for bare paths agree with the model sent to its runner', () => {
+  const f = fixture('worker', 'worker');
+  try {
+    const id = 'gpt-6.1-sol';
+    const peer = f.hub.remotes.register('worker').runner;
+    f.hub.remotes.exchange(peer.id, {
+      version: 1, journalId: 'fixture', commandAck: 0, events: [], more: false, sessions: [], engines: ['codex'],
+      modelCatalogs: {codex: catalog('codex', [{id, label: id, efforts: null}])},
+    });
+    const runners = f.hub.modelCatalogs();
+    const tags = catalogModelTags(catalogsForTarget(runners, {rootPath:'/project'}));
+    const text = `@new:/project #${id} 확인`;
+    const preview = parseCompose(text, [], true, tags);
+    assert.equal(preview.model, catalogModelName('codex', id));
+    assert.equal(preview.body, '확인');
+    assert.equal(f.hub.compose(text).model, preview.model);
+    assert.deepEqual(catalogsForTarget(runners, {rootPath:'other:/project'}), []);
+    assert.deepEqual(catalogsForTarget(runners, {runnerId:'local-test',rootPath:'/project'}), [runners.find(r=>r.runnerId==='local-test')!.catalogs]);
   } finally { f.close(); }
 });
 

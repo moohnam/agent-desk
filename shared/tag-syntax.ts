@@ -3,7 +3,7 @@ import { parse, postprocess, preprocess } from '@agent-desk/micromark-code';
 import { gfm } from 'micromark-extension-gfm';
 import { math } from 'micromark-extension-math';
 
-// A dot only between letters or digits, so `#gpt-6.1-sol` is a tag and a trailing `.` never is.
+// Allow inner dots followed by a letter or digit; trailing punctuation stays literal.
 export const tagPattern = /(^|\s)#([a-z0-9](?:[a-z0-9-]|\.(?=[a-z0-9]))*)(?=\s|$)/gi;
 export const normalizeTagInput = (text: string) => text.replace(/\r\n?/g, '\n');
 

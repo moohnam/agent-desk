@@ -8,7 +8,7 @@ export interface EngineModelCatalog {
   checkedAt: string; updatedAt: string | null; error?: string;
 }
 export type ModelCatalogs = Partial<Record<EngineName, EngineModelCatalog>>;
-export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; supported?: boolean; engines?: string[]; catalogs: ModelCatalogs }
+export interface RunnerModelCatalog { runnerId: string; label: string; connected: boolean; defaultForPaths?: boolean; supported?: boolean; engines?: string[]; catalogs: ModelCatalogs }
 export const validModelId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/@\[\]-]{0,199}$/.test(value);
 
 /** The wire is untrusted, including optional fields advertised by old/new remote runners. */
@@ -132,6 +132,8 @@ export function catalogsForTarget(runners: RunnerModelCatalog[], target?: {runne
       const matches=exact.length?exact:remotes.filter(r=>r.label.split('@').at(-1)===address);
       return matches.map(r=>r.catalogs);
     }
+    const workspaceRunner = runners.find(r => r.defaultForPaths === true);
+    if (workspaceRunner) return [workspaceRunner.catalogs];
     return runners.filter(r=>!r.runnerId.startsWith('remote-')).map(r=>r.catalogs);
   }
   return runners.map(r=>r.catalogs);
