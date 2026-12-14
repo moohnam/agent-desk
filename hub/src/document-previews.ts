@@ -40,7 +40,8 @@ const STATIC_ATTRIBUTES=new Set('id class style title lang dir role width height
 
 /** Parse with scripting disabled, matching the response sandbox. Never execute document code. */
 function staticDocument(source:string,svg:boolean) {
-  const document=svg?parseFragment(source,{scriptingEnabled:false}):parse(source,{scriptingEnabled:false});
+  const content=source.startsWith('\uFEFF')?source.slice(1):source;
+  const document=svg?parseFragment(content,{scriptingEnabled:false}):parse(content,{scriptingEnabled:false});
   const resource=(value:string,image=false)=>{
     if(image&&/^data:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon);base64,[a-z\d+/=\s]+$/i.test(value))return true;
     // Only document-relative assets, matching serve's single-decoding path rules.
@@ -343,7 +344,20 @@ export class DocumentPreviews {
       if(scripts&&versionOf(entry.identity,bytes)!==grant.scripts)throw new HttpError(409,'문서가 변경되었습니다. 다시 확인한 뒤 JavaScript를 허용하세요.');
       body=scripts?bytes:Buffer.from(staticDocument(bytes.toString('utf8'),ext==='.svg'));
     }
-    if(selectionBridge&&body)body=Buffer.concat([body,Buffer.from('<script nonce="'+nonce+'">'+DOCUMENT_SELECTION_SCRIPT+'</script>')]);
+    if(selectionBridge&&body) {
+      // Install keys before document content or parser-blocking assets become visible. Keep the
+      // original doctype/BOM and all file bytes; the HTTP charset and sandbox policy stay unchanged.
+      const source=body.toString('utf8');
+      const bom=source.startsWith('\uFEFF')?1:0;
+      const document=parse(source.slice(bom),{sourceCodeLocationInfo:true});
+      const html=document.childNodes.find((node):node is DefaultTreeAdapterTypes.Element=>'tagName' in node&&node.tagName==='html');
+      const head=html?.childNodes.find((node):node is DefaultTreeAdapterTypes.Element=>'tagName' in node&&node.tagName==='head');
+      const doctype=document.childNodes.find(node=>node.nodeName==='#documentType');
+      const offset=(head?.sourceCodeLocation?.startTag?.endOffset??html?.sourceCodeLocation?.startTag?.endOffset
+        ??doctype?.sourceCodeLocation?.endOffset??0)+bom;
+      const at=Buffer.byteLength(source.slice(0,offset));
+      body=Buffer.concat([body.subarray(0,at),Buffer.from('<script nonce="'+nonce+'">'+DOCUMENT_SELECTION_SCRIPT+'</script>'),body.subarray(at)]);
+    }
     const size=body?.length??(await stat(file)).size;
     const root=`${origin}/_preview/${id}/ ${origin.replace(/^http:/,'https:')}/_preview/${id}/`;
     // Header sandbox also protects direct navigation, not just the UI's iframe.

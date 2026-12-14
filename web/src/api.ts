@@ -74,6 +74,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   path=url.pathname+url.search;
   const scheduling = method === 'POST' && route.endsWith('/scheduled-replies');
   const codeReview = method === 'POST' && route.endsWith('/messages') && input?.code_review === true;
+  const contextFork = method === 'POST' && route.endsWith('/context-fork');
   const requestId = operationId ?? (source && method !== 'GET' && route !== '/open' ? workspaceOperationId() : undefined);
   const init:RequestInit = {
     method,
@@ -89,8 +90,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     if (scheduling && res.ok && data?.shared_pending !== true &&
         (typeof data?.task_id !== 'string' || typeof data?.queued_id !== 'string'))
       throw new Error('예약 접수 결과를 확인하지 못했습니다. 입력을 그대로 두고 다시 시도해 주세요');
-    if (codeReview && res.ok && data?.shared_pending !== true && (typeof data?.task_id !== 'string' || !data.task_id))
-      throw new Error('코드 전송 결과를 확인하지 못했습니다. 다시 시도해 주세요');
+    if ((codeReview || contextFork) && res.ok && data?.shared_pending !== true && (typeof data?.task_id !== 'string' || !data.task_id))
+      throw new Error(contextFork ? '포크 결과를 확인하지 못했습니다. 같은 요청으로 다시 확인해 주세요' : '코드 전송 결과를 확인하지 못했습니다. 다시 시도해 주세요');
     return { res, data };
   };
   const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
@@ -448,6 +449,8 @@ export const api = {
     call<{ queued: boolean }>('POST', `/tasks/${taskId}/handoff`, a),
   /** Continues the task in a fresh engine session whose first message is `text`, after the running turn. */
   resetContext: (taskId: string, text: string) => call<{ queued: boolean }>('POST', `/tasks/${taskId}/reset`, { text }),
+  /** Starts a separate thread from the handoff text without replacing the source session. */
+  forkContext: (taskId: string, text: string, operationId: string) => call<{ task_id: string }>('POST', `/tasks/${taskId}/context-fork`, { text }, undefined, undefined, operationId),
   interrupt: (taskId: string) => call('POST', `/tasks/${taskId}/interrupt`),
   /** Ends the task's engine process; the next reply resumes the conversation. */
   closeSession: (taskId: string) => call('POST', `/tasks/${taskId}/close`),

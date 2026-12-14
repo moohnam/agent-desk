@@ -2795,3 +2795,130 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+
+test('Enter sending is opt-in and preserves existing editor behavior', { timeout: 45000 }, async t => {
+  const server = fixtureServer();
+  await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  let browser;
+  try {
+    const executablePath = process.env.CHROME_BIN ?? (process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
+    browser = await puppeteer.launch({ executablePath, headless: true, pipe: true });
+    const withPage = async (callback, emulateWebKit, editorMode) => {
+      const context = await browser.createBrowserContext();
+      try {
+        const page = await context.newPage();
+        page.setDefaultTimeout(5000);
+        await page.evaluateOnNewDocument(({ mode, emulateWebKit }) => {
+          localStorage.setItem('agent-desk.editor-mode', mode);
+          if (emulateWebKit) Object.defineProperty(navigator, 'userAgent', { value: 'AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15' });
+        }, { mode: editorMode, emulateWebKit });
+        await callback(page);
+      } finally { await context.close(); }
+    };
+    for (const editorMode of ['emacs', 'vim']) await t.test(`Enter sending is opt-in and keeps completion, IME and queue shortcuts safe (${editorMode})`, () => withPage(async page => {
+      const sends = [], promotions = [];
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === 'POST' && path.endsWith('/messages')) {
+          sends.push(JSON.parse(request.postData()));
+          return void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ task_id: path.split('/')[3], queued_id: 'enter-q' + sends.length }) });
+        }
+        if (request.method() === 'POST' && /\/queue\/[^/]+\/send$/.test(path)) promotions.push(path);
+        void request.continue();
+      });
+      const field = editorMode === 'vim' ? input : textarea;
+      const value = () => editorMode === 'vim' ? text(page) : page.$eval(field, element => element.value);
+      await openReply(page, origin);
+      await page.waitForSelector(field);
+      await page.focus(field);
+      await page.keyboard.type('first');
+      await page.keyboard.press('Enter');
+      assert.equal(await value(), 'first\n');
+      assert.equal(sends.length, 0);
+      await page.$eval('.settings-button', button => button.click());
+      await page.waitForSelector('[aria-label="Enter로 보내기"]');
+      assert.equal(await page.$eval('[aria-label="Enter로 보내기"]', element => element.checked), false);
+      await page.click('[aria-label="Enter로 보내기"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[aria-modal="true"]', { hidden: true });
+      await page.focus(field);
+      await page.keyboard.type('#lat');
+      await page.waitForSelector('.reply-box [role="option"]');
+      await page.keyboard.down('Shift');
+      try { await page.keyboard.press('Enter'); } finally { await page.keyboard.up('Shift'); }
+      assert.equal(await value(), 'first\n#lat\n');
+      assert.equal(sends.length, 0, 'Shift+Enter neither submits nor chooses an open completion');
+      await page.keyboard.type('#lat');
+      await page.waitForSelector('.reply-box [role="option"]');
+      await page.keyboard.press('Enter');
+      assert.equal(await value(), 'first\n#lat\n#later ');
+      assert.equal(sends.length, 0, 'completion Enter wins over sending');
+      await page.$eval(field, element => element.dispatchEvent(new KeyboardEvent('keydown', {
+        bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', isComposing: true,
+      })));
+      assert.equal(sends.length, 0, 'IME confirmation cannot submit');
+      if (editorMode === 'emacs') {
+        await page.$eval(field, element => {
+          element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+          element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+          element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+        });
+        assert.equal(sends.length, 0, 'active composition guards Enter even without the keyboard IME flag');
+      }
+      if (editorMode === 'vim') {
+        await page.keyboard.press('Escape');
+        await expectMode(page, '일반');
+        await page.keyboard.press('Enter');
+        assert.equal(sends.length, 0, 'Normal mode Enter belongs to Vim');
+        await page.keyboard.press('A');
+        await expectMode(page, '입력');
+      }
+      const sent = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/messages'));
+      await page.keyboard.press('Enter');
+      await sent;
+      await page.waitForFunction(selector => {
+        const element = document.querySelector(selector);
+        if (element instanceof HTMLTextAreaElement) return element.value === '';
+        const copy = element?.cloneNode(true);
+        copy?.querySelector('.cm-placeholder')?.remove();
+        return copy?.textContent.replace(/\u200b/g, '') === '';
+      }, {}, field);
+      await page.keyboard.press('Enter');
+      await page.$eval(field, element => element.dispatchEvent(new KeyboardEvent('keydown', {
+        bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', repeat: true,
+      })));
+      assert.equal(sends.length, 1);
+      assert.deepEqual(promotions, [], 'bare or held Enter never promotes the last queued message');
+      assert.equal(await page.evaluate(() => localStorage.getItem('agent-desk.enter-sends')), 'on');
+      await page.keyboard.type('explicit shortcut');
+      const explicit = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/messages'));
+      await page.keyboard.down('Control');
+      try { await page.keyboard.press('Enter'); } finally { await page.keyboard.up('Control'); }
+      await explicit;
+      await page.waitForFunction(selector => {
+        const element = document.querySelector(selector);
+        if (element instanceof HTMLTextAreaElement) return element.value === '';
+        const copy = element?.cloneNode(true);
+        copy?.querySelector('.cm-placeholder')?.remove();
+        return copy?.textContent.replace(/\u200b/g, '') === '';
+      }, {}, field);
+      await page.keyboard.press('Enter');
+      assert.deepEqual(promotions, [], 'bare Enter cannot repeat an explicit queue shortcut either');
+      const promoted = page.waitForRequest(request => /\/queue\/[^/]+\/send$/.test(new URL(request.url()).pathname));
+      await page.keyboard.down('Control');
+      try { await page.keyboard.press('Enter'); } finally { await page.keyboard.up('Control'); }
+      await promoted;
+      assert.equal(promotions.length, 1, 'the original explicit repeat-to-send shortcut still works');
+    }, false, editorMode));
+
+
+  } finally {
+    await browser?.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

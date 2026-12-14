@@ -4,6 +4,7 @@ import { replaceFieldText } from './emacsKeys.ts';
 import {pathToken,usePathCompletion} from './pathCompletion.ts';
 import { Select } from './Select.tsx';
 import { imeKey } from './keys.ts';
+import { composeEnterAction, useEnterSends } from './composeSubmit.ts';
 import { EditorInput, editorText, inputElement, type DeskInput } from './EditorInput.tsx';
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
@@ -25,6 +26,7 @@ import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 import { useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
 import { useSettings } from './settings.ts';
+import { trackEditorHeight, saveEditorHeight, useEditorHeight, type EditorHeightKind } from './editorHeight.ts';
 import { useSkills } from './skills.ts';
 import { Modal } from './Modal.tsx';
 import { NotePreview } from './NotePreview.tsx';
@@ -98,20 +100,34 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
 
 type Mentions = 'route' | 'refer';
 
-export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top', onBeforeResize, children }: {
+export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top', heightKind = 'reply', onBeforeResize, children }: {
   inputRef: RefObject<DeskInput | null>;
   rows: number;
   resizeFrom?: 'top' | 'bottom';
+  heightKind?: EditorHeightKind;
   /** Captures any scroll position that needs restoring after the new rows commit. */
   onBeforeResize?: () => (() => void) | undefined;
   children: (control: { id: string; rows: number }) => ReactNode;
 }) {
   const id = useId();
-  const [rows, setRows] = useState<number>();
+  const height = useEditorHeight();
+  const rememberedRows = height.rows[heightKind];
+  const [rows, setRows] = useState(rememberedRows);
+  const previous = useRef({ remember: height.remember, kind: heightKind });
+  useLayoutEffect(() => {
+    // Enabling captures open editors. Applying the shared preference back to them here
+    // would resize a second, independently sized reply editor during the toggle.
+    if (previous.current.kind !== heightKind || (height.remember && previous.current.remember)) {
+      setRows(rememberedRows);
+    }
+    previous.current = { remember: height.remember, kind: heightKind };
+  }, [height.remember, rememberedRows, heightKind]);
+  useLayoutEffect(() => trackEditorHeight(id, heightKind, rows), [id, heightKind, rows]);
   const afterResize = useRef<(() => void) | undefined>(undefined);
   const changeRows = (next: number | undefined) => {
     afterResize.current = (next ?? defaultRows) !== (rows ?? defaultRows) ? onBeforeResize?.() : undefined;
     setRows(next);
+    saveEditorHeight(id, heightKind, next);
   };
   useLayoutEffect(() => {
     const restore = afterResize.current;
@@ -184,7 +200,7 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
 export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange }: {
-  value: string; onChange: (v: string) => void; onSubmit: () => void;
+  value: string; onChange: (v: string) => void; onSubmit: (queuedShortcut?: boolean) => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
   onBlur?: () => void;
@@ -196,6 +212,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   emojiEnabled?: boolean; completionSlot?: HTMLDivElement | null; imageDraft?: string; imageDisabled?: boolean; onImageEdit?: () => void;
 }) {
   const value = editorText(draft);
+  const enterSends = useEnterSends();
   const [pasteError,setPasteError] = useState('');
   const [caret, setCaret] = useState(0);
   const [index, setIndex] = useState(0);
@@ -309,7 +326,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   };
 
   return (
-    <ResizableEditor inputRef={inputRef} rows={rows} resizeFrom={resizeFrom} onBeforeResize={onBeforeResize}>{({ id, rows }) => (
+    <ResizableEditor inputRef={inputRef} rows={rows} resizeFrom={resizeFrom} heightKind={mentions === 'route' ? 'compose' : 'reply'} onBeforeResize={onBeforeResize}>{({ id, rows }) => (
     <div className={`cmp-field${files.over ? ' drop-over' : ''}`} {...browserDrop} onPasteCapture={event => {
       if (!imageDraft) return;
       const data = event.clipboardData;
@@ -335,11 +352,12 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
         onKey={(e, mode) => {
           if (imeKey(e) || e.defaultPrevented) return;
           if (e.key === 'Escape' && e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!e.repeat) onSubmit(); return; }
+          const enter = composeEnterAction(e, enterSends, mode.insert, open);
+          if (enter === 'send') { e.preventDefault(); if (!e.repeat) onSubmit(e.metaKey || e.ctrlKey); return; }
           if (mode.insert && open && sug) {
             if (e.key === 'ArrowDown' || (horizontal && e.key === 'ArrowRight' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) { e.preventDefault(); setIndex((cur + 1) % sug.items.length); return; }
             if (e.key === 'ArrowUp' || (horizontal && e.key === 'ArrowLeft' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) { e.preventDefault(); setIndex((cur - 1 + sug.items.length) % sug.items.length); return; }
-            if ((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') { e.preventDefault(); pick(sug.items[cur]); return; }
+            if ((e.key === 'Tab' && !e.shiftKey) || enter === 'complete') { e.preventDefault(); if (!e.repeat) pick(sug.items[cur]); return; }
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDismissed(true); return; }
           }
           if (e.key === 'Escape' && mode.leave && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); }
@@ -616,7 +634,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
           </Select></div>}
           <span className="spacer" />
           <button className="btn primary" disabled={!hint.ok || busy || fileUploads.uploading || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
-          <span className="cmp-shortcut" aria-label="Command Enter로 보내기"><kbd>⌘</kbd><kbd>↵</kbd></span>
+          <SubmitShortcut className="cmp-shortcut" />
         </div>
         <div className="examples">
           <span className="lbl">예시 넣기</span>
@@ -649,6 +667,13 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
 
 // ── 스레드 답글 상자 ──
 
+function SubmitShortcut({ className }: { className?: string }) {
+  const enterSends = useEnterSends();
+  return <span className={className} aria-label={enterSends ? 'Enter로 보내기 · Shift+Enter로 줄바꿈' : 'Command 또는 Control Enter로 보내기'}>
+    {!enterSends && <kbd>⌘</kbd>}<kbd>↵</kbd>{enterSends && <> · <kbd>⇧</kbd><kbd>↵</kbd> 줄바꿈</>}
+  </span>;
+}
+
 export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, ...input }:
   Omit<Parameters<typeof ComposeField>[0], 'mentions' | 'rows' | 'completionSlot'> & {
     submitLabel: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
@@ -657,14 +682,14 @@ export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const fileUploads = useFileUploadBlock();
   return <>
-    <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={() => { if (!fileUploads.blocked()) input.onSubmit(); }} completionSlot={completionSlot} mentions="refer" rows={2} />
+    <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={queuedShortcut => { if (!fileUploads.blocked()) input.onSubmit(queuedShortcut); }} completionSlot={completionSlot} mentions="refer" rows={2} />
     {children}
     <div className="reply-tools">
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={onStop}><Square /> <kbd>s</kbd></button>}
       <button className="btn primary" disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{submitLabel}</button>
-      <span><kbd>⌘</kbd><kbd>↵</kbd></span>
+      <SubmitShortcut />
     </div>
   </>;
 }
@@ -854,7 +879,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       )}
       <AnswerDestination taskId={task.id} />
       <div className="to"><b>@{name}</b>에게 답글 · {task.project_name}#{task.seq}</div>
-      <ReplyComposer attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={() => void submit(true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+      <ReplyComposer attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 대화창에서 답하기를 선택하세요…' : running ? '실행 중… 답글은 턴이 끝난 뒤 보냅니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '답글로 지시하기…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '답글'}

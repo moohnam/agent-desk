@@ -89,6 +89,7 @@ const routes = [
   'PUT /tasks/:id/queue/:id',
   'POST /tasks/:id/handoff',
   'POST /tasks/:id/reset',
+  'POST /tasks/:id/context-fork',
   'DELETE /tasks/:id',
   'DELETE /projects/:id',
   'POST /tasks/:id/interrupt',
@@ -167,7 +168,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
   const parts = ['api', ...url.pathname.split('/').filter(Boolean)];
   const id = parts[2];
   const route = workspaceRoute(method, url.pathname);
-  const required = route === 'POST /compose' || route === 'POST /tasks/:id/messages' || route === 'POST /tasks/:id/async-answers' || route === 'POST /tasks/:id/scheduled-replies' || route === 'POST /tasks/:id/reset' || route === 'PATCH /tasks/:id/notes/:id' ? ['text']
+  const required = route === 'POST /compose' || route === 'POST /tasks/:id/messages' || route === 'POST /tasks/:id/async-answers' || route === 'POST /tasks/:id/scheduled-replies' || route === 'POST /tasks/:id/reset' || route === 'POST /tasks/:id/context-fork' || route === 'PATCH /tasks/:id/notes/:id' ? ['text']
     : route === 'PATCH /projects/:id' ? ['name'] : route === 'POST /projects' ? ['name','root_path'] : route === 'POST /tasks' ? ['project_id','prompt']
     : route === 'POST /questions/:id' ? ['answer'] : [];
   if (required.some(key=>typeof body[key] !== 'string')) throw new HttpError(400,'필수 입력은 문자열이어야 합니다');
@@ -339,6 +340,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
             current: typeof b.current === 'string' ? b.current : undefined,
           }));
         }
+        case 'POST /tasks/:id/context-fork':
+          return reply(202, hub.forkContext(id, body.text));
         case 'POST /tasks/:id/reset': {
           const b = body;
           return reply(202, hub.resetContext(id, typeof b.text === 'string' ? b.text : ''));

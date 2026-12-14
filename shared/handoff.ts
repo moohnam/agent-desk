@@ -1,7 +1,7 @@
 // Context reset ("컨텍스트 재구성"), shared by the hub and the web UI (no Node imports here).
 // The thread's agent writes a handoff summary of the whole conversation that keeps the key facts of
 // the posts the user picked; the user revises it (by hand or by asking the agent again), checks the
-// final message, and the task continues in a fresh engine session that gets only that message.
+// final message, and continues in a fresh engine session in this thread or a separate fork.
 
 /** The summary sits between these lines in the agent's reply. */
 export const HANDOFF_START = '<<<정리본 시작>>>';
@@ -35,7 +35,7 @@ const FORMAT = [HANDOFF_START, ...HANDOFF_SECTIONS.map((s) => `## ${s}`), HANDOF
 export function draftPrompt(picked: Quoted[]): string {
   return [
     '[데스크: 컨텍스트 재구성 정리본 요청]',
-    '곧 이 대화의 컨텍스트를 비우고, 새 세션에 정리본 하나만 넘겨 이 작업을 이어갑니다. 새 세션의 에이전트가 정리본만 읽고 바로 이어서 일할 수 있게 써 주세요.',
+    '곧 새 세션에 정리본 하나만 넘겨 이 작업을 이어갑니다. 새 세션의 에이전트가 정리본만 읽고 바로 이어서 일할 수 있게 써 주세요.',
     '- 지금까지의 전체 대화를 요약합니다.',
     picked.length ? '- 아래 [선택한 글]의 핵심 정보(경로, 명령, 수치, 결정과 그 근거)는 빠짐없이 담습니다.' : null,
     '- 새로 조사하거나 파일을 고치지 말고, 이미 아는 내용으로만 씁니다.',
@@ -72,7 +72,7 @@ export function extractHandoff(text: string): string | null {
 export function handoffMessage(summary: string, appendix: Quoted[], next: string): string {
   return [
     '[데스크: 이전 세션에서 넘겨받은 정리본]',
-    '이 작업은 컨텍스트를 비우고 새 세션으로 이어갑니다. 아래 정리본이 지금까지의 맥락입니다.',
+    '이전 대화 없이 새 세션에서 이 작업을 이어갑니다. 아래 정리본이 지금까지의 맥락입니다.',
     '',
     summary.trim(),
     ...(appendix.length ? ['', '[부록: 선택한 글 원문]', quoteBlock(appendix)] : []),
