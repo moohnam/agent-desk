@@ -525,13 +525,15 @@ export class Hub extends DeskCore {
       this.publishTask(task.id);
       return this.taskView(task);
     }
-    if (hasScheduledReply(parseComposeTarget(text).text)) throw new HttpError(400, scheduledReplyHint);
-    const c = this.parse(text, true);
-    if (!c.mention) throw new HttpError(400, '@프로젝트로 대상을 지정하거나 @이름:/경로로 새 프로젝트를 정의하세요');
-    let project = this.store.findProjectByName(c.mention.name);
-    if (c.mention.path) {
-      if (c.mention.no) throw new HttpError(400, '작업 번호와 경로는 함께 쓸 수 없습니다');
-      const path = this.projectPath(c.mention.path);
+    const route = parseComposeTarget(text);
+    if (hasScheduledReply(route.text)) throw new HttpError(400, scheduledReplyHint);
+    const mention = route.mention;
+    if (mention?.no && mention.path) throw new HttpError(400, '작업 번호와 경로는 함께 쓸 수 없습니다');
+    const path = mention?.path ? this.projectPath(mention.path) : undefined;
+    let project = mention && this.store.findProjectByName(mention.name);
+    const c = this.parse(text, true, {rootPath: path ?? project?.root_path});
+    if (!mention) throw new HttpError(400, '@프로젝트로 대상을 지정하거나 @이름:/경로로 새 프로젝트를 정의하세요');
+    if (path) {
       if (project && project.root_path !== path) {
         throw new HttpError(409, `@${project.name}은 이미 ${project.root_path}로 등록되어 있습니다`);
       }
@@ -542,17 +544,17 @@ export class Hub extends DeskCore {
       const remote = !!remoteLocation(path);
       let made = false;
       if (newProject && !remote) { try { statSync(path); } catch { made = true; } }
-      project ??= this.createProject(c.mention.name, path, true);
+      project ??= this.createProject(mention.name, path, true);
       const view = this.createTaskInner(project.id, '', text, c.mode ?? DEFAULT_MODE, undefined, true, context, newProject && remote);
       const session = made ? this.store.latestSession(view.id) : undefined;
       if (session) this.addEvent(session.id, view.id, 'status', { kind: 'status', state: 'mkdir', detail: { path } });
       return view;
     }
-    if (!project) throw new HttpError(404, `등록되지 않은 프로젝트입니다: @${c.mention.name}. @${c.mention.name}:/경로로 정의하세요`);
+    if (!project) throw new HttpError(404, `등록되지 않은 프로젝트입니다: @${mention.name}. @${mention.name}:/경로로 정의하세요`);
     if (c.delivery === 'new') return this.createTask(project.id, '', text, c.mode, undefined, true, context);
-    if (c.mention.no) {
-      const task = this.store.taskBySeq(project.id, c.mention.no);
-      if (!task) throw new HttpError(404, `@${project.name}#${c.mention.no} 작업이 없습니다`);
+    if (mention.no) {
+      const task = this.store.taskBySeq(project.id, mention.no);
+      if (!task) throw new HttpError(404, `@${project.name}#${mention.no} 작업이 없습니다`);
       return this.taskView(this.store.getTask(this.sendMessage(task.id, text, true, undefined, context))!);
     }
     const last = this.store.latestTaskOfProject(project.id);

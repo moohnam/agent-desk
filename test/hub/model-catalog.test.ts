@@ -177,6 +177,38 @@ test('remote catalog versions route independently and old runners still accept o
   } finally {f.close();}
 });
 
+test('compose chooses whether to continue a project using its runner’s model tags', () => {
+  const f = fixture();
+  try {
+    const localId = 'gpt-6.2-sol', remoteId = 'gpt-6.1-sol';
+    f.hello({codex: catalog('codex', [{id: localId, label: 'Local Sol', efforts: null}]),
+      agy: catalog('agy', [{id: 'shared.1', label: 'Local AGY', efforts: null}])});
+    const peer = f.hub.remotes.register('remote').runner;
+    f.hub.remotes.exchange(peer.id, {
+      version: 1, journalId: 'fixture', commandAck: 0, events: [], more: false, sessions: [], engines: ['codex'],
+      modelCatalogs: {codex: catalog('codex', [{id: remoteId, aliases: ['shared.1'], label: 'Remote Sol', efforts: null}])},
+    });
+
+    const first = f.hub.compose(`@local:${f.dir} 첫 작업`);
+    assert.equal(f.hub.compose(`@local #${remoteId} 계속`).id, first.id);
+    assert.equal(f.hub.compose(`@local#${first.seq} #${remoteId} 번호로 계속`).id, first.id);
+    assert.deepEqual(f.store.queued({taskId: first.id}).map(entry => entry.body), [
+      `#${remoteId} 계속`, `#${remoteId} 번호로 계속`,
+    ]);
+    const forced = f.hub.compose(`@local #new #${remoteId} 새 작업`);
+    assert.notEqual(forced.id, first.id);
+    const selected = f.hub.compose(`@local #${localId} 모델 선택`);
+    assert.notEqual(selected.id, forced.id);
+    assert.deepEqual(f.sent.filter(m => m.type === 'start').map(m => [m.engine, m.model, m.prompt]), [
+      ['claude', undefined, '첫 작업'],
+      ['claude', undefined, `#${remoteId} 새 작업`],
+      ['codex', catalogModelName('codex', localId), '모델 선택'],
+    ]);
+    const remote = f.hub.compose('@remote:remote:/project #shared.1 원격 작업');
+    assert.equal(remote.model, catalogModelName('codex', remoteId));
+  } finally { f.close(); }
+});
+
 test('Claude aliases normalize to canonical exact selections and never drift after a catalog refresh',()=>{
   const before=catalog('claude',claudeCatalog([{value:'fable',resolvedModel:'claude-fable-5-1',displayName:'Fable',supportedEffortLevels:['high']} ]));
   assert.equal(before.models[0].id,'claude-fable-5-1');
