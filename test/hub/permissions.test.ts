@@ -129,3 +129,22 @@ test('command rules never cover a separate additional-permission overlay',()=>{
   assert.equal(normalizePermission('codex','codex.command',{environmentId,command:'git status',cwd,additionalPermissions:null}).supported,true);
  }
 });
+
+test('command rules ignore one final directory slash without weakening path checks', t => {
+ const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-cwd-')));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ writeFileSync(join(dir,'file'),'test');
+ symlinkSync(dir,join(dir,'link'));
+ assert.equal(validateRule({...rule,cwd:dir+'/'}).cwd,dir);
+ assert.equal(validateRule({...rule,cwd:'/'}).cwd,'/');
+ for(const [engine,method] of [['agy','agy.run_command'],['codex','codex.command'],['claude','claude.Bash']]){
+   const request=(cwd:string)=>normalizePermission(engine,method,{command:'git status',cwd});
+   assert.equal(request(dir+'/').cwd,dir);
+   for(const cwd of [dir,dir+'/']){
+     assert.equal(matchingRules(request(cwd),[{...rule,cwd:dir+'/'}],{...context,engine}).length,1);
+     assert.equal(matchingRules(request(cwd),[{...rule,cwd:dir+'2'}],{...context,engine}).length,0);
+   }
+   for(const suffix of ['//','/../','/link/','/file/','/missing/'])
+     assert.equal(request(dir+suffix).supported,false,engine+suffix);
+ }
+});

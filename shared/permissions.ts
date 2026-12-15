@@ -45,6 +45,10 @@ export function canonicalInput(value:unknown):string {
   const result=JSON.stringify(visit(value,0));if(result.length>65536)throw Error('입력이 너무 큽니다');return result;
 }
 export function validPath(p:unknown):p is string {return typeof p==='string'&&p.startsWith('/')&&p.length<4096&&!p.includes('\0')&&!p.includes('\\')&&!p.split('/').some(x=>x==='.'||x==='..')&&!p.includes('//');}
+export function commandDirectory(value:unknown):string|undefined {
+  if (!validPath(value)) return;
+  return value !== '/' && value.endsWith('/') ? value.slice(0,-1) : value;
+}
 export function underPath(path:string,root:string){return path===root||path.startsWith(root==='/'?'/':root.replace(/\/$/,'')+'/');}
 export function validInputDigest(value:unknown):value is string {return typeof value==='string'&&/^hmac-sha256:[a-f0-9]{64}$/.test(value);}
 export function permissionRequest(value:unknown):PermissionRequest|undefined {
@@ -71,12 +75,12 @@ export function validateRule(value:unknown):PermissionRule {
   if(['file','turn'].includes(r.kind)&&(!validPath(r.target)||!['exact','tree'].includes(r.match)||!['read','write','delete'].includes(r.action!)))throw Error('파일 경로와 행위를 확인하세요');
   if(r.kind==='tool') {if(typeof r.connection!=='string'||!r.connection||!['exact','inputs','connection'].includes(r.match))throw Error('연결과 도구를 확인하세요');if(r.match==='exact'){if(Object.hasOwn(r,'input'))canonicalInput(r.input);else if(!validInputDigest(r.inputDigest))throw Error('새 입력을 지정하세요');}}
   // Strip unknown fields; callers cannot smuggle additional grant types into the store.
-  return {id:r.id,scope:r.scope,scopeId:r.scopeId,engines:r.engines==='*'?'*':[...new Set(r.engines)].sort(),kind:r.kind,runnerId:r.runnerId,target:r.target,match:r.match,...(r.kind==='command'?{cwd:r.cwd}:{}),...(['file','turn'].includes(r.kind)?{action:r.action}:{}),...(r.kind==='tool'?{connection:r.connection,...(r.match==='exact'?(Object.hasOwn(r,'input')?{input:r.input}:{inputDigest:r.inputDigest}):{})}:{})};
+  return {id:r.id,scope:r.scope,scopeId:r.scopeId,engines:r.engines==='*'?'*':[...new Set(r.engines)].sort(),kind:r.kind,runnerId:r.runnerId,target:r.target,match:r.match,...(r.kind==='command'?{cwd:commandDirectory(r.cwd)}:{}),...(['file','turn'].includes(r.kind)?{action:r.action}:{}),...(r.kind==='tool'?{connection:r.connection,...(r.match==='exact'?(Object.hasOwn(r,'input')?{input:r.input}:{inputDigest:r.inputDigest}):{})}:{})};
 }
 export function matchingRules(request:unknown,rules:PermissionRule[],context:{engine:string;runnerId:string;taskId:string;projectId:string}):PermissionRule[] {
   const q=permissionRequest(request);if(!q?.supported||q.engine!==context.engine)return [];
   const eligible=rules.filter(r=>r.runnerId===context.runnerId&&r.kind===q.kind&&(r.engines==='*'||r.engines.includes(q.engine))&&(r.scope==='hub'&&r.scopeId==='hub'||r.scope==='thread'&&r.scopeId===context.taskId||r.scope==='project'&&r.scopeId===context.projectId));
-  if(q.kind==='command')return eligible.filter(r=>{const pattern=simpleCommand(r.target);return r.cwd===q.cwd&&!!pattern&&pattern.every((a,i)=>q.command![i]===a)&&(r.match!=='exact'||q.command!.length===pattern.length)});
+  if(q.kind==='command')return eligible.filter(r=>{const pattern=simpleCommand(r.target);return commandDirectory(r.cwd)===commandDirectory(q.cwd)&&!!pattern&&pattern.every((a,i)=>q.command![i]===a)&&(r.match!=='exact'||q.command!.length===pattern.length)});
   if(q.kind==='tool')return eligible.filter(r=>r.connection===q.connection&&(r.match==='connection'||r.target===q.tool&&(r.match==='inputs'||validInputDigest(q.inputDigest)&&r.inputDigest===q.inputDigest)));
   const matches=new Map<string,PermissionRule>();
   for(const t of q.targets!){const hit=eligible.filter(r=>r.action===t.action&&(r.match==='tree'?underPath(t.path,r.target):!t.tree&&r.target===t.path));if(!hit.length)return [];hit.forEach(r=>matches.set(r.id,r));}
