@@ -1,3 +1,5 @@
+import {Select} from './Select.tsx';
+import {THREAD_FILTERS,filterThreadPosts,nextThreadFilter,type ThreadFilter} from './threadFilter.ts';
 import type { MainWindowTarget, ThreadWindowTarget } from './threadWindows.ts';
 import { AttachmentImageContext, AttachmentImagePane, type AttachmentImage } from './AttachmentImagePane.tsx';
 import {RequestGrantDialog, RequestGrantList, RequestGrantOpener} from './RequestGrants.tsx';
@@ -138,6 +140,8 @@ export function App() {
   const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
   const guardPermission=(action:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}});return true};
   const [threadTask, setThreadTask] = useState<string | null>(detached?.taskId ?? null);
+  const [threadFilterState,setThreadFilterState]=useState<{taskId:string|null;value:ThreadFilter}>({taskId:null,value:'all'});
+  const threadFilter=threadFilterState.taskId===threadTask?threadFilterState.value:'all';
   const references = useThreadReferences(threadTask, hub.gone);
   const [attachmentImage,setAttachmentImage] = useState<{image:AttachmentImage;fullscreen:boolean} | null>(null);
   useEffect(() => { setAttachmentImage(null); }, [threadTask]);
@@ -318,6 +322,7 @@ export function App() {
   const threadHistoryStart = messageWindow?.events[0]?.id ?? liveThread.beforeCursor;
   const loadEarlier = messageWindow ? () => { void messageNavigation.page('older'); } : liveThread.loadEarlier;
   const threadPosts = useMemo(() => buildPosts(threadIsNote ? [...threadEvents].sort(compareEvents) : threadEvents), [threadEvents, threadIsNote]);
+  const visibleThreadPosts=useMemo(()=>filterThreadPosts(threadPosts,threadEvents,threadFilter),[threadPosts,threadEvents,threadFilter]);
   const threadTaskInfo = threadTask ? hub.tasks.get(threadTask) : undefined;
   /** Only engine sessions the desk runs have subagents to show. */
   const subagentsShown = threadTaskInfo?.source === 'app' && threadTaskInfo.kind !== 'note';
@@ -465,10 +470,10 @@ export function App() {
     const cols = deckDefs.map((c) => {
       return column(c.id, layoutFeed(c.channelId ? [] : columnPosts.get(c.id) ?? [], c, hub.tasks), c);
     });
-    if (threadTask) cols.splice(threadSlot(threadAfter), 0, column(THREAD, placeThread(threadPosts)));
+    if (threadTask) cols.splice(threadSlot(threadAfter), 0, column(THREAD, placeThread(visibleThreadPosts)));
     lastDeck.current = new Map(cols.map((c) => [c.id, c]));
     return cols;
-  }, [deckDefs, columnPosts, hub.tasks, threadTask, threadPosts, threadAfter, layoutFeed]);
+  }, [deckDefs, columnPosts, hub.tasks, threadTask, visibleThreadPosts, threadAfter, layoutFeed]);
 
   // Feed columns follow new posts only while scrolled to the top; further down, the reading
   // position stays put and a "새 글 N개" button counts the posts that arrived above it.
@@ -904,6 +909,7 @@ export function App() {
       void windows.detach({ taskId, postId: at.post }).catch(fail);
       return;
     }
+    setThreadFilterState({taskId,value:'all'});
     if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
     threadInteracted.current = false;
@@ -1092,8 +1098,8 @@ export function App() {
     setQueueActive(false);
     const selected = selection[THREAD];
     // The thread-opening effect resolves a requested post once its history arrives.
-    if (threadLoaded && threadFocus == null && !threadPosts.some(post => post.id === selected)) {
-      const newest = threadPosts.at(-1);
+    if (threadLoaded && threadFocus == null && !visibleThreadPosts.some(post => post.id === selected)) {
+      const newest = visibleThreadPosts.at(-1);
       if (newest) select(THREAD, newest.id);
     }
     threadFeedRef.current?.focus({ preventScroll: true });
@@ -1104,7 +1110,7 @@ export function App() {
   };
   const atThreadBottom = (feed: HTMLElement, tolerance = 40) =>
     feed.scrollHeight - feed.scrollTop - feed.clientHeight < tolerance
-    && Number(feed.querySelector('.thread-content > article:last-of-type')?.getAttribute('data-post')) === threadPosts.at(-1)?.id;
+    && Number(feed.querySelector('.thread-content > article:last-of-type')?.getAttribute('data-post')) === visibleThreadPosts.at(-1)?.id;
   const selectReadingPost = () => {
     const id = topPostInView(THREAD);
     if (id == null) return;
@@ -1125,9 +1131,9 @@ export function App() {
     // the history arrives, unless the user has started reading the provisional view.
     if (threadFocus == null && threadInteracted.current) { selectReadingPost(); return; }
     if (threadFocus == null && !threadLoaded) return;
-    const last = threadPosts[threadPosts.length - 1];
+    const last = visibleThreadPosts[visibleThreadPosts.length - 1];
     if (!last || last.taskId !== threadTask) return;
-    const target = threadFocus != null ? threadPosts.find((p) => p.id === threadFocus) : undefined;
+    const target = threadFocus != null ? visibleThreadPosts.find((p) => p.id === threadFocus) : undefined;
     // A live event can arrive before the history that holds the post to open at; wait for it.
     if (threadFocus != null && !target && !threadLoaded) return;
     if (!target) readerSelection.current = last.id;
@@ -1143,13 +1149,32 @@ export function App() {
       // resize observer's first call) would otherwise pull the thread off the post it just opened at.
       threadAtBottom.current = atThreadBottom(feed);
     });
-  }, [threadTask, threadPosts, selection, threadFocus, threadLoaded]);
+  }, [threadTask, visibleThreadPosts, selection, threadFocus, threadLoaded]);
 
   /**
    * While earlier history loads, the post read at the top of the thread and its offset from the
    * feed's top: the older posts go in above it without moving it. `first`: the oldest post then.
    */
   const threadAnchor = useRef<{ id: number; top: number; first: number } | null>(null);
+  const changeThreadFilter = (value:ThreadFilter) => {
+    if (value===threadFilter) return;
+    if (openedThreadFrame.current!=null) cancelAnimationFrame(openedThreadFrame.current);
+    const next=filterThreadPosts(threadPosts,threadEvents,value);
+    const current=selection[THREAD];
+    const target=next.find(post=>post.id===current)??next.find(post=>current!=null&&post.id>=current)??next.at(-1);
+    setThreadFilterState({taskId:threadTask,value});
+    setThreadFocus(null);
+    setSelection(state=>{const {[THREAD]:_,...rest}=state;return target?{...rest,[THREAD]:target.id}:rest;});
+    readerSelection.current=target?.id??null;
+    threadInteracted.current=true;
+    threadAnchor.current=null;
+    threadAtBottom.current=false;
+    requestAnimationFrame(()=>{
+      const feed=threadFeedRef.current;
+      const post=target&&feed?.querySelector<HTMLElement>(`[data-post="${target.id}"]`);
+      if(feed) feed.scrollTop=post?feed.scrollTop+post.getBoundingClientRect().top-feed.getBoundingClientRect().top:0;
+    });
+  };
   const loadEarlierThread = () => {
     const feed = threadFeed();
     if (!feed) return;
@@ -1165,10 +1190,10 @@ export function App() {
   const autoEarlier = useRef<number | null>(null);
   useEffect(() => {
     const oldest = threadEvents[0]?.id ?? null;
-    if (!threadLoaded || threadPosts.length || !threadMore || threadLoadingEarlier || autoEarlier.current === oldest) return;
+    if (threadFilter !== 'all' || !threadLoaded || threadPosts.length || !threadMore || threadLoadingEarlier || autoEarlier.current === oldest) return;
     autoEarlier.current = oldest;
     loadEarlier();
-  }, [threadLoaded, threadEvents, threadPosts, threadMore, threadLoadingEarlier, loadEarlier]);
+  }, [threadFilter, threadLoaded, threadEvents, threadPosts, threadMore, threadLoadingEarlier, loadEarlier]);
   // A page that brought no older posts (or failed) has nothing to hold in place.
   useEffect(() => { if (!threadLoadingEarlier) threadAnchor.current = null; }, [threadLoadingEarlier]);
   /** Puts the anchored post back where it was read; false when the thread should stick to its bottom. */
@@ -1218,6 +1243,7 @@ export function App() {
     threadAtBottom.current = atThreadBottom(feed);
   }, [floatThread]);
   const onThreadSend = () => {
+    setThreadFilterState({taskId:threadTask,value:'all'});
     if (messageWindow && threadTask) openThread(threadTask);
     sentFrom.current = (threadIsNote ? threadEvents.at(-1) : threadPosts.at(-1))?.id ?? 0;
     threadAtBottom.current = true;
@@ -1714,6 +1740,7 @@ export function App() {
   // Install the handler in the same commit as the rows it acts on.
   useLayoutEffect(() => {
     const keys: DeckKeyContext = {
+      cycleThreadFilter:direction=>changeThreadFilter(nextThreadFilter(threadFilter,direction)),
       help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
       noteAction: (postId, action) => {
@@ -1899,6 +1926,12 @@ export function App() {
             const r = button.getBoundingClientRect();
             setMenu(current => phone && current?.colId === col.id ? null : { colId: col.id, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
           }} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
+        <div className="thread-filter" role="group" aria-label="스레드 내용 필터">
+          <Select aria-label="스레드 내용" value={threadFilter} onValueChange={value=>changeThreadFilter(value as ThreadFilter)} title="' 다음 필터 · Shift+' 이전 필터">
+            {THREAD_FILTERS.map(filter=><option key={filter.value} value={filter.value}>{filter.label}</option>)}
+          </Select>
+          <span role="status">{visibleThreadPosts.length} / {threadPosts.length}개 · 불러온 대화 기준</span>
+        </div>
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
           onPointerDown={() => { threadInteracted.current = true; }}
           onTouchStart={() => { threadInteracted.current = true; }}
@@ -1907,8 +1940,8 @@ export function App() {
             const f = e.currentTarget;
             threadAtBottom.current = atThreadBottom(f);
             if (threadInteracted.current && threadFocus == null && selection[THREAD] == null) selectReadingPost();
-            if (f.scrollTop < 80 && !threadAtBottom.current && threadLoaded && threadMore && !threadLoadingEarlier
-              && f.querySelector('.thread-content > article')?.getAttribute('data-post') === String(threadPosts[0]?.id)) loadEarlierThread();
+            if (threadFilter === 'all' && f.scrollTop < 80 && !threadAtBottom.current && threadLoaded && threadMore && !threadLoadingEarlier
+              && f.querySelector('.thread-content > article')?.getAttribute('data-post') === String(visibleThreadPosts[0]?.id)) loadEarlierThread();
           }}>
           <div className="thread-content">
             {threadMore && (
@@ -1918,9 +1951,9 @@ export function App() {
                 </button>
               </div>
             )}
-            <ThreadPosts key={threadTask} col={col} ctx={columnCtx.get(col.id)!} feed={threadFeedRef} atBottom={threadAtBottom}
+            <ThreadPosts key={`${threadTask}:${threadFilter}`} col={col} ctx={columnCtx.get(col.id)!} feed={threadFeedRef} atBottom={threadAtBottom}
               cuttingNoteId={cuttingNoteId} noteOrder={threadIsNote} unsettled={!!messageWindow?.newer}
-              target={selection[THREAD] ?? threadFocus ?? (!threadInteracted.current ? threadPosts.at(-1)?.id : undefined)}
+              target={selection[THREAD] ?? threadFocus ?? (!threadInteracted.current ? visibleThreadPosts.at(-1)?.id : undefined)}
               onPostsMounted={tryFocusQuestion}
               selected={i === activeIdx ? selection[col.id] : undefined} flash={flash} expanded={expanded}
               picked={handoff?.open ? handoff.picked : undefined} referenced={canPinPosts ? referencedIds : undefined}
@@ -1931,7 +1964,7 @@ export function App() {
               <button onClick={() => openThread(messageWindow.taskId)}>최신으로</button>
             </div>}
             {col.posts.length === 0 && (
-              <p className="empty">{threadLoaded && !threadMore && !threadLoadingEarlier ? '글이 없습니다.' : '불러오는 중…'}</p>
+              <p className="empty">{threadLoaded && threadFilter !== 'all' ? '불러온 대화에 조건에 맞는 글이 없습니다.' : threadLoaded && !threadMore && !threadLoadingEarlier ? '글이 없습니다.' : '불러오는 중…'}</p>
             )}
           </div>
         </ThreadFeed>

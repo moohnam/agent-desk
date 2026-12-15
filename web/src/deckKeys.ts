@@ -48,6 +48,7 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     [';', '컬럼 찾기', '아직 표시하지 않은 컬럼도 검색합니다. ↑↓ 또는 Ctrl N/P로 고르고 Enter로 이동합니다.'],
     ['/', '내용 검색', '스레드 선택 시 해당 작업만 검색합니다. #task: 필터를 지우면 전체 검색으로 바뀝니다. PC 화면에서 사용합니다.'],
     ['Enter', '선택한 글의 스레드 열기'],
+    ["' / Shift+'", '스레드 내용 필터 다음 / 이전', '전체 → 내 질문 → 구현 → 첨부 자료 순서입니다. 불러온 대화만 필터링하며 상단 메뉴로도 바꿀 수 있습니다.'],
     ['Option O', '선택한 스레드를 새 창으로 분리', '데스크톱 앱 메인 창에서 스레드를 선택한 뒤 입력란 밖에서 사용합니다.'],
     ['R', '현재 스레드 제목 바꾸기', '스레드 컬럼을 선택한 상태에서 사용합니다. Enter로 저장하고 Esc로 취소합니다. 좁은 화면에서 작성 서랍이 열려 있으면 서랍을 닫은 뒤 사용합니다.'],
     ['q / Esc', '스레드·검색·작성 서랍 닫기', '분리 창은 q로 닫고 Esc로는 닫지 않습니다. 메인 창의 Emacs 입력란에서는 Esc로 글 선택에 돌아가고 다시 누르면 스레드를 닫습니다. Vim 입력창에서는 Esc가 모드를 바꿉니다. 검색 패널에 포커스가 있으면 패널을 먼저 닫습니다.'],
@@ -147,6 +148,7 @@ export interface DeckKeyContext {
   togglePostReference?: (post: Post) => void;
   detachedThread?: boolean;
   detachThread?: () => void;
+  cycleThreadFilter?: (direction:1|-1) => void;
   toggleReferences?: () => void;
   closeCode?: () => void;
   closeReferences?: () => void;
@@ -245,6 +247,15 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
           if (used) setToast('응답 대기열 모드입니다. a 또는 Esc로 나간 뒤 덱 단축키를 사용하세요.');
       }
       if (used) e.preventDefault();
+      return;
+    }
+
+    if ((ev.code === 'Quote' || ev.key === "'" || ev.key === '"') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (activeCol?.id === THREAD && !c.subagentPane?.current?.focused()
+        && !(ev.target instanceof Element && ev.target.closest('.code-panel, .subagent-panel, .thread-references, .compose, [inert]')) && c.cycleThreadFilter) {
+        ev.preventDefault();
+        if (!ev.repeat) c.cycleThreadFilter(ev.shiftKey ? -1 : 1);
+      }
       return;
     }
 
