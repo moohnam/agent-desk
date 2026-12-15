@@ -11,7 +11,7 @@ import { StderrTail, clipResult, type StartEngine } from './engine.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import { claudeMcpOptions } from './managed-mcp.ts';
-import { piHome, availablePiProvider, selectPiModel } from './pi-models.ts';
+import { piHome, availablePiProvider, selectPiModel, piProviderName, piProviderForModel, piRegistry } from './pi-models.ts';
 import { PI_APPROVAL } from './pi-extension.ts';
 
 type Json=any;
@@ -38,7 +38,7 @@ export const startPi:StartEngine=(opts)=>{
   const owner=randomUUID();
   const release=()=>{lease?.release();lease=undefined;};
   let mode=opts.permissionMode,model=opts.model,effort=opts.effort;
-  let running:{id:string;level:string;reasoning:boolean;revision?:string}|undefined;
+  let running:{provider:string;id:string;level:string;reasoning:boolean;revision?:string}|undefined;
   const waiting:Input[]=[],submitted:Input[]=[];
   const approvals=new Map<string,string>(),tools=new Set<string>();
   const calls=new Map<string,{resolve:(v:Json)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
@@ -80,13 +80,13 @@ export const startPi:StartEngine=(opts)=>{
   });
   const applyModel=async()=>{
     const version=generation;
-    configured=await availablePiProvider();
+    configured=await availablePiProvider(false,piProviderForModel(model));
     if(closed||version!==generation)return;
     // A newly selected model may not have been present in the last catalog snapshot.
-    if(model&&!configured.models.some((m:Json)=>model===`model:pi:lmstudio/${m.id}`))configured=await availablePiProvider(true);
+    if(model&&!configured.models.some((m:Json)=>model===`model:pi:${piProviderName(configured)}/${m.id}`))configured=await availablePiProvider(true,piProviderForModel(model));
     if(closed||version!==generation)return;
     const p=configured,selected=selectPiModel(p,model),thinking=level(selected.reasoning,effort);
-    const revision=JSON.stringify({providers:{lmstudio:p}});
+    const revision=piRegistry(p);
     const providerChanged=revision!==providerRevision;
     if(providerChanged){
       writeFileSync(join(dir!,'models.json'),revision,{mode:0o600});
@@ -94,13 +94,13 @@ export const startPi:StartEngine=(opts)=>{
       providerRevision=revision;
     }
     if(closed||version!==generation)return;
-    lease=await lmModels.acquire(new LmStudio(p),owner,selected.id,p.models.find((m:Json)=>m.id===selected.id).contextWindow,()=>closed||version!==generation,
+    if(piProviderName(p)==='lmstudio')lease=await lmModels.acquire(new LmStudio(p),owner,selected.id,p.models.find((m:Json)=>m.id===selected.id).contextWindow,()=>closed||version!==generation,
       text=>event({kind:'status',state:'warning',detail:{message:text}}));
     if(closed||version!==generation){release();return;}
-    if(running?.revision!==revision||running?.id!==selected.id){await request({type:'set_model',provider:'lmstudio',modelId:selected.id});
+    if(running?.revision!==revision||running?.id!==selected.id){await request({type:'set_model',provider:piProviderName(p),modelId:selected.id});
       event({kind:'status',state:'model_changed',detail:{model:selected.id,reasoning_effort:thinking}});}
     if(running?.level!==thinking)await request({type:'set_thinking_level',level:thinking});
-    running={id:selected.id,level:thinking,reasoning:selected.reasoning,revision};
+    running={provider:piProviderName(p),id:selected.id,level:thinking,reasoning:selected.reasoning,revision};
   };
   const body=(m:Input)=>steeringSkillText(m.text,m.skills,m.home??opts.skillsHome);
   const sendInput=async(m:Input,steer:boolean)=>{
@@ -116,7 +116,7 @@ export const startPi:StartEngine=(opts)=>{
   };
   const matchesRunningModelSettings=()=>{
     if(!running)return false;
-    const sameModel=!model||model===`model:pi:lmstudio/${running.id}`;
+    const sameModel=!model||model===`model:pi:${running.provider}/${running.id}`;
     const sameThinking=level(running.reasoning,effort)===running.level;
     return sameModel&&sameThinking;
   };
@@ -171,7 +171,7 @@ export const startPi:StartEngine=(opts)=>{
     }
     if(m.type==='message_end'&&m.message?.role==='assistant'){
       const text=textOf(m.message);if(text.trim())event({kind:'assistant',text});
-      if(m.message.stopReason==='error'&&!aborting){failed=true;event({kind:'status',state:'error',detail:{message:m.message.errorMessage??'LM Studio 모델 오류'}});}
+      if(m.message.stopReason==='error'&&!aborting){failed=true;event({kind:'status',state:'error',detail:{message:m.message.errorMessage??'로컬 모델 오류'}});}
       return;
     }
     if(m.type==='tool_execution_start'){
@@ -194,17 +194,17 @@ export const startPi:StartEngine=(opts)=>{
     if(closed)return;waiting.push({text,skills,steer,home,id});emit({type:'busy',sessionId,busy:true});void flush();
   };
   const start=async()=>{try{
-    configured=await availablePiProvider();if(closed)return;
-    const p=configured,selected=selectPiModel(p,model);running={id:selected.id,level:level(selected.reasoning,effort),reasoning:selected.reasoning};
+    configured=await availablePiProvider(false,piProviderForModel(model));if(closed)return;
+    const p=configured,selected=selectPiModel(p,model);running={provider:piProviderName(p),id:selected.id,level:level(selected.reasoning,effort),reasoning:selected.reasoning};
     dir=mkdtempSync(join(tmpdir(),'desk-pi-'));
-    providerRevision=JSON.stringify({providers:{lmstudio:p}});running.revision=providerRevision;
+    providerRevision=piRegistry(p);running.revision=providerRevision;
     writeFileSync(join(dir,'models.json'),providerRevision,{mode:0o600});
     writeFileSync(join(dir,'settings.json'),JSON.stringify({httpIdleTimeoutMs:15*60_000,retry:{enabled:false}}),{mode:0o600});
     const mcp=claudeMcpOptions(opts.mcp,opts.connectorMcp);
     writeFileSync(join(dir,'mcp.json'),JSON.stringify({mcpServers:mcp.mcpServers}),{mode:0o600});
     const args=['--mode','rpc','--offline','--no-approve','--no-extensions','-e',join(import.meta.dirname,'pi-extension.ts'),
       '-e','builtin:mcp','--no-skills','--no-prompt-templates','--no-themes','--agent-dir',dir,'--session-dir',join(piHome(),'sessions'),
-      '--provider','lmstudio','--model',selected.id,'--thinking',running.level,'--append-system-prompt',deskInstructions(opts.skillsHome,opts.instructions),
+      '--provider',piProviderName(p),'--model',selected.id,'--thinking',running.level,'--append-system-prompt',deskInstructions(opts.skillsHome,opts.instructions),
       ...(opts.resume?[opts.fork?'--fork':'--session',opts.resume]:[])];
     child=spawn(config.piBin,args,{cwd:opts.cwd,stdio:['pipe','pipe','pipe'],detached:true,env:{...mcp.env,PI_CODING_AGENT_DIR:dir}});
     const proc=child;let buffer='';

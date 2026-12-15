@@ -8,12 +8,7 @@ export class LmStudio {
     this.fetcher=fetcher;
     const url=new URL(provider.baseUrl);url.pathname=url.pathname.replace(/\/v1\/?$/,'').replace(/\/$/,'');
     url.search='';url.hash='';this.root=url.href.replace(/\/$/,'');
-    const value=(v:string)=>{
-      if(v.startsWith('!'))throw new Error('LM Studio 관리 API 인증에는 명령형 값 대신 환경 변수나 문자열을 사용하세요');
-      return v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,(_,name)=>process.env[name]??'');
-    };
-    this.headers={'Content-Type':'application/json',...Object.fromEntries(Object.entries(provider.headers??{}).map(([k,v])=>[k,value(v)]))};
-    if(provider.apiKey)this.headers.Authorization=`Bearer ${value(process.env[provider.apiKey]??provider.apiKey)}`;
+    this.headers=localModelHeaders(provider);
   }
   private async request(path:string,body?:unknown){
     const r=await this.fetcher(this.root+'/api/v1/'+path,{method:body===undefined?'GET':'POST',headers:this.headers,
@@ -68,3 +63,14 @@ export class LmModels {
   }
 }
 export const lmModels=new LmModels();
+
+/** Resolve Pi literal/environment credentials without executing shell commands. */
+export function localModelHeaders(provider:{apiKey?:string;headers?:Record<string,string>}) {
+  const value=(v:string)=>{
+    if(v.startsWith('!'))throw new Error('로컬 모델 API 인증에는 명령형 값 대신 환경 변수나 문자열을 사용하세요');
+    return v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,(_,name)=>process.env[name]??'');
+  };
+  const headers:Record<string,string>={'Content-Type':'application/json',...Object.fromEntries(Object.entries(provider.headers??{}).map(([k,v])=>[k,value(v)]))};
+  if(provider.apiKey)headers.Authorization=`Bearer ${value(process.env[provider.apiKey]??provider.apiKey)}`;
+  return headers;
+}
