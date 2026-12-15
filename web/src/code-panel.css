@@ -4,6 +4,9 @@
 .code-panel header strong{flex:none;font-size:14px}.code-panel header .code-task{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .code-panel header button{padding:4px;display:flex}
 .code-panel p{padding:8px;font-size:12px;margin:0}.code-panel [role=alert]{color:var(--bad)}
+.code-panel .code-opening-warning{display:flex;align-items:center;gap:8px;flex:none;min-width:0;padding:3px 10px;color:var(--bad);line-height:18px}
+.code-opening-warning>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.code-opening-warning>button{flex:none;padding:0 4px;line-height:18px}
 .code-panel .add{color:var(--good);font-weight:600}.code-panel .del{color:var(--bad);font-weight:600}
 .code-scope-bar .select-trigger{min-width:0;max-width:100%;text-overflow:ellipsis;padding:4px 6px;background:var(--col);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12.5px}
 
