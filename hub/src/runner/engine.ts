@@ -17,7 +17,9 @@ export interface StartOptions {
   subagents?: boolean;
   subagentLinks?: { id: string; toolUseId: string; info?: SubagentInfo }[];
   requestInputId?:string;
-  onUsageLimit?(until:number,estimated?:boolean):void;
+  quotaRetry?:boolean;
+  onQuotaRetry?(action:QuotaRetry):void;
+  onUsageLimit?(until:number,estimated?:boolean,lateRetry?:QuotaRetry):void;
   onRequestStarted?(id:string):void;
   connectorMcp?: {url:string;token:string};
   mcp?: RunnerMcp;
@@ -104,3 +106,5 @@ export class TurnQueue<T> {
     else this.setBusy(false);
   }
 }
+
+export type QuotaRetry = {kind:'continue'} | {kind:'retry';prompt:string};

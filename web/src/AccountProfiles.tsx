@@ -154,7 +154,7 @@ export function AccountProfiles({runner}:{runner:string}){
     <button className="btn" disabled={busy} onClick={()=>void run({action:'remove',id:p.id})}>목록에서 제거</button></div>
    </div>)}
    {view?.autoSwitch!==undefined&&<label><input type="checkbox" checked={view.autoSwitch} disabled={busy} onChange={e=>void run({action:'autoSwitch',enabled:e.target.checked})}/> 사용 한도 도달 시 계정 자동 전환</label>}
-   <p className="muted small">{view?.rankedDefault?'1순위가 기본 계정입니다. 새 스레드는 마지막 확인에서 로그인되어 있고 한도 대기가 끝난 계정 중 가장 높은 순위로 시작합니다.':'기본 계정 변경은 새 세션에 적용합니다.'} 자동 전환은 실행이 끝난 뒤 1순위부터 로그인된 계정을 확인하며 한도 회복을 기다리는 계정은 건너뜁니다. 자동으로 이동한 스레드는 유휴 상태에서 다음 메시지를 보낼 때 더 높은 순위의 회복된 계정으로 돌아갑니다. 직접 선택한 계정은 유지합니다.</p></>}
+   <p className="muted small">{view?.rankedDefault?'1순위가 기본 계정입니다. 새 스레드는 마지막 확인에서 로그인되어 있고 한도 대기가 끝난 계정 중 가장 높은 순위로 시작합니다.':'기본 계정 변경은 새 세션에 적용합니다.'} 자동 전환은 실행이 끝난 뒤 1순위부터 로그인된 계정을 확인하며 한도 회복을 기다리는 계정은 건너뜁니다. 자동으로 이동한 스레드는 유휴 상태에서 다음 메시지를 보낼 때 더 높은 순위의 회복된 계정으로 돌아갑니다. 직접 선택한 계정은 유지합니다. 전환 후 첫 응답이 한도 거절뿐이면 원문을 한 번 재시도하고, 이미 답변이나 도구 실행이 있었다면 “이어서 진행해주세요.”를 한 번 보냅니다.</p></>}
    {adding&&<form className="field-group" onSubmit={e=>{e.preventDefault();if(!busy&&name.trim())void run({action:'create',name:name.trim()});}}>
     <strong>1 / 2 · 계정 이름</strong>
     <label>계정 이름<input className="input" autoFocus maxLength={60} value={name} onChange={e=>setName(e.target.value)} placeholder="개인 계정 / 업무 계정"/></label>

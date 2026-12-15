@@ -128,3 +128,142 @@ test('legacy default requests return an explicit policy error through the hub wi
   assert.equal(f.profiles.view().defaultId,f.a.id);
  }
 });
+
+test('CLI 한도 도달 시 같은 로그인은 건너뛰고 다른 조직은 별도로 취급한다',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-identity-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const clock=Date.now();t.mock.timers.enable({apis:['Date'],now:clock});
+ const cli={loggedIn:true,authMethod:'claude.ai',email:'A@example.org',orgName:'One'};
+ const accounts=new Map<string,typeof cli>();
+ const profiles=new AccountProfiles(root,root,async env=>accounts.get(env.CLAUDE_CONFIG_DIR!)??cli);
+ const [a,b]=['A','B'].map(name=>profiles.create(name));
+ accounts.set(profiles.directory(a.id),{...cli,email:'a@example.org'});
+ accounts.set(profiles.directory(b.id),{...cli,orgName:'Two'});
+ await profiles.identify();
+ profiles.setAutoSwitch(true);
+ profiles.markExhausted(null,clock+300,true);
+ assert.equal(profiles.nextProfile(null),b.id);
+ assert.equal(profiles.forStart('new'),b.id);
+ profiles.bind('s',b.id,'auto');
+ assert.equal(profiles.preferred('s'),undefined);
+ assert.deepEqual(profiles.view().profiles[0].recovery,{until:clock+300,estimated:true});
+ const saved=new AccountProfiles(root,root);
+ assert.equal(saved.nextProfile(null),b.id);
+ saved.markExhausted(a.id,clock+500);
+ assert.deepEqual(saved.view().cliRecovery,{until:clock+500,estimated:false});
+ t.mock.timers.tick(501);
+ assert.equal(saved.preferred('s'),a.id);
+});
+
+test('기존 CLI 세션에 저장된 신원이 없어도 전환 전에 확인하고 중복 계정을 건너뛴다',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-cli-handoff-'));
+ const profiles=new AccountProfiles(root,root,async env=>({loggedIn:true,authMethod:'claude.ai',
+   email:env.CLAUDE_CONFIG_DIR===other?'other@example.org':'same@example.org',orgName:'Team'}));
+ const [a,b]=['A','B'].map(name=>profiles.create(name));
+ const other:string=profiles.directory(b.id);
+ for(const p of [a,b])await profiles.check(p.id);
+ profiles.setAutoSwitch(true);
+ const starts:StartOptions[]=[];
+ const runner=new Runner('cli-duplicate',()=>{},{profiles,receiptPath:join(root,'receipts.db'),start:o=>{
+  starts.push(o);return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){o.emit({type:'closed',sessionId:'s'});}};
+ }});
+ t.after(()=>{runner.shutdown();rmSync(root,{recursive:true,force:true});});
+ runner.handle({type:'start',sessionId:'s',resume:'old',engine:'claude',cwd:root,prompt:'original',permissionMode:'default'});
+ assert.equal(starts[0].claudeConfigDir,undefined);
+ starts[0].onUsageLimit!(Date.now()+60000);await flush();
+ assert.equal(profiles.selected('s'),b.id);
+ assert.equal(starts.length,1);
+});
+
+test('한도 거절 시 바뀐 CLI 로그인을 확인하고 로그아웃 후 다른 계정에 한도를 넘기지 않는다',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-cli-change-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const old={loggedIn:true,authMethod:'claude.ai',email:'old@example.org',orgName:'One'};
+ let cli=old,profile:{loggedIn:boolean;authMethod:string;email:string;orgName?:string}={...old,email:'now@example.org'};
+ const probe=async(env:NodeJS.ProcessEnv)=>env.CLAUDE_CONFIG_DIR?.startsWith(root)?profile:cli;
+ const profiles=new AccountProfiles(root,root,probe);
+ const a=profiles.create('등록 계정');
+ await profiles.identify();
+ cli={...profile,orgName:'One'};
+ const until=Date.now()+60000;
+ await profiles.recordUsageLimit(null,until);
+ assert.equal(profiles.available(a.id),false);
+ assert.throws(()=>profiles.forStart('new'),/회복/);
+ profile={...profile,orgName:undefined};await profiles.check(a.id);
+ assert.equal(profiles.available(a.id),false);
+ profile={...profile,loggedIn:false};await profiles.check(a.id);
+ const saved=new AccountProfiles(root,root,probe);
+ profile=old;await saved.check(a.id);
+ assert.equal(saved.available(a.id),true);
+ assert.equal(saved.view().cliRecovery?.until,until);
+});
+
+test('로그인 조회 중에도 새 세션은 한도에 걸린 동일 계정을 선택하지 않는다',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-quota-probe-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ let wait:Promise<void>|undefined;
+ const profiles=new AccountProfiles(root,root,async()=>{await wait;return {loggedIn:true,authMethod:'claude.ai',email:'same@example.org',orgName:'A'};});
+ profiles.create('A');await profiles.identify();
+ let finish!:()=>void;
+ wait=new Promise<void>(resolve=>{finish=resolve;});
+ const pending=profiles.recordUsageLimit(null,Date.now()+60000);
+ assert.throws(()=>profiles.forStart('fresh'),/회복/);
+ finish();await pending;
+ assert.throws(()=>profiles.forStart('fresh'),/회복/);
+});
+
+test('로그인을 맞바꿔도 먼저 확인한 프로필과 무관하게 기존 계정의 회복 시각을 유지한다',async t=>{
+ for(const first of [0,1]){
+  const root=mkdtempSync(join(tmpdir(),'ad-quota-swap-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const emails=['a@example.org','b@example.org'];
+  const dirs:string[]=[];
+  const profiles=new AccountProfiles(root,root,async env=>({loggedIn:true,authMethod:'claude.ai',orgName:'Org',email:emails[dirs.indexOf(env.CLAUDE_CONFIG_DIR!)]}));
+  const ids=['A','B'].map(name=>profiles.create(name).id);
+  dirs.push(...ids.map(id=>profiles.directory(id)));
+  for(const id of ids)await profiles.check(id);
+  const until=Date.now()+60000;
+  await profiles.recordUsageLimit(ids[0],until);
+  emails.reverse();
+  for(const i of [first,1-first])await profiles.check(ids[i],true);
+  const saved=new AccountProfiles(root,root,async()=>{throw Error()});
+  assert.equal(saved.available(ids[0]),true);
+  assert.equal(saved.view().profiles[1].recovery?.until,until);
+  assert.equal(saved.nextProfile(ids[0]),undefined);
+ }
+});
+
+test('늦게 도착한 이전 로그인 응답이 최신 한도를 덮어쓰지 않는다',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-quota-order-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ let email='before@example.org',wait:Promise<void>|undefined;
+ const profiles=new AccountProfiles(root,root,async()=>{
+  const current=email;
+  if(current==='before@example.org')await wait;
+  return {loggedIn:true,authMethod:'claude.ai',orgName:'Org',email:current};
+ });
+ const id=profiles.create('A').id;
+ await profiles.identify();
+ let finish!:()=>void;
+ wait=new Promise<void>(resolve=>{finish=resolve;});
+ const pending=profiles.identify();
+ email='after@example.org';
+ await profiles.recordUsageLimit(null,Date.now()+60000);
+ await profiles.check(id);
+ finish();await pending;
+ assert.equal(profiles.view().cliAccount?.email,email);
+ assert.equal(profiles.available(id),false);
+ assert.throws(()=>profiles.forStart('fresh'),/회복/);
+});
+
+test('최신 로그인 확인 실패 뒤 이전 성공 응답으로 프로필이 다시 활성화되지 않는다',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ad-quota-failure-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ let finish!:()=>void,failed=false;
+ const wait=new Promise<void>(resolve=>{finish=resolve;});
+ const profiles=new AccountProfiles(root,root,async()=>{
+  if(failed)throw Error('offline');
+  await wait;
+  return {loggedIn:true,authMethod:'claude.ai',orgName:'Org',email:'old@example.org'};
+ });
+ const id=profiles.create('A').id;
+ const pending=profiles.check(id);
+ failed=true;
+ await assert.rejects(profiles.check(id),/offline/);
+ finish();await pending;
+ assert.equal(profiles.available(id),false);
+});
