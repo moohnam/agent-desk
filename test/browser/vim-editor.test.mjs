@@ -469,11 +469,34 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('.settings-button');
       await page.click('.settings-button');
       const clickText=async(selector,text)=>page.$$eval(selector,(nodes,text)=>nodes.find(e=>e.textContent.trim()===text)?.click(),text);
-      await clickText('.settings-nav button','에이전트 실행');
+      await clickText('.settings-nav button','코드 뷰');
       await page.$$eval('.settings-row',nodes=>nodes.find(e=>e.textContent.includes('프롬프트 템플릿'))?.click());
       await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(e=>e.textContent==='템플릿 추가'&&!e.disabled));
       await clickText('button','템플릿 추가');
       await page.type('[aria-label="템플릿 내용"]','보존할 템플릿');
+      const find='[aria-label="설정 검색"]';
+      await page.type(find,'Nord');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.settings-content[aria-label="읽기 스타일"]:not([hidden])');
+      await page.type(find,'글자 크기');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='읽기 글자 크기');
+      await page.setViewport({width:390,height:760});
+      await page.type(find,'업데이트');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(()=>{
+        const tab=document.querySelector('.settings-nav [data-section="version"][aria-pressed="true"]');
+        return tab && tab.getBoundingClientRect().right<=document.querySelector('.settings-nav').getBoundingClientRect().right+1;
+      });
+      await page.setViewport({width:1440,height:900});
+      await page.type(find,'없는항목xyz');
+      await page.waitForSelector('.settings-results [role=status]');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$eval(find,e=>e.value),'');
+      await page.type(find,'템플릿');
+      await page.click('.settings-results button');
+      await page.waitForSelector('[aria-label="템플릿 내용"]',{visible:true});
+      assert.equal(await page.$eval('[aria-label="템플릿 내용"]',e=>e.value),'보존할 템플릿');
       const parent='[role="dialog"][aria-label="설정"]',decision='[role="dialog"][aria-label="확인"]';
       await page.click(parent+' button[aria-label="닫기"]');
       await page.waitForSelector(decision);
@@ -1585,6 +1608,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       const wrapControl='input[aria-label="코드 diff 긴 줄 자동 줄바꿈"]';
       const toggleWrap=async()=>{
         await page.$eval('.settings-button',button=>button.click());
+        await (await page.waitForSelector('.settings-nav [data-section="code"]')).click();
         await page.waitForSelector(wrapControl);
         await page.click(wrapControl);
         await page.click('[role="dialog"][aria-label="설정"] button[aria-label="닫기"]');
@@ -1989,17 +2013,17 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector(`${pin}[aria-pressed="false"]`);
 
       await page.click('.settings-button');
-      const categories = ['화면·입력', '에이전트 실행', '연동', '러너·세션', '업데이트'];
-      await page.waitForSelector('.settings-content[aria-label="화면·입력"]:not([hidden])');
+      const categories = ['화면','읽기 스타일','입력·편집','코드 뷰','모델·계정','기본 지침','외부 연동','러너·세션','업데이트'];
+      await page.waitForSelector('.settings-content[aria-label="화면"]:not([hidden])');
       assert.deepEqual(await page.$$eval('.settings-nav button', buttons => buttons.map(button => button.textContent.trim())), categories);
       await page.waitForSelector('.settings-nav button[data-update][aria-label="업데이트: 새 버전 있음"]');
-      for (const index of [1, 2, 3, 4, 0]) {
-        const refresh = index === 4 ? page.waitForRequest(request => request.url() === origin + '/api/updates?refresh=1') : undefined;
-        await page.click(`.settings-nav button:nth-child(${index + 1})`);
+      for (const index of [1,2,3,4,5,6,7,8,0]) {
+        const refresh = index === 8 ? page.waitForRequest(request => request.url() === origin + '/api/updates?refresh=1') : undefined;
+        await (await page.$$('.settings-nav button'))[index].click();
         await page.waitForSelector(`.settings-content[aria-label="${categories[index]}"]:not([hidden])`);
         await refresh;
       }
-      const layout = '.settings-content[aria-label="화면·입력"] select:has(option[value="split"])';
+      const layout = '.settings-content[aria-label="화면"] select:has(option[value="split"])';
       await page.waitForSelector(layout);
       await chooseSelect(page,layout, 'column');
       await page.waitForSelector('.deck-space [data-col="thread"]');
@@ -2840,6 +2864,7 @@ test('Enter sending is opt-in and preserves existing editor behavior', { timeout
       assert.equal(await value(), 'first\n');
       assert.equal(sends.length, 0);
       await page.$eval('.settings-button', button => button.click());
+      await (await page.waitForSelector('.settings-nav [data-section="input"]')).click();
       await page.waitForSelector('[aria-label="Enter로 전송"]');
       assert.equal(await page.$eval('[aria-label="Enter로 전송"]', element => element.checked), false);
       await page.click('[aria-label="Enter로 전송"]');

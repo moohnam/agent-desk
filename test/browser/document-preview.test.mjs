@@ -1078,7 +1078,7 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   await settings.setViewport({width:1100,height:900});
   await settings.goto(f.origin);
   await (await settings.waitForSelector('.settings-button')).click();
-  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await (await settings.waitForSelector('.settings-nav [data-section="reading"]')).click();
   const pick=(i,v)=>chooseSelect(settings,'.reading-settings label:nth-child('+i+') select',v);
   const typography=()=>page.$eval(doc,el=>['h2','p','strong','blockquote'].map(selector=>{
    const css=getComputedStyle(el.querySelector(selector));
@@ -1142,7 +1142,7 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   assert.equal(await settings.$('[data-post] .reading-chat'),null);
   assert.equal(await settings.$eval('[data-post] .body.md',el=>getComputedStyle(el).fontSize),'14px');
   await settings.click('.settings-button');
-  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await (await settings.waitForSelector('.settings-nav [data-section="reading"]')).click();
   assert.deepEqual(await settings.$$eval('.reading-settings select',els=>els.map(el=>el.value)),['dev','book','classic','large','default']);
   const feed='.deck .group [data-post] .body.md';
   await pick(3,'cards');
@@ -1162,7 +1162,7 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   await settings.mouse.move(0,0);
   assert.equal(await background(),initial);
   await settings.click('.settings-button');
-  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await (await settings.waitForSelector('.settings-nav [data-section="reading"]')).click();
   const appColors=client=>client.evaluate(()=>{
    const root=getComputedStyle(document.documentElement);
    return ['--bg','--col','--accent','--run','--good','--warn','--bad'].map(key=>root.getPropertyValue(key));
@@ -1203,7 +1203,7 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   await page.evaluate(()=>localStorage.setItem('agent-desk.reading.colors.dracula.dark','!{"text":"#123456"}'));
   await settings.reload();
   await (await settings.waitForSelector('.settings-button')).click();
-  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await (await settings.waitForSelector('.settings-nav [data-section="reading"]')).click();
   await settings.click('.reading-editor summary');
   assert.equal(await settings.$eval('[aria-label="본문 글자"]',el=>el.value),'#f8f8f2');
   assert.equal(await settings.$('.reading-editor [role=alert]'),null);
@@ -1222,7 +1222,7 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   assert.notEqual(await quoteBorder(),custom[0]);
   await settings.reload();
   await (await settings.waitForSelector('.settings-button')).click();
-  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await (await settings.waitForSelector('.settings-nav [data-section="reading"]')).click();
   assert.deepEqual(await checkQuote(),custom);
   await settings.click('.reading-editor summary');
   await settings.click('[aria-label="인용문 글자 초기화"]');
@@ -1234,7 +1234,7 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   await settings.reload();
   await settings.waitForSelector(feed+'.reading-palette-nord');
   await settings.click('.settings-button');
-  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await (await settings.waitForSelector('.settings-nav [data-section="reading"]')).click();
   assert.equal(await settings.$eval('.reading-settings select[aria-label="읽기 컬러 스킴"]',el=>el.value),'nord');
   await pick(3,'same');
   await page.waitForSelector(feed+'.reading-column.reading-dev');
@@ -1272,7 +1272,7 @@ test('reading preferences report failed writes and keep temporary choices across
   await page.setViewport({width:1280,height:900});
   await page.goto(f.origin);
   await (await page.waitForSelector('.settings-button')).click();
-  await (await page.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await (await page.waitForSelector('.settings-nav [data-section="reading"]')).click();
   await page.evaluate(()=>{
    const write=Storage.prototype.setItem;
    Storage.prototype.setItem=function(key,value){
