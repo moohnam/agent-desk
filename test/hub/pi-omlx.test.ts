@@ -4,6 +4,26 @@ import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {availablePiProvider,piCatalog,readPiCatalog,selectPiModel,piProviderForModel,piRegistry} from '../../hub/src/runner/pi-models.ts';
+import {localModelHeaders} from '../../hub/src/runner/lmstudio.ts';
+
+test('local model discovery resolves Pi environment templates and escaped literals without executing commands',()=>{
+ const old=process.env.DESK_PI_AUTH_TEST;
+ process.env.DESK_PI_AUTH_TEST='test-$literal-token';
+ try{
+  for(const reference of ['$DESK_PI_AUTH_TEST','${DESK_PI_AUTH_TEST}']){
+   assert.equal(localModelHeaders({apiKey:reference},'pi').Authorization,'Bearer test-$literal-token');
+   assert.equal(localModelHeaders({headers:{Authorization:`Bearer ${reference}`}},'pi').Authorization,'Bearer test-$literal-token');
+  }
+  assert.equal(localModelHeaders({apiKey:'$$DESK_PI_AUTH_TEST'},'pi').Authorization,'Bearer $DESK_PI_AUTH_TEST');
+  assert.equal(localModelHeaders({apiKey:'$!literal'},'pi').Authorization,'Bearer !literal');
+  assert.equal(localModelHeaders({apiKey:'DESK_PI_AUTH_TEST'},'pi').Authorization,'Bearer DESK_PI_AUTH_TEST');
+  assert.equal(localModelHeaders({apiKey:'DESK_PI_AUTH_TEST'},'legacy').Authorization,'Bearer test-$literal-token');
+  assert.equal(localModelHeaders({headers:{X:'${invalid-name}'}},'pi').X,'${invalid-name}');
+  assert.throws(()=>localModelHeaders({apiKey:'!echo secret'},'pi'),/명령형/);
+  delete process.env.DESK_PI_AUTH_TEST;
+  assert.throws(()=>localModelHeaders({apiKey:'$DESK_PI_AUTH_TEST'},'pi'),/환경 변수/);
+ }finally{if(old===undefined)delete process.env.DESK_PI_AUTH_TEST;else process.env.DESK_PI_AUTH_TEST=old;}
+});
 
 test('oMLX discovers configured models without LM Studio lifecycle APIs and preserves capabilities',async()=>{
  const home=mkdtempSync(join(tmpdir(),'desk-omlx-')),oldHome=process.env.PI_CODING_AGENT_DIR,oldFetch=globalThis.fetch;

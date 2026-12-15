@@ -79,10 +79,10 @@ export function selectPiModel(provider:any,choice?:ModelName):{id:string;reasoni
   return {id,reasoning:provider.models.find((m:any)=>m.id===id)?.reasoning===true};
 }
 
-/** oMLX owns loading/eviction. Only advertise explicitly configured chat capabilities. */
+/** oMLX owns loading/eviction; discovery cannot infer a model's chat capabilities. */
 async function hydrateOmlx(provider:any) {
   const url=new URL(provider.baseUrl);url.pathname=url.pathname.replace(/\/$/,'')+'/models';url.search='';url.hash='';
-  const response=await fetch(url.href,{headers:localModelHeaders(provider),signal:AbortSignal.timeout(10_000)});
+  const response=await fetch(url.href,{headers:localModelHeaders(provider,'pi'),signal:AbortSignal.timeout(10_000)});
   if(!response.ok)throw new Error(`oMLX 모델 목록 조회 실패 (${response.status})`);
   const data=await response.json();
   if(!Array.isArray(data.data)||data.data.some((m:any)=>!m||typeof m.id!=='string'))throw new Error('oMLX 모델 목록 형식이 잘못되었습니다');
