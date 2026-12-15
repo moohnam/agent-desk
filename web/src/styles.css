@@ -815,6 +815,8 @@ textarea.input { resize: none; }
 .thread-references { position: absolute; inset: 8px; z-index: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
   background: var(--col); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .reference-head { display: flex; align-items: center; gap: 10px; flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--col-head); }
+.reference-navigation { display: flex; gap: 2px; }
+.reference-card:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .reference-head > div { flex: 1; min-width: 0; }
 .reference-head h2 { display: flex; align-items: center; gap: 6px; font-size: 14px; }
 .reference-head h2 span { font-size: 12px; color: var(--muted); font-weight: 500; }
@@ -825,7 +827,7 @@ textarea.input { resize: none; }
 .reference-feed::-webkit-scrollbar { width: 6px; }
 .reference-feed::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
 .reference-feed[data-scroll-middle]::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 55%, transparent); }
-.reference-card { margin-bottom: 12px; padding: 10px 14px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--col); overflow-wrap: anywhere; }
+.reference-card { margin-bottom: 22px; padding: 10px 14px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--col); overflow-wrap: anywhere; }
 .reference-tools { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--secondary-text, var(--faint)); margin-bottom: 4px; }
 .reference-tools .icon-btn:disabled { opacity: .35; cursor: default; }
 .reference-author { display: flex; align-items: baseline; gap: 10px; font-size: 12px; color: var(--muted); }
@@ -839,7 +841,7 @@ textarea.input { resize: none; }
 /* Files share the existing reading stack; narrow screens cover the thread until closed. */
 .document-card { padding: 10px; }
 .document-card .reference-tools strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.document-frame { display: block; width: 100%; height: min(72vh, 900px); min-height: 300px; border: 0; background: white; }
+.document-frame { display: block; width: 100%; height: var(--html-height, min(72vh, 900px)); min-height: 180px; border: 0; background: white; }
 .media-preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }
 .media-preview-tools label { display: flex; align-items: center; gap: 6px; }
 .media-preview-tools input[type="number"] { width: 70px; }

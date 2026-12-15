@@ -42,7 +42,7 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['v', '작업별 최신 글 / 모든 글 보기'],
     ['< / >', '컬럼 폭 줄이기 / 늘리기'],
     ['H / L', '컬럼을 왼쪽 / 오른쪽으로 옮기기', 'F1·F2에서 사용합니다. F2는 순서를 기억하고 F3은 최근 활동순을 유지합니다.'],
-    ['DD', '컬럼 삭제', 'D를 두 번 눌러 확인합니다.'],
+    ['DD', '컬럼 또는 작업 삭제', '내 컬럼(F1)에서는 컬럼만, 작업(F3)에서는 해당 작업과 대화 전체를 영구 삭제합니다. 같은 대상에서 Shift+D를 1.5초 안에 두 번 누르세요.'],
   ] },
   { title: '검색·스레드', keys: [
     [';', '컬럼 찾기', '아직 표시하지 않은 컬럼도 검색합니다. ↑↓ 또는 Ctrl N/P로 고르고 Enter로 이동합니다.'],
@@ -56,6 +56,7 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['t', '스레드 / 이전 컬럼으로 이동', '분할 화면에서 h/l은 스레드를 건너뜁니다.'],
   ] },
   { title: '고정창·코드뷰', keys: [
+    ['[ / ]', '이전 / 다음 고정 항목', '고정창이 열려 있을 때 글과 문서를 표시 순서대로 이동합니다.'],
     ['Ctrl ;', '고정 글·문서 창 열기 / 닫기', '스레드에 입력하는 중에도 사용할 수 있습니다.'],
     ['f', '선택한 스레드 글 고정 / 해제', '스레드를 오른쪽에 나눠 볼 때 사용합니다. 보기 방식은 설정에서 바꿀 수 있습니다.'],
     ['[ / ] · n / p', '코드뷰에서 이전 / 다음 파일 · 변경 구간', '코드뷰에 포커스가 있을 때 덱의 n(거절)·p(고정)보다 우선합니다. 줄은 드래그나 줄 앞 기호에서 Enter로 고르고 Shift로 범위를 늘립니다.'],
@@ -120,7 +121,8 @@ export interface DeckKeyContext {
   handoff: HandoffState | undefined;
   /** When `g` and `D` were last pressed, for `gg`, `gr` and `DD`. */
   pendingG: RefObject<number>;
-  pendingDelete: RefObject<number>;
+  pendingDelete: RefObject<{id:string; at:number} | null>;
+  taskRemoval?: {label:string; onRemove:()=>void};
   pendingNoteDelete: RefObject<{ postId: number; at: number } | null>;
   noteAction: (postId: number, action: 'edit' | 'cut') => (() => void) | undefined;
   // What the keys do
@@ -151,6 +153,7 @@ export interface DeckKeyContext {
   detachThread?: () => void;
   previousFilteredPage?: () => void;
   cycleThreadFilter?: (direction:1|-1) => void;
+  stepReference?: (direction: -1 | 1) => void;
   toggleReferences?: () => void;
   closeCode?: () => void;
   closeReferences?: () => void;
@@ -177,6 +180,8 @@ export interface DeckKeyContext {
 
 /** Handles a key pressed anywhere in the app; ignored while typing or while a dialog or menu is open. */
 export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
+    if (ev.key !== 'Shift' && (latinKey(ev) !== 'D' || !ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey))
+      c.pendingDelete.current = null;
     if (ev.defaultPrevented || imeKey(ev) || document.querySelector('.selection-actions')) return;
     const {
       help, menu, phone, drawer, editable, queue, queueActive, activeCol,
@@ -252,6 +257,12 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       return;
     }
 
+    if (c.stepReference && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey &&
+        (key === '[' || key === ']')) {
+      ev.preventDefault();
+      c.stepReference(key === '[' ? -1 : 1);
+      return;
+    }
     if ((ev.code === 'Quote' || ev.key === "'" || ev.key === '"') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       if (activeCol?.id === THREAD && !c.subagentPane?.current?.focused()
         && !(ev.target instanceof Element && ev.target.closest('.code-panel, .subagent-panel, .thread-references, .compose, [inert]')) && c.cycleThreadFilter) {
@@ -404,11 +415,36 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         break;
       case '/': openSearch(); break;
       case ';': setFinder(true); break;
-      case 'D':
-        if (!activeCol?.def) break;
-        if (now - pendingDelete.current < 1500) { deleteColumn(activeCol.def.id); pendingDelete.current = 0; }
-        else { pendingDelete.current = now; setToast(`D를 한 번 더 누르면 “${activeCol.def.title}” 컬럼을 삭제합니다.`); }
+      case 'D': {
+        if (!activeCol?.def || !ev.shiftKey) break;
+        const { id, title } = activeCol.def;
+        const task = c.taskRemoval;
+        if (!editable && !task && id !== SEARCH) { setToast(FIXED_NOTE); break; }
+        if (task) {
+          const target = ev.target instanceof Element ? ev.target : null;
+          const column = target?.closest('[data-col]')?.getAttribute('data-col');
+          const focused = document.querySelector<HTMLElement>('.deck:not([inert]) > .column.focused');
+          const rect = focused?.getBoundingClientRect();
+          const deck = focused?.parentElement?.getBoundingClientRect();
+          if (!rect || !deck || focused?.dataset.col !== id || rect.right <= deck.left || rect.left >= deck.right ||
+              pane?.focused() || (column && column !== id) ||
+              target?.closest('.code-panel, .subagent-panel, .thread-references, .compose, [inert]')) {
+            pendingDelete.current = null;
+            break;
+          }
+        }
+        const previous = pendingDelete.current;
+        if (previous?.id === id && now - previous.at < 1500) {
+          pendingDelete.current = null;
+          if (task) task.onRemove();
+          else deleteColumn(id);
+        } else {
+          pendingDelete.current = { id, at: now };
+          setToast(task ? `Shift+D를 한 번 더 누르면 “${title}” 작업과 대화 전체를 영구 삭제합니다.`
+            : `D를 한 번 더 누르면 “${title}” 컬럼을 삭제합니다.`);
+        }
         break;
+      }
       case 'a': if (!ev.repeat) c.openResponseQueue(); break;
       case '<': case '>':
         if (activeCol) setWidth(activeCol.id, widthOf(activeCol.id) + (e.key === '>' ? WIDTH_STEP : -WIDTH_STEP));

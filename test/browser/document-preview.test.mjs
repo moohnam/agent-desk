@@ -722,6 +722,10 @@ test('모바일에서 문서를 닫은 뒤 고정창 버튼으로 다시 읽는�
  const original='.reference-card [aria-label$="원문 보기"]';
  await p.waitForSelector(original,{visible:true});
  const originalId=await p.$eval('.reference-card',e=>e.dataset.reference);
+ await p.tap('[aria-label="다음 고정 항목"]');
+ await p.waitForSelector('.document-card:focus');
+ await p.tap('[aria-label="이전 고정 항목"]');
+ await p.waitForSelector('.reference-card[data-reference]:focus');
  await p.tap(original);
  await p.waitForSelector('.thread-references',{hidden:true});
  await p.waitForFunction(id=>document.querySelector('.thread [data-post].selected')?.dataset.post===id,{},originalId);
@@ -1367,4 +1371,56 @@ test('narrow Markdown tables keep short measurements readable next to long value
   });
   assert.deepEqual(result,{values:[['96 ms',1],['96 ms',1],['12 KB',1]],labelsWrap:true,overflow:[0,0,0,0,0],wideScrollable:true});
  } finally {await browser?.close();await f.close();}
+});
+
+test('pinned HTML fits its document on load and after width changes without reloading', async()=>{
+ const f=await fixture();let browser;
+ try{
+  f.state.html='<!doctype html><style>body{margin:0;height:1860px}@media(max-width:350px){body{height:2640px}}</style><div>긴 문서</div>';
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
+  await page.waitForSelector('.document-card iframe');
+  const frame=await frameOf(page);
+  const resize=async(width,height)=>{
+    await page.$eval('.document-card',(el,w)=>el.style.width=w+'px',width);
+    await page.waitForFunction(h=>document.querySelector('.document-card iframe').clientHeight===h,{},height);
+    assert.equal(await frame.evaluate(()=>document.scrollingElement.scrollHeight),height);
+  };
+  await resize(510,1860);
+  await frame.evaluate(()=>window.sameDocument=true);
+  await resize(320,2640);
+  await resize(510,1860);
+  assert.ok(await frame.evaluate(()=>window.sameDocument));
+  assert.equal(await page.$eval('.document-card',el=>getComputedStyle(el).marginBottom),'22px');
+ }finally{await browser?.close();await f.close()}
+});
+
+test('pinned documents follow content overflow and navigate in card order', async()=>{
+ const f=await fixture();let browser;
+ try{
+  f.state.html='<!doctype html><details><summary>내용</summary><div style="height:1500px">끝</div></details><div style="position:absolute;top:490px">각주</div>';
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  const open=href=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+  await open('report.html');await page.waitForSelector('.document-card iframe');
+  const frame=await frameOf(page);
+  await frame.waitForFunction(()=>innerHeight>=500 && innerHeight<600 && innerHeight===document.scrollingElement.scrollHeight);
+  await frame.click('summary');
+  await frame.waitForFunction(()=>innerHeight>=1500 && innerHeight===document.scrollingElement.scrollHeight);
+  await open('second.html');
+  await page.waitForSelector('[aria-label="다음 고정 항목"]');
+  const second=await (await page.waitForSelector('iframe[data-selection-source="second.html"]')).contentFrame();
+  await second.waitForFunction(()=>innerHeight>=500 && innerHeight<600 && innerHeight===document.scrollingElement.scrollHeight);
+  const focused=href=>page.waitForFunction(href=>document.activeElement.dataset.selectionSource===href,{},href);
+  await page.click('[aria-label="다음 고정 항목"]');await focused('report.html');
+  await page.keyboard.press('[');await focused('second.html');
+  await second.waitForSelector('summary');
+  await second.click('summary');
+  await second.waitForFunction(()=>innerHeight>=1500 && innerHeight===document.scrollingElement.scrollHeight);
+  await page.keyboard.press(']');await focused('report.html');
+  await page.click('[aria-label="이전 고정 항목"]');await focused('second.html');
+ }finally{await browser?.close();await f.close()}
 });

@@ -116,6 +116,7 @@ export function App() {
   const [subagentTask, setSubagentTask] = useState<string | null>(null);
   /** The subagent a chip asked the pane to show. */
   const [subagentReveal, setSubagentReveal] = useState<{ key: string; n: number }>();
+  const referenceNavigation = useRef<((direction: -1 | 1) => void) | null>(null);
   const subagentKeys = useRef<SubagentPaneKeys | null>(null);
   const closeSubagents = useCallback(() => { setSubagentTask(null); setSubagentReveal(undefined); }, []);
   const rawHub = useHub();
@@ -199,7 +200,7 @@ export function App() {
   const replyRef = useRef<DeskInput>(null);
   const focusDrawer = useRef(false);
   const [noteAttachment, setNoteAttachment] = useState<NoteContext[number]>();
-  const pendingDelete = useRef(0);
+  const pendingDelete = useRef<DeckKeyContext['pendingDelete']['current']>(null);
   const pendingNoteDelete = useRef<{ postId: number; at: number } | null>(null);
   const cuttingNote = useRef<number | null>(null);
   const [cuttingNoteId, setCuttingNoteId] = useState<number | null>(null);
@@ -1776,6 +1777,20 @@ export function App() {
     };
     if (!guardPermission(separate)) separate();
   } : undefined;
+  const taskDeleteEnabled = view === 'task' && !drawerOverlays && !attachmentImage && !phone && !detached
+    && !referencesVisible && !codeVisible && !subagentsVisible;
+  useLayoutEffect(() => {
+    const reset = () => { pendingDelete.current = null; };
+    reset();
+    window.addEventListener('pointerdown', reset, true);
+    window.addEventListener('focusin', reset);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('pointerdown', reset, true);
+      window.removeEventListener('focusin', reset);
+      window.removeEventListener('blur', reset);
+    };
+  }, [activeCol?.id, view, taskDeleteEnabled]);
   // The deck's keys (deckKeys.ts). Registered again each render, so the handler sees the current state.
   useEffect(() => {
     const clear = () => { pendingNoteDelete.current = null; };
@@ -1790,6 +1805,7 @@ export function App() {
       previousFilteredPage:threadFilter !== 'all' && threadMore ? () => previousFilteredPage(true) : undefined,
       cycleThreadFilter:direction=>changeThreadFilter(nextThreadFilter(threadFilter,direction)),
       help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
+      taskRemoval: taskDeleteEnabled && activeCol?.def?.id.startsWith('v:t:') ? removable(activeCol.def.id) : undefined,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
       noteAction: (postId, action) => {
         const button = threadFeed()?.querySelector<HTMLButtonElement>(`[data-post="${postId}"] button[data-note-action="${action}"]:not(:disabled)`);
@@ -1807,6 +1823,7 @@ export function App() {
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
       closeCode: codeVisible ? closeFilePane : subagentsVisible ? closeSubagents : undefined,
+      stepReference: referencesVisible && !drawerOverlays ? referenceNavigation.current ?? undefined : undefined,
       closeReferences: referencesVisible ? closeFilePane : undefined,
       toggleSubagents: subagentsShown ? toggleSubagents : undefined,
       subagentPane: subagentsVisible ? subagentKeys : undefined,
@@ -1815,12 +1832,15 @@ export function App() {
     };
     const onKey = (ev: KeyboardEvent) => onDeckKey(ev, keys);
     const onDocumentKey = (event: MessageEvent) => {
-      if (event.data?.type !== 'desk-document-escape' || !referencesVisible) return;
+      const type = event.data?.type;
+      if (!referencesVisible || (type !== 'desk-document-escape' && type !== 'desk-document-step')) return;
       const frame = [...document.querySelectorAll<HTMLIFrameElement>('.thread-references:not([inert]) iframe[data-selection-task]')]
         .find(frame => frame.contentWindow === event.source);
       if (!frame || document.activeElement !== frame || !frame.getClientRects().length || frame.closest('[inert]')) return;
       // Bubble through the same selection/menu handlers before the deck closes its reading pane.
-      frame.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true, cancelable: true}));
+      const key = type === 'desk-document-escape' ? 'Escape' : event.data.key;
+      if (key === 'Escape' || key === '[' || key === ']')
+        frame.dispatchEvent(new KeyboardEvent('keydown', {key, code: key === '[' ? 'BracketLeft' : key === ']' ? 'BracketRight' : 'Escape', bubbles: true, cancelable: true}));
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('message', onDocumentKey);
@@ -2148,7 +2168,7 @@ export function App() {
         )}
         <div className="deck-space" inert={drawerOverlays && !attachmentImage}>
         {attachmentImage && <AttachmentImagePane key={attachmentImage.image.id} image={attachmentImage.image} fullscreen={attachmentImage.fullscreen || phone} onClose={() => setAttachmentImage(null)} />}
-        {canRead && threadTaskView && (referencesVisible || (referenceTask === threadTask && (references.ids.length > 0 || !!references.files?.length))) && <ThreadReferences key={threadTaskView.id} task={threadTaskView}
+        {canRead && threadTaskView && (referencesVisible || (referenceTask === threadTask && (references.ids.length > 0 || !!references.files?.length))) && <ThreadReferences navigation={referenceNavigation} key={threadTaskView.id} task={threadTaskView}
           visible={referencesVisible}
           ids={references.ids} files={references.files} order={references.order} fileFocus={references.fileFocus} onMove={references.move} onResolveFile={references.resolveFile}
           onRemoveFile={references.removeFile} events={threadEvents} reload={hub.synced} onRemove={references.toggle} onClear={references.clear}

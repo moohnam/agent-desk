@@ -3,8 +3,8 @@ import { ReadingPane, markReferenceScroll } from './ReadingPane.tsx';
 import { DocumentPreview } from './DocumentPreview.tsx';
 import { documentLinkKey, openLink } from './documentLinks.ts';
 import { ReferenceMoveButtons } from './ReferenceMoveButtons.tsx';
-import { ArrowUpRight, Bookmark, PanelLeftClose, X } from 'lucide-react';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronUp, ChevronDown, ArrowUpRight, Bookmark, PanelLeftClose, X } from 'lucide-react';
+import { type RefObject, useImperativeHandle, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_LABEL, engineOf } from '../../shared/compose.ts';
 import { api } from './api.ts';
 import { Markdown } from './Markdown.tsx';
@@ -53,7 +53,8 @@ const ReferenceBody = memo(function ReferenceBody({ visible, ...props }: { visib
 
 export const ThreadReferences = memo(ThreadReferencesInner, (a, b) => !a.visible && !b.visible && a.task.id === b.task.id && a.ids === b.ids && a.files === b.files && a.order === b.order && a.fileFocus === b.fileFocus);
 
-function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, events, reload, onMove, onResolveFile, onRemoveFile, onRemove, onClear, onClose, onReveal, onError }: {
+function ThreadReferencesInner({ navigation, visible, task, ids, files, order, fileFocus, events, reload, onMove, onResolveFile, onRemoveFile, onRemove, onClear, onClose, onReveal, onError }: {
+  navigation: RefObject<((direction: -1 | 1) => void) | null>;
   visible: boolean; files?: string[]; onRemoveFile: (href:string)=>void;
   onMove: (entry: ReferenceEntry, direction: -1 | 1) => void;
   onResolveFile: (href: string, identity: string | undefined) => void;
@@ -68,12 +69,55 @@ function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, ev
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const feed = useRef<HTMLDivElement>(null);
+  // Short cards at the end can share a scroll position. Keep the exact target until the user scrolls.
+  const cursor = useRef<{card: HTMLElement; top: number} | null>(null);
+  const rememberFocus = useCallback(() => {
+    const list = feed.current;
+    const card = document.activeElement?.closest<HTMLElement>('.reference-card');
+    if (list && card && list.contains(card) && card !== cursor.current?.card) {
+      const bounds = card.getBoundingClientRect(), area = list.getBoundingClientRect();
+      if (bounds.bottom > area.top && bounds.top < area.bottom) cursor.current = {card, top:list.scrollTop};
+    }
+  }, []);
+  const step = useCallback((direction: -1 | 1) => {
+    const list = feed.current;
+    if (!list) return;
+    const cards = Array.from(list.querySelectorAll<HTMLElement>(':scope > .reference-card'));
+    rememberFocus();
+    const last = cursor.current;
+    let index = last && Math.abs(last.top - list.scrollTop) < 1 ? cards.indexOf(last.card) : -1;
+    const top = list.getBoundingClientRect().top;
+    if (index < 0) index = cards.findIndex(card => card.getBoundingClientRect().bottom > top);
+    const target = cards[index + direction];
+    if (!target) return;
+    target.tabIndex = -1;
+    target.focus({preventScroll:true});
+    list.scrollTop += target.getBoundingClientRect().top - top - parseFloat(getComputedStyle(list).paddingTop);
+    cursor.current = {card:target, top:list.scrollTop};
+  }, [rememberFocus]);
+  useImperativeHandle(navigation, () => step, [step]);
+  useLayoutEffect(() => {
+    const list = feed.current;
+    if (!visible || !list) return;
+    const remember = (e: PointerEvent) => {
+      const card = (e.target as Element).closest<HTMLElement>('.reference-card');
+      if (card) cursor.current = {card, top:list.scrollTop};
+    };
+    list.addEventListener('pointerdown', remember);
+    return () => list.removeEventListener('pointerdown', remember);
+  }, [visible]);
   const revealedFile = useRef<number | undefined>(undefined), previousIds = useRef<number[]>(ids);
   useLayoutEffect(() => {
     if (!visible) return;
     const openedFile = fileFocus && fileFocus.revision !== revealedFile.current;
     const pinned = ids.some(id => !previousIds.current.includes(id));
-    if (openedFile || pinned) feed.current?.scrollTo({ top: 0, behavior: 'instant' });
+    if (openedFile || pinned) {
+      // A newly opened card takes precedence over focus left inside the previous iframe.
+      if (document.activeElement instanceof HTMLElement && feed.current?.contains(document.activeElement))
+        document.activeElement.blur();
+      cursor.current = null;
+      feed.current?.scrollTo({ top: 0, behavior: 'instant' });
+    }
     if (feed.current) markReferenceScroll(feed.current);
     revealedFile.current = fileFocus?.revision;
     previousIds.current = ids;
@@ -112,6 +156,10 @@ function ThreadReferencesInner({ visible, task, ids, files, order, fileFocus, ev
   const focusedLink = fileFocus ? documentLinkKey(fileFocus.href) : undefined;
   return <ReadingPane visible={visible} label="고정한 글" feedRef={feed} header={<>
       <div><h2><Bookmark /> 고정한 글·문서 <span>{entries.length}</span></h2><p>{task.project_name}#{task.seq}</p></div>
+      {entries.length > 1 && <span className="reference-navigation" onPointerDown={rememberFocus}>
+        <button className="icon-btn" aria-label="이전 고정 항목" aria-keyshortcuts="[" title="이전 고정 항목 ([)" onClick={()=>step(-1)}><ChevronUp/></button>
+        <button className="icon-btn" aria-label="다음 고정 항목" aria-keyshortcuts="]" title="다음 고정 항목 (])" onClick={()=>step(1)}><ChevronDown/></button>
+      </span>}
       {(ids.length > 0 || !!files?.length) && <button className="link" onClick={onClear}>모두 해제</button>}
       <button className="icon-btn" title="고정한 글 창 닫기 · 선택은 유지" aria-label="고정한 글 창 닫기" onClick={onClose}><PanelLeftClose /></button>
     </>}>
