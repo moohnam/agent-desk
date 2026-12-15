@@ -254,6 +254,52 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await callback(page);
       } finally { await context.close(); }
     };
+    await t.test('DD only deletes the same focused F3 task after two distinct presses', () => withPage(async page => {
+      const deleted = [];
+      await page.setViewport({width:1440,height:900});
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (request.method() !== 'DELETE') return void request.continue();
+        deleted.push(new URL(request.url()).pathname);
+        void request.respond({status:200,contentType:'application/json',body:'{}'});
+      });
+      await page.goto(origin);
+      await page.waitForSelector('[data-post]');
+      const press = key => page.keyboard.press(key);
+      const D = async () => { await page.keyboard.down('Shift'); await press('KeyD'); await page.keyboard.up('Shift'); };
+      await press('F3');
+      const active = '.column.focused[data-col^="v:t:"]';
+      await page.waitForSelector(active);
+      const id = () => page.$eval(active, el => el.dataset.col.slice(4));
+      const first = await id();
+      await page.$eval('.deck', el=>el.scrollLeft=el.scrollWidth);
+      await page.waitForFunction(()=>document.querySelector('.column.focused').getBoundingClientRect().right<=0);
+      await D();await D();
+      await page.$eval('.deck', el=>el.scrollLeft=0);
+      await page.setViewport({width:850,height:900});
+      await page.waitForSelector('[inert] .column.focused');
+      await D(); await D();
+      await page.setViewport({width:1440,height:900});
+      await page.waitForFunction(()=>!document.querySelector('.column.focused').closest('[inert]'));
+      await page.focus('.column:not(.focused)[data-col^="v:t:"] button:not(:disabled)');
+      await D(); await D();
+      await page.evaluate(()=>document.activeElement.blur());
+      assert.deepEqual(deleted,[]);
+      await D();
+      await press('l');
+      await page.waitForFunction((sel,prev)=>document.querySelector(sel)?.dataset.col !== 'v:t:'+prev,{},active,first);
+      const second = await id();
+      await D();
+      await page.evaluate(()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'D',code:'KeyD',shiftKey:true,repeat:true})));
+      await press('Escape');
+      await D();
+      assert.deepEqual(deleted,[]);
+      const sent = page.waitForResponse(res=>res.request().method()==='DELETE');
+      await D();
+      await sent;
+      assert.deepEqual(deleted,['/api/tasks/'+second]);
+    }));
+
 
     await t.test('status chips follow the execution location and reset to all locations', () => withPage(async page => {
       await page.evaluateOnNewDocument(() => {

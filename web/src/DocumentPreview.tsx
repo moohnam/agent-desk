@@ -1,3 +1,4 @@
+import { useDocumentHeight } from './useDocumentHeight.ts';
 import { useReadingClass } from './reading.ts';
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, RotateCw, Shield, ShieldCheck, X } from 'lucide-react';
@@ -50,6 +51,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   useLayoutEffect(()=>{latestRequest.current=request;},[request]);
   const reading = useReadingClass('document');
   const ref=useRef<HTMLElement>(null);
+  useDocumentHeight(ref,preview?.kind==='html'&&frameReady?preview.url:undefined);
   const revealed=useRef('');
   useLayoutEffect(()=>{setApproval(null);setPermission(null);setPreview(null);setScript(null);setScriptError('');setScriptApproval(null);},[scope]);
   // Explicit opens read the source again. Passive mounts and expired leases reuse the hub copy.
