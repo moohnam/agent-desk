@@ -537,9 +537,20 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   const sourceToggle='.selection-actions .quote-source input';
   assert.equal(await page.$eval(sourceToggle,e=>e.closest('details:not([open])')===null),true);
   assert.equal(await page.$eval('.selection-actions details',e=>e.open),false);
+  const aligned=()=>page.$eval('.selection-actions',bar=>{
+    const preview=bar.querySelector('summary').getBoundingClientRect(),source=bar.querySelector('.quote-source').getBoundingClientRect();
+    return source.left>=preview.right && Math.abs(source.top-preview.top)<2 && source.right<=bar.getBoundingClientRect().right;
+  });
+  assert.ok(await aligned());
   await page.click('.selection-actions summary');
+  assert.ok(await aligned());
   const first=await page.$eval('.selection-actions pre',e=>e.textContent);assert.match(first,/선택한 내용을 검토/);assert.match(first,/출처:/);
   await page.click('.selection-actions .quote-source input');assert.doesNotMatch(await page.$eval('.selection-actions pre',e=>e.textContent),/출처:/);
+  assert.equal(await page.$eval('.selection-actions details',e=>e.open),true);
+  assert.ok(await aligned());
+  await page.click('.selection-actions summary');
+  assert.equal(await page.$eval('.selection-actions details',e=>e.open),false);
+  assert.equal(await page.$eval(sourceToggle,e=>e.checked),false);
   await page.click('.selection-actions .quote-code');await page.waitForSelector('.selection-actions',{hidden:true});
   // Document opens pin the same originating task. Text is frozen before clicking the picker.
   const open=async href=>{await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);};

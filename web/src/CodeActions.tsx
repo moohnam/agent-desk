@@ -116,8 +116,10 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
       <button className="icon" aria-label="선택 해제" title="선택 해제 (Esc)" onClick={onClear}><X size={14}/></button>
     </div>
     {!quote&&<p role="status">빈 줄만 선택했습니다. 인용할 내용을 선택하세요.</p>}
-    {(quoteSource!==undefined||quoteWithoutSource!==undefined)&&<label className="quote-source"><input type="checkbox" checked={includeSource} onChange={e=>setIncludeSource(e.target.checked)}/>출처 포함</label>}
-    {message&&<details><summary>전송 내용 미리보기</summary><pre aria-label="코드 전송 내용">{message}</pre></details>}
+    <div className="quote-preview">
+      {message&&<details><summary>전송 내용 미리보기</summary><pre aria-label="코드 전송 내용">{message}</pre></details>}
+      {(quoteSource!==undefined||quoteWithoutSource!==undefined)&&<label className="quote-source"><input type="checkbox" checked={includeSource} onChange={e=>setIncludeSource(e.target.checked)}/>출처 포함</label>}
+    </div>
     {/* Loading shows in the template box, not as its own line, so the buttons do not move under the pointer. */}
     {loadError&&<p role="alert">템플릿을 불러오지 못했습니다: {loadError}</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {dialog}
