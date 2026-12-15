@@ -71,8 +71,12 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 .code-actions .row>button{padding:4px 8px;white-space:nowrap}.code-actions button.icon{display:inline-flex;padding:4px}
 .code-actions .send-code:not(:disabled){background:var(--accent);border-color:var(--accent);color:#fff}
 .code-actions pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}
-.code-actions .quote-source{display:flex;width:fit-content;align-items:center;gap:5px;margin-top:6px;cursor:pointer}
-.code-actions details{margin-top:4px}.code-actions p{padding:4px 0;margin:0}
+.code-actions .quote-preview{display:grid;grid-template-columns:min(11em,calc(100% - 7em)) minmax(0,1fr);margin-top:4px}
+.quote-preview details{grid-area:1/1/2/-1;min-width:0}
+.quote-preview summary{width:fit-content;max-width:min(11em,calc(100% - 7em));line-height:24px;cursor:pointer}
+.quote-preview .quote-source{grid-area:1/2;place-self:start;display:flex;align-items:center;gap:5px;min-height:24px;cursor:pointer}
+.quote-preview .quote-source:only-child{grid-column:1/-1}
+.code-actions p{padding:4px 0;margin:0}
 @container (max-width: 640px){.code-actions .row{flex-wrap:wrap}.code-actions .spacer{display:none}}
 
 .code-line.linked-line{box-shadow:inset 3px 0 0 var(--accent);background:var(--sel)}

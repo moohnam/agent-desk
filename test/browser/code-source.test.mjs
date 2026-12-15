@@ -108,7 +108,18 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   const quote=await page.$eval('[aria-label="코드 전송 내용"]',node=>node.textContent);
   assert.match(quote,/현재 파일 원문/);assert.match(quote,/이후 350/);assert.match(quote,/const value350 = 350;/);
   const toggle='.code-actions .quote-source input';
+  const aligned=()=>page.$eval('.code-actions',bar=>{
+    const preview=bar.querySelector('summary').getBoundingClientRect(),source=bar.querySelector('.quote-source').getBoundingClientRect();
+    return source.left>=preview.right && Math.abs(source.top-preview.top)<2 && source.right<=bar.getBoundingClientRect().right;
+  });
+  assert.ok(await aligned());
+  await page.click('.code-actions summary');
+  assert.ok(await aligned());
+  await page.click('.code-actions summary');
+  assert.equal(await page.$eval('.code-actions details',e=>e.open),false);
+  assert.equal(await page.$eval(toggle,e=>e.checked),true);
   await page.click(toggle);
+  assert.equal(await page.$eval('.code-actions details',e=>e.open),false);
   await page.click('[aria-label="선택 해제"]');
   await page.$eval('.linked-line .code-sign',node=>node.click());
   assert.equal(await page.$eval(toggle,e=>e.checked),false);
