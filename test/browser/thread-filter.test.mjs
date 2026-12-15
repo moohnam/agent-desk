@@ -11,11 +11,11 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
   data.data[9]=[
     {id:901,task_id:'t9',session_id:'s',kind:'user',ts:'2026-11-25',payload:{text:'내 질문'}},
     {id:902,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-25',payload:{text:'일반 답변'}},
-    {id:903,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-25',payload:{text:'[첨부 문서](/benchmark/report.pdf)'}},
+    {id:903,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-25',payload:{text:'일반 답변 2'}},
   ];
   let earlierRequests=0;
   const earlier=[
-    {id:898,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-24',payload:{text:'파일 수정'}},
+    {id:898,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-24',payload:{text:'[첨부 문서](/benchmark/report.pdf)'}},
     {id:899,task_id:'t9',session_id:'s',kind:'tool',ts:'2026-11-24',payload:{name:'Edit',toolUseId:'edit',input:{file_path:'/benchmark/a.ts'}}},
     {id:900,task_id:'t9',session_id:'s',kind:'tool_result',ts:'2026-11-24',payload:{toolUseId:'edit',isError:false,text:'수정 완료'}},
   ];
@@ -43,6 +43,16 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.waitForSelector('[data-post]');await page.keyboard.press('r');
     await page.waitForSelector('.thread-filter');
     await page.waitForSelector('.thread-content > article[data-post="901"]');
+    assert.deepEqual(await page.$$eval('.thread-filter option',options=>options.map(o=>o.textContent)),['전체','내 질문','첨부 자료']);
+    await page.$eval('.thread-feed',e=>e.focus());
+    await page.keyboard.press('?');
+    await page.waitForSelector('.shortcut-help');
+    const shortcuts=await page.$$eval('.shortcut-help .keys>div',rows=>rows.filter(r=>r.textContent.includes('스레드 내용 필터')).map(r=>[r.querySelector('kbd').textContent,r.querySelector('dd').textContent]));
+    assert.deepEqual(shortcuts.map(([key])=>key),["'","Shift+'"]);
+    assert.match(shortcuts[0][1],/다음.*전체 → 내 질문 → 첨부 자료/);
+    assert.match(shortcuts[1][1],/이전.*역순/);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.shortcut-help',{hidden:true});
     await page.focus('.reply-box textarea');
     await page.keyboard.press("'");
     assert.equal(await page.$eval('.reply-box textarea',e=>e.value),"'");
@@ -54,7 +64,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.keyboard.press('j');
     assert.equal(await page.$eval('.thread-content > article.selected',e=>e.dataset.post),'901');
     await page.keyboard.press("'");
-    await page.waitForFunction(()=>document.querySelector('.thread-filter select')?.value==='implementation');
+    await page.waitForFunction(()=>document.querySelector('.thread-filter select')?.value==='attachments');
     assert.equal(await page.$$eval('.thread-content > article',es=>es.length),0);
     assert.match(await page.$eval('.thread-content .empty',e=>e.textContent),/조건에 맞는 글/);
     assert.equal(earlierRequests,0,'빈 필터는 과거 대화를 자동 요청하지 않는다');
@@ -63,13 +73,10 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     assert.equal(earlierRequests,1);
     assert.deepEqual(await page.$$eval('.thread-content > article',es=>es.map(e=>Number(e.dataset.post))),[898]);
     await page.$eval('.thread-feed',e=>e.focus());
-    await page.keyboard.press("'");
-    await page.waitForFunction(()=>document.querySelector('.thread-filter select')?.value==='attachments');
-    assert.deepEqual(await page.$$eval('.thread-content > article',es=>es.map(e=>Number(e.dataset.post))),[903]);
     await page.keyboard.down('Shift');await page.keyboard.press('Quote');await page.keyboard.up('Shift');
-    await page.waitForFunction(()=>document.querySelector('.thread-filter select')?.value==='implementation');
+    await page.waitForFunction(()=>document.querySelector('.thread-filter select')?.value==='user');
     await page.evaluate(()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:"'",code:'Quote',repeat:true,bubbles:true})));
-    assert.equal(await page.$eval('.thread-filter select',e=>e.value),'implementation');
+    assert.equal(await page.$eval('.thread-filter select',e=>e.value),'user');
     await page.click('.thread-filter [data-desk-select]');
     await page.click('[role=option][data-value=all]');
     await page.waitForFunction(()=>document.querySelectorAll('.thread-content > article').length===4);

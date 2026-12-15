@@ -322,7 +322,7 @@ export function App() {
   const threadHistoryStart = messageWindow?.events[0]?.id ?? liveThread.beforeCursor;
   const loadEarlier = messageWindow ? () => { void messageNavigation.page('older'); } : liveThread.loadEarlier;
   const threadPosts = useMemo(() => buildPosts(threadIsNote ? [...threadEvents].sort(compareEvents) : threadEvents), [threadEvents, threadIsNote]);
-  const visibleThreadPosts=useMemo(()=>filterThreadPosts(threadPosts,threadEvents,threadFilter),[threadPosts,threadEvents,threadFilter]);
+  const visibleThreadPosts=useMemo(()=>filterThreadPosts(threadPosts,threadFilter),[threadPosts,threadFilter]);
   const threadTaskInfo = threadTask ? hub.tasks.get(threadTask) : undefined;
   /** Only engine sessions the desk runs have subagents to show. */
   const subagentsShown = threadTaskInfo?.source === 'app' && threadTaskInfo.kind !== 'note';
@@ -1159,7 +1159,7 @@ export function App() {
   const changeThreadFilter = (value:ThreadFilter) => {
     if (value===threadFilter) return;
     if (openedThreadFrame.current!=null) cancelAnimationFrame(openedThreadFrame.current);
-    const next=filterThreadPosts(threadPosts,threadEvents,value);
+    const next=filterThreadPosts(threadPosts,value);
     const current=selection[THREAD];
     const target=next.find(post=>post.id===current)??next.find(post=>current!=null&&post.id>=current)??next.at(-1);
     setThreadFilterState({taskId:threadTask,value});
