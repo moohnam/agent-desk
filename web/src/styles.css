@@ -6,6 +6,7 @@
   --warn: #b45309; --warn-bg: #fff8eb; --warn-border: #f5c26b; --warn-strong: #d97706;
   --run: #0369a1; --run-bg: #e8f4fc; --bad: #b91c1c; --bad-bg: #fdf0f0; --bad-border: #f2b8b8;
   --good: #15803d; --good-bg: #ecf8f0; --code: #f3f4f6;
+  --own-bg: #edf4f0; --own-hover: #e6eee9; --own-text: #27352e; --own-mark: #4d6c5d; --own-avatar: #d6e4dc;
   --shadow: 0 1px 2px rgb(0 0 0 / .05), 0 8px 24px rgb(0 0 0 / .06);
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   /* 프로젝트 색 (projects.ts). 어느 두 색도 서로, 색각 이상에서도 구분되게 검증한 값입니다. */
@@ -22,6 +23,11 @@
   --warn: #F6C177; --warn-bg: #393137; --warn-border: #755F4B; --warn-strong: #F6C177;
   --run: #9CCFD8; --run-bg: #2E3242; --bad: #EB6F92; --bad-bg: #37273A; --bad-border: #713E56;
   --good: #619DB0; --good-bg: #222D3F; --code: #26233A;
+  /* A faint blue tint distinguishes my messages from purple hover/selection surfaces. */
+  --own-bg: color-mix(in srgb, var(--md-bold) 14%, var(--col));
+  --own-hover: color-mix(in srgb, var(--md-bold) 16%, var(--col));
+  --own-text: var(--text); --own-mark: color-mix(in srgb, var(--md-bold) 45%, var(--text));
+  --own-avatar: color-mix(in srgb, var(--md-bold) 20%, var(--col));
   --shadow: 0 1px 2px rgb(0 0 0 / .35), 0 8px 24px rgb(0 0 0 / .3);
   --mono: "D2Coding ligature", "Cascadia Mono", Consolas, monospace;
   --proj-1: #31748F; --proj-2: #EB6F92; --proj-3: #9CCFD8; --proj-4: #F6C177;
@@ -281,6 +287,12 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); border-radius: 5px;
   pointer-events: none; z-index: 2; }
 .post.selected .av { background: var(--col); }
+/* Keep my messages distinct even when hovered or selected with the keyboard. */
+.post.own-message { background: var(--own-bg); color: var(--own-text); --hex-surface: var(--col); }
+.post.own-message:hover { background: var(--own-hover); }
+.post.own-message.selected { background: var(--own-bg); }
+.post.own-message .name { color: var(--own-mark); }
+.post.own-message .av { background: var(--own-avatar); color: var(--own-text); }
 .av-wrap { position: relative; display: flex; justify-content: center; }
 .av { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 500;
   position: relative; z-index: 1; flex: none; background: var(--bg); color: var(--text); }

@@ -134,6 +134,7 @@ function PostViewInner(props: Props) {
   const { post, task, model, approval, question, selected, expanded, working, flash, inThread, up, down } = props;
   const p = post.event.payload;
   const isNote = task?.kind === 'note' && post.kind === 'user';
+  const ownMessage = post.kind === 'user' && !isNote && !props.speaker && !p.request && p.handoff !== 'request';
   const text = String(p.text ?? '');
   // FeedColumn passes false explicitly. Auxiliary views omit inThread.
   const reading = useReadingClass(inThread === undefined ? false : inThread ? 'chat' : 'column');
@@ -178,7 +179,7 @@ function PostViewInner(props: Props) {
     : null;
   // Like Twitter, say whom a post answers unless that post is drawn right above it.
   const replyTo = !up && !isNote && !props.speaker && post.parent ? author(post.parent, task) : null;
-  const cls = ['post', post.kind, post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
+  const cls = ['post', post.kind, ownMessage && 'own-message', post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
 
   return (
     <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId} data-selection-task={!isNote&&post.kind==='assistant'?post.taskId:undefined} data-selection-event={post.id}
