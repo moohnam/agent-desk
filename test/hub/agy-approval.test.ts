@@ -2,7 +2,7 @@ import { AgyChildren } from '../../hub/src/runner/agy-children.ts';
 import type { BackgroundTask } from '../../shared/protocol.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -419,4 +419,73 @@ try {
     });
     assert.equal(result.status, 0, result.stderr || String(result.error));
   } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('AGY ACP maps only verified single-file requests and scoped commands to Desk rules', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-agy-rules-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const cli = join(dir, 'agy');
+  writeFileSync(cli, `#!/usr/bin/env node
+import {createInterface} from 'node:readline';
+const send = msg => console.log(JSON.stringify({jsonrpc:'2.0', ...msg}));
+const cwd=process.cwd(), file=cwd+'/agy';
+const calls=[
+  ['read_file',{Path:file,StartLine:1}],
+  ['edit_file',{Path:file,Target:'a',Replacement:'b'}],
+  ['write_file',{Path:cwd+'/new',Content:'hello',Overwrite:false}],
+  ['run_command',{CommandLine:'git status',Cwd:cwd,BypassSandbox:false}],
+  ['run_command',{CommandLine:'git status',Cwd:cwd,BypassSandbox:true}],
+  ['run_command',{CommandLine:'git status'}],
+  ['run_command',{CommandLine:'git status | cat',Cwd:cwd}],
+  ['read_file',{Path:'relative'}],
+  ['edit_file',{Path:file,TargetFile:cwd+'/other'}],
+  ['write_file',{Path:cwd+'/link'}],
+  ['read_file',{Path:cwd+'/missing'}],
+  ['edit_file',{Path:cwd+'/new'}],
+  ['read_file',{Path:cwd}],
+  ['run_command',{CommandLine:'git status',Cwd:cwd+'/missing'}],
+  ['run_command',{CommandLine:'git status',Cwd:cwd,additionalPermissions:{}}],
+  ['write_file',{Path:cwd+'/dangling'}],
+  ['read_file',{Path:cwd+'/link'}],
+];
+let prompt, count=0;
+for await (const line of createInterface({input:process.stdin})) {
+  const r=JSON.parse(line);
+  if(!r.method) {
+    if(r.result.outcome.optionId!=='no')process.exit(2);
+    if(++count===calls.length)send({id:prompt,result:{stopReason:'end_turn'}});
+  } else if(r.method==='session/prompt') {
+    prompt=r.id;
+    calls.forEach(([name,rawInput],i)=>send({id:'call'+i,method:'session/request_permission',
+      params:{sessionId:'native',toolCall:{toolCallId:'tool'+i,name,rawInput},
+        options:[{kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}]}}));
+  } else send({id:r.id,result:r.method==='initialize'?{protocolVersion:1}:r.method==='session/new'?{sessionId:'native'}:{}});
+}
+`, {mode:0o755});
+  symlinkSync(cli,join(dir,'link'));
+  symlinkSync(join(dir,'missing'),join(dir,'dangling'));
+  const adapter=new URL('../../hub/src/runner/agy.ts',import.meta.url).href;
+  const result=spawnSync(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import {startAgy} from ${JSON.stringify(adapter)};
+    const requests=[];
+    await new Promise((resolve,reject)=>{
+      const engine=startAgy({sessionId:'desk',cwd:process.cwd(),prompt:'test',permissionMode:'auto',emit(m){
+        if(m.type==='approval_request'){requests.push(m.permission);engine.resolveApproval(m.approvalId,false);}
+        if(m.type==='event' && m.event.kind==='status' && ['turn_done','error'].includes(m.event.state)){
+          engine.close(); if(m.event.state==='error')reject(Error(m.event.detail.message));else resolve();
+        }
+      }});
+    });
+    const cwd=process.cwd();
+    assert.equal(requests.length,17);
+    assert.deepEqual(requests.filter(q=>q.supported).map(q=>q.toolUseId),['tool0','tool1','tool2','tool3']);
+    assert.deepEqual(requests.slice(0,3).map(q=>q.targets),[
+      [{path:cwd+'/agy',action:'read'}],[{path:cwd+'/agy',action:'write'}],[{path:cwd+'/new',action:'write'}]]);
+    assert.equal(requests[3].cwd,cwd);
+    assert.equal(requests[4].reasonCode,'sandbox_bypass');
+    assert.equal(requests[5].reasonCode,'unverified_cwd');
+    assert.equal(requests[6].reasonCode,'command_syntax');
+  `],{cwd:dir,env:{...process.env,AGY_BIN:cli},encoding:'utf8',timeout:10000});
+  assert.equal(result.status,0,result.stderr||String(result.error));
 });

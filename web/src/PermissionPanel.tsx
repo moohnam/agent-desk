@@ -83,6 +83,7 @@ if(approvalId&&!approval&&!pending){setError('승인 요청이 이미 처리되�
   {mcpReview?<><p>{mcpReview.registration.name} · {mcpReview.registration.source}</p><p>{mcpReview.registration.target??'엔진에서 대상 상세를 제공하지 않았습니다'}</p>
   <PermissionProofView preview proof={{rules:mcpReview.rules,revision:mcpReview.rulesRevision,at:'이번 확인 대상'}}/>
   <label><input type="checkbox" checked={mcpConfirmed} disabled={busy||!!pending||mcpReview.state==='stale'||mcpReview.state==='conflict'} onChange={e=>setMcpConfirmed(e.target.checked)}/>이 연결과 기존 규칙의 적용을 함께 확인합니다. 다른 스레드에서도 연결 동의를 재사용합니다.</label></>:<p>연결 확인 정보를 불러오는 중입니다. 실패하면 패널을 다시 열어 주세요.</p>}</section>}
+  {approval?.permission?.engine==='agy'&&<p className="small muted">AGY는 #ask에서만 저장한 규칙을 자동 적용합니다. #auto에서는 규칙을 저장하고 이번 요청만 허가합니다.</p>}
   <McpConnections taskId={task.id}/>
   <nav className="permission-scopes">{Object.entries(labels).map(([key,label])=><button key={key} className="btn" aria-pressed={scope===key} onClick={()=>{if(draft){setError('편집 중인 규칙을 저장하거나 취소해 주세요');return}setScope(key as PermissionRule['scope'])}}>{label}</button>)}</nav>
   {approval?.permission?.targets&&<div className="permission-required"><strong>이번 요청 전체 범위</strong>{approval.permission.targets.map((t,i)=><p key={i}>{t.path}{t.tree?' 및 하위 경로':''} · {t.action==='read'?'읽기':t.action==='write'?'생성·수정':'삭제'}</p>)}<small>모든 행을 허용하는 규칙이 있어야 저장과 승인을 완료합니다.</small></div>}

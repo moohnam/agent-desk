@@ -1,3 +1,4 @@
+import {agyPermission} from '../../hub/src/runner/permission-request.ts';
 import {workspaceApi} from '../../hub/src/workspace-api.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -253,4 +254,84 @@ test('first MCP approval can explicitly confirm connection and save a Whitelist 
  assert.equal(f.hub.mcpConnections(f.taskId)[0].state,'required');assert.equal(f.resolved.length,0);
  f.hub.savePermissionRules(f.taskId,input,'combined',review);assert.equal(f.resolved.length,1);assert.equal(f.hub.mcpConnections(f.taskId)[0].state,'approved');
  f.ask('after-combined',mcpRequest());assert.equal(f.store.getApproval('after-combined')?.status,'allowed');
+});
+
+test('AGY auto saves the rule for this approval but only ask reuses it', t => {
+ const f=fixture(); t.after(()=>f.close());
+ f.store.updateSession(f.sessionId,{permission_mode:'auto'});
+ const path=join(process.cwd(),'package.json');
+ const edit=()=>agyPermission({name:'edit_file',rawInput:{Path:path,Target:'before',Replacement:'after'}});
+ f.ask('first',edit());
+ const view=f.hub.permissionRules(f.taskId);
+ f.hub.savePermissionRules(f.taskId,{...view,items:[{id:'file',scope:'thread',scopeId:f.taskId,
+   engines:['agy'],kind:'file',runnerId:'fixture',target:path,match:'exact',action:'write'}]},'first');
+ assert.equal(f.store.getApproval('first')?.status,'allowed');
+ f.ask('auto-again',edit());
+ assert.equal(f.store.getApproval('auto-again')?.status,'pending');
+ f.store.updateSession(f.sessionId,{permission_mode:'default'});
+ f.ask('ask-again',edit());
+ f.ask('read',agyPermission({name:'read_file',rawInput:{Path:path}}));
+ assert.equal(f.store.getApproval('ask-again')?.status,'allowed');
+ assert.equal(f.store.getApproval('read')?.status,'pending');
+ assert.deepEqual(f.resolved.map(r=>r.approvalId),['first','ask-again']);
+});
+
+test('AGY recognizes an explicit filesystem root as a command directory',()=>{
+ const result=agyPermission({name:'run_command',rawInput:{CommandLine:'pwd',Cwd:'/'}});
+ assert.equal(result.supported,true);
+ assert.equal(result.cwd,'/');
+});
+
+test('AGY does not approve conflicting ACP actions or extra paths',()=>{
+ const path=join(process.cwd(),'package.json');
+ const read={name:'read_file',kind:'read',rawInput:{Path:path},locations:[{path}]};
+ assert.equal(agyPermission(read).supported,true);
+ for(const patch of [{kind:'edit'},{locations:[{path},{path:'/other'}]},{locations:[null]},{args:{Path:'/other'}}])
+   assert.equal(agyPermission({...read,...patch}).supported,false);
+});
+
+test('AGY command locations tolerate a single trailing slash only on folders',()=>{
+ const cwd=process.cwd();
+ const call={name:'run_command',rawInput:{CommandLine:'pwd',Cwd:cwd+'/'},locations:[{path:cwd}]};
+ assert.equal(agyPermission(call).cwd,cwd);
+ assert.equal(agyPermission({...call,locations:[{path:cwd+'//'}]}).supported,false);
+ assert.equal(agyPermission({name:'write_file',rawInput:{Path:cwd+'/new.txt/'}}).supported,false);
+});
+
+test('preexisting slash variants remain editable but new duplicate rules are rejected',t=>{
+ const f=fixture();t.after(()=>f.close());
+ const original=rule(f).items[0];
+ const pair=[original,{...original,id:'legacy',cwd:'/work/'}];
+ f.store.setSetting('permission_rules_v1',JSON.stringify({revision:'legacy',items:pair}));
+ const view=f.hub.permissionRules(f.taskId);
+ const saved=f.hub.savePermissionRules(f.taskId,view);
+ assert.deepEqual(saved.items.map(r=>r.id),['test-rule','legacy']);
+ for(const items of [saved.items,[...saved.items].reverse()]){
+   const duplicate={...original,id:'new',cwd:'/work/'};
+   for(const next of [[duplicate,...items],[...items,duplicate]])
+     assert.throws(()=>f.hub.savePermissionRules(f.taskId,{...saved,items:next}),/중복/);
+ }
+ const updated=f.hub.savePermissionRules(f.taskId,{...saved,items:[saved.items[0]]});
+ assert.equal(updated.items.length,1);
+});
+
+test('AGY file rules require all ACP diffs to agree with the requested write',t=>{
+ const f=fixture(); t.after(()=>f.close());
+ const path=join(process.cwd(),'package.json');
+ const call={name:'edit_file',kind:'edit',rawInput:{Path:path,Target:'before',Replacement:'after'}};
+ const diff={type:'diff',path,oldText:'before',newText:'after'};
+ const note={type:'content',content:{type:'text',text:'preview'}};
+ const view=f.hub.permissionRules(f.taskId);
+ f.hub.savePermissionRules(f.taskId,{...view,items:[{id:'file',scope:'thread',scopeId:f.taskId,
+   engines:'*',kind:'file',runnerId:'fixture',target:path,match:'exact',action:'write'}]});
+ const check=(id:string,content:unknown)=>{
+   f.emit({type:'approval_request',sessionId:f.sessionId,approvalId:id,toolName:call.name,input:call.rawInput,
+     permission:agyPermission({...call,content,toolCallId:id})});
+   return f.store.getApproval(id)?.status;
+ };
+ assert.equal(check('same',[note,diff]),'allowed');
+ assert.equal(check('conflict',[diff,{...diff,path:join(process.cwd(),'README.md')}]),'pending');
+ for(const content of [[{type:'diff'}],diff])
+   assert.equal(agyPermission({...call,content}).supported,false);
+ assert.equal(agyPermission({name:'read_file',rawInput:{Path:path},content:[diff]}).supported,false);
 });

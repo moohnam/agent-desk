@@ -119,6 +119,16 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   const pushApproval=value=>{for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'approval',approval:value}})+'\n\n')};
   let eventId=90000;
   const pushCard=value=>{const event={id:++eventId,task_id:taskId,session_id:'session',kind:'approval',ts:new Date().toISOString(),payload:{approvalId:value.id,toolName:value.tool_name,input:value.input,decision:'pending'}};for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'event',event}})+'\n\n');return eventId};
+  const agyFile={...approval,id:'agy-file',tool_name:'edit_file',input:{Path:'/work/notes.txt'},permission:{
+    version:1,engine:'agy',method:'agy.edit_file',kind:'file',lifetime:'once',supported:true,targets:[{path:'/work/notes.txt',action:'write'}]}};
+  pushApproval(agyFile);pushCard(agyFile);
+  await clickText('.queue-row .permission-approval button','Whitelist 추가');
+  await page.waitForSelector('.permission-editor');
+  assert.match(await page.$eval('.permission-panel',el=>el.textContent),/#auto에서는 규칙을 저장하고 이번 요청만 허가/);
+  assert.match(await page.$eval('.permission-required',el=>el.textContent),/notes[.]txt · 생성·수정/);
+  await clickText('.permission-editor button','편집 취소');
+  await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('.permission-panel',{hidden:true});
+  pushApproval({...agyFile,status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
   const mcpApproval={...approval,id:'mcp-review',tool_name:'mcp__fixture__probe',permission:{version:1,engine:'codex',method:'mcpServer/elicitation/request',kind:'tool',lifetime:'once',supported:true,connection:'verified',tool:'probe',inputDigest:'hmac-sha256:'+'c'.repeat(64),mcp:mcpRegistration}};
   pushApproval(mcpApproval);pushCard(mcpApproval);
   await clickText('.queue-row .permission-approval button','MCP 연결');

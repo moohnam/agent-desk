@@ -1,7 +1,7 @@
 import {randomUUID,randomBytes,createHmac} from 'node:crypto';
 import type {Store} from './db.ts';
 import {HttpError} from './errors.ts';
-import {canonicalInput,validateRule,permissionRequest,type PermissionRequest,type PermissionRule,type PermissionRules,type PermissionView} from '../../shared/permissions.ts';
+import {commandDirectory,canonicalInput,validateRule,permissionRequest,type PermissionRequest,type PermissionRule,type PermissionRules,type PermissionView} from '../../shared/permissions.ts';
 const KEY='permission_rules_v1';
 const SECRET='permission_input_hmac_v1',MIGRATED='permission_input_privacy_v1';
 /** The secret stays in the owner hub DB and is never part of permission views or events. */
@@ -47,7 +47,7 @@ export function savePermissionRules(store:Store,taskId:string,input:unknown,appr
  const current=permissionView(store,taskId),body=input as PermissionRules;
  if(!body||body.revision!==current.revision)throw new HttpError(409,'다른 화면에서 규칙이 바뀌었습니다. 초안을 유지한 채 최신 목록을 확인하세요');
  if(!Array.isArray(body.items)||body.items.length>300)throw new HttpError(400,'규칙은 최대 300개입니다');
- const ids=new Set<string>(),signatures=new Set<string>();
+ const ids=new Set<string>(),unchangedBySignature=new Map<string,boolean>();
  const items=body.items.map(value=>{let r:PermissionRule;try{r=validateRule(value)}catch(e){throw new HttpError(400,(e as Error).message)}
   if(ids.has(r.id)||!(r.scope==='hub'&&r.scopeId==='hub'||r.scope==='thread'&&r.scopeId===taskId||r.scope==='project'&&r.scopeId===current.projectId))throw new HttpError(400,'규칙 범위가 현재 스레드와 맞지 않습니다');
   const previous=current.items.find(x=>x.id===r.id);
@@ -56,7 +56,15 @@ export function savePermissionRules(store:Store,taskId:string,input:unknown,appr
    if(!Object.hasOwn(r,'input')&&!(previous?.kind==='tool'&&previous.match==='exact'&&previous.inputDigest===r.inputDigest)&&!(approval?.kind==='tool'&&approval.inputDigest===r.inputDigest&&approval.connection===r.connection&&approval.tool===r.target&&r.runnerId===current.runnerId))throw new HttpError(400,'새 입력을 지정하세요');
   }
   r=privateRule(store,r);
-  ids.add(r.id);const {id,...rest}=r;const signature=canonicalInput(rest);if(signatures.has(signature))throw new HttpError(400,'동일한 규칙이 중복됐습니다');signatures.add(signature);return r;
+  ids.add(r.id);
+  const {id,...rest}=r;
+  const signature=canonicalInput(rest);
+  const unchanged=previous?.kind==='command' && r.kind==='command' &&
+    canonicalInput({...previous,cwd:commandDirectory(previous.cwd)})===canonicalInput(r);
+  const prior=unchangedBySignature.get(signature);
+  if(prior!==undefined && !(prior && unchanged))throw new HttpError(400,'동일한 규칙이 중복됐습니다');
+  unchangedBySignature.set(signature,unchanged);
+  return r;
  });
  const all=readPermissionRules(store),visible=new Set(current.items.map(r=>r.id));
  if(all.items.some(r=>!visible.has(r.id)&&ids.has(r.id)))throw new HttpError(400,'다른 범위의 규칙 ID입니다');

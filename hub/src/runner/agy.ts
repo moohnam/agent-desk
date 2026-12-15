@@ -1,5 +1,5 @@
 import {resultEvidence} from '../code-activity-evidence.ts';
-import {normalizePermission} from './permission-request.ts';
+import {agyPermission} from './permission-request.ts';
 // Antigravity CLI sessions use ACP so native permission prompts can await a Desk decision.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -204,7 +204,7 @@ export const startAgy: StartEngine = (opts) => {
     timer.unref();
     pending.set(approvalId,{timer,answer});
     const view = toolView(call.name ?? call.kind ?? 'tool', call.rawInput ?? call.args);
-    emit({type:'approval_request',sessionId,approvalId,toolName:view.name,input:{...view.input,title:call.title},permission:normalizePermission('agy','agy.'+call.name,call.name==='run_command'?{command:call.rawInput?.CommandLine,cwd:call.rawInput?.Cwd}:{},call.toolCallId)});
+    emit({type:'approval_request',sessionId,approvalId,toolName:view.name,input:{...view.input,title:call.title},permission:agyPermission(call)});
   };
 
   const update = (u: Json) => {
