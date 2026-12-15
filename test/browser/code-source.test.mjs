@@ -1081,13 +1081,19 @@ for(const warning of ['disconnected','update','unavailable'])test('code opening 
   await page.waitForSelector('.code-opening-warning');
   assert.equal(await page.$$eval('.code-panel > p',nodes=>nodes.length),1);
   const label=await page.$eval('.code-opening-warning > span',e=>e.textContent);
-  assert.match(label,warning==='update'?/업데이트하세요/:warning==='unavailable'?/폴더를 열 수 없습니다/:/다시 연결/);
+  assert.match(label,warning==='update'?/업데이트하세요/:warning==='unavailable'?/폴더를 열 수 없습니다/:/다시 연결한 뒤 최근 작업을 눌러 주세요/);
   for(const width of [1440,390])for(const theme of ['light','dark']){
    await page.setViewport({width,height:900});await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
    await page.waitForFunction(()=>{const width=document.querySelector('.code-panel')?.getBoundingClientRect().width;const previous=window.__codePanelWidth;window.__codePanelWidth=width;return width>300&&width===previous;},{polling:'raf'});
    const box=await page.$eval('.code-opening-warning',e=>{const r=e.getBoundingClientRect(),text=e.querySelector('span'),probe=document.createElement('span');probe.style.color='var(--bad)';e.append(probe);const expected=getComputedStyle(probe).color;probe.remove();return {panelWidth:e.closest('.code-panel').getBoundingClientRect().width,height:r.height,width:r.width,scroll:e.scrollWidth,color:getComputedStyle(e).color,expected,whiteSpace:getComputedStyle(text).whiteSpace,title:text.title};});
    if(process.env.CODE_NOTICE_SCREENSHOTS&&warning==='unavailable'){await mkdir('tmp',{recursive:true});await page.screenshot({path:`tmp/code-notice-${width}-${theme}.png`});}
    assert.ok(box.height<=30,JSON.stringify(box));assert.ok(box.scroll<=Math.ceil(box.width),JSON.stringify(box));assert.equal(box.color,box.expected);assert.equal(box.whiteSpace,'nowrap');assert.equal(box.title,label);
+  }
+  if(warning==='disconnected'){
+   context.notice=undefined;
+   await page.click('[aria-label="최근 작업 열기"]');
+   await page.waitForSelector('.code-opening-warning',{hidden:true});
+   assert.ok(f.calls.filter(call=>call.openingContext).length>=2,'recent work rechecks the recovered connection');
   }
   if(warning==='unavailable'){
    await page.click('.code-opening-warning button');await page.waitForSelector('.code-opening-warning',{hidden:true});

@@ -417,7 +417,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     setRevision(revision+1);
   }
   const contextNotice=(activityHandle||browse&&revision===0)?initial.opening?.notice:undefined;
-  const openingWarning=openingReason||(contextNotice?.includes('러너 연결이 끊겨')?'러너 연결이 끊겼습니다. 다시 연결한 뒤 새로고침하세요.':contextNotice?.includes('러너 업데이트')?'최근 작업을 열려면 러너를 업데이트하세요.':undefined);
+  const openingWarning=openingReason||(contextNotice?.includes('러너 연결이 끊겨')?'러너 연결이 끊겼습니다. 다시 연결한 뒤 최근 작업을 눌러 주세요.':contextNotice?.includes('러너 업데이트')?'최근 작업을 열려면 러너를 업데이트하세요.':undefined);
   // tabIndex -1: a click on plain text in the panel keeps focus here, so its keys and Escape order still apply.
   return <aside className="code-panel" aria-label="코드뷰" tabIndex={-1} onKeyDown={e=>{
     // Portalled dialogs retain their own Escape handler on document.
