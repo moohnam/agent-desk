@@ -30,7 +30,12 @@ function hasAttachment(event:HubEvent):boolean {
   let found=sentImages(text).paths.length>0;
   if(!found) {
     const root=parser.parse(text) as Root;
-    const definitions=new Map(root.children.flatMap(n=>n.type==='definition'?[[n.identifier,n.url] as const]:[]));
+    const definitions=new Map<string,string>();
+    const collectDefinitions=(node:Root|RootContent):void=>{
+      if(node.type==='definition'&&!definitions.has(node.identifier))definitions.set(node.identifier,node.url);
+      if('children' in node)node.children.forEach(collectDefinitions);
+    };
+    collectDefinitions(root);
     const visit=(node:Root|RootContent):boolean=>{
       if(node.type==='code')return false;
       if((node.type==='link'||node.type==='image')&&localFile(node.url))return true;

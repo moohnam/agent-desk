@@ -54,3 +54,14 @@ test('파일드롭의 원문 퍼센트 문자는 URL로 디코딩하지 않는�
  const events=['`/tmp/report%00.pdf`','`/tmp/report%2F`','"/tmp/report%00`x.pdf"','[문서](/tmp/report%2500.pdf)','[디렉터리](/tmp/report%2F)'].map((text,i)=>event(i+1,'user',{text}));
  assert.deepEqual(filterThreadPosts(buildPosts(events),events,'attachments').map(p=>p.id),[1,2,3,4]);
 });
+
+test('인용문과 목록 안의 참조형 파일 링크도 표시한다',()=>{
+ const texts=['> [문서][doc]\n>\n> [doc]: /tmp/report.pdf','- [문서][doc]\n\n  [doc]: /tmp/report.pdf','[문서][doc]\n\n> [doc]: /tmp/report.pdf'];
+ const events=texts.map((text,i)=>event(i+1,'assistant',{text}));
+ assert.deepEqual(filterThreadPosts(buildPosts(events),events,'attachments').map(p=>p.id),[1,2,3]);
+});
+
+test('중복 참조 정의는 마크다운 렌더러처럼 첫 정의를 사용한다',()=>{
+ const events=['[문서][doc]\n\n[doc]: https://example.com\n[doc]: /tmp/report.pdf','[문서][doc]\n\n[doc]: /tmp/report.pdf\n[doc]: https://example.com'].map((text,i)=>event(i+1,'assistant',{text}));
+ assert.deepEqual(filterThreadPosts(buildPosts(events),events,'attachments').map(p=>p.id),[2]);
+});
