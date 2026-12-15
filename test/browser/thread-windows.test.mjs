@@ -84,6 +84,19 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     }
     await main.bringToFront();
     await main.goto(root + '/?openTask=t9', {waitUntil:'domcontentloaded'});
+    await main.waitForSelector('.thread[data-task="t9"] .post');
+    const optionO = page => page.evaluate(() => !document.activeElement.dispatchEvent(
+      new KeyboardEvent('keydown', {key:'ø',code:'KeyO',altKey:true,bubbles:true,cancelable:true})));
+    await main.keyboard.press('r');
+    await main.waitForSelector('.thread textarea:focus');
+    assert.equal(await optionO(main), false);
+    await main.keyboard.press('Escape');
+    assert.equal(await optionO(main), true);
+    await main.waitForSelector('.thread[data-task="t9"]', {hidden:true});
+    assert.equal(detaches.length, 1);
+    assert.equal(source.taskId, 't9');
+    detaches.length = 0;
+    await main.goto(root + '/?openTask=t9', {waitUntil:'domcontentloaded'});
     const pin = await main.waitForSelector('.thread [aria-label="이 글 고정"]');
     await pin.click();
     await main.waitForSelector('.thread-references:not([inert]) [data-reference]');
@@ -98,6 +111,7 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     await child.goto(root, {waitUntil:'domcontentloaded'});
     await child.waitForSelector('.thread[data-task="t9"] .post');
     await child.waitForSelector('.thread-references:not([inert]) [data-reference]');
+    assert.equal(await optionO(child), false);
     await child.click('[aria-label="고정한 글 창 닫기"]');
     await child.keyboard.press('k');
     await child.waitForFunction(() => {
@@ -121,6 +135,7 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     await child.bringToFront();
     await child.waitForFunction(() => document.querySelector('.document-card')?.textContent.includes('분리된 창의 문서 본문'));
     assert.equal(await main.$('.thread'), null);
+    assert.equal(await optionO(child), false);
     await child.click('[aria-label="고정한 글 창 닫기"]');
     await child.keyboard.press('a');
     await main.bringToFront();
