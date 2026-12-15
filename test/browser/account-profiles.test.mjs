@@ -77,8 +77,10 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   for(const {res,body} of heldUsage)res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   assert.equal(await page.$eval('.thread-usage',e=>e.textContent),'80% 남음','a late account reply cannot replace the CLI reading');
+  const legacyResponse=page.waitForResponse(response=>{const url=new URL(response.url());return url.pathname==='/api/runner-usage'&&url.searchParams.get('profile')===profiles[1].id;});
   selectedId=profiles[1].id;legacyUsage=true;changed();await current('개인 계정');
-  await page.waitForNetworkIdle({idleTime:100});
+  await (await legacyResponse).json();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   assert.equal(await page.$('.thread-usage'),null,'legacy replies without account identity are not displayed');
   legacyUsage=false;selectedId=null;changed();await current('기존 CLI 로그인');
   selectedId=profiles[1].id;changed();await current('개인 계정');
