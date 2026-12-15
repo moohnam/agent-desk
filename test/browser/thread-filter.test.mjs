@@ -43,6 +43,8 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.waitForSelector('[data-post]');await page.keyboard.press('r');
     await page.waitForSelector('.thread-filter');
     await page.waitForSelector('.thread-content > article[data-post="901"]');
+    assert.ok(await page.$('.thread-head .meta [title^="러너 ID"] + .thread-filter'));
+    assert.equal(await page.$('.thread-filter [role=status]'),null);
     assert.deepEqual(await page.$$eval('.thread-filter option',options=>options.map(o=>o.textContent)),['전체','내 질문','첨부 자료']);
     await page.$eval('.thread-feed',e=>e.focus());
     await page.keyboard.press('?');
@@ -60,6 +62,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.keyboard.press('Escape');
     await page.keyboard.press("'");
     await page.waitForFunction(()=>document.querySelector('.thread-filter select')?.value==='user');
+    assert.equal(await page.$eval('.thread-filter [role=status]',e=>e.textContent),'1/3');
     assert.deepEqual(await page.$$eval('.thread-content > article',es=>es.map(e=>Number(e.dataset.post))),[901]);
     await page.keyboard.press('j');
     assert.equal(await page.$eval('.thread-content > article.selected',e=>e.dataset.post),'901');

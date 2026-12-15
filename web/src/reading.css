@@ -1,0 +1,121 @@
+@import './reading-palettes.css';
+
+.reading-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.reading-samples > section {
+  min-width: 0;
+  background: var(--col);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+}
+.reading-samples .body { margin-top: 12px; }
+.reading-settings .settings-row { flex-wrap: wrap; }
+.reading-settings .select-control { width: 145px; }
+
+.md.reading-classic:is(.reading-size-small,.reading-size-large) { font-size: calc(14px + var(--reading-offset)); }
+.md.reading-classic > .reading-section { display: contents; }
+.md.reading-classic > .reading-section:first-child > :first-child { margin-top: 0; }
+.md.reading-classic > .reading-section:last-child > :last-child { margin-bottom: 0; }
+.md.reading-chat { --reading-base: 14px; }
+.md.reading-document { --reading-base: 15px; }
+.reading-size-small { --reading-offset: -1px; }
+.reading-size-large { --reading-offset: 2px; }
+.md:is(.reading-chat, .reading-document) {
+  font-size: calc(var(--reading-base) + var(--reading-offset, 0px));
+  line-height: var(--reading-leading, 1.8);
+}
+:is(.reading-chat, .reading-document, .reading-document > .reading-section) > :is(h1,h2,h3,h4) {
+  font-size: 1.09em;
+  line-height: 1.45;
+  letter-spacing: -.02em;
+  margin: 1.35em 0 .62em;
+}
+:is(.md.reading-chat, .md.reading-document, .md.reading-document > .reading-section) > h1 { font-size: 1.45em; }
+:is(.md.reading-chat, .md.reading-document, .md.reading-document > .reading-section) > h2 { font-size: 1.2em; }
+:is(.md.reading-chat, .md.reading-document, .md.reading-document > .reading-section) > :first-child { margin-top: 0; }
+:is(.md.reading-chat, .md.reading-document, .md.reading-document > .reading-section) > :not(:last-child) { margin-bottom: var(--reading-gap, .75em); }
+.md:is(.reading-chat, .reading-document) :is(pre,blockquote) { border-radius: var(--reading-radius, 10px); }
+.md:is(.reading-chat, .reading-document) blockquote {
+  background: color-mix(in srgb, var(--accent-soft) 48%, transparent);
+  border-left-color: var(--accent);
+  color: inherit;
+  padding: .55em .85em;
+}
+.md:is(.reading-chat, .reading-document) blockquote > :last-child { margin-bottom: 0; }
+.md:is(.reading-chat, .reading-document) :is(code, table) { font-size: .93em; }
+.md:is(.reading-chat, .reading-document) pre { font-size: .9em; padding: .85em; }
+.md:is(.reading-chat, .reading-document) pre code { font-size: inherit; }
+.md:is(.reading-chat, .reading-document) table { border-collapse: separate; border-spacing: 0; }
+.md:is(.reading-chat, .reading-document) :is(td, th) {
+  padding: var(--reading-cell, .34em .75em);
+  border-width: 0 1px 1px 0;
+}
+.md:is(.reading-chat, .reading-document) tr > :first-child { border-left-width: 1px; }
+.md:is(.reading-chat, .reading-document) thead th { border-top-width: 1px; }
+.md:is(.reading-chat, .reading-document) thead { background: var(--code); }
+.md:is(.reading-chat, .reading-document) thead th:first-child { border-top-left-radius: var(--reading-radius, 10px); }
+.md:is(.reading-chat, .reading-document) thead th:last-child { border-top-right-radius: var(--reading-radius, 10px); }
+.md:is(.reading-chat, .reading-document) tbody tr:last-child td:first-child { border-bottom-left-radius: var(--reading-radius, 10px); }
+.md:is(.reading-chat, .reading-document) tbody tr:last-child td:last-child { border-bottom-right-radius: var(--reading-radius, 10px); }
+
+.md:is(.reading-soft,.reading-book) :is(h2) { border-left: 4px solid var(--reading-accent, var(--accent)); padding-left: .55em; }
+.md:is(.reading-chat,.reading-document,.reading-palette) {
+  --md-bold: var(--reading-accent, var(--accent));
+  --md-italic: var(--reading-accent, var(--accent));
+}
+.md:is(.reading-chat,.reading-document,.reading-palette) :is(h1,h2,h3,h4,h5,h6) {
+  color: var(--reading-accent, var(--accent));
+}
+.md.reading-book { max-width: 720px; margin-inline: auto; }
+.md:is(.reading-chat,.reading-document) ul { padding-inline-start: 1.55em; }
+.md:is(.reading-chat,.reading-document) ol { padding-inline-start: max(1.8em, var(--list-indent, 4ch)); }
+.md:is(.reading-chat,.reading-document) li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
+.md.reading-document > .reading-section > :last-child { margin-bottom: 0; }
+.md.reading-dev { --reading-leading: 1.6; --reading-gap: .44em; --reading-radius: 4px; --reading-cell: .18em .55em; }
+.md.reading-dev :is(h1,h2,h3) { font-family: var(--mono); }
+.md.reading-cards { --reading-radius: 12px; }
+.reading-samples .md.reading-chat.reading-cards,
+.md.reading-cards > .reading-section,
+.post:has(> .main > .reading-chat.reading-cards) {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  background: var(--col);
+}
+.md.reading-cards > .reading-section { margin-block: 1em; }
+.md.reading-cards > .reading-section:first-child { margin-top: 0; }
+.md.reading-cards > .reading-section:last-child { margin-bottom: 0; }
+.post:has(> .main > .reading-chat.reading-cards) { margin: 12px; }
+.post.user:has(> .main > .reading-chat.reading-cards) {
+  background: color-mix(in srgb, var(--accent-soft) 46%, var(--col));
+}
+.post:hover:has(> .main > .reading-chat.reading-cards) { background: var(--hover); }
+.post:is(.selected,.picked):has(> .main > .reading-chat.reading-cards) {
+  border-color: var(--accent);
+  background: var(--sel);
+}
+.post:has(> .main > .reading-chat.reading-cards)::before,
+.post:has(> .main > .reading-chat.reading-cards) > .av-wrap::before,
+.post:has(> .main > .reading-chat.reading-cards) > .av-wrap::after { display: none; }
+@media (max-width: 600px) {
+  .reading-samples .md.reading-chat.reading-cards,
+  .md.reading-cards > .reading-section,
+  .post:has(> .main > .reading-chat.reading-cards) { padding: 11px; }
+  .post:has(> .main > .reading-chat.reading-cards) { margin: 8px; }
+}
+.reading-settings .select-trigger { width: 100%; }
+.md.reading-dev h2::before { content: '## '; color: var(--muted); }
+.md.reading-dev :is(th, td) { font-family: var(--mono); }
+
+.md:is(.reading-chat, .reading-document) .markdown-copy-block:has(> table) {
+  container-type: inline-size;
+}
+.md:is(.reading-chat, .reading-document) .markdown-copy-block :is(td, th) {
+  padding-inline: clamp(.3em, 1.25cqi, .75em);
+}
+.md:is(.reading-chat, .reading-document) td[data-measurement] { white-space: nowrap; }

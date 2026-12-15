@@ -3,7 +3,7 @@ import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
 import { Bot, ShieldCheck, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
-import { type CSSProperties, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, modelMatches, effortNote, engineOf, modelTagsOf } from '../../shared/compose.ts';
 import { modelShort, projectColor } from './projects.ts';
 import type { HubEvent, Project, TaskView } from './types.ts';
@@ -14,8 +14,8 @@ import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, defaultEffort, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
-  phone?: boolean; menuOpen?: boolean;
+export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, defaultEffort, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+  filter?: ReactNode; phone?: boolean; menuOpen?: boolean;
   accountMenuSlot?:HTMLDivElement|null; onAccountChosen?:()=>void;
   task: TaskView | undefined; project: Project | undefined; model: string | undefined; defaultEffort?: string; events: HubEvent[];
   now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (button: HTMLButtonElement) => void;
@@ -133,9 +133,9 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
         {move.error && <p role="alert">{move.error}</p>}
       </form>}
     </>}
-      meta={task && (workdir || !isNote) && <>
+      meta={<>
           {workdir && <span className="workdir"><code dir="ltr">{workdir}</code></span>}
-          {!isNote && <>
+          {task && !isNote && <>
             <span title={`모델은 ${ENGINES.map((e) => `${modelTagsOf(e)}(${ENGINE_LABEL[e]})`).join(', ')}, effort는 #low … #max(${effortNote()}) 태그로 바꿉니다`}>
               {ENGINE_LABEL[engineOf(task.engine)]}{model ? ` · ${modelShort(model)}` : ''}
               {/* Switched by a tag, but no turn has run on it yet. */}
@@ -148,6 +148,9 @@ export function ThreadHead({ phone, menuOpen, accountMenuSlot, onAccountChosen, 
             {task.source === 'external' ? <span>외부 세션</span>
               : task.runner_id ? <span title={`러너 ID: ${task.runner_id}`}>러너 {task.runner_label ?? task.runner_id} · {task.runner_connected ? '연결됨' : '연결 대기 · 마지막 확인 상태'}</span>
               : <span>러너 {task.source === null ? '미지정' : '정보 없음'}</span>}
+          </>}
+          {filter}
+          {task && !isNote && <>
             {!!task.delivery_pending && <span>러너 미수신 {task.delivery_pending}개</span>}
             {!task.live && !task.delivery_pending && task.runner_connected !== false && task.source !== 'external' && <span title="세션이 닫혀 있습니다. 메시지를 전송하면 이어서 다시 시작합니다.">세션 닫힘</span>}
           </>}

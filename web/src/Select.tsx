@@ -16,9 +16,9 @@ function optionsOf(children:ReactNode,disabled=false):Option[] {
 }
 function textOf(node:ReactNode):string {return Children.toArray(node).map(child=>isValidElement<{children?:ReactNode}>(child)?textOf(child.props.children):String(child)).join('');}
 
-type Props=SelectHTMLAttributes<HTMLSelectElement>&{onValueChange?:(value:string)=>void;searchable?:boolean;icon?:ReactNode;footer?:ReactNode;optionsClassName?:string};
+type Props=SelectHTMLAttributes<HTMLSelectElement>&{notifyReselect?:boolean;onValueChange?:(value:string)=>void;searchable?:boolean;icon?:ReactNode;footer?:ReactNode;optionsClassName?:string};
 /** A single-value picker that forwards selections through onChange or onValueChange. */
-export function Select({children,className='',autoFocus,id,searchable,icon,footer,optionsClassName='',onValueChange,...props}:Props) {
+export function Select({children,className='',autoFocus,id,searchable,icon,footer,optionsClassName='',onValueChange,notifyReselect,...props}:Props) {
   const generated=useId(),listId=generated+'-list',valueId=generated+'-value';
   const typed=useRef({text:'',time:0});
   const native=useRef<HTMLSelectElement>(null),trigger=useRef<HTMLButtonElement>(null),menu=useRef<HTMLDivElement>(null),search=useRef<HTMLInputElement>(null);
@@ -46,7 +46,7 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
   };
   const choose=(value:string)=>{
     const option=options.find(o=>o.value===value);if(!option||option.disabled||native.current?.matches(':disabled'))return;
-    if(value===selected){close(true);return;}
+    if(value===selected&&!notifyReselect){close(true);return;}
     if(onValueChange)onValueChange(value);
     else if(native.current){native.current.value=value;native.current.dispatchEvent(new Event('change',{bubbles:true}));}
     close(true);

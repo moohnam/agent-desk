@@ -1,3 +1,4 @@
+import { useReadingClass } from './reading.ts';
 import { ReadingPane, markReferenceScroll } from './ReadingPane.tsx';
 import { DocumentPreview } from './DocumentPreview.tsx';
 import { documentLinkKey, openLink } from './documentLinks.ts';
@@ -15,6 +16,7 @@ import type { HubEvent, TaskView } from './types.ts';
 const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
   event: HubEvent; task: TaskView; onError: (message: string) => void;
 }) {
+  const reading = useReadingClass('document');
   const p = event.payload;
   const markdown = event.kind === 'assistant' || event.kind === 'update' || event.kind === 'user';
   const open = useMemo(() => openLink(task.id, onError), [task.id, onError]);
@@ -25,7 +27,7 @@ const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
       {markdown && typeof p.text === 'string' && p.text && <CopyButton text={p.text} label="메시지 Markdown 원문 복사" onNotice={onError} />}
     </div>
     {markdown
-      ? <div className="body md" data-selection-task={task.kind!=='note'&&event.kind==='assistant'?task.id:undefined} data-selection-event={event.id}><Markdown text={String(p.text ?? '')} emoji={!p.request} mentions={event.kind === 'user'} taskId={task.id} onLocalLink={open} onNotice={onError} /></div>
+      ? <div className={'body md ' + reading} data-selection-task={task.kind!=='note'&&event.kind==='assistant'?task.id:undefined} data-selection-event={event.id}><Markdown sections text={String(p.text ?? '')} emoji={!p.request} mentions={event.kind === 'user'} taskId={task.id} onLocalLink={open} onNotice={onError} /></div>
       : event.kind === 'approval'
         ? <><strong>{p.toolName}</strong><pre>{JSON.stringify(p.input, null, 2)}</pre></>
         : <div className="body">{String(p.text ?? p.detail?.message ?? '')}</div>}

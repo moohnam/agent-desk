@@ -1,4 +1,5 @@
 import { setRememberEditorHeight, useEditorHeight } from './editorHeight.ts';
+import { ReadingSettings } from './ReadingSettings.tsx';
 import { Select } from './Select.tsx';
 import { useConfirm } from './useConfirm.tsx';
 import { useDiffWrap, setDiffWrap } from './diffWrap.ts';
@@ -90,6 +91,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
       <div className="settings-pages">
         {notice&&<p className="muted small" role="status">{notice}</p>}
         <section className="settings-content" hidden={section!=='appearance'} aria-label="화면·입력">
+          {panel('appearance', '읽기 스타일', '고정창 스타일은 고정한 메시지와 Markdown 파일에 함께 적용됩니다. 모든 영역은 기본적으로 기존 스타일을 사용합니다.', <ReadingSettings/>)}
           <label className="settings-row"><span><strong>조절한 입력창 높이 기억</strong><span className="muted small">입력창 용도별 높이를 이 기기에 저장해 다시 사용할 때 적용합니다.</span></span><input aria-label="조절한 입력창 높이 기억" type="checkbox" checked={editorHeight.remember} onChange={event=>setRememberEditorHeight(event.target.checked)}/></label>
           <label className="settings-row"><strong>코드 diff 긴 줄 자동 줄바꿈</strong><input aria-label="코드 diff 긴 줄 자동 줄바꿈" type="checkbox" checked={diffWrap} onChange={e=>setDiffWrap(e.target.checked)}/></label>
           <label className="settings-row"><span><strong>Enter로 전송</strong><span className="muted small">새 작업과 스레드 입력창에서 Enter로 전송하고 Shift+Enter로 줄을 바꿉니다. ⌘/Ctrl+Enter도 사용할 수 있습니다.</span></span><input aria-label="Enter로 전송" type="checkbox" checked={enterSends} onChange={e=>setEnterSends(e.target.checked)}/></label>

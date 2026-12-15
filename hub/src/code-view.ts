@@ -225,7 +225,6 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
   const changed: CodeViewResult['files'] = [];
   for(let i=0;i<status.length;i+=2)changed.push({path:status[i+1],status:status[i]==='A'?'added':status[i]==='D'?'deleted':'modified'});
   const untracked = commit || baseId ? [] : (await git(['ls-files','--others','--exclude-standard','-z','--',...pathspec])).split('\0').filter(Boolean);
-  if(changed.length+untracked.length>1000) throw new HttpError(413,'변경 파일이 1,000개를 넘습니다. 작업 범위를 줄여 주세요');
   const files: CodeViewResult['files'] = [...changed,...untracked.map(path=>({path,status:'untracked' as const}))];
   const numstat=await git(['diff','--no-ext-diff','--no-textconv','--no-renames','--numstat','-z','--relative',...comparison,'--',...pathspec]);
   const byPath=new Map(changed.map(file=>[file.path,file]));

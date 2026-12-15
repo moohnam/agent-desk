@@ -1910,7 +1910,16 @@ export function App() {
       <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className={`thread${permissionContext?.taskId===threadTask?' permission-open':''}`}
         focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && projectColor(threadTaskView.project_id)}
         onMouseDown={() => { press(); setActive(i); setQueueActive(false); }}>
-        <ThreadHead phone={phone} menuOpen={menu?.colId === col.id} accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
+        <ThreadHead filter={
+          <div className="thread-filter" role="group" aria-label="스레드 내용 필터">
+            <Select aria-label="스레드 내용" value={threadFilter} onValueChange={value=>changeThreadFilter(value as ThreadFilter)} title="' 다음 필터 · Shift+' 이전 필터">
+              {THREAD_FILTERS.map(filter=><option key={filter.value} value={filter.value}>{filter.label}</option>)}
+            </Select>
+            {
+              threadFilter !== 'all' && <span role="status" title="불러온 대화 기준">{visibleThreadPosts.length}/{threadPosts.length}</span>
+            }
+          </div>
+        } phone={phone} menuOpen={menu?.colId === col.id} accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
           onMoved={() => { if (threadTaskView) void hub.refresh(true, splitId(threadTaskView.id)[0]).catch(e => setToast(String(e))); }}
           model={threadTask ? models.get(threadTask)?.model : undefined} defaultEffort={threadTask ? models.get(threadTask)?.effort : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
           onClose={closeThread} onPin={() => threadTask && pinTask(threadTask)}
@@ -1926,12 +1935,6 @@ export function App() {
             const r = button.getBoundingClientRect();
             setMenu(current => phone && current?.colId === col.id ? null : { colId: col.id, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
           }} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
-        <div className="thread-filter" role="group" aria-label="스레드 내용 필터">
-          <Select aria-label="스레드 내용" value={threadFilter} onValueChange={value=>changeThreadFilter(value as ThreadFilter)} title="' 다음 필터 · Shift+' 이전 필터">
-            {THREAD_FILTERS.map(filter=><option key={filter.value} value={filter.value}>{filter.label}</option>)}
-          </Select>
-          <span role="status">{visibleThreadPosts.length} / {threadPosts.length}개 · 불러온 대화 기준</span>
-        </div>
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
           onPointerDown={() => { threadInteracted.current = true; }}
           onTouchStart={() => { threadInteracted.current = true; }}

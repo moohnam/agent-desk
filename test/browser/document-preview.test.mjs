@@ -58,6 +58,7 @@ async function fixture(message){
     }
     if(url.pathname==='/api/preview/text')body=await cache.textPage(input.id,input.before,'fixture');
     if(url.pathname==='/api/preview/interactive'){state.activations++;body=await cache.interactive(input.id,input.version,'fixture')}
+    if(url.pathname==="/api/updates")body={...body,targets:[]};
     if(url.pathname==='/api/removals')body=[];
     if(url.pathname==='/api/prompt-templates'){if(req.method==='PUT')state.templates={...input,revision:'saved'};body=state.templates;}
     if(url.pathname.endsWith('/messages')){state.sends.push({path:url.pathname,...input});body={task_id:url.pathname.split('/')[3]};}
@@ -383,6 +384,11 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
  }finally{await browser?.close();await f.close()}
 });
 
+async function selectChartAxes(card,x=1,y=2){
+ await card.$eval('thead th:nth-child('+x+')',el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2})));
+ await card.$eval('thead th:nth-child('+y+') button',el=>el.click());
+}
+
 test('CSV and Markdown tables share axis selection and preserve the original table', {timeout:45_000}, async()=>{
  const f=await fixture();let browser;
  f.state.texts['chart.csv']='city,2024,2025\nA,10,-5\nB,20,12';
@@ -396,7 +402,11 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
    await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
    const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.textContent.includes('그래프 보기')),{},href);
    await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 보기').click());
-   await card.evaluate(el=>el.querySelector('fieldset input:last-of-type')?.focus());
+   assert.equal(await card.$('.chart-header-x-badge, fieldset input:checked, svg[role="img"]'),null);
+   assert.equal(await card.$('.chart-settings'),null);
+   await (await card.$('.chart-settings-toggle')).click();
+   assert.equal(await card.$eval('.chart-axis-selects select',el=>el.value),'');
+   await selectChartAxes(card);
    assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),2);
    await card.evaluate(el=>[...el.querySelectorAll('fieldset input')].at(-1).click());
    assert.equal(await card.evaluate(el=>el.querySelectorAll('svg[role="img"] rect').length),4);
@@ -408,6 +418,11 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'scores.tsv'}})));
   const scores=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent==='scores.tsv'&&el.textContent.includes('그래프 보기')));
   await scores.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 보기').click());
+  assert.equal(await scores.$('.chart-header-x-badge, fieldset input:checked, svg[role="img"]'),null);
+  await (await scores.$('.chart-settings-toggle')).click();
+  await chooseSelect(page,await scores.$('select'),'1');
+  assert.equal(await scores.$('svg[role="img"]'),null);
+  await scores.$eval('fieldset input',el=>el.click());
   assert.equal(await scores.evaluate(el=>el.querySelector('select').selectedOptions[0].textContent),'City');
   assert.deepEqual(await scores.evaluate(el=>[...el.querySelectorAll('svg[role="img"] rect title')].map(t=>t.textContent)),
    ['A · Score · 10','B · Score · 20']);
@@ -426,6 +441,8 @@ test('thirteen chart series have distinct colors that match their legends',async
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'palette.csv'}})));
   const toggle=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card button')].find(b=>b.textContent==='그래프 보기'));
   await toggle.evaluate(b=>b.click());
+  await page.click('.chart-settings-toggle');
+  await chooseSelect(page,'.document-card select','0');
   for(const box of await page.$$('.document-card fieldset input:not(:checked)')) await box.click();
   const readColors=()=>page.$eval('.document-card svg[role="img"]',svg=>{
    const series=[...svg.querySelectorAll('g')].map(group=>{
@@ -433,7 +450,7 @@ test('thirteen chart series have distinct colors that match their legends',async
     return [mark.querySelector('title').textContent.split(' · ')[1],getComputedStyle(mark).fill,
       line ? getComputedStyle(line).stroke : getComputedStyle(mark).fill];
    });
-   const legend=[...svg.nextElementSibling.querySelectorAll('span > span')].map(dot=>[dot.parentElement.textContent.slice(1).trim(),getComputedStyle(dot).color]);
+   const legend=[...svg.closest('.table-chart-controls').querySelectorAll('.chart-legend > span > span')].map(dot=>[dot.parentElement.textContent.slice(1).trim(),getComputedStyle(dot).color]);
    return {series,legend};
   });
   const checkColors=async(expected)=>{
@@ -468,11 +485,12 @@ test('grouped values and numeric line coordinates match the source table', {time
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'measurements.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');
-  await page.click(panel+' button');
+  await selectChartAxes(await page.$(panel));
   const bars=await page.$$eval(panel+' svg rect',nodes=>nodes.map(node=>({title:node.textContent,x:node.x.baseVal.value})));
   assert.deepEqual(bars.map(bar=>bar.title),['100 · sales · 1,200','0 · sales · 900','1 · sales · 950']);
   assert.ok(Math.abs((bars[2].x-bars[1].x)-(bars[1].x-bars[0].x))<0.01);
   assert.match(await page.$eval(panel,el=>el.innerText),/범위 0 ~ 1200/);
+  await page.click(panel+' .chart-settings-toggle');
   await chooseSelect(page,panel+' select:has(option[value="line"])','line');
   const positions=()=>page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>node.cx.baseVal.value));
   const [start,one,end]=await positions();
@@ -499,7 +517,8 @@ test('missing X cells keep numeric line spacing, and missing Y cells break the l
   await page.goto(f.origin);await page.waitForSelector('[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'missing.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
-  await page.waitForSelector(panel+' tbody td');await page.click(panel+' button');
+  await page.waitForSelector(panel+' tbody td');await selectChartAxes(await page.$(panel));
+  await page.click(panel+' .chart-settings-toggle');
   await chooseSelect(page,panel+' select:has(option[value="line"])','line');
   const points=await page.$$eval(panel+' svg circle',nodes=>nodes.map(node=>[node.textContent,node.cx.baseVal.value]));
   assert.deepEqual(points.map(([title])=>title),['-100 · reading · -5','-99 · reading · 2','100 · reading · 8']);
@@ -791,6 +810,7 @@ test('table headers toggle chart columns in Markdown, CSV and TSV without hiding
    const header=await card.$('thead th:nth-child(3)');
    assert.equal(await header.$$eval('button[aria-pressed]',els=>els.length),1,'a numeric header exposes its series toggle');
    assert.equal(await card.$eval('thead th:first-child button',el=>el.disabled),true,'the X column is not a Y toggle');
+   await selectChartAxes(card);
    await header.evaluate(el=>el.click());
    await page.waitForFunction(el=>el.querySelectorAll('svg[role="img"] rect').length===4,{},card);
    assert.equal(await card.$$eval('tbody tr',els=>els.length),2,'the source table remains available beside the graph');
@@ -800,6 +820,7 @@ test('table headers toggle chart columns in Markdown, CSV and TSV without hiding
    assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'false');
    await page.keyboard.press('Space');
    assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),4);
+   await (await card.$('.chart-settings-toggle')).click();
    await card.evaluate(el=>[...el.querySelectorAll('fieldset input')].at(-1).click());
    assert.equal(await header.$eval('button[aria-pressed]',el=>el.getAttribute('aria-pressed')),'false','checkbox changes also update the header');
    await header.evaluate(el=>el.click());
@@ -837,6 +858,7 @@ test('header series identity survives duplicate names, axis changes and large so
   await page.goto(f.origin);await page.waitForSelector('[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'duplicate.csv'}})));
   const card=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent==='duplicate.csv'&&el.querySelectorAll('thead th').length===4));
+  await selectChartAxes(card);
   await card.$eval('thead th:nth-child(3)',el=>el.click());
   const selected=()=>card.$$eval('thead th button[aria-pressed]',els=>els.map(el=>el.getAttribute('aria-pressed')));
   assert.deepEqual(await selected(),['false','true','true','false']);
@@ -845,6 +867,7 @@ test('header series identity survives duplicate names, axis changes and large so
   assert.deepEqual(await selected(),['false','false','true','false']);
   assert.equal(await card.$$eval('svg[role="img"] rect',els=>els.length),100);
   assert.equal(await card.$eval('thead th:last-child button',el=>el.disabled),true);
+  await (await card.$('.chart-settings-toggle')).click();
   const x=await card.$('select');await chooseSelect(page,x,'2');
   assert.equal(await card.$eval('thead th:nth-child(3) button',el=>el.disabled),false,'a numeric X column can move to Y');
   assert.equal(await card.$$eval('svg[role="img"]',els=>els.length),0);
@@ -872,10 +895,13 @@ test('composite X axes follow header right clicks, ordering and axis moves acros
    const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.querySelectorAll('thead th').length===4),{},href);
    const right=async n=>{const head=await card.$(`thead th:nth-child(${n})`);const b=await head.boundingBox();await page.mouse.click(b.x+3,b.y+3,{button:'right'});};
    const labels=()=>card.$$eval('svg[role="img"] text',els=>els.map(e=>e.textContent));
+   await selectChartAxes(card,1,3);
    await right(2);
    await page.waitForFunction(el=>el.querySelectorAll('svg[role="img"] rect').length===4,{},card);
    assert.deepEqual(await labels(),['2026 · 1분기','2026 · 2분기','2027 · (빈 값)','2026 · 1분기'],href);
    assert.ok(await card.$eval('thead th:nth-child(2)',el=>el.textContent.includes('X2')));
+   const settings=await card.$('.chart-settings-toggle');
+   await settings.focus();await page.keyboard.press('Enter');
    const move=await card.$('button[aria-label*="2열"][aria-label*="앞으로"]');assert.ok(move,'X ordering has a keyboard-accessible control');
    await move.focus();await page.keyboard.press('Enter');
    assert.deepEqual(await labels(),['1분기 · 2026','2분기 · 2026','(빈 값) · 2027','1분기 · 2026']);
@@ -912,10 +938,12 @@ test('long composite labels keep bounded ticks and complete accessible values',a
   const page=await browser.newPage();await page.setViewport({width:390,height:844});await page.goto(f.origin);await page.waitForSelector('[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'long-axis.csv'}})));
   await page.waitForSelector('.document-card thead th');
+  await selectChartAxes(await page.$('.document-card'),1,3);
   await page.$eval('.document-card thead th:nth-child(2)',el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2})));
   await page.waitForSelector('.document-card svg[role="img"]');
   const axis=await page.$eval('.document-card svg[role="img"]',svg=>({height:svg.viewBox.baseVal.height,tspans:[...svg.querySelectorAll('text')].map(t=>t.querySelectorAll('tspan').length),label:svg.querySelector('text').getAttribute('aria-label'),title:svg.querySelector('rect title').textContent}));
   assert.ok(axis.height<=211);assert.ok(axis.tspans.every(n=>n<=3));assert.equal(axis.label,long+' · 1분기');assert.ok(axis.title.includes(long));
+  await page.tap('.chart-settings-toggle');
   assert.ok(await page.$eval('.chart-axis-selects',el=>{const b=el.getBoundingClientRect();return [...el.querySelectorAll('.select-trigger')].every(t=>t.getBoundingClientRect().right<=b.right+1);}), 'long column names keep X selectors inside the mobile controls');
  }finally{await browser?.close();await f.close()}
 });
@@ -991,7 +1019,8 @@ test('unit-valued Y columns can be selected before or after X by clicking the he
    await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
    const card=await page.waitForFunction(h=>[...document.querySelectorAll('.document-card')].find(c=>c.querySelector('strong')?.textContent===h && c.querySelector('.chart-header')),{},href);
    const day=await card.$('th:first-child'), memory=await card.$('th:nth-child(2) button'), cpu=await card.$('th:nth-child(3) button');
-   if(href.endsWith('.csv')){await memory.click();await day.click({button:'right'});}
+   assert.equal(await card.$('.chart-header-x-selected, .chart-header-selected'),null);
+   if(href.endsWith('.csv')){await memory.click();assert.equal(await card.$('.chart-header-x-badge, svg[role="img"]'),null);await day.click({button:'right'});}
    else {await day.click({button:'right'});await memory.click();}
    const graph=await card.$('svg[aria-label="Memory 그래프 · Y축 KB"]');
    assert.ok(graph,'one click per axis is sufficient in either order');
@@ -1007,6 +1036,288 @@ test('unit-valued Y columns can be selected before or after X by clicking the he
    await cpu.click({button:'right'});
    assert.equal(await card.$eval('th:nth-child(3) .chart-header-x-badge',b=>b.textContent),'X2');
    assert.equal(await cpu.evaluate(b=>b.getAttribute('aria-pressed')),'false');
+   assert.equal(await card.$$eval('.chart-settings-toggle',els=>els.length),1);
+   assert.equal(await card.$('.table-chart-controls select'),null);
+   await (await card.$('.chart-settings-toggle')).click();
+   await chooseSelect(page,await card.$('.chart-settings select:has(option[value="line"])'),'line');
+   await (await card.$('.chart-settings-toggle')).click();
+   assert.equal(await card.$('.chart-settings'),null);
+   assert.equal(await card.$$eval('svg[role="img"] circle',els=>els.length),4);
+   await (await card.$('.chart-settings-toggle')).click();
+   assert.equal(await card.$eval('select:has(option[value="line"])',el=>el.value),'line');
   }
  }finally{await browser?.close();await f.close()}
+});
+
+test('reading styles preview, follow chat, persist and sync without resetting document axes', {timeout:45_000}, async()=>{
+ const content='## 제목\n\n본문 **강조 *중첩***\n\n- 첫 항목\n- 다음 항목\n\n999. 순서\n1000. 계속\n\n## 결과\n\n> 인용문';
+ const f=await fixture(content);
+ f.state.texts['read.md']=content+'\n\n| 항목 | 시간 |\n| --- | --- |\n| A | 10 |\n| B | 20 |';
+ let browser;
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();
+  await page.setViewport({width:1440,height:960});
+  await page.goto(f.origin);
+  const chat='.thread [data-post] .reading-chat',doc='.document-card .reading-document';
+  await page.waitForSelector('[data-post] .body.md');
+  assert.equal(await page.$('[data-post] .reading-chat'),null);
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'read.md'}})));
+  await page.waitForSelector('.document-card .reading-classic th');
+  await page.waitForSelector('.thread [data-post] .reading-classic');
+  const card=await page.$('.document-card');
+  await card.evaluate(el=>[...el.querySelectorAll('button')].find(b=>b.textContent==='그래프 보기').click());
+  await (await card.$('.chart-settings-toggle')).click();
+  await selectChartAxes(card);
+  await page.$eval('.thread .post.assistant [aria-label="이 글 고정"]',el=>el.click());
+  const pinned='.reference-body .reading-document';
+  await page.waitForSelector('.reference-body .md');
+  assert.ok(await page.$('.reference-body .reading-classic'));
+  const settings=await browser.newPage();
+  await settings.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}]);
+  await settings.setViewport({width:1100,height:900});
+  await settings.goto(f.origin);
+  await (await settings.waitForSelector('.settings-button')).click();
+  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  const pick=(i,v)=>chooseSelect(settings,'.reading-settings label:nth-child('+i+') select',v);
+  const typography=()=>page.$eval(doc,el=>['h2','p','strong','blockquote'].map(selector=>{
+   const css=getComputedStyle(el.querySelector(selector));
+   return [css.fontFamily,css.fontSize,css.lineHeight,css.color];
+  }));
+  assert.deepEqual(await settings.$$eval('.reading-settings select',els=>els.map(el=>el.value)),['classic','classic','classic','normal','default']);
+  await pick(1,'soft');
+  await page.waitForSelector(chat+'.reading-soft');
+  assert.ok(await page.$('.reference-body .reading-classic'));
+  assert.ok(await page.$('.document-card .reading-classic'));
+  await pick(2,'same');
+  await page.waitForSelector(doc+'.reading-soft th');
+  await page.waitForSelector(pinned+'.reading-soft');
+  const soft=await typography();
+  for(const style of ['book','dev','cards','soft']){
+   await pick(1,style);
+   for(const target of [chat,doc,pinned])await page.waitForSelector(target+'.reading-'+style);
+   if(style==='book'){
+    assert.deepEqual(await typography(),soft);
+    for(const selector of [doc,chat])assert.equal(await page.$eval(selector,el=>getComputedStyle(el).maxWidth),'720px');
+   }
+   if(style==='cards'){
+    assert.equal(await page.$$eval(doc+' > .reading-section',els=>els.length),2);
+    assert.ok(await page.$(doc+' > .reading-section:has(h2):has(p):has(ul):has(ol)'));
+    assert.ok(await page.$(doc+' > .reading-section:has(blockquote):has(table)'));
+    assert.ok(await page.$eval(chat,el=>getComputedStyle(el.closest('.post')).borderRadius==='16px' &&
+      [...el.querySelectorAll(':scope > :is(h2,p,ul,ol)')].every(block=>getComputedStyle(block).borderTopWidth==='0px')));
+    for(const selector of [doc,chat])assert.ok(await page.$eval(selector,el=>{
+     const list=el.querySelector('ol'),css=getComputedStyle(list);
+     return list.start===999 && parseFloat(css.paddingInlineStart)>parseFloat(css.fontSize)*3;
+    }));
+   }
+   assert.equal(await settings.$$eval('.reading-samples .reading-'+style,els=>els.length),2);
+  }
+  assert.equal(await settings.$eval('html',el=>el.dataset.theme),'dark');
+  await pick(2,'classic');
+  for(const target of ['.reference-body','.document-card']){
+   await page.waitForSelector(target+' .reading-classic');
+   assert.equal(await page.$eval(target+' .reading-classic h2',el=>getComputedStyle(el).fontSize),'14px');
+  }
+  assert.ok(await page.$(chat+'.reading-soft'));
+  await pick(1,'classic');
+  await page.waitForSelector('.thread [data-post] .reading-classic');
+  await pick(2,'cards');
+  await page.waitForSelector(pinned+'.reading-cards');
+  await page.waitForSelector(doc+'.reading-cards');
+  assert.equal(await page.$$eval(pinned+' > .reading-section',els=>els.map(el=>getComputedStyle(el).borderRadius).join(',')),'16px,16px');
+  assert.ok(await page.$('.thread [data-post] .reading-classic'));
+  await pick(2,'book');
+  await pick(1,'dev');
+  await pick(4,'large');
+  await page.waitForSelector(doc+'.reading-book.reading-size-large');
+  await page.waitForSelector(pinned+'.reading-book.reading-size-large');
+  assert.equal(await page.$eval(pinned,el=>getComputedStyle(el).maxWidth),'720px');
+  await page.waitForSelector(chat+'.reading-dev.reading-size-large');
+  assert.equal(await page.$eval(chat,el=>getComputedStyle(el).fontSize),'16px');
+  assert.equal(await page.$eval(doc,el=>getComputedStyle(el).fontSize),'17px');
+  assert.ok(await card.$('svg[role="img"]'));
+  await settings.reload();
+  await settings.waitForSelector('[data-post] .body.md');
+  assert.equal(await settings.$('[data-post] .reading-chat'),null);
+  assert.equal(await settings.$eval('[data-post] .body.md',el=>getComputedStyle(el).fontSize),'14px');
+  await settings.click('.settings-button');
+  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  assert.deepEqual(await settings.$$eval('.reading-settings select',els=>els.map(el=>el.value)),['dev','book','classic','large','default']);
+  const feed='.deck .group [data-post] .body.md';
+  await pick(3,'cards');
+  await page.waitForSelector(feed+'.reading-column.reading-cards');
+  assert.equal(await page.$eval(feed,el=>getComputedStyle(el.closest('.post')).borderRadius),'16px');
+  assert.ok(await page.$(chat+'.reading-dev'));
+  assert.ok(await page.$(pinned+'.reading-book'));
+  assert.ok(await page.$(doc+'.reading-book'));
+  await settings.reload();
+  await settings.waitForSelector(feed+'.reading-column.reading-cards');
+  const post='.deck .group .post.assistant:not(.selected):has(.reading-cards)';
+  await settings.mouse.move(0,0);
+  const background=()=>settings.$eval(post,el=>getComputedStyle(el).backgroundColor);
+  const initial=await background();
+  await settings.hover(post+' .ph');
+  assert.notEqual(await background(),initial);
+  await settings.mouse.move(0,0);
+  assert.equal(await background(),initial);
+  await settings.click('.settings-button');
+  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  const appColors=client=>client.evaluate(()=>{
+   const root=getComputedStyle(document.documentElement);
+   return ['--bg','--col','--accent','--run','--good','--warn','--bad'].map(key=>root.getPropertyValue(key));
+  });
+  const light=await appColors(page),dark=await appColors(settings);
+  const colors=(client,selector)=>client.$$eval(selector,els=>[...new Set(els.map(el=>getComputedStyle(el).color))]);
+  const bodyColors=()=>colors(page,':is(.thread,.reference-body,.document-card) .md :is(h2,strong,em)');
+  const quoteBorder=()=>page.$eval(pinned+' blockquote',el=>getComputedStyle(el).borderLeftColor);
+  const originalBorder=await quoteBorder();
+  assert.ok(await page.$(pinned+' strong em'));
+  assert.deepEqual(await bodyColors(),['rgb(79, 70, 229)']);
+  for(const [scheme,day,night] of [['rose','rgb(145, 57, 86)','rgb(235, 188, 186)'],['catppuccin','rgb(96, 65, 173)','rgb(180, 190, 254)'],['nord','rgb(41, 94, 120)','rgb(136, 192, 208)']]){
+   await pick(5,scheme);
+   await page.waitForSelector(pinned+'.reading-palette-'+scheme);
+   assert.deepEqual(await bodyColors(),[day]);
+   assert.equal(await quoteBorder(),originalBorder);
+   assert.deepEqual(await colors(settings,'.reading-samples .md :is(h2,strong)'),[night]);
+   assert.deepEqual(await appColors(page),light);
+   assert.deepEqual(await appColors(settings),dark);
+   assert.ok(await card.$('svg[role="img"]'));
+  }
+  await settings.reload();
+  await settings.waitForSelector(feed+'.reading-palette-nord');
+  await settings.click('.settings-button');
+  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  assert.equal(await settings.$eval('.reading-settings select[aria-label="읽기 컬러 스킴"]',el=>el.value),'nord');
+  await pick(3,'same');
+  await page.waitForSelector(feed+'.reading-column.reading-dev');
+  await pick(1,'soft');
+  await page.waitForSelector(feed+'.reading-column.reading-soft');
+  assert.ok(await page.$(doc+'.reading-book'));
+  await pick(3,'classic');
+  await pick(1,'dev');
+  await page.waitForSelector(feed+':not(.reading-chat)');
+  assert.equal(await page.$eval(feed,el=>getComputedStyle(el).fontSize),'14px');
+  assert.ok(await page.$(feed+'.reading-palette-nord'));
+  await pick(5,'default');
+  await page.waitForSelector(feed+'.reading-palette',{hidden:true});
+  assert.deepEqual(await bodyColors(),['rgb(79, 70, 229)']);
+  await settings.setViewport({width:390,height:844});
+  await pick(2,'same');
+  await page.waitForSelector(doc+'.reading-dev');
+  await page.waitForSelector(pinned+'.reading-dev');
+  assert.ok(await settings.$eval('.settings-layout',el=>el.scrollWidth<=el.clientWidth+1));
+  await settings.evaluate(()=>window.addEventListener('storage',event=>event.stopImmediatePropagation(),{capture:true}));
+  await page.evaluate(()=>localStorage.setItem('agent-desk.reading.chat','book'));
+  await pick(2,'cards');
+  await settings.reload();
+  await (await settings.waitForSelector('.post.assistant .body')).click();
+  await settings.waitForSelector(chat+'.reading-book');
+ } finally {await browser?.close();await f.close();}
+});
+
+test('reading preferences report failed writes and keep temporary choices across unrelated window changes', {timeout:45_000}, async()=>{
+ const f=await fixture('본문');
+ let browser;
+ try {
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();
+  await page.setViewport({width:1280,height:900});
+  await page.goto(f.origin);
+  await (await page.waitForSelector('.settings-button')).click();
+  await (await page.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await page.evaluate(()=>{
+   const write=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(key,value){
+    if(key==='agent-desk.reading.chat' && value==='book'){
+     Storage.prototype.setItem=write;
+     throw new DOMException('Full','QuotaExceededError');
+    }
+    return write.call(this,key,value);
+   };
+  });
+  const chat='.reading-settings label:first-child select';
+  const alert='.reading-settings [role="alert"]';
+  await chooseSelect(page,chat,'book');
+  assert.match(await page.$eval(alert,el=>el.textContent),/저장할 수.*현재 창.*스레드 대화 스타일/);
+  const peer=await browser.newPage();
+  await peer.goto(f.origin);
+  await peer.evaluate(()=>localStorage.setItem('agent-desk.reading.size','large'));
+  await page.waitForSelector('.reading-samples .reading-chat.reading-book.reading-size-large');
+  await page.bringToFront();
+  assert.ok(await page.$(alert));
+  await chooseSelect(page,chat,'book');
+  assert.equal(await page.$(alert),null);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('agent-desk.reading.chat')),'book');
+  await chooseSelect(page,chat,'cards');
+  assert.equal(await page.$(alert),null);
+  await page.reload();
+  await (await page.waitForSelector('.post.assistant .body')).click();
+  await page.waitForSelector('.thread [data-post] .reading-cards.reading-size-large');
+ } finally {await browser?.close();await f.close();}
+});
+
+test('narrow Markdown tables keep short measurements readable next to long values', {timeout:45_000}, async()=>{
+ const text='| 동작 | 전 | 후 |\n|---|---:|---:|\n| 재열기 | '+'A'.repeat(120)+' | 96 ms |\n\n| A | B | C | D |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |';
+ const columns=count=>['A','---','1'].map(value=>Array(count).fill(value).join('|')).join('\n');
+ const sample=text+'\n\n'+columns(9)+'\n\n| A | B | C | D |\n|---|---|---|---|\n| 1 | '+'X'.repeat(120)+' | **96 ms** | 12 KB |\n\n'+columns(24)+'\n\n| 항목 | 구분 |\n|---|---|\n| 1. 소프트웨어아키텍처개선작업 | 2 확인 |';
+ const f=await fixture(sample);
+ f.state.texts['narrow.md']=sample;
+ let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();
+  await page.evaluateOnNewDocument(()=>{
+   localStorage.setItem('agent-desk.reading.chat','cards');
+   localStorage.setItem('agent-desk.reading.document','same');
+   localStorage.setItem('agent-desk.reading.size','large');
+  });
+  await page.setViewport({width:1440,height:920});
+  await page.goto(f.origin);
+  await (await page.waitForSelector('.post.assistant .body')).click();
+  await page.waitForSelector('.thread [data-post] .reading-cards td');
+  const chat='[data-post] .reading-cards';
+  await page.setViewport({width:375,height:810});
+  await page.waitForFunction(selector=>document.querySelector(selector)?.clientWidth>0,{},chat);
+  const shortOverflow=await page.$eval(chat,el=>{
+   const table=el.querySelectorAll('table')[1];
+   return table.scrollWidth-table.clientWidth;
+  });
+  assert.equal(shortOverflow,0);
+  await page.setViewport({width:1440,height:920});
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'narrow.md'}})));
+  await page.waitForSelector('.document-card .reading-cards td');
+  const boundary=await page.$eval('.document-card .reading-cards',el=>{
+   const table=el.querySelectorAll('table')[2];
+   const wrapper=table.parentElement;
+   const overflows=[599,600,601].map(width=>{
+    wrapper.style.cssText='box-sizing:content-box;max-width:none;width:'+width+'px';
+    return table.scrollWidth-table.clientWidth;
+   });
+   wrapper.removeAttribute('style');
+   return overflows;
+  });
+  assert.deepEqual(boundary,[0,0,0]);
+  await page.setViewport({width:375,height:810});
+  await page.waitForSelector('.document-card .reading-cards td',{visible:true});
+  await page.waitForFunction(()=>{
+   const width=document.querySelector('.document-card .reading-cards')?.clientWidth;
+   return width>=300 && width<=window.innerWidth;
+  });
+  const result=await page.$eval('.document-card .reading-cards',el=>{
+   const [long,short,,mixed,wide,labels]=el.querySelectorAll('table');
+   const lines=cell=>{
+    const range=document.createRange();
+    range.selectNodeContents(cell);
+    return [cell.textContent,range.getClientRects().length];
+   };
+   return {
+    values:[long.querySelector('td:last-child'),mixed.querySelector('strong'),mixed.querySelector('td:last-child')].map(lines),
+    labelsWrap:[...labels.querySelectorAll('td')].every(cell=>getComputedStyle(cell).whiteSpace!=='nowrap'),
+    overflow:[el,long,short,mixed,labels].map(node=>node.scrollWidth-node.clientWidth),
+    wideScrollable:wide.scrollWidth>wide.clientWidth && getComputedStyle(wide).overflowX==='auto',
+   };
+  });
+  assert.deepEqual(result,{values:[['96 ms',1],['96 ms',1],['12 KB',1]],labelsWrap:true,overflow:[0,0,0,0,0],wideScrollable:true});
+ } finally {await browser?.close();await f.close();}
 });

@@ -1,0 +1,8 @@
+/* Accent pairs adapted for the existing light and dark reading surfaces.
+   Keep app controls, status colors and syntax highlighting on their own tokens. */
+.reading-palette-rose { --reading-accent: #913956; }
+.reading-palette-nord { --reading-accent: #295e78; }
+.reading-palette-catppuccin { --reading-accent: #6041ad; }
+:root[data-theme="dark"] .reading-palette-rose { --reading-accent: #ebbcba; }
+:root[data-theme="dark"] .reading-palette-nord { --reading-accent: #88c0d0; }
+:root[data-theme="dark"] .reading-palette-catppuccin { --reading-accent: #b4befe; }
