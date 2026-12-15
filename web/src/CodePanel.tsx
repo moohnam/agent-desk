@@ -416,6 +416,8 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     refreshRevision.current=revision+1;
     setRevision(revision+1);
   }
+  const contextNotice=(activityHandle||browse&&revision===0)?initial.opening?.notice:undefined;
+  const openingWarning=openingReason||(contextNotice?.includes('러너 연결이 끊겨')?'러너 연결이 끊겼습니다. 다시 연결한 뒤 새로고침하세요.':contextNotice?.includes('러너 업데이트')?'최근 작업을 열려면 러너를 업데이트하세요.':undefined);
   // tabIndex -1: a click on plain text in the panel keeps focus here, so its keys and Escape order still apply.
   return <aside className="code-panel" aria-label="코드뷰" tabIndex={-1} onKeyDown={e=>{
     // Portalled dialogs retain their own Escape handler on document.
@@ -459,12 +461,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     // Otherwise let the desk close this panel through its existing close action.
   }}>
     <header><strong>코드뷰</strong><button aria-label="최근 작업 열기" onClick={onRecent}>최근 작업</button><span className="code-task" title={title}>{title}</span><GithubCodeMenu taskId={taskId} onDocument={onDocument} pr={pr?.value??''} repositories={activityHandle?initial.opening?.prRepositories:undefined} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':browse?'현재 폴더와 선택한 파일 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={refreshCode}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
-    {(activityHandle||browse&&revision===0)&&initial.opening?.notice&&<p className="muted small" role="status">{initial.opening.notice}</p>}
-    {activityHandle&&initial.opening?.mode==='working'&&<p className="muted small">이 스레드에서 확인된 수정 파일 · 현재 변경 내용</p>}
-    {activityHandle&&initial.opening?.partial&&['working','ambiguous'].includes(initial.opening.mode)&&<p className="muted small" role="status">확인하지 못한 수정이 있어 파일 목록이 일부만 표시될 수 있습니다.</p>}
-    {activityHandle&&initial.opening?.evidence==='reported'&&<p className="muted small">에이전트가 등록한 작업 결과</p>}
-    {pr?.value===initial.opening?.pr&&pr&&<p className="muted small">PR의 현재 변경 내용입니다.</p>}
-    {openingReason&&<p role="alert">{openingReason} <button onClick={()=>{setWorktree(null);setDirectory('');selectLocal('','','',true);}}>작업 폴더 열기</button></p>}
+    {openingWarning&&<p className="code-opening-warning" role={openingReason?'alert':'status'}><span title={openingWarning}>{openingWarning}</span>{openingReason&&<button onClick={()=>{setWorktree(null);setDirectory('');selectLocal('','','',true);}}>작업 폴더 열기</button>}</p>}
     {initial.opening?.mode==='ambiguous'&&activityHandle&&<div role="group" aria-label="최근 작업 폴더 선택"><p>여러 작업 폴더를 수정했습니다. 열 작업을 선택해 주세요.</p>{initial.opening.choices?.map(choice=><button key={choice.id} onClick={()=>onChoose(activityHandle,choice.id)}>{choice.label}</button>)}</div>}
     <div className="code-scope-bar">
       <CodeSourceButton repo={metadata?.githubRepo} local={choices} localHint={pickerError||(browse&&pickerRequested&&!metadata?'작업 폴더의 Git 정보 확인 중…':undefined)} onOpen={()=>setPickerRequested(true)} onPick={pickSource}

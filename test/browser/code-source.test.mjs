@@ -51,6 +51,8 @@ async function fixture(deleted=false, browse=false, context, quoteSeparator){
       body=context.mode==='pr'&&input.openingContext?{root:project,head:null,files:[],opening}:{...base,...(opening.commit?{commit:opening.commit}:{}),path:'a.ts',diff,...(input.openingContext?{opening}:{})};
       if(input.openingContext&&context.notice)body.opening.notice=context.notice;
       if(input.openingContext&&context.partial)body.opening.partial=true;
+      if(input.openingContext&&context.reason)body.opening.reason=context.reason;
+      if(input.openingContext&&context.evidence)body.opening.evidence=context.evidence;
     }
     if(context&&url.pathname==='/api/github/accounts')body={accounts:[{login:'test',active:true,valid:true}],environmentToken:false};
     if(context&&url.pathname==='/api/github/diff'){context.diffRequests??=[];context.diffRequests.push(input);}
@@ -989,7 +991,7 @@ for(const scenario of ['인증 만료','조회 실패','외부 계정 전환','�
 });
 
 for(const mode of ['working','commit','pr'])test('thread context opens '+mode+' immediately and keeps manual selection',async()=>{
- const context={mode,partial:true,notice:mode==='working'?undefined:'마지막으로 확인된 작업입니다. 이후 작업은 확인되지 않았습니다.'};
+ const context={mode,partial:true,evidence:'reported',notice:'마지막으로 확인된 작업입니다. 이후 작업은 확인되지 않았습니다.'};
  const f=await fixture(false,false,context);let browser;
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
@@ -999,9 +1001,8 @@ for(const mode of ['working','commit','pr'])test('thread context opens '+mode+' 
   const diffSelector=mode==='pr'?'[aria-label="선택한 PR 파일 변경 내용"]':'[aria-label="파일 diff"]';
   await page.waitForSelector(diffSelector+' .add');
   assert.match(await page.$eval(diffSelector,node=>node.textContent),/value1 = 1/);
-  if(mode!=='working')assert.match(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지/);
-  else assert.doesNotMatch(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지/);
-  if(mode==='working')assert.match(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/확인하지 못한 수정이 있어 파일 목록이 일부만 표시될 수 있습니다/);
+  assert.doesNotMatch(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지|확인하지 못한 수정|이 스레드에서 확인된 수정 파일|에이전트가 등록한 작업 결과|PR의 현재 변경 내용/);
+  assert.equal(await page.$$eval('.code-panel > p',nodes=>nodes.length),0,'routine context adds no banner height');
   assert.ok(f.calls.some(call=>call.openingContext===true));
   assert.equal(f.calls.filter(call=>call.browseFiles&&!call.openingContext).length,0,'no intermediate folder request');
   if(mode==='pr'){
@@ -1063,5 +1064,35 @@ test('PR 렌더링 버튼은 선택 파일과 표시 버전을 전달하고 고�
   await page.locator('[aria-label="PR 파일 렌더링"]').click();
   await page.waitForFunction(()=>document.querySelector('.document-card .md h1')?.textContent==='selected PR');
   assert.equal(context.renderRequest.id,'version-1');assert.equal(context.renderRequest.path,'guide.md');assert.equal(context.renderRequest.login,'test');
+ }finally{await browser?.close();await f.close();}
+});
+
+for(const warning of ['disconnected','update','unavailable'])test('code opening keeps one compact actionable warning: '+warning,{timeout:30000},async()=>{
+ const context={mode:warning==='unavailable'?'unavailable':'working',partial:true,evidence:'reported',
+  notice:warning==='update'?'최근 작업 자동 열기에는 러너 업데이트가 필요합니다.':'마지막으로 확인된 작업입니다. 러너 연결이 끊겨 이후 작업을 확인하지 못했습니다.',
+  ...(warning==='unavailable'?{reason:'마지막 작업 폴더를 열 수 없습니다. '+('/very-long-path/'.repeat(12))}:{})};
+ const f=await fixture(false,false,context);let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(8000);await page.setViewport({width:1440,height:900});
+  await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.composeOpen','0'));
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.$eval('[data-post="20"]',node=>node.click());await page.waitForSelector('button.code-view-toggle');await page.click('button.code-view-toggle');
+  await page.waitForSelector('.code-opening-warning');
+  assert.equal(await page.$$eval('.code-panel > p',nodes=>nodes.length),1);
+  const label=await page.$eval('.code-opening-warning > span',e=>e.textContent);
+  assert.match(label,warning==='update'?/업데이트하세요/:warning==='unavailable'?/폴더를 열 수 없습니다/:/다시 연결/);
+  for(const width of [1440,390])for(const theme of ['light','dark']){
+   await page.setViewport({width,height:900});await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+   await page.waitForFunction(()=>{const width=document.querySelector('.code-panel')?.getBoundingClientRect().width;const previous=window.__codePanelWidth;window.__codePanelWidth=width;return width>300&&width===previous;},{polling:'raf'});
+   const box=await page.$eval('.code-opening-warning',e=>{const r=e.getBoundingClientRect(),text=e.querySelector('span'),probe=document.createElement('span');probe.style.color='var(--bad)';e.append(probe);const expected=getComputedStyle(probe).color;probe.remove();return {panelWidth:e.closest('.code-panel').getBoundingClientRect().width,height:r.height,width:r.width,scroll:e.scrollWidth,color:getComputedStyle(e).color,expected,whiteSpace:getComputedStyle(text).whiteSpace,title:text.title};});
+   if(process.env.CODE_NOTICE_SCREENSHOTS&&warning==='unavailable'){await mkdir('tmp',{recursive:true});await page.screenshot({path:`tmp/code-notice-${width}-${theme}.png`});}
+   assert.ok(box.height<=30,JSON.stringify(box));assert.ok(box.scroll<=Math.ceil(box.width),JSON.stringify(box));assert.equal(box.color,box.expected);assert.equal(box.whiteSpace,'nowrap');assert.equal(box.title,label);
+  }
+  if(warning==='unavailable'){
+   await page.click('.code-opening-warning button');await page.waitForSelector('.code-opening-warning',{hidden:true});
+   await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]')?.textContent.includes('파일 탐색'));
+   assert.ok(f.calls.some(call=>call.browseFiles&&!call.openingContext),'recovery still opens the working folder');
+  }
  }finally{await browser?.close();await f.close();}
 });
