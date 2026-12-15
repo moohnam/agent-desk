@@ -1,8 +1,10 @@
+import hljs from 'highlight.js/lib/common';
+import { usePaletteEnabled } from './reading.ts';
 import { parseMessageLink, openMessageLink } from './messageLinks.ts';
 import { rehypeMentions } from './markdownMentions.ts';
 import { rehypeHexColor } from './markdownHexColor.ts';
 import { scheduleLayoutRead } from './layoutBatch.ts';
-import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { isValidElement, useEffect, createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type ExtraProps, type Components } from 'react-markdown';
 import 'katex/dist/katex.min.css';
 import { MermaidBlock } from './MermaidBlock.tsx';
@@ -41,12 +43,31 @@ function useBlockCopy(node: ExtraProps['node'], label: string, content?: () => s
   return <CopyButton text={content ?? (() => source.markdown.blockSource(position))} label={label} onNotice={source.onNotice} />;
 }
 
+// Highlight only explicitly tagged, bounded code in opted-in reading surfaces.
+// Keep the original text for unknown languages and on errors.
+function ReadingCode({ children, ...props }: ComponentProps<'pre'>) {
+  const enabled = usePaletteEnabled();
+  const pre = useRef<HTMLPreElement>(null);
+  const code = isValidElement<ComponentProps<'code'>>(children) && children.type === 'code' ? children.props : null;
+  const language = code?.className?.match(/(?:^|\s)language-([\w+-]+)(?:\s|$)/)?.[1];
+  const text = typeof code?.children === 'string' ? code.children : '';
+  const [result, setResult] = useState<{ language: string; text: string; html: string }>();
+  useEffect(() => {
+    if (!enabled || !language || !text || text.length > 32768 || !pre.current?.closest('.md.reading-palette')) return;
+    try {
+      if (hljs.getLanguage(language)) setResult({ language, text, html: hljs.highlight(text, { language }).value });
+    } catch { /* Keep plain code. */ }
+  }, [enabled, language, text]);
+  return <pre {...props} ref={pre}>{enabled && result && result.text === text && result.language === language
+    ? <code className={code?.className} dangerouslySetInnerHTML={{ __html: result.html }} /> : children}</pre>;
+}
+
 function CodeBlock({ node, ...props }: ComponentProps<'pre'> & ExtraProps) {
   const source = mermaidSource(node);
   // Copying a code block yields its code, ready to paste; tables still copy their Markdown.
   const copy = useBlockCopy(node, source == null ? '코드 복사' : 'Mermaid 코드 복사', () => source ?? codeBlockText(node));
   if (source != null) return <MermaidBlock source={source} copy={copy} />;
-  const pre = <pre {...props} />;
+  const pre = <ReadingCode {...props} />;
   return copy ? <div className="markdown-copy-block">{pre}{copy}</div> : pre;
 }
 

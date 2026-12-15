@@ -1,8 +1,46 @@
-/* Accent pairs adapted for the existing light and dark reading surfaces.
-   Keep app controls, status colors and syntax highlighting on their own tokens. */
-.reading-palette-rose { --reading-accent: #913956; }
-.reading-palette-nord { --reading-accent: #295e78; }
-.reading-palette-catppuccin { --reading-accent: #6041ad; }
-:root[data-theme="dark"] .reading-palette-rose { --reading-accent: #ebbcba; }
-:root[data-theme="dark"] .reading-palette-nord { --reading-accent: #88c0d0; }
-:root[data-theme="dark"] .reading-palette-catppuccin { --reading-accent: #b4befe; }
+/* Only opted-in Markdown surfaces receive these roles. Keep toolbar, chart
+   selection, status and app theme variables untouched. */
+.md.reading-palette {
+  color: var(--read-text);
+  --reading-accent: var(--read-h2);
+  --md-bold: var(--read-bold);
+  --md-italic: var(--read-italic);
+}
+.md.reading-palette h1 { color: var(--read-h1); }
+.md.reading-palette h2 { color: var(--read-h2); }
+.md.reading-palette :is(h3,h4,h5,h6) { color: var(--read-h3); }
+.md.reading-palette :is(small, .muted), .md.reading-dev.reading-palette h2::before { color: var(--read-muted); }
+.md.reading-palette del { color: var(--read-strike); }
+.md.reading-palette blockquote {
+  color: var(--read-quote);
+  background: var(--read-quoteBg);
+  border-left-color: var(--read-quoteLine);
+}
+.md.reading-palette a { color: var(--read-link); }
+.md.reading-palette a:hover { color: var(--read-hover); }
+.md.reading-palette :not(pre) > code { color: var(--read-inline); background: var(--read-inlineBg); }
+.md.reading-palette pre { color: var(--read-code); background: var(--read-codeBg); border-color: var(--read-codeLine); }
+.md.reading-palette ul > li::marker { color: var(--read-bullet); }
+.md.reading-palette ol > li::marker { color: var(--read-number); }
+.md.reading-palette thead { color: var(--read-header); background: var(--read-headerBg); }
+.md.reading-palette :is(th,td) { border-color: var(--read-grid); }
+.md.reading-palette hr { border-color: var(--read-rule); }
+.reading-samples .md.reading-chat.reading-cards.reading-palette,
+.md.reading-cards.reading-palette > .reading-section,
+.post:not(:is(.selected,.picked,:hover)):has(> .main > .reading-chat.reading-cards.reading-palette) {
+  background: var(--read-card);
+  border-color: var(--read-cardLine);
+}
+
+.reading-editor { margin-block: 12px; font-size: 13px; }
+.reading-editor summary { cursor: pointer; color: var(--accent); padding-block: 6px; }
+.reading-editor fieldset { min-width: 0; margin: 10px 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.reading-editor legend { padding-inline: 5px; font-weight: 600; }
+.reading-editor fieldset > div { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit,minmax(min(100%,142px),1fr)); }
+.reading-editor fieldset > div > div, .reading-editor label { display: flex; align-items: center; gap: 6px; }
+.reading-editor label, .reading-editor input { cursor: pointer; }
+.reading-editor input[type=color] { width: 32px; height: 32px; padding: 2px; background: var(--col); border: 1px solid var(--line); border-radius: 7px; }
+.reading-editor fieldset button { background: none; color: var(--accent); border: 0; cursor: pointer; font-size: 16px; }
+.md.reading-palette pre :is(.hljs-keyword,.hljs-selector-tag,.hljs-built_in) { color: var(--read-keyword); }
+.md.reading-palette pre :is(.hljs-string,.hljs-number,.hljs-literal,.hljs-attr) { color: var(--read-literal); }
+.md.reading-palette pre .hljs-comment { color: var(--read-comment); }

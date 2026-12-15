@@ -1177,13 +1177,60 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   for(const [scheme,day,night] of [['rose','rgb(145, 57, 86)','rgb(235, 188, 186)'],['catppuccin','rgb(96, 65, 173)','rgb(180, 190, 254)'],['nord','rgb(41, 94, 120)','rgb(136, 192, 208)']]){
    await pick(5,scheme);
    await page.waitForSelector(pinned+'.reading-palette-'+scheme);
-   assert.deepEqual(await bodyColors(),[day]);
-   assert.equal(await quoteBorder(),originalBorder);
-   assert.deepEqual(await colors(settings,'.reading-samples .md :is(h2,strong)'),[night]);
+   assert.deepEqual(await colors(page,pinned+' h2'),[day]);
+   assert.notEqual(await quoteBorder(),originalBorder);
+   assert.equal(await quoteBorder(),day);
+   assert.deepEqual(await colors(settings,'.reading-samples .md h2'),[night]);
+
    assert.deepEqual(await appColors(page),light);
    assert.deepEqual(await appColors(settings),dark);
    assert.ok(await card.$('svg[role="img"]'));
   }
+  for(const scheme of ['tokyo','solarized','gruvbox','dracula']){
+   await pick(5,scheme);
+   await page.waitForSelector(pinned+'.reading-palette-'+scheme);
+   assert.ok((await bodyColors()).length>=2);
+   assert.notEqual(await quoteBorder(),originalBorder);
+   assert.deepEqual(await appColors(page),light);
+  }
+  await settings.waitForSelector('.reading-samples pre .hljs-keyword');
+  const quote='.reading-samples blockquote';
+  const edit=async (label,value)=>settings.$eval('.reading-editor input[aria-label="'+label+'"]',(el,value)=>{
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);
+   el.dispatchEvent(new Event('input',{bubbles:true}));
+  },value);
+  await settings.click('.reading-editor summary');
+  await page.evaluate(()=>localStorage.setItem('agent-desk.reading.colors.dracula.dark','!{"text":"#123456"}'));
+  await settings.reload();
+  await (await settings.waitForSelector('.settings-button')).click();
+  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  await settings.click('.reading-editor summary');
+  assert.equal(await settings.$eval('[aria-label="본문 글자"]',el=>el.value),'#f8f8f2');
+  assert.equal(await settings.$('.reading-editor [role=alert]'),null);
+  await edit('구분 카드 배경','#123456');
+  await edit('구분 카드 테두리','#fedcba');
+  assert.equal(await background(),'rgb(18, 52, 86)');
+  assert.equal(await settings.$eval(post,el=>getComputedStyle(el).borderTopColor),'rgb(254, 220, 186)');
+  await edit('인용문 왼쪽 선','#123456');
+  await edit('인용문 배경','#234567');
+  await edit('인용문 글자','#abcdef');
+  const checkQuote=()=>settings.$eval(quote,el=>{
+   const css=getComputedStyle(el); return [css.borderLeftColor,css.backgroundColor,css.color];
+  });
+  const custom=['rgb(18, 52, 86)','rgb(35, 69, 103)','rgb(171, 205, 239)'];
+  assert.deepEqual(await checkQuote(),custom);
+  assert.notEqual(await quoteBorder(),custom[0]);
+  await settings.reload();
+  await (await settings.waitForSelector('.settings-button')).click();
+  await (await settings.waitForSelector('[aria-label="화면·입력"] .settings-disclosure button')).click();
+  assert.deepEqual(await checkQuote(),custom);
+  await settings.click('.reading-editor summary');
+  await settings.click('[aria-label="인용문 글자 초기화"]');
+  assert.notEqual((await checkQuote())[2],custom[2]);
+  assert.equal((await checkQuote())[1],custom[1]);
+  await settings.click('.reading-editor button.btn');
+  assert.notEqual((await checkQuote())[0],custom[0]);
+  await pick(5,'nord');
   await settings.reload();
   await settings.waitForSelector(feed+'.reading-palette-nord');
   await settings.click('.settings-button');
