@@ -10,14 +10,14 @@ export class LmStudio {
     url.search='';url.hash='';this.root=url.href.replace(/\/$/,'');
     this.headers=localModelHeaders(provider);
   }
-  private async request(path:string,body?:unknown){
+  private async request(path:string,body?:unknown,timeoutMs=180_000){
     const r=await this.fetcher(this.root+'/api/v1/'+path,{method:body===undefined?'GET':'POST',headers:this.headers,
-      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(180_000)});
+      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(timeoutMs)});
     if(!r.ok)throw new Error(`LM Studio ${path} 실패 (${r.status}): ${(await r.text()).slice(0,1000)}`);
     return r.json();
   }
-  async list():Promise<LmModel[]>{
-    const data=await this.request('models');
+  async list(timeoutMs=180_000):Promise<LmModel[]>{
+    const data=await this.request('models',undefined,timeoutMs);
     if(!Array.isArray(data.models)||data.models.some((m:any)=>typeof m.key!=='string'||!Array.isArray(m.loaded_instances)||m.loaded_instances.some((i:any)=>typeof i.id!=='string')))
       throw new Error('LM Studio 모델 목록 형식이 잘못되었습니다');
     return data.models;

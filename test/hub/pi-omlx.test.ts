@@ -49,3 +49,20 @@ test('oMLX rejects malformed discovery and missing context instead of guessing c
   globalThis.fetch=async()=>Response.json({data:[]});assert.deepEqual(await readPiCatalog(),[]);
  }finally{globalThis.fetch=oldFetch;if(oldHome===undefined)delete process.env.PI_CODING_AGENT_DIR;else process.env.PI_CODING_AGENT_DIR=oldHome;rmSync(home,{recursive:true,force:true});}
 });
+
+test('an unresponsive legacy server does not hide working oMLX past the catalog deadline',{timeout:15000},async()=>{
+ const home=mkdtempSync(join(tmpdir(),'desk-omlx-timeout-')),oldHome=process.env.PI_CODING_AGENT_DIR,oldFetch=globalThis.fetch;
+ process.env.PI_CODING_AGENT_DIR=home;
+ writeFileSync(join(home,'models.json'),JSON.stringify({providers:{
+  omlx:{baseUrl:'http://working.invalid/v1',models:[{id:'a',contextWindow:4096,maxTokens:1024}]},
+  lmstudio:{baseUrl:'http://hung.invalid/v1',models:[]}
+ }}));
+ globalThis.fetch=async(url,init)=>{
+  if(String(url).startsWith('http://working.invalid'))return Response.json({data:[{id:'a'}]});
+  return new Promise<Response>((_,reject)=>init!.signal!.addEventListener('abort',()=>reject(init!.signal!.reason),{once:true}));
+ };
+ // AbortSignal's timer is unref'ed; emulate a live socket while waiting.
+ const keepAlive=setInterval(()=>{},1000);
+ try{assert.deepEqual((await readPiCatalog()).map(m=>m.id),['omlx/a']);}
+ finally{clearInterval(keepAlive);globalThis.fetch=oldFetch;if(oldHome===undefined)delete process.env.PI_CODING_AGENT_DIR;else process.env.PI_CODING_AGENT_DIR=oldHome;rmSync(home,{recursive:true,force:true});}
+});

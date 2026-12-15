@@ -52,7 +52,7 @@ export async function availablePiProvider(refresh=false,name?:PiProviderName) {
 }
 async function hydratePiProvider(provider:any) {
   if(piProviderName(provider)==='omlx')return hydrateOmlx(provider);
-  const rows=await new LmStudio(provider).list();
+  const rows=await new LmStudio(provider).list(10_000);
   const models=rows.filter(m=>m.type==='llm').map(m=>{
     const prior=provider.models.find((p:any)=>p.id===m.key)??{};
     const context=Math.min(prior.contextWindow??32768,m.max_context_length??32768);
@@ -82,7 +82,7 @@ export function selectPiModel(provider:any,choice?:ModelName):{id:string;reasoni
 /** oMLX owns loading/eviction. Only advertise explicitly configured chat capabilities. */
 async function hydrateOmlx(provider:any) {
   const url=new URL(provider.baseUrl);url.pathname=url.pathname.replace(/\/$/,'')+'/models';url.search='';url.hash='';
-  const response=await fetch(url.href,{headers:localModelHeaders(provider),signal:AbortSignal.timeout(30_000)});
+  const response=await fetch(url.href,{headers:localModelHeaders(provider),signal:AbortSignal.timeout(10_000)});
   if(!response.ok)throw new Error(`oMLX 모델 목록 조회 실패 (${response.status})`);
   const data=await response.json();
   if(!Array.isArray(data.data)||data.data.some((m:any)=>!m||typeof m.id!=='string'))throw new Error('oMLX 모델 목록 형식이 잘못되었습니다');
