@@ -924,3 +924,7 @@ textarea.input { resize: none; }
 
 .detached-thread .workspace.thread-only > .thread-split { flex: 1; }
 .detached-thread .workspace.thread-only > .deck-space { display: none; }
+
+.thread-filter { display:flex; align-items:center; gap:8px; padding:6px 12px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+.thread-filter .select-trigger { min-height:30px; padding:4px 8px; font-size:12px; }
+.thread-filter > span[role=status] { color:var(--muted); font-size:11px; }
