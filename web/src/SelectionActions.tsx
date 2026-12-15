@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CodeActions } from './CodeActions.tsx';
+import { CodeActions, quoteLines } from './CodeActions.tsx';
 import { messageLink } from './messageLinks.ts';
 import type { CodeSendResult } from './codeSend.ts';
 import { writeClipboardText as copyText } from './clipboard.ts';
@@ -23,9 +23,10 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
       if(eventId!==undefined){try{source=await messageLink(taskId,eventId);}catch{source='메시지 '+eventId+' · '+latest.current.title(taskId);}}
       if(!alive||key!==generation.current||!latest.current.canSelect(taskId))return;
       // A code fence keeps quoted tags from becoming new execution instructions.
-      const fence='`'.repeat(Math.max(3,...Array.from(text.matchAll(/`+/g),m=>m[0].length+1)));
+      const quoted=quoteLines(text.split(/\r\n?|\n/),line=>line).join('\n');
+      const fence='`'.repeat(Math.max(3,...Array.from(quoted.matchAll(/`+/g),m=>m[0].length+1)));
       if(fromPointer&&pointerPosition.current)({x,y}=pointerPosition.current);
-      setVisible(true);setPick({taskId,text,source,quote:fence+'text\n'+text+'\n'+fence,x,y,key,copyText});
+      setVisible(true);setPick({taskId,text,source,quote:fence+'text\n'+quoted+'\n'+fence,x,y,key,copyText});
     };
     const select=(point?:{x:number;y:number})=>{
       const selection=getSelection();if(!selection||selection.isCollapsed)return;

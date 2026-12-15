@@ -1084,7 +1084,7 @@ export function App() {
   const threadFeedRef = useRef<HTMLDivElement>(null);
   const threadFeed = () => threadFeedRef.current;
   const leaveReply = () => {
-    if (editorMode !== 'emacs' || document.activeElement !== inputElement(replyRef.current)) {
+    if (!detached && (editorMode !== 'emacs' || document.activeElement !== inputElement(replyRef.current))) {
       closeThread();
       return;
     }
@@ -1721,7 +1721,7 @@ export function App() {
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
         return () => button.click();
       },
-      detachThread,
+      detachThread, detachedThread: !!detached,
       renameThread: () => {
         const button = threadFeed()?.closest('.thread')?.querySelector<HTMLButtonElement>('.thread-title-button');
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;

@@ -71,6 +71,7 @@ button.code-sign{padding:0;border:0;border-radius:0;background:transparent;color
 .code-actions .row>button{padding:4px 8px;white-space:nowrap}.code-actions button.icon{display:inline-flex;padding:4px}
 .code-actions .send-code:not(:disabled){background:var(--accent);border-color:var(--accent);color:#fff}
 .code-actions pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}
+.code-actions .quote-source{display:flex;width:fit-content;align-items:center;gap:5px;margin-top:6px;cursor:pointer}
 .code-actions details{margin-top:4px}.code-actions p{padding:4px 0;margin:0}
 @container (max-width: 640px){.code-actions .row{flex-wrap:wrap}.code-actions .spacer{display:none}}
 

@@ -75,7 +75,7 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
       await page.exposeFunction('separateWindow', async target => { detaches.push(target); source = target;
         if (target.fileHref) await child.evaluate(detail => dispatchEvent(new CustomEvent('desk-thread-open',{detail})), target); });
       await page.evaluateOnNewDocument(childWindow => {
-        window.__AGENT_DESK_WINDOWS__ = {detach:window.separateWindow,openMain:window.openMainWindow,sync:async()=>{},close:async()=>{}};
+        window.__AGENT_DESK_WINDOWS__ = {detach:window.separateWindow,openMain:window.openMainWindow,sync:async()=>{},close:async()=>{window.closeCalls=(window.closeCalls??0)+1;}};
         window.__AGENT_DESK_DETACHED_TASKS__ = [];
         if (childWindow) window.__AGENT_DESK_THREAD_WINDOW__ = {taskId:'t9', referencesVisible:true};
         localStorage.setItem('agent-desk.composeOpen', '0');
@@ -112,7 +112,14 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     await child.waitForSelector('.thread[data-task="t9"] .post');
     await child.waitForSelector('.thread-references:not([inert]) [data-reference]');
     assert.equal(await optionO(child), false);
-    await child.click('[aria-label="고정한 글 창 닫기"]');
+    await child.keyboard.press('Escape');
+    await child.waitForSelector('.thread-references:not([inert])', {hidden:true});
+    await child.keyboard.press('Escape');
+    assert.equal(await child.evaluate(()=>window.closeCalls??0),0);
+    await child.focus('.reply-box textarea');
+    await child.keyboard.press('Escape');
+    await child.keyboard.press('Escape');
+    assert.equal(await child.evaluate(()=>window.closeCalls??0),0);
     await child.keyboard.press('k');
     await child.waitForFunction(() => {
       const posts = [...document.querySelectorAll('.thread [data-post]')];
@@ -123,6 +130,8 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     assert.equal(await child.$eval('.thread .post.selected', el=>el.dataset.post),originalPost);
     assert.equal(detaches.length,2);
     assert.equal(await child.$('.topbar'), null);
+    await child.keyboard.press('q');
+    assert.equal(await child.evaluate(()=>window.closeCalls),1);
     await main.bringToFront();
     const fileLink = await main.waitForSelector('.deck a[href*="sample.ts"]');
     await fileLink.click();
