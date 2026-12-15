@@ -1,18 +1,53 @@
 import { splitId } from './federation.ts';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Copy, Quote, X } from 'lucide-react';
 import { TemplatePicker } from './TemplatePicker.tsx';
 import { promptTemplates, subscribePromptTemplates } from './promptTemplates.ts';
 import { PromptTemplates } from './PromptTemplates.tsx';
 import { codePrompt, type PromptTemplate } from '../../shared/prompt-templates.ts';
 import type { CodeSendResult } from './codeSend.ts';
+
+const sourceKey = 'agent-desk.quote-include-source';
+let includeSourceDefault = true;
+function readSourcePreference() {
+  try { includeSourceDefault = localStorage.getItem(sourceKey) !== 'off'; } catch { /* keep the in-memory choice */ }
+}
+readSourcePreference();
+const sourceListeners = new Set<() => void>();
+function notifySourceChange() {
+  sourceListeners.forEach(notify => notify());
+}
+function sourceStorageChanged(event: StorageEvent) {
+  if (event.key !== sourceKey && event.key !== null) return;
+  readSourcePreference();
+  notifySourceChange();
+}
+// A later write in another window supersedes an unsaved choice even while the panel is closed.
+if (typeof window !== 'undefined') window.addEventListener('storage', sourceStorageChanged);
+function subscribeSource(notify: () => void) {
+  sourceListeners.add(notify);
+  return () => { sourceListeners.delete(notify); };
+}
+function setIncludeSource(value: boolean) {
+  includeSourceDefault = value;
+  try { localStorage.setItem(sourceKey, value ? 'on' : 'off'); } catch { /* keep the in-memory choice */ }
+  notifySourceChange();
+}
+
+export function quoteLines<T>(lines: T[], text: (line: T) => string): T[] {
+  let first = 0, end = lines.length;
+  while (first < end && !text(lines[first]).trim()) first++;
+  while (end > first && !text(lines[end - 1]).trim()) end--;
+  return lines.slice(first, end);
+}
+
 /** The bar under the diff while lines are picked: what to do with them (quote, send with a template, copy).
  * Stays mounted without a pick (quote undefined) so the chosen template and the sent state carry over. */
 export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCopy,onClear,source:quoteSource,quoteWithoutSource,compact=false}:{taskId:string;quote?:string;source?:string;quoteWithoutSource?:string;compact?:boolean;anchor?:number;count:number;range:string;
   onQuote:(text:string)=>void;onSend:(text:string)=>Promise<CodeSendResult|undefined>;onCopy:(control:HTMLElement)=>Promise<boolean>;onClear:()=>void}) {
   const [source]=splitId(taskId);
-  const [includeSource,setIncludeSource]=useState(true);
+  const includeSource=useSyncExternalStore(subscribeSource,()=>includeSourceDefault);
   const [items,setItems]=useState<PromptTemplate[]>([]);
   const [selected,setSelected]=useState('');
   const [manage,setManage]=useState<'manage'|'add'|false>(false);
@@ -41,7 +76,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
     templateRevision.current++;setLoading(false);setItems(data.items);setSelected(old=>data.items.some(item=>item.id===old)?old:'');setNotice('');setLoadError('');
   }),[source]);
   // A new pick has not been sent: the last result belongs to the lines before it.
-  useEffect(()=>{setNotice('');setError('');setIncludeSource(true);},[quote]);
+  useEffect(()=>{setNotice('');setError('');},[quote]);
   // A failed template load is tried again on each new pick (a new anchor), not on every line a drag crosses.
   useEffect(()=>{if(quote&&loadError&&!loading)setReload(n=>n+1);},[anchor]);
   // The send button disables itself once sent; right after that render, keep focus in the bar so Escape still lets the pick go first.
@@ -69,7 +104,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
     finally{lock.current=false;setBusy(false);}
   };
   const dialog=manage&&createPortal(<PromptTemplates source={source} createNew={manage==='add'} onClose={()=>setManage(false)} onSaved={(data,id)=>{setLoadError('');setItems(data.items);setSelected(data.items.some(item=>item.id===id)?id:'');if(manage==='add')setManage(false);}}/>,document.body);
-  if(!quote)return dialog||null;
+  if(quote===undefined)return dialog||null;
   return <div className={`code-actions${compact?' compact':''}`} role="region" aria-label="선택한 줄" tabIndex={-1} ref={bar} onKeyDown={e=>{if(compact&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&e.key!=='Escape')e.stopPropagation();}}>
     <div className="row">
       <Quote size={14} aria-hidden/><b>{count}줄 선택</b><span className="code-range" title={range}>{range}</span><span className="spacer"/>
@@ -80,7 +115,9 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
       <button className="icon" aria-label="선택한 줄 복사" title="선택한 줄 복사" onClick={e=>{const control=e.currentTarget;void onCopy(control).then(ok=>setNotice(ok?'선택한 줄을 복사했습니다.':'복사하지 못했습니다.'));}}><Copy size={14}/></button>
       <button className="icon" aria-label="선택 해제" title="선택 해제 (Esc)" onClick={onClear}><X size={14}/></button>
     </div>
-    {message&&<details><summary>전송 내용 미리보기</summary>{(quoteSource!==undefined||quoteWithoutSource!==undefined)&&<label className="quote-source"><input type="checkbox" checked={includeSource} onChange={e=>setIncludeSource(e.target.checked)}/>출처 포함</label>}<pre aria-label="코드 전송 내용">{message}</pre></details>}
+    {!quote&&<p role="status">빈 줄만 선택했습니다. 인용할 내용을 선택하세요.</p>}
+    {(quoteSource!==undefined||quoteWithoutSource!==undefined)&&<label className="quote-source"><input type="checkbox" checked={includeSource} onChange={e=>setIncludeSource(e.target.checked)}/>출처 포함</label>}
+    {message&&<details><summary>전송 내용 미리보기</summary><pre aria-label="코드 전송 내용">{message}</pre></details>}
     {/* Loading shows in the template box, not as its own line, so the buttons do not move under the pointer. */}
     {loadError&&<p role="alert">템플릿을 불러오지 못했습니다: {loadError}</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {dialog}

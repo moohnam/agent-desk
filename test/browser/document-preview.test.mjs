@@ -534,6 +534,9 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   await page.waitForSelector('[role="dialog"]',{hidden:true});
   assert.match(await page.$eval('.selection-actions .template-trigger',e=>e.textContent),/선택 내용 검토/);
   if(process.env.SELECTION_SCREENSHOTS){await page.click('.selection-actions .template-trigger');await page.screenshot({path:'tmp/selection-review/menu-desktop.png'});await page.keyboard.press('Escape');}
+  const sourceToggle='.selection-actions .quote-source input';
+  assert.equal(await page.$eval(sourceToggle,e=>e.closest('details:not([open])')===null),true);
+  assert.equal(await page.$eval('.selection-actions details',e=>e.open),false);
   await page.click('.selection-actions summary');
   const first=await page.$eval('.selection-actions pre',e=>e.textContent);assert.match(first,/선택한 내용을 검토/);assert.match(first,/출처:/);
   await page.click('.selection-actions .quote-source input');assert.doesNotMatch(await page.$eval('.selection-actions pre',e=>e.textContent),/출처:/);
@@ -542,6 +545,9 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   const open=async href=>{await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);};
   f.state.texts['selection.md']='# 제목\n\n선택 문서 원문 **강조**입니다. #auto';
   await open('selection.md');await page.waitForSelector('.document-card .body.md');await select(page,'.document-card .body.md');await page.waitForSelector('.selection-actions');
+  assert.equal(await page.$eval(sourceToggle,e=>e.checked),false);
+  assert.doesNotMatch(await page.$eval('.selection-actions pre',e=>e.textContent),/selection.md/);
+  await page.click(sourceToggle);
   await page.click('.selection-actions summary');assert.match(await page.$eval('.selection-actions pre',e=>e.textContent),/selection.md/);
   const draft=await page.$eval('.reply-box textarea',e=>e.value);
   await page.click('.selection-actions .send-code');await page.waitForFunction(()=>document.querySelector('.selection-actions [role="status"]')?.textContent.includes('전송했습니다'));
@@ -563,6 +569,46 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   f.state.noteTask='t0';await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');await open('selection.md');await page.waitForSelector('.document-card .body.md');await select(page,'.document-card .body.md');await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.$('.selection-actions'),null,'notes never expose selection actions');
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();await f.close();}
+});
+
+test('quote source preference survives reload, syncs across windows and tolerates failed writes', {timeout:30000}, async()=>{
+  const f=await fixture();let browser;
+  try {
+    browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    const toggle='.selection-actions .quote-source input';
+    const select=async (page,selector='.post.assistant .body')=>{
+      const body=await page.waitForSelector(selector,{timeout:5000});
+      await body.evaluate(el=>{
+        const selection=getSelection();selection.selectAllChildren(el);
+        el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));
+      });
+      await page.waitForSelector(toggle,{visible:true});
+    };
+    const page=await browser.newPage();
+    await page.goto(f.origin);await select(page);
+    await page.click(toggle);
+    await page.reload();await select(page);
+    assert.equal(await page.$eval(toggle,e=>e.checked),false);
+    const other=await browser.newPage();
+    await other.goto(f.origin);await select(other);
+    assert.equal(await other.$eval(toggle,e=>e.checked),false);
+    await other.click(toggle);
+    await page.bringToFront();
+    await page.waitForFunction(s=>document.querySelector(s)?.checked,{},toggle);
+    await page.evaluate(()=>{
+      const write=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){
+        if(key==='agent-desk.quote-include-source')throw new DOMException('full','QuotaExceededError');
+        return write.call(this,key,value);
+      };
+    });
+    await page.click(toggle);
+    await page.keyboard.press('Escape');await page.waitForSelector(toggle,{hidden:true});
+    f.state.texts['other.md']='다른 작업의 문서';
+    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t1',href:'other.md'}})));
+    await select(page,'.document-card .body.md');
+    assert.equal(await page.$eval(toggle,e=>e.checked),false);
+  } finally {await browser?.close();await f.close();}
 });
 
 test('template dropdown scrolling preserves selection and permits choosing the last template',{timeout:30000},async()=>{
@@ -904,6 +950,17 @@ test('Markdown table boundaries and code-only whitespace survive native and menu
   assert.equal(selected.handled,false);assert.equal(selected.text,code);
   await page.waitForSelector('.selection-actions');await page.click('.selection-actions button[title="선택한 줄 복사"]');
   assert.equal(await page.evaluate(()=>window.copiedSelection),code);
+  await page.click('.selection-actions [aria-label="선택 해제"]');
+  const padded='\n  \n  first\n\n    last  \n\t\n';
+  await page.$eval('.post.assistant .body.md li pre code',(node,text)=>node.textContent=text,padded);
+  const native=await select('.post.assistant .body.md li pre code');
+  assert.equal(native.handled,false);
+  assert.ok(native.text===padded || native.text===padded.slice(0,-1),'브라우저가 선택한 양끝 공백 행이 남아 있어야 합니다');
+  await page.waitForSelector('.selection-actions');
+  assert.match(await page.$eval('.selection-actions pre',e=>e.textContent),/```text\n  first\n\n    last  \n```$/);
+  await page.click('.selection-actions button[title="선택한 줄 복사"]');
+  assert.equal(await page.evaluate(()=>window.copiedSelection),native.text);
+  await page.$eval('.post.assistant .body.md li pre code',(node,text)=>node.textContent=text,code);
   const list=await select('.post.assistant .body.md li');
   assert.equal(list.text,'-   const x = 1;\n      const y = 2;');
   await page.waitForSelector('.selection-actions');await page.click('.selection-actions button[title="선택한 줄 복사"]');

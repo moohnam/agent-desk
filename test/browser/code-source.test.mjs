@@ -13,13 +13,13 @@ import puppeteer from 'puppeteer-core';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 const dist=resolve(import.meta.dirname,'../../web/dist');
-async function fixture(deleted=false, browse=false, context){
+async function fixture(deleted=false, browse=false, context, quoteSeparator){
  const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
  const data=interactionData(2,'short');
  data.data[9][1].payload.text=`[소스 열기](${sourceHref}) · [상대 위치](a.ts:350:1) · [설정 열기](${project}/settings.json)`;
  const bareFiles=['a_b.ts','1.ts','.env','한글.ts','My%20File.ts'];
  data.data[9][1].payload.text+=' '+bareFiles.map(name=>`[행 링크](${name}:2)`).join(' ');
- const source=Array.from({length:400},(_,index)=>`const value${index+1} = ${index+1};`).join('\n')+'\n';
+ const source=Array.from({length:400},(_,index)=>quoteSeparator && index>=346 && index<=352 ? ['','  ','  first','','    last','\t',''][index-346] : `const value${index+1} = ${index+1};`).join(quoteSeparator??'\n')+(quoteSeparator==='\r'?'\r\n':quoteSeparator??'\n');
  await writeFile(join(project,'a.ts'),source);await writeFile(join(project,'settings.json'),'{"enabled":true}\n');
  const hub={cwdOf:()=>undefined,taskCwdOf:()=>undefined,store:{getTask:()=>({project_id:'p'}),getProject:()=>({root_path:project}),setting:()=>null}};
  const previews=new DocumentPreviews(async(_source,task,href,base,receive,approved)=>{
@@ -28,7 +28,7 @@ async function fixture(deleted=false, browse=false, context){
   finally{await file.close();}
  });
  const base={root:project,githubRepo:'example/repo',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[{ref:'refs/heads/feat/account-menu',id:'b'.repeat(40)},{ref:'refs/heads/main',id:'a'.repeat(40)}],worktrees:[],commits:[{id:'e765797'.padEnd(40,'0'),subject:'GitHub 계정 메뉴'}]};
- const diff='@@ -1,2 +1,2 @@\n-const value1 = 0;\n+const value1 = 1;\n const value2 = 2;\n';
+ const diff=quoteSeparator?'@@ -1,2 +1,3 @@\n+foo\n hi\n \n@@ -20,2 +21,3 @@\n \n+bar\n bye\n':'@@ -1,2 +1,2 @@\n-const value1 = 0;\n+const value1 = 1;\n const value2 = 2;\n';
  const calls=[],downloads=[],opens=[];let origin;
  const server=createServer(async(req,res)=>{
   try{
@@ -80,7 +80,13 @@ async function fixture(deleted=false, browse=false, context){
    const path=resolve(dist,'.'+(url.pathname==='/'?'/index.html':url.pathname));
    if(!path.startsWith(dist+sep))throw Error('path');
    res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css'})[extname(path)]??'application/octet-stream'});res.end(await readFile(path));
-  }catch(error){res.writeHead(error.status??500,{'content-type':'application/json'});res.end(JSON.stringify({error:error.message}))}
+  }catch(error){
+   if(res.headersSent){
+    if(res.destroyed && (error.code==='ERR_STREAM_PREMATURE_CLOSE'||error.code==='ECONNRESET'))return;
+    throw error;
+   }
+   res.writeHead(error.status??500,{'content-type':'application/json'});res.end(JSON.stringify({error:error.message}));
+  }
  });
  await new Promise(done=>server.listen(0,'127.0.0.1',done));origin=`http://127.0.0.1:${server.address().port}`;
  return {origin,calls,downloads,opens,sourceHref,project,close:async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));await previews.close();await rm(project,{recursive:true,force:true})}};
@@ -101,6 +107,13 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.$eval('.linked-line .code-sign',node=>node.click());await page.waitForSelector('[aria-label="코드 전송 내용"]');
   const quote=await page.$eval('[aria-label="코드 전송 내용"]',node=>node.textContent);
   assert.match(quote,/현재 파일 원문/);assert.match(quote,/이후 350/);assert.match(quote,/const value350 = 350;/);
+  const toggle='.code-actions .quote-source input';
+  await page.click(toggle);
+  await page.click('[aria-label="선택 해제"]');
+  await page.$eval('.linked-line .code-sign',node=>node.click());
+  assert.equal(await page.$eval(toggle,e=>e.checked),false);
+  assert.doesNotMatch(await page.$eval('.code-actions pre',e=>e.textContent),/현재 파일 원문/);
+  await page.click(toggle);
   await page.click('[aria-label="선택 해제"]');await page.click('[aria-label="diff 보기"]');
   await page.waitForSelector('[aria-label="파일 diff"] .add');assert.match(await page.$eval('[aria-label="파일 diff"]',node=>node.textContent),/value1 = 1/);
   await page.click('[aria-label="파일 원문 보기"]');await page.waitForSelector('[aria-label="파일 원문"]');
@@ -125,6 +138,60 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.waitForFunction(()=>[...document.querySelectorAll('.document-card a.local-link')].some(link=>link.textContent==='문서 안 코드'));
   await page.evaluate(()=>[...document.querySelectorAll('.document-card a.local-link')].find(link=>link.textContent==='문서 안 코드').click());
   await page.waitForSelector('[aria-label="파일 원문"] .linked-line');assert.equal(f.opens.length,1);
+ }finally{await browser?.close();await f.close()}
+});
+
+for(const separator of ['\n','\r','\r\n'])test('quote trims blank lines around code without changing indentation or source positions '+JSON.stringify(separator),async()=>{
+ const f=await fixture(false,false,undefined,separator);let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await (await page.waitForSelector('a.local-link')).click();
+  await page.waitForSelector('.linked-line .code-sign');
+  const pick=(n,extend)=>page.$eval('[data-diff-row="'+(n-1)+'"] .code-sign',(button,shiftKey)=>button.dispatchEvent(new MouseEvent('click',{shiftKey,bubbles:true})),extend);
+  await pick(353,false);
+  assert.equal(await page.$eval('.quote-code',b=>b.disabled),true);
+  await pick(347,true);
+  const preview=()=>page.$eval('.code-actions pre',el=>el.textContent);
+  assert.match(await preview(),/이후 349–351\n  first\n\n    last\n```$/);
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text;}}}));
+  await page.click('[aria-label="선택한 줄 복사"]');
+  assert.equal(await page.evaluate(()=>window.copied),['','  ','  first','','    last','\t',''].join(separator));
+  await page.click('.quote-source input');
+  assert.equal(await preview(),'```typescript\n  first\n\n    last\n```');
+  await page.click('[aria-label="선택 해제"]');await page.click('[aria-label="diff 보기"]');
+  await page.waitForSelector('[aria-label="파일 diff"] .add');
+  await pick(4,false);await pick(6,true);
+  assert.equal(await page.$eval('.quote-code',b=>b.disabled),true);
+  assert.equal(await page.$eval('.send-code',b=>b.disabled),true);
+  await pick(7,true);
+  assert.equal(await preview(),'```diff\n+bar\n```');
+  await pick(7,false);await pick(3,true);
+  assert.equal(await preview(),'```diff\n hi\n \n@@ -20,2 +21,3 @@\n \n+bar\n```');
+ }finally{await browser?.close();await f.close();}
+});
+
+test('quote preference follows other windows while closed after a failed storage write',async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await (await page.waitForSelector('a.local-link')).click();
+  await page.waitForSelector('.linked-line .code-sign');
+  await page.$eval('.linked-line .code-sign',node=>node.click());
+  const toggle='.code-actions .quote-source input';
+  await page.evaluate(()=>{const write=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='agent-desk.quote-include-source')throw new DOMException('full','QuotaExceededError');return write.call(this,k,v)}});
+  await page.click(toggle);
+  await page.click('[aria-label="코드 창 닫기"]');
+  await page.waitForSelector('.code-panel',{hidden:true});
+  const other=await browser.newPage(); await other.goto(f.origin);
+  await other.evaluate(()=>{localStorage.setItem('agent-desk.quote-include-source','off');localStorage.setItem('agent-desk.quote-include-source','on')});
+  await page.bringToFront();
+  await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-code-open',{detail:{taskId:'t9',href}})),f.sourceHref);
+  await page.waitForSelector('.linked-line .code-sign');await page.$eval('.linked-line .code-sign',node=>node.click());await page.waitForSelector(toggle);
+  assert.equal(await page.$eval(toggle,e=>e.checked),true);
  }finally{await browser?.close();await f.close()}
 });
 

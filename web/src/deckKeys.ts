@@ -50,7 +50,7 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['Enter', '선택한 글의 스레드 열기'],
     ['Option O', '선택한 스레드를 새 창으로 분리', '데스크톱 앱 메인 창에서 스레드를 선택한 뒤 입력란 밖에서 사용합니다.'],
     ['R', '현재 스레드 제목 바꾸기', '스레드 컬럼을 선택한 상태에서 사용합니다. Enter로 저장하고 Esc로 취소합니다. 좁은 화면에서 작성 서랍이 열려 있으면 서랍을 닫은 뒤 사용합니다.'],
-    ['q / Esc', '스레드·검색·작성 서랍 닫기', 'Emacs 스레드 입력창에서는 Esc로 글 선택에 돌아가고, 다시 누르면 스레드를 닫습니다. Vim 입력창에서는 Esc가 모드를 바꿉니다. 검색 패널에 포커스가 있으면 패널을 먼저 닫습니다.'],
+    ['q / Esc', '스레드·검색·작성 서랍 닫기', '분리 창은 q로 닫고 Esc로는 닫지 않습니다. 메인 창의 Emacs 입력란에서는 Esc로 글 선택에 돌아가고 다시 누르면 스레드를 닫습니다. Vim 입력창에서는 Esc가 모드를 바꿉니다. 검색 패널에 포커스가 있으면 패널을 먼저 닫습니다.'],
     ['t', '스레드 / 이전 컬럼으로 이동', '분할 화면에서 h/l은 스레드를 건너뜁니다.'],
   ] },
   { title: '고정창·코드뷰', keys: [
@@ -145,6 +145,7 @@ export interface DeckKeyContext {
   toggleThreadFocus: () => void;
   renameThread?: () => void;
   togglePostReference?: (post: Post) => void;
+  detachedThread?: boolean;
   detachThread?: () => void;
   toggleReferences?: () => void;
   closeCode?: () => void;
@@ -203,7 +204,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       if (target?.closest('select')) return;
       const close = help ? () => setHelp(false) : drawerHasKeys ? () => setDrawer(false)
         : queueActive ? () => setQueueActive(false) : activeCol?.id === SEARCH ? closeSearch
-        : threadTask ? closeThread : c.searchOpen ? closeSearch : drawer ? () => setDrawer(false) : undefined;
+        : threadTask && !c.detachedThread ? closeThread : c.searchOpen ? closeSearch : drawer ? () => setDrawer(false) : undefined;
       if (close) { ev.preventDefault(); close(); }
       return;
     }

@@ -7,7 +7,7 @@ import { writeClipboardText } from './clipboard.ts';
 import { previewFormat } from '../../shared/file-preview.ts';
 import { checkBrowserListing, startCodeOpening } from './codeOpening.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
-import { CodeActions } from './CodeActions.tsx';
+import { CodeActions, quoteLines } from './CodeActions.tsx';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, Quote } from 'lucide-react';
 import hljs from 'highlight.js/lib/common';
@@ -188,7 +188,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
   useEffect(()=>{setLimit(200);setContent(undefined);if(scroll.current)scroll.current.scrollTop=0;},[selected]);
   // The diff --git, index and ---/+++ lines before a hunk repeat what the file head shows; mode and rename lines stay.
   const rows=useMemo(()=>{
-    if(content?.source!==undefined){const lines=content.source.split('\n');if(lines.at(-1)==='')lines.pop();return lines.map((text,index)=>({kind:'context' as const,text,next:index+1,old:undefined}));}
+    if(content?.source!==undefined){const lines=content.source.split(/\r\n?|\n/);if(lines.at(-1)==='')lines.pop();return lines.map((text,index)=>({kind:'context' as const,text,next:index+1,old:undefined}));}
     const all=diffLines(content?.diff??'');
     const first=all.findIndex(row=>row.kind==='header'&&row.text.startsWith('@@'));
     return all.filter((row,index)=>(first>=0&&index>=first)||!/^(diff --git |index |--- |\+\+\+ )/.test(row.text));
@@ -197,9 +197,15 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
   const active=range && range.source===content && !loading ? range : undefined;
   const start=active?Math.min(active.anchor,active.end):-1;
   const end=active?Math.max(active.anchor,active.end):-1;
+  const copySelection=()=>{
+    // Keep the original separators between selected lines, even in mixed-ending files.
+    if(content?.source!==undefined)return content.source.split(/(\r\n?|\n)/).slice(start*2,end*2+1).join('');
+    return picked.map(row=>(row.kind==='add'?'+':row.kind==='delete'?'-':' ')+row.text).join('\n');
+  };
   const selectedQuote=(includeSource=true)=>{
     if(!active || !path)return;
-    const picked=rows.slice(start,end+1);
+    const picked=quoteLines(rows.slice(start,end+1),row=>row.kind==='header'?'':row.text);
+    if(!picked.length)return '';
     const positions=(side:'old'|'next')=>{
       const numbers=picked.flatMap(row=>row[side]===undefined?[]:[row[side]!]);
       return numbers.length ? numbers[0]===numbers.at(-1)?String(numbers[0]):numbers[0]+'–'+numbers.at(-1) : '없음';
@@ -553,7 +559,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
         {/* Mounted while nothing is picked too, so the chosen template and sent state outlive a pick. */}
         {onQuote&&onSend&&<CodeActions taskId={taskId} quote={active?selectedQuote():undefined} quoteWithoutSource={active?selectedQuote(false):undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
           onQuote={text=>{onQuote(text);setRange(undefined);}} onSend={onSend} onClear={clear}
-          onCopy={control=>writeClipboardText(picked.map(row=>(content?.source!==undefined?'':row.kind==='add'?'+':row.kind==='delete'?'-':' ')+row.text).join('\n'),control)}/>}
+          onCopy={control=>writeClipboardText(copySelection(),control)}/>}
         {onQuote&&onSend&&!active&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 입력창에 인용하거나 바로 전송할 수 있습니다</p>}
       </section>
     </div>
