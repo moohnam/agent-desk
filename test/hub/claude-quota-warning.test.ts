@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {test} from 'node:test';
 import {resolve} from 'node:path';
 
-test('Claude warns once per turn for unclassified rejection without changing quota decisions',()=>{
+test('Claude warns on unclassified limits and safely retries personal quota interruptions once',()=>{
   const driver=`
 import assert from 'node:assert/strict';
 import {mock} from 'node:test';
@@ -11,13 +11,13 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const messages=[],usageLimits=[];let publish;
+const messages=[],usageLimits=[],delivered=[];let publish;
 mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(input){
   let finish;
-  void(async()=>{for await(const message of input.prompt){}})();
+  void(async()=>{for await(const message of input.prompt)delivered.push([input.options.resume,message.message.content])})();
   return {
     supportedModels:async()=>[],applyFlagSettings:async()=>{},
-    close(){finish?.({done:true});},
+    interrupt:async()=>{},close(){finish?.({done:true});},
     [Symbol.asyncIterator](){return {next:()=>new Promise(resolve=>{
       finish=resolve;if(input.options.canUseTool)publish=value=>resolve({value,done:false});
     })};},
@@ -93,6 +93,55 @@ try{
   assert.equal(profiles.available(a.id),true);
   assert.equal(profiles.available(b.id),true);
   assert.equal(output.some(m=>m.type==='closed'),false,'no account-switch shutdown occurs');
+  await runner.shutdown();runner=undefined;
+  const reject=async(progress=false,mode='')=>{
+    await send({type:'system',subtype:'init',session_id:'history',model:'opus'});
+    if(progress)await send({type:'assistant',parent_tool_use_id:null,message:{content:[{type:'tool_use',id:'call',name:'Read',input:{}}]}});
+    const quota=()=>limit({status:'rejected',rateLimitType:'five_hour',resetsAt:reset});
+    if(!mode.startsWith('late'))await quota();
+    if(mode==='controls'){
+      runner.handle({type:'set_mode',sessionId:mode,permissionMode:'default'});
+      runner.handle({type:'set_model',sessionId:mode,model:'opus'});
+    }
+    if(mode==='duplicate')runner.handle({type:'send',sessionId:mode,text:'first',requestInputId:mode});
+    const content=mode==='mixed'?[{type:'tool_use',id:'call',name:'Read',input:{}}]:[{type:'text',text:'limited'}];
+    await send({type:'assistant',error:'rate_limit',parent_tool_use_id:null,message:{content}});
+    await send({type:'result',subtype:'success',is_error:true,num_turns:progress?2:1});
+    if(mode==='lateCancel')runner.handle({type:'interrupt',sessionId:mode});
+    if(mode.startsWith('late'))await quota();
+    await tick();await tick();
+  };
+  for(const mode of ['retry','continue','queued','interrupt','disabled','followup','late','lateCancel','controls','duplicate','mixed']){
+    const store=new AccountProfiles(join(root,mode),join(root,'original'),async()=>({loggedIn:true,authMethod:'claude.ai'}));
+    for(const name of ['A','B','C'])await store.check(store.create(name).id);
+    store.setAutoSwitch(mode!=='disabled');
+    runner=new Runner(mode,message=>output.push(message),{profiles:store,start:startClaude,receiptPath:join(root,mode+'.db')});
+    delivered.length=0;
+    const sessionId=mode;
+    runner.handle({type:'start',sessionId,requestInputId:mode==='duplicate'?mode:undefined,engine:'claude',cwd:root,prompt:'first',permissionMode:'default'});
+    await tick();await tick();
+    if(mode==='followup'){
+      await send({type:'result',subtype:'success',is_error:false,num_turns:1});
+      runner.handle({type:'send',sessionId,text:'new request'});await tick();
+    }
+    if(mode==='queued'||mode==='interrupt'){
+      await limit({status:'rejected',rateLimitType:'five_hour',resetsAt:reset});
+      runner.handle({type:'send',sessionId,text:'replacement'});
+      if(mode==='interrupt')runner.handle({type:'interrupt',sessionId});
+    }
+    await reject(mode==='continue',mode);
+    const expected=mode==='continue'||mode==='mixed'?'이어서 진행해주세요.':mode==='queued'?'replacement':mode==='followup'?'new request':'first';
+    if(mode==='disabled'||mode==='interrupt'||mode==='lateCancel')assert.equal(delivered.length,1,mode);
+    else {
+      assert.equal(delivered.length,mode==='followup'?3:2,mode);
+      assert.deepEqual(delivered.at(-1),['history',expected],mode);
+      if(mode==='retry'||mode==='continue'){
+        await reject();
+        assert.equal(delivered.length,2,'do not repeat an automatic retry');
+      }
+    }
+    await runner.shutdown();runner=undefined;
+  }
 }finally{
   await runner?.shutdown();
   rmSync(root,{recursive:true,force:true});

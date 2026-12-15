@@ -259,6 +259,11 @@ export const startClaude: StartEngine = (opts) => {
   let awaitingBackgroundTurn = false;
   let backgroundTurn = false;
   let warnedUnclassifiedQuota = false;
+  // Only a single, attributable user turn can be retried. Never infer rejection from assistant text.
+  let lateRetry: import('./engine.ts').QuotaRetry|undefined;
+  let retryInput=opts.quotaRetry;
+  let turn: {prompt:string;progress:boolean;quota:boolean;rejected:boolean;ambiguous:boolean}|undefined;
+
   const setBusy = (b: boolean, awaitingContinuation?: boolean) => {
     if (busy === b) return;
     busy = b;
@@ -267,6 +272,7 @@ export const startClaude: StartEngine = (opts) => {
   const startBackgroundTurn = () => {
     if (busy || (!awaitingBackgroundTurn && !hadBackground)) return;
     awaitingBackgroundTurn = false;
+    lateRetry=undefined;
     backgroundTurn = true;
     setBusy(true);
   };
@@ -301,6 +307,7 @@ export const startClaude: StartEngine = (opts) => {
       systemPrompt: { type: 'preset', preset: 'claude_code', append: deskInstructions(opts.skillsHome, opts.instructions) },
       hooks:{PreToolUse:[{hooks:[async input=>{
         if(input.hook_event_name==='PreToolUse'){
+          if(turn)turn.progress=true;
           try{permissionContexts.set(input.tool_use_id,{name:input.tool_name,input:canonicalInput(input.tool_input),cwd:input.cwd,agent:input.agent_id});
             while(permissionContexts.size>256)permissionContexts.delete(permissionContexts.keys().next().value!);
           }catch{/* Unverifiable input remains manual. */}
@@ -341,7 +348,12 @@ export const startClaude: StartEngine = (opts) => {
     if (m.type==='rate_limit_event') {
       const limit=m.rate_limit_info;
       const until=claudeQuotaReset(limit);
-      if(until!==undefined)opts.onUsageLimit?.(until,limit.resetsAt===undefined);
+      if(until!==undefined){
+        if(turn)turn.quota=true;
+        if(lateRetry)opts.onUsageLimit?.(until,limit.resetsAt===undefined,lateRetry);
+        else opts.onUsageLimit?.(until,limit.resetsAt===undefined);
+        lateRetry=undefined;
+      }
       if(!warnedUnclassifiedQuota && limit.status==='rejected' && limit.rateLimitType===undefined &&
          limit.limitScope===undefined && limit.errorCode===undefined && limit.overageStatus===undefined &&
          limit.overageResetsAt===undefined && limit.overageDisabledReason===undefined &&
@@ -380,6 +392,11 @@ export const startClaude: StartEngine = (opts) => {
     } else if (m.type === 'system' && m.subtype === 'session_state_changed' && m.state === 'running') {
       startBackgroundTurn();
     } else if (m.type === 'assistant' && m.parent_tool_use_id === null) {
+      if(turn){
+        if(m.error==='rate_limit')turn.rejected=true;
+        else if(m.error)turn.ambiguous=true;
+        else if(m.message.content.some(block=>block.type==='tool_use'||(block.type==='text'&&block.text.trim())))turn.progress=true;
+      }
       for (const id of m.user_message_uuids ?? (m.user_message_uuid ? [m.user_message_uuid] : []))
         opts.onRequestStarted?.(id);
       setBusy(true);
@@ -387,12 +404,14 @@ export const startClaude: StartEngine = (opts) => {
         if (block.type === 'text' && block.text.trim()) {
           emit({ type: 'event', sessionId, event: { kind: 'assistant', text: block.text } });
         } else if (block.type === 'tool_use') {
+          if(turn)turn.progress=true;
           emit({ type: 'event', sessionId, event: { kind: 'tool', toolUseId: block.id, name: block.name, input: block.input } });
         }
       }
     } else if (m.type === 'user' && m.parent_tool_use_id === null && Array.isArray(m.message.content)) {
       for (const block of m.message.content) {
         if (typeof block === 'object' && block.type === 'tool_result') {
+          if(turn)turn.progress=true;
           emit({ type: 'event', sessionId, event: {
             kind: 'tool_result', toolUseId: block.tool_use_id, isError: !!block.is_error, codeEvidence:resultEvidence(resultText(block.content,false)), text: resultText(block.content),
           } });
@@ -412,6 +431,15 @@ export const startClaude: StartEngine = (opts) => {
       warnedUnclassifiedQuota = false;
       backgroundTurn = awaitingBackgroundTurn = false;
       const state = m.subtype === 'success' && !m.is_error ? 'turn_done' : interrupting ? 'interrupted' : 'error';
+      // A classified limit can follow the terminal result. Keep the candidate only until the next input.
+      lateRetry=undefined;
+      if(state==='error' && started && turn?.rejected && !turn.ambiguous && !closing){
+        const action:import('./engine.ts').QuotaRetry|undefined=turn.progress?{kind:'continue'}:
+          m.num_turns===1?{kind:'retry',prompt:turn.prompt}:undefined;
+        if(action && turn.quota)opts.onQuotaRetry?.(action);
+        else lateRetry=action;
+      }
+      turn=undefined;
       interrupting = false;
       emit({ type: 'event', sessionId, event: {
         kind: 'status', state,
@@ -432,10 +460,16 @@ export const startClaude: StartEngine = (opts) => {
   })();
 
   const deliver = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string,requestInputId?:string) => {
+    lateRetry=undefined;
+    const fromBackground=backgroundTurn;
     backgroundTurn = awaitingBackgroundTurn = false;
     busy = true;
     emit({ type: 'busy', sessionId, busy: true });
-    prompts.push(skillSnapshotHome ? steeringSkillText(text, skills, skillSnapshotHome) : withSkills(text, skills), steer ? 'next' : 'later',requestInputId);
+    const prompt=skillSnapshotHome ? steeringSkillText(text, skills, skillSnapshotHome) : withSkills(text, skills);
+    if(turn)turn.ambiguous=true;
+    else turn={prompt,progress:false,quota:false,rejected:false,ambiguous:!!retryInput || fromBackground};
+    retryInput=false;
+    prompts.push(prompt, steer ? 'next' : 'later',requestInputId);
   };
   let selectedChoice = opts.model, selectedEffort = opts.effort;
   const validateModel = async (choice?: ModelName, effort?: Effort) => {
@@ -479,6 +513,7 @@ export const startClaude: StartEngine = (opts) => {
   return {
     send,
     interrupt: async () => {
+      lateRetry=undefined;
       // With no turn running the flag would stick and mislabel the next turn's failure as an interrupt.
       if (!busy) return;
       deliveryVersion++;
