@@ -634,7 +634,7 @@ export class Hub extends DeskCore {
     if (this.remotes.forPath(project.root_path) && prompt.includes(config.uploadsDir + '/')) throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에 파일을 옮긴 뒤 해당 경로를 입력하세요');
     const permissionMode = c.mode ?? mode;
     const d = this.settings()[engine];
-    if(engine==='pi'&&!d.model)throw new HttpError(400,'설정 → 에이전트 실행에서 LM Studio 모델을 먼저 선택하세요');
+    if(engine==='pi'&&!d.model)throw new HttpError(400,'설정 → 에이전트 실행에서 로컬 모델을 먼저 선택하세요');
     const model = c.model ?? d.model, effort = c.effort ?? d.effort;
     this.checkCatalog(engine,model,effort,project.root_path);
     const ts = now();
@@ -978,7 +978,7 @@ export class Hub extends DeskCore {
     const session = this.store.getSession(sessionId)!;
     if (session.engine === 'pi') {
       const selected = this.settings().pi;
-      if (!selected.model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
+      if (!selected.model) throw new HttpError(400, '설정에서 로컬 모델을 먼저 선택하세요');
       const changed = selected.model !== session.model || selected.effort !== session.effort;
       // A steering input must not start on the previous model while its turn is active.
       if (changed && this.runner.has(sessionId)) this.runner.handle({type:'set_model',sessionId,model:selected.model,effort:selected.effort ?? undefined});
@@ -1208,7 +1208,7 @@ export class Hub extends DeskCore {
     if (engine === 'agy') this.remotes.requireAgyFork(parent.id);
     const selection = engine === 'pi' ? this.settings().pi : parent;
     const model = c.model ?? selection.model, effort = c.effort ?? selection.effort;
-    if (engine === 'pi' && !model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
+    if (engine === 'pi' && !model) throw new HttpError(400, '설정에서 로컬 모델을 먼저 선택하세요');
     this.checkCatalog(engine,model,effort,undefined,parent.runner_id);
     const ts = now();
     const task = this.store.createTask({
@@ -1303,7 +1303,7 @@ export class Hub extends DeskCore {
     const parent = this.appSession(taskId);
     const engine = engineOf(parent.engine);
     const { model, effort } = engine === 'pi' ? this.settings().pi : parent;
-    if (engine === 'pi' && !model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
+    if (engine === 'pi' && !model) throw new HttpError(400, '설정에서 로컬 모델을 먼저 선택하세요');
     this.checkCatalog(engine, model, effort, undefined, parent.runner_id);
     const parentTask = this.store.getTask(taskId)!;
     const ts = now();
@@ -1336,7 +1336,7 @@ export class Hub extends DeskCore {
     const engine = engineOf(old.engine);
     const { model, effort } = engine === 'pi' ? this.settings().pi : old;
     if (engine === 'pi') {
-      if (!model) throw new HttpError(400, '설정에서 LM Studio 모델을 먼저 선택하세요');
+      if (!model) throw new HttpError(400, '설정에서 로컬 모델을 먼저 선택하세요');
       this.checkCatalog(engine, model, effort, undefined, old.runner_id);
     }
     const taskId = old.task_id;

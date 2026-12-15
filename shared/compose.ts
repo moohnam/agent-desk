@@ -65,7 +65,7 @@ export const ENGINE_INFO: Record<EngineName, {
     efforts: EFFORT_TAGS, modelOwner: 'Codex', family: true },
   agy: { label: 'Antigravity', tagLabel: 'Antigravity(agy)', short: 'Ag', models: ['argon', 'flash'],
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'], modelOwner: 'agy(Gemini)', family: true },
-  pi: { label: 'Pi · LM Studio', tagLabel: 'Pi', short: 'Pi', models: [], efforts: ['low','medium','high'], modelOwner: 'LM Studio', family: false },
+  pi: { label: 'Pi · 로컬 모델', tagLabel: 'Pi', short: 'Pi', models: [], efforts: ['low','medium','high'], modelOwner: 'oMLX / LM Studio', family: false },
 };
 export const DEFAULT_ENGINE: EngineName = 'claude';
 export const ENGINES = Object.keys(ENGINE_INFO) as EngineName[];

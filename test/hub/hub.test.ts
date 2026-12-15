@@ -1735,7 +1735,7 @@ for(const operation of ['fork','reset','context-fork'])for(const cleared of [fal
  hub.setSettings({pi:{model:cleared?null:'model:pi:lmstudio/large'}});
  if(cleared){
   const count=runner.sent.length;
-  assert.throws(()=>operation==='fork'?hub.sendMessage(task.id,'#fork next'):operation==='context-fork'?hub.forkContext(task.id,'next'):hub.resetContext(task.id,'next'),/모델을 먼저 선택/);
+  assert.throws(()=>operation==='fork'?hub.sendMessage(task.id,'#fork next'):operation==='context-fork'?hub.forkContext(task.id,'next'):hub.resetContext(task.id,'next'),/로컬 모델을 먼저 선택/);
   assert.equal(runner.sent.length,count,'invalid settings cannot close or restart the conversation');
   assert.equal(hub.store.latestSession(task.id)?.id,first.sessionId);
   return;
