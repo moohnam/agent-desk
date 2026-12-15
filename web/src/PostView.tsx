@@ -17,6 +17,7 @@ import { AskCard, isAsk } from './AskCard.tsx';
 import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
 import { modeSummary, relTime, toolSummary } from './format.ts';
 import { useNow } from './clock.ts';
+import { useReadingClass } from './reading.ts';
 import { LongText, Markdown } from './Markdown.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { ChannelSources } from './ChannelSources.tsx';
@@ -134,6 +135,8 @@ function PostViewInner(props: Props) {
   const p = post.event.payload;
   const isNote = task?.kind === 'note' && post.kind === 'user';
   const text = String(p.text ?? '');
+  // FeedColumn passes false explicitly. Auxiliary views omit inThread.
+  const reading = useReadingClass(inThread === undefined ? false : inThread ? 'chat' : 'column');
   const canEditNote = !!inThread && isNote && !p.clipped;
   const [editing, setEditing] = useState(false);
   const [failedImageText,setFailedImageText] = useState<string | null>(null);
@@ -237,10 +240,10 @@ function PostViewInner(props: Props) {
         ) : post.kind === 'approval' ? (
           <ApprovalCard task={task} onError={props.onError} post={post} approval={approval} unsettled={props.unsettled} expanded={expanded} onAllow={props.onAllow} onDeny={props.onDeny} />
         ) : post.kind === 'question' ? (
-          <QuestionCard post={post} question={question} full={!!inThread || expanded}
+          <QuestionCard reading={reading} post={post} question={question} full={!!inThread || expanded}
             onToggle={inThread ? undefined : props.onToggle} onError={props.onError} />
         ) : (
-          <LongText full={!!inThread || expanded} className={`body${post.kind === 'assistant' || post.kind === 'user' ? ' md' : ''}`}
+          <LongText full={!!inThread || expanded} className={`body${post.kind === 'assistant' || post.kind === 'user' ? ' md ' + reading : ''}`}
             onToggle={inThread ? undefined : props.onToggle}>
             {body}
           </LongText>
@@ -390,8 +393,8 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
 }
 
 /** A question from an attached agent: answered here, in a box under the question. */
-function QuestionCard({ post, question, full, onToggle, onError }: {
-  post: Post; question: Question | undefined; full: boolean; onToggle?: () => void; onError?: (msg: string) => void;
+function QuestionCard({ reading, post, question, full, onToggle, onError }: {
+  reading: string; post: Post; question: Question | undefined; full: boolean; onToggle?: () => void; onError?: (msg: string) => void;
 }) {
   const p = post.event.payload;
   const onLocalLink = useMemo(() => openLink(post.taskId, onError), [post.taskId, onError]);
@@ -408,7 +411,7 @@ function QuestionCard({ post, question, full, onToggle, onError }: {
   return (
     <div className={`approve-card question-card${outcome ? ' resolved' : ''}`}>
       <div className="what">{outcome ? '에이전트의 질문' : '에이전트가 답을 기다립니다'}</div>
-      <LongText full={full} className="body md" onToggle={onToggle}>{body}</LongText>
+      <LongText full={full} className={'body md ' + reading} onToggle={onToggle}>{body}</LongText>
       {outcome ? (
         <div className="approve-actions">
           <span className={`resolution ${outcome === 'answered' ? 'ok' : 'no'}`}>

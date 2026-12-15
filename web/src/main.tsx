@@ -5,6 +5,7 @@ import { discoverSources } from './federation.ts';
 import { LEGACY_MIGRATION_KEY } from './legacyMigration.ts';
 import { installEmacsKeys } from './emacsKeys.ts';
 import './styles.css';
+import './reading.css';
 import { initializeTheme } from './theme.ts';
 
 initializeTheme();

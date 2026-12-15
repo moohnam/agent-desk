@@ -74,11 +74,25 @@ for(const format of ['sha1','sha256'])test(`unborn ${format} repositories open s
   assert.match((await readCodeView(root,'new.ts','untracked')).diff!,/\+const fresh/);
  }finally{await rm(root,{recursive:true,force:true});}
 });
-test('file detail inspects only the selected path and does not enumerate the full change list',async()=>repo(async(root)=>{
- for(let i=0;i<1001;i++)await writeFile(join(root,`file-${i}.ts`),'const value = 1;\n');
- await assert.rejects(readCodeView(root),/1,000/);
- const selected=await readCodeView(root,'file-3.ts','untracked');
+test('change lists above 1000 files retain the last file and detail stays path-scoped',async()=>repo(async(root,git)=>{
+ await writeFile(join(root,'base.txt'),'base');git('add','.');git('commit','-m','base');git('branch','before');
+ for(let i=0;i<1001;i++)await writeFile(join(root,`file-${String(i).padStart(4,'0')}.ts`),'const value = 1;\n');
+ const last='file-1000.ts';
+ const check=(list:Awaited<ReturnType<typeof readCodeView>>)=>{
+  assert.equal(list.files.length,1001);
+  assert.equal(new Set(list.files.map(file=>file.path)).size,1001);
+  assert.equal(list.files.at(-1)?.path,last);
+  assert.equal(list.files.at(-1)?.additions,1);
+ };
+ check(await readCodeView(root));
+ const selected=await readCodeView(root,last,'untracked');
  assert.equal(selected.files.length,1);assert.match(selected.diff!,/const value/);
+ git('add','file-0000.ts');
+ check(await readCodeView(root));
+ git('add','.');git('commit','-m','bulk');git('branch','after');
+ const info=await readCodeView(root);
+ check(await readCodeView(root,undefined,undefined,info.head!));
+ check(await readCodeView(root,undefined,undefined,undefined,{base:'refs/heads/before',target:'refs/heads/after'}));
 }));
 
 test('commit diff uses the first parent and ignores the current worktree',async()=>repo(async(root,git)=>{

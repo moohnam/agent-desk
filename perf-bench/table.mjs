@@ -23,7 +23,10 @@ export async function measureTable(page, cdp, url, count) {
     const firstCell = () => document.querySelector('tbody td')?.textContent;
     const openMs = await measure('#toggle', () => firstCell() === '1' && document.querySelectorAll('tbody tr').length === 100);
     const pageMs = await measure('nav button:last-child', () => firstCell() === '101');
-    const graphMs = await measure('button[aria-pressed]', () => document.querySelectorAll('svg[role="img"] rect').length === Math.min(count, 500));
+    document.querySelector('thead th').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    if(!document.querySelector('thead th:first-child .chart-header-x-badge') || document.querySelector('thead .chart-header-selected'))throw new Error('X축 단독 선택 실패');
+    const graphMs = await measure('thead th:nth-child(2) button', () => document.querySelectorAll('svg[role="img"] rect').length === Math.min(count, 500));
     return {openMs, pageMs, graphMs};
   }, count);
   // 타이밍 측정 후 별도 주기로 수집한다. GC가 입력 지연 표본을 바꾸지 않는다.

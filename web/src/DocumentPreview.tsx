@@ -1,3 +1,4 @@
+import { useReadingClass } from './reading.ts';
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, RotateCw, Shield, ShieldCheck, X } from 'lucide-react';
 import { api } from './api.ts';
@@ -47,6 +48,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   const [ready,setReady]=useState(false),[frameReady,setFrameReady]=useState(false);
   const latestRequest=useRef(request);
   useLayoutEffect(()=>{latestRequest.current=request;},[request]);
+  const reading = useReadingClass('document');
   const ref=useRef<HTMLElement>(null);
   const revealed=useRef('');
   useLayoutEffect(()=>{setApproval(null);setPermission(null);setPreview(null);setScript(null);setScriptError('');setScriptApproval(null);},[scope]);
@@ -174,7 +176,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     {preview?.kind==='html'&&!frameReady&&<div className="document-frame"/>}
     {preview?.kind==='table'&&<TablePreview key={preview.url} text={preview.text??''} separator={/\.tsv$/i.test(preview.name)?'\t':','}/>}
     {preview?.kind==='text'&&preview.page&&<TextFilePreview key={preview.url} preview={preview}/>}
-    {preview?.kind==='markdown'&&<div className="body md"><Markdown text={preview.text??''} resourceBase={preview.url} taskId={taskId} linkBase={href}
+    {preview?.kind==='markdown'&&<div className={'body md ' + reading}><Markdown text={preview.text??''} resourceBase={preview.url} taskId={taskId} linkBase={href}
       onLocalLink={snapshot?()=>onError('이 버전의 연결 파일은 코드뷰에서 직접 선택해 주세요.'):openLink} onNotice={onError}/></div>}
     {preview?.kind==='pdf'&&frameReady&&<Suspense fallback={<p className="muted" role="status">PDF 뷰어를 불러오는 중…</p>}><PdfPreview key={preview.url} url={preview.url} onNotice={onError}/></Suspense>}
     {preview?.kind==='image'&&frameReady&&<ImagePreview key={preview.url} url={preview.url} name={preview.name}/>}

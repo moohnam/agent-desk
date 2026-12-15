@@ -3,7 +3,7 @@ import { createContext, useContext, useMemo, useState, type ComponentProps, type
 
 type AxisSelection = {x: number[]; y: number[]};
 const ChartColumns = createContext<{
-  numeric: number[]; mixed: boolean[]; confirmed: {x:boolean; y:boolean}; x: number[]; ys: number[]; toggle: (axis: 'x' | 'y', column: number) => void;
+  numeric: number[]; mixed: boolean[]; x: number[]; ys: number[]; toggle: (axis: 'x' | 'y', column: number) => void;
 } | null>(null);
 
 function interactiveTarget(target: EventTarget | null, header: HTMLTableCellElement) {
@@ -16,8 +16,8 @@ export function ChartHeader({column, children, className, onClick, onContextMenu
   if (!chart || column === undefined) return <th {...props} className={className} onClick={onClick} onContextMenu={onContextMenu}>{children}</th>;
   const selected = chart.ys.includes(column), xOrder = chart.x.indexOf(column);
   const reason = chart.mixed[column] ? '이 열은 단위가 섞여 있어 Y축으로 선택할 수 없습니다.' : !chart.numeric.includes(column) ? '숫자 값이 두 행 이상인 열만 Y축으로 선택할 수 있습니다.' : undefined;
-  const yAction = selected ? chart.confirmed.y ? '제외' : '선택' : '추가';
-  const xAction = xOrder >= 0 ? chart.confirmed.x ? '제외' : '선택' : '추가';
+  const yAction = selected ? '제외' : '추가';
+  const xAction = xOrder >= 0 ? '제외' : '추가';
   const hint = `좌클릭: Y축 ${yAction}, 우클릭: X축 ${xAction}`;
   return <th {...props} title={props.title ?? (reason ? `${reason} 우클릭: X축 ${xAction}` : hint)} className={[className, 'chart-header', 'chart-header-selectable', selected && 'chart-header-selected', xOrder >= 0 && 'chart-header-x-selected'].filter(Boolean).join(' ')}
     onClick={event => {
@@ -66,6 +66,12 @@ function measurement(value: string | undefined) {
 // A suffix shared by category labels (for example 1분기, 2분기) does not make them a numeric series.
 const measurementUnit = /^(?:%|‰|(?:[KMGTPE]i?)?[bB](?:\/s)?|ns|µs|ms|s|min|h|mg|g|kg|mm|cm|m|km|m²|m³|mL|L|Hz|kHz|MHz|GHz|°C|°F|℃|℉|원|건|개|회)$/;
 
+export function isShortMeasurement(text: string) {
+  if (text.length > 24) return false;
+  const value = measurement(text);
+  return !!value && (!value.unit || measurementUnit.test(value.unit));
+}
+
 function horizontalAxis(rows: string[][], xs: number[], type: string, labelOf: (row: string[]) => string) {
   const x = xs[0];
   if (x === undefined) return [];
@@ -112,15 +118,13 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
     });
     return {numeric:heads.map((_,i)=>i).filter(i=>counts[i]===2 && !mixed[i]), units, mixed};
   },[heads,rows]);
-  const [show,setShow] = useState(false), [selection,setSelection] = useState<AxisSelection>();
-  const [confirmed,setConfirmed] = useState({x:false,y:false});
+  const [show,setShow] = useState(false), [selection,setSelection] = useState<AxisSelection>({x:[],y:[]});
+  const [settingsOpen,setSettingsOpen] = useState(false);
   const [type,setType] = useState('bar');
   if (heads.length<2 || !numeric.length) return <>{children}</>;
-  const soleNumeric = numeric.length===1 ? numeric[0] : undefined;
-  const defaultX = soleNumeric===0 ? 1 : 0;
-  const normalize = (value: AxisSelection | undefined): AxisSelection => {
-    const x = [...new Set(value?.x ?? [defaultX])].filter(i=>Number.isInteger(i) && i>=0 && i<heads.length);
-    const y = [...new Set(value?.y ?? [numeric.find(i=>i!==defaultX) ?? numeric[0]])].filter(i=>numeric.includes(i) && !x.includes(i));
+  const normalize = (value: AxisSelection): AxisSelection => {
+    const x = [...new Set(value.x)].filter(i=>Number.isInteger(i) && i>=0 && i<heads.length);
+    const y = [...new Set(value.y)].filter(i=>numeric.includes(i) && !x.includes(i));
     return {x,y};
   };
   const {x, y: ys} = normalize(selection);
@@ -128,18 +132,13 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
     setSelection(current=>normalize(change(normalize(current))));
     setShow(true);
   };
-  const toggle = (axis: 'x' | 'y', column:number, header=false) => {
+  const toggle = (axis: 'x' | 'y', column:number) => {
     if (column<0 || column>=heads.length || (axis==='y' && !numeric.includes(column))) return;
-    setConfirmed(previous=>({...previous,[axis]:true}));
-    if (header && !confirmed[axis] && (axis==='x' ? x : ys).includes(column)) {
-      setSelection({x,y:ys});setShow(true);return;
-    }
     update(current=>axis==='x'
       ? {x:current.x.includes(column) ? current.x.filter(i=>i!==column) : [...current.x,column],y:current.y.filter(i=>i!==column)}
       : {x:current.x.filter(i=>i!==column),y:current.y.includes(column) ? current.y.filter(i=>i!==column) : [...current.y,column]});
   };
   const firstX = (column:number) => {
-    setConfirmed(previous=>({...previous,x:true}));
     update(current=>({x:[column,...current.x.slice(1).filter(i=>i!==column)],y:current.y.filter(i=>i!==column)}));
   };
   const moveX = (column:number, direction:number) => update(current=>{
@@ -172,7 +171,10 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
     if(group)group.push(i);else groups.set(units[i],[i]);
   }
   const step = 580/Math.max(data.length,1);
-  const plot=(unit:string, columns:number[])=>{
+  const series = Array.from(groups);
+  const legend = (columns:number[]) => <div className="chart-legend">{columns.map(col=>
+    <span key={col}><span style={{color:seriesColor(col)}}>●</span> {name(col)}</span>)}</div>;
+  const plot=(unit:string, columns:number[], index:number)=>{
     let low = 0, high = 0;
     for (const {row} of points) for (const i of columns) {
       const v = measurement(row[i])?.value; if (v!==undefined) { low=Math.min(low,v); high=Math.max(high,v); }
@@ -180,6 +182,7 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
     const scale = Math.max(Math.abs(low),Math.abs(high),1);
     const py = (v:number)=>152-140*((v/scale-low/scale)/((high/scale-low/scale)||1));
     return <div key={unit}>
+        {index>0 && legend(columns)}
         <svg viewBox={`0 ${unit?-18:0} 640 ${Math.max(185,175+axisHeight)+(unit?18:0)}`} role="img" aria-label={columns.map(name).join(', ')+' 그래프'+(unit?' · Y축 '+unit:'')} style={{width:'100%',overflow:'visible'}}>
           {unit && <g fill="currentColor" fontSize={10}>
             <text x={40} y={-3}>Y축 ({unit})</text>
@@ -207,28 +210,39 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
             return <text key={i} x={cx} y={175} textAnchor="middle" fill="currentColor" fontSize={10} aria-label={label} xmlSpace="preserve">{truncated&&<title>{label}</title>}{lines.map((part,line)=><tspan key={line} x={cx} dy={line===0?0:12}>{part}</tspan>)}</text>;
           })}
         </svg>
-        {points.length>0&&<p>{columns.map(col=><span key={col} style={{marginInlineEnd:8}}><span style={{color:seriesColor(col)}}>●</span> {name(col)}</span>)} · 범위 {low} ~ {high} {unit}</p>}
+        {points.length>0&&<div className="muted small">범위 {low} ~ {high} {unit}</div>}
     </div>;
   };
-  return <ChartColumns.Provider value={{numeric,mixed,confirmed,x,ys,toggle:(axis,column)=>toggle(axis,column,true)}}><div><button type="button" aria-pressed={show} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();setShow(!show);}}>{show?'그래프 숨기기':'그래프 보기'}</button>
+  return <ChartColumns.Provider value={{numeric,mixed,x,ys,toggle}}><div><button type="button" aria-pressed={show} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();setShow(!show);}}>{show?'그래프 숨기기':'그래프 보기'}</button>
     <div className="chart-source" data-chart-visible={show}>{children}</div>
     {show && <div className="table-chart-controls">
-      <p className="muted small">열 제목을 우클릭하면 X축, 좌클릭하면 Y축을 선택합니다. 어느 축부터 선택해도 됩니다. 같은 축에서 다시 누르면 제외합니다. 다른 축의 열을 선택하면 해당 축으로 이동합니다. 여러 X축은 선택 순서대로 묶어 행 순서로 표시합니다.</p>
-      <div className="chart-axis-selects">
-        <label>X축 <Select value={x[0] ?? ''} onChange={e=>{if(e.target.value!=='')firstX(Number(e.target.value));}}><option value="" disabled>X축 열 선택</option>{heads.map((_,i)=><option key={i} value={i}>{name(i)}</option>)}</Select></label>
-        <label>X축 추가 <Select value="" disabled={x.length===heads.length} onChange={e=>{if(e.target.value!=='')toggle('x',Number(e.target.value));}}><option value="" disabled>추가할 열 선택</option>{heads.map((_,i)=>!x.includes(i)&&<option key={i} value={i}>{name(i)}</option>)}</Select></label>
+      <div className="chart-toolbar">
+        {!x.length || !ys.length
+          ? <span className="muted small">{!x.length && !ys.length ? '열 제목에서 우클릭으로 X축, 좌클릭으로 Y축을 선택하세요.' : !x.length ? 'X축에 표시할 열을 선택하세요.' : 'Y축에 표시할 숫자 열을 선택하세요.'}</span>
+          : legend(series[0][1])}
+        <button type="button" className="chart-settings-toggle" aria-expanded={settingsOpen}
+          onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}}
+          onClick={event=>{event.stopPropagation();setSettingsOpen(open=>!open);}}>
+          축 설정 <span aria-hidden="true">{settingsOpen?'▴':'▾'}</span>
+        </button>
       </div>
-      {x.length>0&&<ol className="chart-x-order" aria-label="X축 순서">{x.map((column,index)=><li key={column}>
-        <span>X{index+1} · {name(column)}</span>
-        <button type="button" disabled={index===0} aria-label={`${column+1}열 X축 앞으로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,-1);}}>앞으로</button>
-        <button type="button" disabled={index===x.length-1} aria-label={`${column+1}열 X축 뒤로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,1);}}>뒤로</button>
-        <button type="button" aria-label={`${column+1}열 X축 제외`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();toggle('x',column);}}>제외</button>
-      </li>)}</ol>}
-      <fieldset><legend>Y축</legend>{numeric.map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={()=>toggle('y',i)}/>{name(i)}</label>)}</fieldset>
-      <label>그래프 종류 <Select value={type} onChange={e=>setType(e.target.value)}><option value="bar">막대</option><option value="line">꺾은선</option></Select></label>
-      {x.length===0 ? <p>X축에 표시할 열을 선택하세요.</p> : ys.length===0 ? <p>Y축에 표시할 숫자 열을 선택하세요.</p> : Array.from(groups,([unit,columns])=>plot(unit,columns))}
+      {settingsOpen && <div className="chart-settings">
+        <div className="chart-axis-selects">
+          <label>X축 <Select value={x[0] ?? ''} onChange={e=>{if(e.target.value!=='')firstX(Number(e.target.value));}}><option value="" disabled>X축 열 선택</option>{heads.map((_,i)=><option key={i} value={i}>{name(i)}</option>)}</Select></label>
+          <label>X축 추가 <Select value="" disabled={x.length===heads.length} onChange={e=>{if(e.target.value!=='')toggle('x',Number(e.target.value));}}><option value="" disabled>추가할 열 선택</option>{heads.map((_,i)=>!x.includes(i)&&<option key={i} value={i}>{name(i)}</option>)}</Select></label>
+        </div>
+        {x.length>0&&<ol className="chart-x-order" aria-label="X축 순서">{x.map((column,index)=><li key={column}>
+          <span>X{index+1} · {name(column)}</span>
+          <button type="button" disabled={index===0} aria-label={`${column+1}열 X축 앞으로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,-1);}}>앞으로</button>
+          <button type="button" disabled={index===x.length-1} aria-label={`${column+1}열 X축 뒤로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,1);}}>뒤로</button>
+          <button type="button" aria-label={`${column+1}열 X축 제외`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();toggle('x',column);}}>제외</button>
+        </li>)}</ol>}
+        <fieldset><legend>Y축</legend>{numeric.map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={()=>toggle('y',i)}/>{name(i)}</label>)}</fieldset>
+        <label>그래프 종류 <Select value={type} onChange={e=>setType(e.target.value)}><option value="bar">막대</option><option value="line">꺾은선</option></Select></label>
+      </div>}
+      {x.length>0 && series.map(([unit,columns],index)=>plot(unit,columns,index))}
       {ys.length>0&&missingX>0&&<p>숫자 X축 값이 비어 있는 {missingX}개 행을 제외했습니다.</p>}
-      {rows.length>500&&<small>처음 500행을 표시합니다.</small>}
+      {x.length>0&&ys.length>0&&rows.length>500&&<small>처음 500행을 표시합니다.</small>}
     </div>}
   </div></ChartColumns.Provider>;
 }

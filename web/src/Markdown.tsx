@@ -12,8 +12,8 @@ import { DocumentLink } from './DocumentLink.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { CONVERSATION_REMARK_PLUGINS, MARKDOWN_REHYPE_PLUGINS, MARKDOWN_REMARK_PLUGINS } from './markdownMath.ts';
 import { codeBlockText, prepareMarkdown } from './markdownSource.ts';
-import type { Element, ElementContent } from 'hast';
-import { ChartHeader, TableChart } from './TableChart.tsx';
+import type { Element, ElementContent, Root } from 'hast';
+import { ChartHeader, isShortMeasurement, TableChart } from './TableChart.tsx';
 import { MarkdownImage } from './MarkdownImage.tsx';
 
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
@@ -74,6 +74,12 @@ function elementChildren(node: Element | undefined, tag:string) {
 }
 const DocumentColumns = createContext<ReadonlyMap<Element, number> | null>(null);
 
+function TableCell({node, children, ...props}:ComponentProps<'td'> & ExtraProps) {
+  const text = typeof children === 'string' ? children : node ? cellText(node) : '';
+  const compact = isShortMeasurement(text);
+  return <td {...props} data-measurement={compact || undefined}>{children}</td>;
+}
+
 function DocumentHeader({node, ...props}:ComponentProps<'th'> & ExtraProps) {
   const columns = useContext(DocumentColumns);
   return <ChartHeader {...props} column={node ? columns?.get(node) : undefined}/>;
@@ -91,22 +97,52 @@ function DocumentTable(props:ComponentProps<'table'> & ExtraProps) {
   return <DocumentColumns.Provider value={values.columns}><TableChart heads={values.heads} rows={values.rows}><Table {...props}/></TableChart></DocumentColumns.Provider>;
 }
 
+function documentSections() {
+  return (root: Root) => {
+    const level = ['h2','h1','h3'].find(tag => root.children.some(child => child.type === 'element' && child.tagName === tag));
+    if (!level) return;
+    const blocks = root.children;
+    root.children = [];
+    let section: Element | undefined;
+    for (const block of blocks) {
+      if (block.type === 'element' && (block.tagName === level || block.tagName === 'h1')) {
+        section = undefined;
+        if (block.tagName === level) {
+          section = { type: 'element', tagName: 'section', properties: { className: ['reading-section'] }, children: [] };
+          root.children.push(section);
+        }
+      }
+      if (section && block.type !== 'doctype') section.children.push(block);
+      else root.children.push(block);
+    }
+  };
+}
+
 /**
  * Conversation bodies are Markdown. Raw HTML is not rendered. Web links open in a new tab; local links
  * go to `onLocalLink` (the hub opens them, since a web page can't reach local apps or files).
  */
-export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, resourceBase, taskId, linkBase, mentions = false, emoji = false }: {
+export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, resourceBase, taskId, linkBase, sections = !!resourceBase, mentions = false, emoji = false }: {
   text: string; mentions?: boolean; emoji?: boolean; onLocalLink?: (href: string) => void; onNotice?: (message: string) => void;
-  resourceBase?: string; taskId?: string; linkBase?: string;
+  resourceBase?: string; taskId?: string; linkBase?: string; sections?: boolean;
 }) {
   // Hex colors are wrapped before mentions so a code like #FFFFFF is not styled as a desk tag.
-  const rehypePlugins = useMemo(() => mentions ? [...MARKDOWN_REHYPE_PLUGINS, rehypeHexColor, rehypeMentions] : [...MARKDOWN_REHYPE_PLUGINS, rehypeHexColor], [mentions]);
+  const rehypePlugins = useMemo(() => [
+    ...MARKDOWN_REHYPE_PLUGINS, rehypeHexColor,
+    ...(mentions ? [rehypeMentions] : []),
+    ...(sections ? [documentSections] : []),
+  ], [mentions, sections]);
   const markdown = useMemo(() => prepareMarkdown(text), [text]);
   const copySource = useMemo(() => ({ markdown, onNotice }), [markdown, onNotice]);
   const components = useMemo<Components>(() => ({
         pre: CodeBlock,
+        ol: ({node, ...props}) => {
+          const last = Number(props.start ?? 1) + (node ? elementChildren(node, 'li').length : 1) - 1;
+          return <ol {...props} style={{...props.style, '--list-indent': (String(last).length + 2) + 'ch'} as React.CSSProperties} />;
+        },
         table: resourceBase ? DocumentTable : Table,
         th: DocumentHeader,
+        td: TableCell,
         img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={resourceBase}/>,
         a: ({ node: _, ...props }) => {
           // A malformed app link is plain text, not a link that opens the desk itself in a new tab.
@@ -159,7 +195,7 @@ export function LongText({ full, className, onToggle, children }: {
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => { observer.disconnect(); cancel?.(); };
-  }, [full, children]);
+  }, [full, children, className]);
   return (
     <>
       <div ref={ref} className={`${className}${full ? '' : ' clamp'}`}>{children}</div>
