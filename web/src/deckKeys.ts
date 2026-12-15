@@ -20,7 +20,7 @@ export const FIXED_NOTE = '자동으로 만든 뷰는 편집할 수 없습니다
 
 /** The help (?): deck keys below, plus input and native WebView shortcuts handled elsewhere. */
 export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] = [
-  { title: '이동·글 보기', keys: [
+  { title: '기본 이동·글 보기', keys: [
     ['j / k', '아래 / 위 글', '방향키 ↓ / ↑도 사용할 수 있습니다.'],
     ['h / l', '왼쪽 / 오른쪽 컬럼', '방향키 ← / →도 사용할 수 있습니다.'],
     ['J / K', '다음 / 이전 작업의 글', '같은 작업의 연속 글은 건너뜁니다. 스레드에서는 내 글 사이를 이동합니다.'],
@@ -29,30 +29,9 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['gh / gl', '맨 왼쪽 / 맨 오른쪽 컬럼'],
     ['gr', '전체 컬럼의 최신 글', '필터 없는 전체 컬럼이 있어야 합니다.'],
     ['o / Space', '본문·도구 기록 펼치기 / 접기'],
+    ['?', '단축키 도움말 열기 / 닫기', '상단 키보드 버튼으로도 열 수 있습니다.'],
   ] },
-  { title: '검색·스레드', keys: [
-    [';', '컬럼 찾기', '아직 표시하지 않은 컬럼도 검색합니다. ↑↓ 또는 Ctrl N/P로 고르고 Enter로 이동합니다.'],
-    ['/', '내용 검색', '스레드 선택 시 해당 작업만 검색합니다. #task: 필터를 지우면 전체 검색으로 바뀝니다. PC 화면에서 사용합니다.'],
-    ['Enter', '선택한 글의 스레드 열기'],
-    ['R', '현재 스레드 제목 바꾸기', '스레드 컬럼을 선택한 상태에서 사용합니다. Enter로 저장하고 Esc로 취소합니다. 좁은 화면에서 작성 서랍이 열려 있으면 서랍을 닫은 뒤 사용합니다.'],
-    ['Ctrl ;', '고정 글·문서 창 열기 / 닫기', '스레드에 입력하는 중에도 사용할 수 있습니다.'],
-    ['[ / ] · n / p', '코드뷰에서 이전 / 다음 파일 · 변경 구간', '코드뷰에 포커스가 있을 때 덱의 n(거절)·p(고정)보다 우선합니다. 줄은 드래그나 줄 앞 기호에서 Enter로 고르고 Shift로 범위를 늘립니다.'],
-    ['b', '서브 에이전트·백그라운드 창 열기 / 닫기', '스레드에서 h로 창의 컬럼에 들어가 덱처럼 h/l·j/k·o·</>를 씁니다.'],
-    ['q / Esc', '스레드·검색·작성 서랍 닫기', 'Emacs 스레드 입력창에서는 Esc로 글 선택에 돌아가고, 다시 누르면 스레드를 닫습니다. Vim 입력창에서는 Esc가 모드를 바꿉니다. 검색 패널에 포커스가 있으면 패널을 먼저 닫습니다.'],
-    ['f', '선택한 스레드 글 고정 / 해제', '스레드를 오른쪽에 나눠 볼 때 사용합니다. 보기 방식은 설정에서 바꿀 수 있습니다.'],
-    ['t', '스레드 / 이전 컬럼으로 이동', '분할 화면에서 h/l은 스레드를 건너뜁니다.'],
-  ] },
-  { title: '작업·응답', keys: [
-    ['i', '새 작업 작성', '창을 닫아도 쓰던 내용은 유지됩니다.'],
-    ['r', '메시지 쓰기·질문에 답하기', '작업 컬럼은 선택한 글 또는 최신 글 기준입니다. RSS·봇 컬럼은 선택 자료로 채널 대화를 엽니다. 터미널 작업은 질문에 답합니다.'],
-    ['y / n', '선택한 글의 작업 승인 / 거절', '질문형 승인 요청에서 y는 답변 화면을 엽니다.'],
-    ['s', '선택한 글·스레드의 작업 중단'],
-    ['c / dd', '선택한 메모 글 편집 / 잘라내기', '메모 스레드에서 사용합니다. dd는 원문을 클립보드에 복사한 뒤 삭제합니다.'],
-    ['a', '응답 대기열 키보드 모드 켜기 / 끄기', '실행 위치 필터와 관계없이 전체 맨 위 요청에 y/n으로 승인·거절하고 Enter로 스레드·답변을 엽니다. Esc·q로도 모드를 끕니다. 개별 요청은 마우스 버튼으로 처리합니다.'],
-    ['X', '컨텍스트 재구성 패널 열기 / 닫기', '고른 글을 정리해 새 세션으로 넘깁니다. 데스크가 실행한 작업에서 사용합니다.'],
-    ['x', '정리본에 담을 글 선택 / 해제', '재구성 패널을 연 뒤 스레드의 글을 선택합니다.'],
-  ] },
-  { title: '뷰·컬럼 관리', keys: [
+  { title: '화면·컬럼 관리', keys: [
     ['⌘ = / ⌘ +', '글자·화면 크게', '입력란이나 대화창 안에서도 사용할 수 있습니다.'],
     ['⌘ -', '글자·화면 작게'],
     ['⌘ 0', '기본 크기로 복원'],
@@ -65,19 +44,56 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['H / L', '컬럼을 왼쪽 / 오른쪽으로 옮기기', 'F1·F2에서 사용합니다. F2는 순서를 기억하고 F3은 최근 활동순을 유지합니다.'],
     ['DD', '컬럼 삭제', 'D를 두 번 눌러 확인합니다.'],
   ] },
-  { title: '입력·도움말', keys: [
+  { title: '검색·스레드', keys: [
+    [';', '컬럼 찾기', '아직 표시하지 않은 컬럼도 검색합니다. ↑↓ 또는 Ctrl N/P로 고르고 Enter로 이동합니다.'],
+    ['/', '내용 검색', '스레드 선택 시 해당 작업만 검색합니다. #task: 필터를 지우면 전체 검색으로 바뀝니다. PC 화면에서 사용합니다.'],
+    ['Enter', '선택한 글의 스레드 열기'],
+    ['Option O', '선택한 스레드를 새 창으로 분리', '데스크톱 앱 메인 창에서 스레드를 선택한 뒤 입력란 밖에서 사용합니다.'],
+    ['R', '현재 스레드 제목 바꾸기', '스레드 컬럼을 선택한 상태에서 사용합니다. Enter로 저장하고 Esc로 취소합니다. 좁은 화면에서 작성 서랍이 열려 있으면 서랍을 닫은 뒤 사용합니다.'],
+    ['q / Esc', '스레드·검색·작성 서랍 닫기', 'Emacs 스레드 입력창에서는 Esc로 글 선택에 돌아가고, 다시 누르면 스레드를 닫습니다. Vim 입력창에서는 Esc가 모드를 바꿉니다. 검색 패널에 포커스가 있으면 패널을 먼저 닫습니다.'],
+    ['t', '스레드 / 이전 컬럼으로 이동', '분할 화면에서 h/l은 스레드를 건너뜁니다.'],
+  ] },
+  { title: '고정창·코드뷰', keys: [
+    ['Ctrl ;', '고정 글·문서 창 열기 / 닫기', '스레드에 입력하는 중에도 사용할 수 있습니다.'],
+    ['f', '선택한 스레드 글 고정 / 해제', '스레드를 오른쪽에 나눠 볼 때 사용합니다. 보기 방식은 설정에서 바꿀 수 있습니다.'],
+    ['[ / ] · n / p', '코드뷰에서 이전 / 다음 파일 · 변경 구간', '코드뷰에 포커스가 있을 때 덱의 n(거절)·p(고정)보다 우선합니다. 줄은 드래그나 줄 앞 기호에서 Enter로 고르고 Shift로 범위를 늘립니다.'],
+    ['b', '서브 에이전트·백그라운드 창 열기 / 닫기', '스레드에서 h로 창의 컬럼에 들어가 덱처럼 h/l·j/k·o·</>를 씁니다.'],
+  ] },
+  { title: '메시지 작성', keys: [
+    ['i', '새 작업 작성', '창을 닫아도 쓰던 내용은 유지됩니다.'],
+    ['r', '메시지 쓰기·질문에 답하기', '작업 컬럼은 선택한 글 또는 최신 글 기준입니다. RSS·봇 컬럼은 선택 자료로 채널 대화를 엽니다. 터미널 작업은 질문에 답합니다.'],
     ['⌘ Enter / Ctrl Enter', '작성창·입력창에서 전송', '스레드 메시지를 대기열에 넣은 뒤 입력을 수정하지 않고 같은 입력란에서 다시 누르면, 방금 넣은 메시지 하나만 즉시 전송합니다.'],
     ['Tab / Enter', '@프로젝트·#태그 제안 선택', '제안 목록이 열려 있을 때 사용합니다. ↑↓로 이동하고 Esc로 제안을 닫습니다.'],
     ['Esc Esc', 'Vim 입력창에서 전역 단축키로 돌아가기', '창은 열린 채로 유지됩니다. Esc를 떼고 다시 누르세요.'],
-    ['?', '단축키 도움말 열기 / 닫기', '상단 키보드 버튼으로도 열 수 있습니다.'],
+    ['c / dd', '선택한 메모 글 편집 / 잘라내기', '메모 스레드에서 사용합니다. dd는 원문을 클립보드에 복사한 뒤 삭제합니다.'],
   ] },
-  { title: '메시지에 쓰는 태그', keys: [
+  { title: '작업·응답', keys: [
+    ['y / n', '선택한 글의 작업 승인 / 거절', '질문형 승인 요청에서 y는 답변 화면을 엽니다.'],
+    ['s', '선택한 글·스레드의 작업 중단'],
+    ['a', '응답 대기열 키보드 모드 켜기 / 끄기', '실행 위치 필터와 관계없이 전체 맨 위 요청에 y/n으로 승인·거절하고 Enter로 스레드·답변을 엽니다. Esc·q로도 모드를 끕니다. 개별 요청은 마우스 버튼으로 처리합니다.'],
+    ['X', '컨텍스트 재구성 패널 열기 / 닫기', '고른 글을 정리해 새 세션으로 넘깁니다. 데스크가 실행한 작업에서 사용합니다.'],
+    ['x', '정리본에 담을 글 선택 / 해제', '재구성 패널을 연 뒤 스레드의 글을 선택합니다.'],
+  ] },
+  { title: '에이전트·메시지 태그', keys: [
     ['@프로젝트#2', '지정한 작업에 전송', '작업 번호는 스레드 머리에 표시됩니다.'],
     ['#스킬이름', '이 메시지에 데스크 스킬 적용', '설정 → 에이전트 → 스킬에서 관리합니다.'],
     ['#auto / #ask', '자동 승인 / 도구 실행 확인 (agy는 설정에 따라 확인)'],
     ['#later / #now', '턴이 끝난 뒤 전달 / 지금 끼워 넣기', '실행 중인 작업에 보낼 때 적용합니다. 기본은 #later입니다.'],
+    ['#later {시간}', '스레드 메시지 전송 예약', '5분 뒤에는 #later {+5m}을 씁니다. 지정 시각은 #later {YYYY-MM-DD HH:mm} 형식으로 미래 날짜와 시각을 입력하세요. 본문 앞·중간·끝에 공백으로 구분해 넣으세요.'],
     ['#new / #fork', '새 작업 / 대화를 이어받은 새 작업', '같은 프로젝트에 만들며 #new는 이전 대화 없이 시작합니다.'],
     ['@프로젝트 #note 제목', '프로젝트에 메모 작업 만들기', '스레드에서 글을 쓰거나 고쳐 저장하고, 필요하면 에이전트 대화에 첨부할 수 있습니다.'],
+  ] },
+  { title: 'Emacs 편집 (Mac)', keys: [
+    ['Ctrl A / Ctrl E', '줄 처음 / 끝으로 이동'],
+    ['Ctrl B / Ctrl F', '한 글자 왼쪽 / 오른쪽으로 이동'],
+    ['Ctrl P / Ctrl N', '이전 줄 / 다음 줄로 이동', '스레드의 #태그 제안은 ↑ / ↓로 이동합니다.'],
+    ['Ctrl D / Ctrl H', '커서 뒤 / 앞 글자 삭제'],
+    ['Ctrl K', '줄 끝까지 잘라내기', '줄 끝에서는 줄바꿈을 잘라냅니다.'],
+    ['Ctrl W', '선택 영역 또는 앞 단어 잘라내기'],
+    ['Ctrl Y', '마지막으로 잘라낸 내용 붙여넣기'],
+    ['Option B / Option F', '이전 / 다음 단어로 이동'],
+    ['Option D', '다음 단어 잘라내기'],
+    ['Option Backspace', '앞 단어 잘라내기'],
   ] },
 ];
 
@@ -129,6 +145,7 @@ export interface DeckKeyContext {
   toggleThreadFocus: () => void;
   renameThread?: () => void;
   togglePostReference?: (post: Post) => void;
+  detachThread?: () => void;
   toggleReferences?: () => void;
   closeCode?: () => void;
   closeReferences?: () => void;
@@ -166,15 +183,16 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     } = c;
     const dialogOpen = modalOpen();
     const key = latinKey(ev);
-    // Ctrl+Shift+J / K: only the user's own instructions; every other Ctrl/Alt/Cmd chord is left alone.
+    // Ctrl+Shift+J / K: only the user's own instructions.
     const mine = ev.ctrlKey && ev.shiftKey && !ev.metaKey && !ev.altKey && (ev.code === 'KeyJ' || ev.code === 'KeyK');
     const noteKey = !ev.ctrlKey && !ev.metaKey && !ev.altKey && key === 'd';
     const canDeleteNote = noteKey && !help && !menu && !queueActive && !dialogOpen
       && !(ev.target instanceof Element && ev.target.closest('input, textarea, select, [data-desk-input], [data-desk-select]'));
     if (!canDeleteNote) pendingNoteDelete.current = null;
     const references = ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !ev.altKey && ev.code === 'Semicolon';
+    const detach = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === 'KeyO';
     // Any open dialog, not a list of them that a new one can be left out of; help handles its own keys below.
-    if ((dialogOpen && !help) || menu || ev.metaKey || (ev.ctrlKey && !mine && !references) || ev.altKey) return;
+    if ((dialogOpen && !help) || menu || ev.metaKey || (ev.ctrlKey && !mine && !references) || (ev.altKey && !detach)) return;
     if (ev.key === 'Escape') {
       if (ev.repeat) return;
       const target = ev.target instanceof Element ? ev.target : null;
@@ -200,6 +218,13 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     const fv = !ev.ctrlKey && !ev.shiftKey && VIEWS.find((x) => x.key === ev.key);
     if (fv) { if (!phone) switchView(fv.id); ev.preventDefault(); return; }
     if (ev.target instanceof Element && (ev.target.closest('input, textarea, select, [data-desk-input], [data-desk-select]') || (ev.target as HTMLElement).isContentEditable)) return;
+    if (detach) {
+      if (!help && !queueActive && activeCol?.id === THREAD && c.detachThread) {
+        ev.preventDefault();
+        if (!ev.repeat) c.detachThread();
+      }
+      return;
+    }
     if (ev.repeat && ['y', 'n', 's', 'Enter', 'D'].includes(key)) { ev.preventDefault(); return; }
     const e = { key, preventDefault: () => ev.preventDefault() };
     if (help && !mine) { if (e.key === '?' || e.key === 'q') setHelp(false); return; }

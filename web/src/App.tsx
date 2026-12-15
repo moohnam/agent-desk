@@ -1691,6 +1691,18 @@ export function App() {
       setCuttingNoteId(null);
     }
   };
+  const detachThread = windows && !detached && threadTask ? () => {
+    const target: ThreadWindowTarget = { taskId: threadTask, postId: selection[THREAD], referencesVisible, codeVisible, subagentsVisible };
+    setMenu(null);
+    const separate = () => {
+      if (handoffDelivering(target.taskId)) { setToast('컨텍스트 전송이 끝나면 창을 분리할 수 있습니다.'); return; }
+      if (!flushDrafts()) { setToast('초안을 저장하지 못해 스레드를 현재 창에 유지합니다.'); return; }
+      void windows.detach(target).then(() => {
+        if (currentThread.current === target.taskId) dropThreadRef.current();
+      }).catch(fail);
+    };
+    if (!guardPermission(separate)) separate();
+  } : undefined;
   // The deck's keys (deckKeys.ts). Registered again each render, so the handler sees the current state.
   useEffect(() => {
     const clear = () => { pendingNoteDelete.current = null; };
@@ -1709,6 +1721,7 @@ export function App() {
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
         return () => button.click();
       },
+      detachThread,
       renameThread: () => {
         const button = threadFeed()?.closest('.thread')?.querySelector<HTMLButtonElement>('.thread-title-button');
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
@@ -2106,18 +2119,7 @@ export function App() {
           addTo={menu.colId === THREAD && threadTask ? custom.filter((c) => c.filter.taskIds?.length && !c.filter.taskIds.includes(threadTask)) : []}
           onAddTo={(colId) => { if (threadTask) addToColumn(colId, threadTask); setMenu(null); }}
           onPin={() => { if (threadTask) pinTask(threadTask); setMenu(null); }}
-          onDetach={windows && !detached && menu.colId === THREAD && threadTask ? () => {
-            const target: ThreadWindowTarget = { taskId: threadTask, postId: selection[THREAD], referencesVisible, codeVisible, subagentsVisible };
-            setMenu(null);
-            const separate = () => {
-              if (handoffDelivering(target.taskId)) { setToast('컨텍스트 전송이 끝나면 창을 분리할 수 있습니다.'); return; }
-              if (!flushDrafts()) { setToast('초안을 저장하지 못해 스레드를 현재 창에 유지합니다.'); return; }
-              void windows.detach(target).then(() => {
-                if (currentThread.current === target.taskId) dropThreadRef.current();
-              }).catch(fail);
-            };
-            if (!guardPermission(separate)) separate();
-          } : undefined}
+          onDetach={menu.colId === THREAD ? detachThread : undefined}
           floating={floatThread} onFloat={phone || detached ? undefined : () => { changeThreadLayout(!floatPref); setMenu(null); }}
           byTask={menuDef >= 0 && !columns[menuDef].channelId ? !!columns[menuDef].byTask : undefined}
           onByTask={() => { toggleByTask(menu.colId); setMenu(null); }}
