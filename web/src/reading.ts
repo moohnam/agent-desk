@@ -1,8 +1,9 @@
+import { schemes } from './readingColors.ts';
 import { useSyncExternalStore } from 'react';
 
 export const styles = { soft: '소프트', book: '문서형', dev: '개발자형', cards: '카드형', classic: '기존 스타일' };
 export const linkedStyles = { same: '대화와 동일', ...styles };
-export const schemes = { default: '기본', rose: 'Rosé Pine', nord: 'Nord', catppuccin: 'Catppuccin' };
+export { schemes };
 export const sizes = { small: '작게', normal: '기본', large: '크게' };
 type Preferences = {
   chat: keyof typeof styles;
@@ -74,4 +75,9 @@ export function useReadingClass(target: 'chat' | 'document' | 'column' | false) 
     return scope + ' reading-' + style + suffix;
   };
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+export function usePaletteEnabled() {
+  const enabled = () => current.prefs.scheme !== 'default';
+  return useSyncExternalStore(subscribe, enabled, enabled);
 }

@@ -120,10 +120,10 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   assert.equal(writes.filter(w=>w.action==='list').length,beforeReset+1,'the unchanged task reloads its account for the new session');
   for(const next of ['codex','agy']){engine=next;await open();const before=writes.length;await menu();assert.equal(await page.$('.account-menu'),null);assert.equal(writes.length,before);await page.keyboard.press('Escape');}
   await page.waitForSelector('.settings-button');await page.click('.settings-button');
-  await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('러너·세션')).click());
-  await page.$$eval('.settings-content[aria-label="러너·세션"] .settings-row',bs=>bs.find(b=>b.textContent.includes('러너 연결 관리')).click());
-  const area='.settings-content[aria-label="러너·세션"]';
-  const button=text=>page.$$eval('.settings-content[aria-label="러너·세션"] button',(bs,text)=>bs.find(b=>b.textContent===text&&!b.disabled).click(),text);
+  await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('모델·계정')).click());
+  await page.$$eval('.settings-content[aria-label="모델·계정"] .settings-row',bs=>bs.find(b=>b.textContent.includes('계정 관리')).click());
+  const area='.settings-content[aria-label="모델·계정"]';
+  const button=text=>page.$$eval('.settings-content[aria-label="모델·계정"] button',(bs,text)=>bs.find(b=>b.textContent===text&&!b.disabled).click(),text);
   await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='＋ 계정 추가'&&!b.disabled));
   await button('＋ 계정 추가');
   await page.type(area+' input[placeholder="개인 계정 / 업무 계정"]','업무 계정');await button('다음');
@@ -141,10 +141,10 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   await page.waitForFunction(selector=>document.querySelector(selector)?.value==='1'&&!document.querySelector(selector)?.disabled,{},priority);
   assert.ok(writes.some(w=>w.request?.action==='priority'&&w.request.id==='22222222-2222-2222-2222-222222222222'&&w.request.priority===1));
   assert.equal(await page.$eval(area+' select[aria-label$="계정 우선순위"]',e=>e.getAttribute('aria-label')),'업무 계정 #1 계정 우선순위');
-  await page.click(area+' input[type=checkbox]');await page.waitForFunction(()=>document.querySelector('.settings-content[aria-label="러너·세션"] input[type=checkbox]')?.checked);
+  await page.click(area+' input[type=checkbox]');await page.waitForFunction(()=>document.querySelector('.settings-content[aria-label="모델·계정"] input[type=checkbox]')?.checked);
   assert.equal(autoSwitch,true);
   await page.$$eval(area+' button',bs=>bs.find(b=>b.textContent==='Codex').click());
-  await page.waitForFunction(()=>document.querySelector('.settings-content[aria-label="러너·세션"]')?.textContent.includes('Codex 계정 프로필 기능은 추후 지원 예정입니다'));
+  await page.waitForFunction(()=>document.querySelector('.settings-content[aria-label="모델·계정"]')?.textContent.includes('Codex 계정 프로필 기능은 추후 지원 예정입니다'));
   profiles.push({id:'44444444-4444-4444-4444-444444444444',name:'기존 CLI 로그인',number:0,priority:4,status:'ready',recovery:{until:Date.now()+3600000}});
   profiles.push({id:'55555555-5555-5555-5555-555555555555',name:'업무 계정 #1',number:0,priority:5,status:'ready'});
   profiles.push({id:'66666666-6666-6666-6666-666666666666',name:'업무 계정 #1 (22222222)',number:0,priority:6,status:'ready'});
@@ -158,8 +158,8 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   assert.equal(selectedId,'55555555-5555-5555-5555-555555555555','the disambiguated label selects its own account');
   assert.equal(profiles.find(p=>p.id===selectedId).name,'업무 계정 #1','display aliases preserve the stored name');
   await page.waitForSelector('.settings-button');await page.click('.settings-button');
-  await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('러너·세션')).click());
-  await page.$$eval(area+' .settings-row',bs=>bs.find(b=>b.textContent.includes('러너 연결 관리')).click());
+  await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('모델·계정')).click());
+  await page.$$eval(area+' .settings-row',bs=>bs.find(b=>b.textContent.includes('계정 관리')).click());
   await page.waitForSelector(area+' select[aria-label="업무 계정 #1 (55555555) 계정 우선순위"]');
   assert.equal(await page.$(area+' select[aria-label="새 세션의 기본 계정"]'),null);
   assert.match(await page.$eval(area,e=>e.textContent),/1순위가 기본 계정/);
@@ -231,9 +231,9 @@ test('account settings replace identity usage and preserve legacy default select
   const page=await browser.newPage();page.setDefaultTimeout(6000);
   await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
   await page.waitForSelector('.settings-button');await page.click('.settings-button');
-  await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('러너·세션')).click());
-  const area='.settings-content[aria-label="러너·세션"]';
-  await page.$$eval(area+' .settings-row',bs=>bs.find(b=>b.textContent.includes('러너 연결 관리')).click());
+  await page.$$eval('.settings-nav button',bs=>bs.find(b=>b.textContent.includes('모델·계정')).click());
+  const area='.settings-content[aria-label="모델·계정"]';
+  await page.$$eval(area+' .settings-row',bs=>bs.find(b=>b.textContent.includes('계정 관리')).click());
   await page.waitForFunction(()=>document.querySelector('.account-identity')?.textContent.includes('first@example.test'));
   await page.waitForFunction(()=>[...document.querySelectorAll('.account-usage')].length===3);
   const defaults=await page.$$eval(area+' .field-group > span',es=>es.filter(e=>e.textContent.includes('새 스레드 기본')).map(e=>e.textContent));

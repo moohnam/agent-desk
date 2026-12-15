@@ -5,7 +5,7 @@ import { SettingsEditor, useSettingsPanel } from './settingsPanel.tsx';
 import type { RemoteRunnerView } from '../../shared/remote.ts';
 import { WorkspaceConnections } from './Workspaces.tsx';
 
-export function RunnersDialog({ onClose, onManagePeers }: { onClose: () => void; onManagePeers: (id:string) => void }) {
+export function RunnersDialog({ onClose, onManagePeers, accountsOnly=false }: { accountsOnly?: boolean; onClose: () => void; onManagePeers: (id:string) => void }) {
   const [runners,setRunners]=useState<RemoteRunnerView[]>([]);
   const [address,setAddress]=useState('');
   const [receipt,setReceipt]=useState<{runner:RemoteRunnerView;token:string}|null>(null);
@@ -19,14 +19,21 @@ export function RunnersDialog({ onClose, onManagePeers }: { onClose: () => void;
     void refresh();const timer=setInterval(refresh,3000);
     return ()=>{active=false;clearInterval(timer);};
   },[panel.active]);
+  if (accountsOnly) return <div className="form">
+    <h3>이 러너</h3><AccountProfiles runner="local" />
+    {runners.map(r=><div className="field-group" key={r.id}>
+      <strong>{r.address}</strong><AccountProfiles runner={r.id} />
+    </div>)}
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
   return <SettingsEditor title="원격 러너" onClose={onClose} wide>
     <div className="form">
-      <h3>이 러너</h3><AccountProfiles runner="local" />
+      {!panel.embedded && <><h3>이 러너</h3><AccountProfiles runner="local" /></>}
       <p>프로젝트 경로에 <code>ws20:~/project</code>를 쓰면 등록된 머신에서 실행합니다. 같은 호스트에 러너가 여러 개면 <code>moohnam@ws20:~/project</code>처럼 계정을 지정하세요. 같은 저장소라도 머신과 디렉터리가 다르면 별도 프로젝트로 등록하세요.</p>
       {runners.map(r=><div className="field-group" key={r.id}>
         <strong>{r.address}</strong> · {r.connected?'연결됨':'연결 대기'} · 미수신 명령 {r.pending}개
         <button className="btn" disabled={busy||!!receipt} onClick={async()=>{if(busy)return;setBusy(true);try{setReceipt(await api.rotateRunner(r.id));}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}}>연결 토큰 재발급</button>
-        <AccountProfiles runner={r.id} />
+        {!panel.embedded && <AccountProfiles runner={r.id} />}
         <div className="muted small">{r.last_seen?`마지막 연결 ${new Date(r.last_seen).toLocaleString()}`:'러너 머신에서 실행 상태와 로그를 확인하세요. 인증 오류가 있으면 허브 주소와 연결 토큰 설정을 확인하세요.'}</div>
       </div>)}
       <form className="form" onSubmit={async e=>{

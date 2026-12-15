@@ -1172,7 +1172,10 @@ export function App() {
     requestAnimationFrame(()=>{
       const feed=threadFeedRef.current;
       const post=target&&feed?.querySelector<HTMLElement>(`[data-post="${target.id}"]`);
-      if(feed) feed.scrollTop=post?feed.scrollTop+post.getBoundingClientRect().top-feed.getBoundingClientRect().top:0;
+      if(feed) {
+        feed.scrollTop=post?feed.scrollTop+post.getBoundingClientRect().top-feed.getBoundingClientRect().top:0;
+        lastThreadScroll.current = feed.scrollTop;
+      }
     });
   };
   const loadEarlierThread = () => {
@@ -1185,6 +1188,50 @@ export function App() {
       first: threadHistoryStart ?? threadPosts[0].id };
     loadEarlier();
   };
+  // Only an explicit upward gesture starts a filtered search. Skip sparse pages,
+  // but never scan an entire long thread or retry an unchanged cursor.
+  const filteredSearch = useRef<{ before:number; remaining:number; keyboard:boolean; selected?:number } | null>(null);
+  const lastThreadScroll = useRef(0);
+  const touchStartY = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    filteredSearch.current = null;
+    lastThreadScroll.current = 0;
+    touchStartY.current = null;
+  }, [threadTask, threadFilter, messageWindow?.eventId]);
+  const stopFilteredSearch = () => {
+    if (!filteredSearch.current) return;
+    filteredSearch.current = null;
+    threadAnchor.current = null;
+  };
+  useLayoutEffect(() => {
+    if (filteredSearch.current?.keyboard && selection[THREAD] !== filteredSearch.current.selected) stopFilteredSearch();
+  }, [selection[THREAD]]);
+  const previousFilteredPage = (keyboard = false) => {
+    if (threadFilter === 'all' || !threadLoaded || !threadMore || threadLoadingEarlier || threadHistoryStart == null || filteredSearch.current) return;
+    if (!threadFeed() || (messageWindow && messageNavigation.state.status === 'ready' && messageNavigation.state.paging)) return;
+    const first = threadFeed()?.querySelector<HTMLElement>('.thread-content > article');
+    if (!keyboard && visibleThreadPosts.length && first?.dataset.post !== String(visibleThreadPosts[0].id)) return;
+    filteredSearch.current = { before:threadHistoryStart, remaining:5, keyboard, selected:selection[THREAD] };
+    loadEarlierThread();
+  };
+  useEffect(() => {
+    const search = filteredSearch.current;
+    if (!search || threadLoadingEarlier) return;
+    filteredSearch.current = null;
+    if (threadHistoryStart == null || threadHistoryStart >= search.before) return;
+    const match = visibleThreadPosts.findLast(post => post.id < search.before);
+    if (match) {
+      if (search.keyboard && selection[THREAD] === search.selected) select(THREAD,match.id);
+      return;
+    }
+    if (!threadMore) return;
+    if (search.remaining <= 1) {
+      setToast('최근 5페이지에 조건에 맞는 글이 없습니다. 위로 이동하면 더 찾습니다.');
+      return;
+    }
+    filteredSearch.current = { ...search, before:threadHistoryStart, remaining:search.remaining-1 };
+    loadEarlierThread();
+  }, [threadHistoryStart, threadLoadingEarlier, threadMore]);
   // The newest page can be all tool calls (a long agent turn): go back until there is a post to show.
   // Once per page, so a failing request leaves the button instead of retrying forever.
   const autoEarlier = useRef<number | null>(null);
@@ -1740,6 +1787,7 @@ export function App() {
   // Install the handler in the same commit as the rows it acts on.
   useLayoutEffect(() => {
     const keys: DeckKeyContext = {
+      previousFilteredPage:threadFilter !== 'all' && threadMore ? () => previousFilteredPage(true) : undefined,
       cycleThreadFilter:direction=>changeThreadFilter(nextThreadFilter(threadFilter,direction)),
       help, menu, phone, drawer, searchOpen: search != null, editable, queue, queueActive, activeCol, activeIdx, selectedPost, threadTask, tasks: hub.tasks,
       handoff, pendingG, pendingDelete, pendingNoteDelete,
@@ -1937,11 +1985,25 @@ export function App() {
           }} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
           onPointerDown={() => { threadInteracted.current = true; }}
-          onTouchStart={() => { threadInteracted.current = true; }}
-          onWheel={() => { threadInteracted.current = true; }}
+          onTouchStart={e => { threadInteracted.current = true; touchStartY.current = e.touches[0]?.clientY ?? null; }}
+          onTouchMove={e => {
+            if (touchStartY.current != null && e.touches.length === 1 && e.currentTarget.scrollTop <= 0 && e.touches[0].clientY - touchStartY.current > 12) {
+              touchStartY.current = null;
+              previousFilteredPage();
+            }
+          }}
+          onWheel={e => {
+            threadInteracted.current = true;
+            if (e.deltaY > 0) stopFilteredSearch();
+            if (e.deltaY < 0 && !e.ctrlKey && e.currentTarget.scrollTop <= 80) previousFilteredPage();
+          }}
           onScroll={(e) => {
             const f = e.currentTarget;
+            if (f.scrollTop > lastThreadScroll.current && f.scrollTop > 80) stopFilteredSearch();
+            const movedUp = f.scrollTop < lastThreadScroll.current;
+            lastThreadScroll.current = f.scrollTop;
             threadAtBottom.current = atThreadBottom(f);
+            if (movedUp && f.scrollTop < 80) previousFilteredPage();
             if (threadInteracted.current && threadFocus == null && selection[THREAD] == null) selectReadingPost();
             if (threadFilter === 'all' && f.scrollTop < 80 && !threadAtBottom.current && threadLoaded && threadMore && !threadLoadingEarlier
               && f.querySelector('.thread-content > article')?.getAttribute('data-post') === String(visibleThreadPosts[0]?.id)) loadEarlierThread();
@@ -1949,7 +2011,7 @@ export function App() {
           <div className="thread-content">
             {threadMore && (
               <div className="older-posts">
-                <button disabled={threadLoadingEarlier} onClick={loadEarlierThread}>
+                <button disabled={threadLoadingEarlier} onClick={threadFilter === 'all' ? loadEarlierThread : () => previousFilteredPage()}>
                   {threadLoadingEarlier ? '불러오는 중…' : <><ArrowUp /> 이전 기록 더 보기</>}
                 </button>
               </div>

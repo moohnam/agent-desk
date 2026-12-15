@@ -13,7 +13,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     {id:902,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-25',payload:{text:'일반 답변'}},
     {id:903,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-25',payload:{text:'일반 답변 2'}},
   ];
-  let earlierRequests=0;
+  let earlierRequests=0,probe=false,long=false; const cursors=[];
   const earlier=[
     {id:898,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-24',payload:{text:'[첨부 문서](/benchmark/report.pdf)'}},
     {id:899,task_id:'t9',session_id:'s',kind:'tool',ts:'2026-11-24',payload:{name:'Edit',toolUseId:'edit',input:{file_path:'/benchmark/a.ts'}}},
@@ -27,7 +27,14 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       if(url.pathname.endsWith('/account-profiles'))body={requestId:'profiles-test'};
       if(url.pathname==='/api/account-profiles/profiles-test')body={requestId:'profiles-test',view:{profiles:[],defaultId:null,selectedId:null}};
       if(url.pathname==='/api/state') body={...body,tasks:body.tasks.map(t=>({...t,runner_id:'test-runner',runner_connected:false,source:'app'}))};
-      if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){const older=url.searchParams.has('before');if(older)earlierRequests++;body={events:older?earlier:data.data[9],more:!older};}
+      if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){const older=url.searchParams.has('before');if(older)earlierRequests++;body={events:older?earlier:data.data[9],more:!older};
+        if(long&&!older)body={events:Array.from({length:30},(_,i)=>({...data.data[9][0],id:901+i})),more:true};
+        if(probe&&older){
+          const before=Number(url.searchParams.get('before'));cursors.push(before);
+          const id=before-1;
+          const match=id===899||id===897;
+          body={events:[{...data.data[9][0],kind:match?'user':'assistant',id,payload:{text:'이전 '+id}}],more:id>897};
+        }}
       if(url.pathname==='/api/runner-usage')body=url.searchParams.has('engine')?{status:'offline',value:{engine:'claude',plan:null,fetchedAt:'2026-11-25T00:00:00Z',windows:[{label:'5시간',usedPercent:20,resetsAt:'2026-11-25T05:00:00Z',applicability:'all'},{label:'주간',usedPercent:65,resetsAt:null,applicability:'all'},{label:'Opus',usedPercent:99,resetsAt:null,applicability:'opus'},...Array.from({length:20},(_,i)=>({label:`추가 ${i}`,usedPercent:1,resetsAt:null,applicability:'all'}))]}}:[{id:'local',runnerId:'test-runner',label:'test'}];
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
     }
@@ -91,6 +98,43 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.tap('.thread-filter [data-desk-select]');await page.tap('[role=option][data-value=user]');
     await page.waitForFunction(()=>document.querySelectorAll('.thread-content > article').length===1);
     await page.screenshot({path:resolve(import.meta.dirname,'../../tmp/thread-filter-mobile.png')});
+    probe=true;
+    await page.setViewport({width:1200,height:900});
+    await page.reload();
+    await page.waitForSelector('[data-post]');await page.keyboard.press('r');
+    await page.waitForSelector('.thread-content > article[data-post="901"]');
+    await page.click('.thread-filter [data-desk-select]');await page.click('[role=option][data-value=user]');
+    await page.waitForFunction(()=>document.querySelectorAll('.thread-content > article').length===1);
+    await page.$eval('.thread-feed',el=>el.focus());
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector('.thread-content > article.selected[data-post="899"]');
+    assert.deepEqual(cursors,[901,900]);
+    await page.hover('.thread-feed');
+    await page.mouse.wheel({deltaY:-100});
+    await page.waitForSelector('.thread-content > article[data-post="897"]');
+    assert.deepEqual(cursors,[901,900,899,898]);
+    assert.equal(await page.$$eval('.thread-content > article',els=>els.length),3);
+    const openFiltered=async()=>{
+      await page.reload();await page.waitForSelector('[data-post]');await page.keyboard.press('r');
+      await page.waitForSelector('.thread-content > article[data-post="901"]');
+      await page.click('.thread-filter [data-desk-select]');await page.click('[role=option][data-value=user]');
+      await page.waitForFunction(()=>document.querySelector('.thread-filter select')?.value==='user');
+    };
+    long=true;cursors.length=0;
+    await openFiltered();
+    await page.waitForFunction(()=>document.querySelector('.thread-feed').scrollTop>100 && document.querySelectorAll('.thread-content > article').length===30);
+    await page.$eval('.thread-feed',el=>{el.scrollTop=0;});
+    await page.waitForSelector('.thread-content > article[data-post="899"]');
+    assert.deepEqual(cursors,[901,900]);
+    long=false;cursors.length=0;
+    await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+    await openFiltered();
+    const box=await (await page.$('.thread-feed')).boundingBox();
+    await page.touchscreen.touchStart(100,box.y+80);
+    await page.touchscreen.touchMove(100,box.y+130);
+    await page.touchscreen.touchEnd();
+    await page.waitForSelector('.thread-content > article[data-post="899"]');
+    assert.deepEqual(cursors,[901,900]);
     await page.close();
   } finally {await browser?.close();server.closeAllConnections();await new Promise(ok=>server.close(ok));}
 });

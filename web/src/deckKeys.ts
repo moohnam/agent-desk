@@ -149,6 +149,7 @@ export interface DeckKeyContext {
   togglePostReference?: (post: Post) => void;
   detachedThread?: boolean;
   detachThread?: () => void;
+  previousFilteredPage?: () => void;
   cycleThreadFilter?: (direction:1|-1) => void;
   toggleReferences?: () => void;
   closeCode?: () => void;
@@ -317,7 +318,10 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
 
     switch (e.key) {
       case 'j': case 'ArrowDown': go(cur + 1); break;
-      case 'k': case 'ArrowUp': go(cur < 0 ? 0 : cur - 1); break;
+      case 'k': case 'ArrowUp':
+        if (activeCol?.id === THREAD && (cur === 0 || !posts.length) && c.previousFilteredPage) c.previousFilteredPage();
+        else go(cur < 0 ? 0 : cur - 1);
+        break;
       case 'h': case 'ArrowLeft': stepColumn(-1); break;
       case 'l': case 'ArrowRight': stepColumn(1); break;
       case 'J': nextTask(1); break;

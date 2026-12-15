@@ -33,7 +33,7 @@ document.addEventListener('keydown', (e) => {
 /** Whether any dialog is open; the desk's keys stay off while one is. */
 export const modalOpen = () => openModals.length > 0;
 
-export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide, headerActions }: { headerActions?: ReactNode; title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const closeRef = useRef(onClose);
   const dialog = useRef<HTMLDivElement>(null);
   const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -56,7 +56,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); onClose(); } }}>
       <div ref={dialog} className={`dialog${wide ? ' wide' : ''}`} role="dialog" aria-label={title} aria-modal="true" tabIndex={-1}>
-        <header><h2>{title}</h2><button className="icon-btn" onClick={onClose} title="닫기 (Esc)" aria-label="닫기"><X /></button></header>
+        <header><h2>{title}</h2>{headerActions}<button className="icon-btn" onClick={onClose} title="닫기 (Esc)" aria-label="닫기"><X /></button></header>
         {children}
       </div>
     </div>

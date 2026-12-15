@@ -1,5 +1,3 @@
-@import './reading-palettes.css';
-
 .reading-samples {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
@@ -64,11 +62,11 @@
 .md:is(.reading-chat, .reading-document) tbody tr:last-child td:last-child { border-bottom-right-radius: var(--reading-radius, 10px); }
 
 .md:is(.reading-soft,.reading-book) :is(h2) { border-left: 4px solid var(--reading-accent, var(--accent)); padding-left: .55em; }
-.md:is(.reading-chat,.reading-document,.reading-palette) {
+.md:is(.reading-chat,.reading-document):not(:where(.reading-palette)) {
   --md-bold: var(--reading-accent, var(--accent));
   --md-italic: var(--reading-accent, var(--accent));
 }
-.md:is(.reading-chat,.reading-document,.reading-palette) :is(h1,h2,h3,h4,h5,h6) {
+.md:is(.reading-chat,.reading-document):not(:where(.reading-palette)) :is(h1,h2,h3,h4,h5,h6) {
   color: var(--reading-accent, var(--accent));
 }
 .md.reading-book { max-width: 720px; margin-inline: auto; }

@@ -36,7 +36,7 @@ test('Pi models are selected and refreshed in settings without model tags', {tim
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.on('pageerror',e=>console.error(e));page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
   await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
-  await page.waitForSelector('.settings-button');await page.click('.settings-button');await page.waitForSelector('.settings-nav button:nth-child(2)');await page.click('.settings-nav button:nth-child(2)');await page.$eval('.settings-content[aria-label="에이전트 실행"] .settings-row',b=>b.click());
+  await page.waitForSelector('.settings-button');await page.click('.settings-button');await page.waitForSelector('.settings-nav [data-section="agent"]');await page.click('.settings-nav [data-section="agent"]');await page.$eval('.settings-content[aria-label="모델·계정"] .settings-row',b=>b.click());
   const select='select[aria-label="Pi · 로컬 모델 기본 모델"]';
   await page.waitForSelector(select+' option[value="model:pi:lmstudio/small"]');
   await chooseSelect(page,select,'model:pi:lmstudio/small');

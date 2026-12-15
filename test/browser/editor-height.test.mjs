@@ -54,6 +54,7 @@ createRoot(document.getElementById('root')).render(<App/>);`);
     const toggle=async enabled=>{
       await page.evaluate(()=>window.settings(true));
       const checkbox='[aria-label="조절한 입력창 높이 기억"]';
+      await (await page.waitForSelector('.settings-nav [data-section="input"]')).click();
       await page.waitForSelector(checkbox);
       assert.equal(await page.$eval(checkbox,e=>e.checked),!enabled);
       await page.click(checkbox);

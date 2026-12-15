@@ -33,8 +33,15 @@ export function subscribeTheme(listener: () => void) {
   window.addEventListener(CHANGE, listener);
   return () => window.removeEventListener(CHANGE, listener);
 }
-export function toggleTheme() {
-  preference = currentTheme() === 'dark' ? 'light' : 'dark';
-  try { localStorage.setItem(KEY, preference); } catch { /* Keep the choice for this page. */ }
+export const themePreference = () => preference ?? 'system';
+export function setTheme(value: Theme | 'system') {
+  preference = value === 'system' ? null : value;
+  try {
+    if (preference) localStorage.setItem(KEY, preference);
+    else localStorage.removeItem(KEY);
+  } catch { /* Keep the choice for this page. */ }
   apply();
+}
+export function toggleTheme() {
+  setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
 }
