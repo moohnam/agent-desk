@@ -944,7 +944,7 @@ textarea.input { resize: none; }
 .conversation > .own-prompt.chain-up .av-wrap::before,
 .conversation > .own-prompt.chain-down .av-wrap::after {
   width: 4px; margin-left: -2px;
-  --taper: 48px;
+  --taper: 36px;
   z-index: 1;
   pointer-events: none;
   background: linear-gradient(var(--prompt-rail, var(--accent)) 10px, var(--line) var(--taper));

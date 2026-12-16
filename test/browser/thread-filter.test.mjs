@@ -173,7 +173,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       }));
       assert.ok(await page.$eval('.own-prompt.chain-up.chain-down .av-wrap',el=>{
         const up=getComputedStyle(el,'::before'),down=getComputedStyle(el,'::after');
-        return up.height==='48px' && up.top==='-48px' && up.clipPath===down.clipPath && up.clipPath.includes('48px') &&
+        return up.height==='36px' && up.top==='-36px' && up.clipPath===down.clipPath && up.clipPath.includes('36px') &&
           up.backgroundImage===down.backgroundImage && up.transform!=='none' && down.transform==='none';
       }));
       await page.evaluate(()=>{
