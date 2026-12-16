@@ -1,6 +1,6 @@
 import { useMarkdownAssist } from './booleanSetting.ts';
 import { markdownBreak, markdownKey, markdownSelection } from './markdownEdit.ts';
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useEditorMode } from './editorMode.ts';
 import { holdsImeEscape, imeKey, releaseImeEscape, startEscapeStroke } from './keys.ts';
 import { breakLine, indentationKey, indentTextarea } from './editorIndent.ts';
@@ -94,6 +94,24 @@ export function EditorInput(props: EditorProps) {
   const pending = vim && !failed;
   const readOnly = pending && !startInInsert && !composing;
   useEffect(() => { if (!showVim) onMode?.(!readOnly); }, [showVim, readOnly, onMode]);
+  // An IME Enter can confirm a candidate without inserting a newline.
+  // Only handle an actual browser line break that the keydown path left alone.
+  useLayoutEffect(() => {
+    const input = native.current;
+    if (showVim || !input || !markdown) return;
+    const lineBreak = (event: InputEvent) => {
+      if (!event.cancelable || event.defaultPrevented || input.readOnly || input.disabled ||
+          !['insertLineBreak','insertParagraph'].includes(event.inputType) ||
+          input.selectionStart !== input.selectionEnd) return;
+      const edit = markdownBreak(input.value, input.selectionStart);
+      if (!edit) return;
+      event.preventDefault();
+      if (composingNow.current) { input.blur(); input.focus({preventScroll:true}); }
+      replaceFieldText(input, edit.from, edit.to, edit.insert, edit);
+    };
+    input.addEventListener('beforeinput', lineBreak);
+    return () => input.removeEventListener('beforeinput', lineBreak);
+  }, [markdown, showVim]);
   if (showVim) return <Loaded {...props} handoff={handoff.current} startInInsert={startInInsert}
     startEscapeArmed={escapeArmed.current} startImeEscapeDown={imeEscapeDown.current} />;
 

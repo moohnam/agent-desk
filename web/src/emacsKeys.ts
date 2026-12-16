@@ -20,7 +20,7 @@ function textField(t: EventTarget | null): Field | null {
   return null;
 }
 
-const lineStart = (v: string, i: number) => v.lastIndexOf('\n', i - 1) + 1;
+const lineStart = (v: string, i: number) => i ? v.lastIndexOf('\n', i - 1) + 1 : 0;
 const lineEnd = (v: string, i: number) => { const n = v.indexOf('\n', i); return n < 0 ? v.length : n; };
 
 function wordForward(v: string, i: number) {
@@ -97,18 +97,45 @@ function upDown(el: Field, down: boolean) {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: down ? 'ArrowDown' : 'ArrowUp', code: down ? 'ArrowDown' : 'ArrowUp', bubbles: true, cancelable: true }));
     return;
   }
-  const v = el.value, i = el.selectionStart ?? 0;
+  moveTo(el, adjacentLine(el.value, el.selectionStart ?? 0, down));
+}
+
+function adjacentLine(v: string, i: number, down: boolean) {
   const start = lineStart(v, i), col = i - start;
   if (down) {
     const end = lineEnd(v, i);
-    if (end >= v.length) return moveTo(el, v.length);
+    if (end >= v.length) return v.length;
     const next = end + 1;
-    moveTo(el, Math.min(next + col, lineEnd(v, next)));
-  } else {
-    if (start === 0) return moveTo(el, 0);
-    const prev = lineStart(v, start - 1);
-    moveTo(el, Math.min(prev + col, start - 1));
+    return Math.min(next + col, lineEnd(v, next));
   }
+  if (start === 0) return 0;
+  const prev = lineStart(v, start - 1);
+  return Math.min(prev + col, start - 1);
+}
+
+const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined;
+
+function extend(el: Field, code: string, word: boolean) {
+  const start = el.selectionStart ?? 0, end = el.selectionEnd ?? start;
+  const backward = el.selectionDirection === 'backward';
+  const anchor = backward ? end : start, head = backward ? start : end;
+  const v = el.value;
+  let next = head;
+  switch (code) {
+    case 'KeyA': next = lineStart(v, head); break;
+    case 'KeyE': next = lineEnd(v, head); break;
+    case 'KeyN': case 'KeyP': next = adjacentLine(v, head, code === 'KeyN'); break;
+    case 'KeyB': next = word ? wordBack(v, head) : Math.max(0, head - 1); break;
+    case 'KeyF': next = word ? wordForward(v, head) : Math.min(v.length, head + 1); break;
+  }
+  // Column and word offsets are UTF-16 indices. Never stop inside an emoji or a combining sequence.
+  if (next > 0 && next < v.length) {
+    const part = graphemes?.segment(v).containing(next);
+    if (part && part.index < next) next = part.index + (next > head ? part.segment.length : 0);
+    else if (!part && /[\uDC00-\uDFFF]/.test(v[next])) next += next > head ? 1 : -1;
+  }
+  el.setSelectionRange(Math.min(anchor, next), Math.max(anchor, next), next < anchor ? 'backward' : 'forward');
+  revealCaret(el);
 }
 
 /** The action for a key, or null to leave the key alone. */
@@ -116,6 +143,13 @@ function action(e: KeyboardEvent, el: Field): (() => void) | null {
   const v = () => el.value;
   const at = () => el.selectionStart ?? 0;
   const atEnd = () => el.selectionEnd ?? at();
+  if (e.shiftKey && e.ctrlKey !== e.altKey) {
+    const horizontal = e.code === 'KeyB' || e.code === 'KeyF';
+    const edge = e.code === 'KeyA' || e.code === 'KeyE';
+    const vertical = el instanceof HTMLTextAreaElement && (e.code === 'KeyN' || e.code === 'KeyP');
+    if (horizontal || (e.ctrlKey && (edge || vertical))) return () => extend(el, e.code, e.altKey);
+    return null;
+  }
   if (e.ctrlKey && !e.altKey && !e.shiftKey) {
     switch (e.code) {
       case 'KeyA': return () => moveTo(el, lineStart(v(), at()));

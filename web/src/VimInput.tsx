@@ -206,6 +206,21 @@ export function VimInput(props: EditorProps & {
     });
     view.current = editor;
     const cm = getCM(editor)!;
+    // A composing Enter bypasses keymaps. Intercept the actual line break
+    // before CodeMirror and the browser can both insert it.
+    const lineBreak = (event: InputEvent) => {
+      if (!assist.current || !event.cancelable || event.defaultPrevented ||
+          !['insertLineBreak','insertParagraph'].includes(event.inputType) ||
+          editor.state.readOnly || !cm.state.vim?.insertMode || cm.state.dialog ||
+          editor.state.selection.ranges.length !== 1 || !editor.state.selection.main.empty) return;
+      const edit = markdownBreak(editor.state.doc.toString(), editor.state.selection.main.head);
+      if (!edit) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (editor.compositionStarted) { editor.contentDOM.blur(); editor.focus(); }
+      editor.dispatch({ changes: edit, selection: { anchor: edit.start }, userEvent: 'input', scrollIntoView: true });
+    };
+    editor.contentDOM.addEventListener('beforeinput', lineBreak, true);
     const afterVimKey = () => queueMicrotask(() => syncNativeInput(editor));
     cm.on('vim-keypress', afterVimKey);
     cm.on('vim-command-done', afterVimKey);
@@ -242,6 +257,7 @@ export function VimInput(props: EditorProps & {
     return () => {
       if (inputRef.current === handle) inputRef.current = null;
       view.current = null;
+      editor.contentDOM.removeEventListener('beforeinput', lineBreak, true);
       editor.destroy();
     };
   }, [inputRef]);
