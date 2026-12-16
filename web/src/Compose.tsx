@@ -41,6 +41,11 @@ const scheduledTime = new Intl.DateTimeFormat('ko-KR', {
 });
 
 interface Option { key: string; insert: string; label: string; desc?: string; workdir?: string; color?: string; space?: boolean; caretOffset?: number }
+interface Suggestions { start:number; end?:number; items:Option[]; total:number }
+interface CompletionCycle {
+  value: string; caret: number; suggestions: Suggestions;
+  original: string; originalCaret: number;
+}
 /** Rows rendered in the @ list; typing narrows it further. */
 const MAX_OPTIONS = 50;
 
@@ -241,10 +246,13 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     const want=pathCompose&&wantedEngine(pathCompose);
     if(!route.no&&want&&want!==(targetTask?.engine??DEFAULT_ENGINE))targetTask=undefined;
   }
-  const token=pathToken(value,caret,mentions==='route');
+  const [preview, setPreview] = useState<CompletionCycle | null>(null);
+  const cycle = preview?.value === value && preview.caret === caret ? preview : null;
+  useLayoutEffect(() => { if (preview && !cycle) setPreview(null); }, [preview, cycle]);
+  const token=cycle ? null : pathToken(value,caret,mentions==='route');
   const paths=usePathCompletion(token,targetTask?.cwd??route?.path??project?.root_path,source,pathCompose.delivery==='new'?undefined:targetTask?.runner_id??runnerId);
-  const sug: {start:number;end?:number;items:Option[];total:number}|null=token ? paths : regular;
-  const horizontal = !!sug && (sug === paths || 'tag' in sug);
+  const sug: Suggestions | null = cycle?.suggestions ?? (token ? paths : regular);
+  const horizontal = !!sug && (!!cycle || sug === paths || 'tag' in sug);
   const open = insert && !dismissed && !!sug?.items.length;
   // A completed tag can change routing or validation. Submit with the committed draft's handler.
   const committed = useRef({value, onSubmit});
@@ -296,11 +304,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
   const placeCompletion = (element: ReactNode, compact: boolean) => compact && completionSlot ? createPortal(element, completionSlot) : element;
 
-  const pick = (o: Option) => {
-    if (!sug) return;
-    const ins = o.insert + (o.space ? ' ' : '');
+  const replaceCompletion = (sug: Suggestions, ins: string, pos: number) => {
     const next = value.slice(0, sug.start) + ins + value.slice(sug.end ?? caret);
-    const pos = sug.start + (o.caretOffset ?? ins.length);
     const input = inputRef.current;
     if (input && 'replaceRange' in input) {
       input.replaceRange(sug.start, sug.end ?? caret, ins);
@@ -316,6 +321,23 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       }
     }
     return next;
+  };
+
+  const pick = (o: Option) => {
+    if (!sug) return;
+    const ins = o.insert + (o.space ? ' ' : '');
+    setPreview(null);
+    return replaceCompletion(sug, ins, sug.start + (o.caretOffset ?? ins.length));
+  };
+
+  const previewOption = (sug: Suggestions, o: Option) => {
+    const pos = sug.start + (o.caretOffset ?? o.insert.length);
+    const next = replaceCompletion(sug, o.insert, pos);
+    setPreview({
+      value: next, caret: pos, suggestions: { ...sug, end: sug.start + o.insert.length },
+      original: cycle?.original ?? value.slice(sug.start, sug.end ?? caret),
+      originalCaret: cycle?.originalCaret ?? caret,
+    });
   };
 
   // The app handles native desk-drop events. In a browser, web addresses go in as text and files are uploaded.
@@ -354,8 +376,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     }}>
       <EditorInput id={id} inputRef={inputRef} value={value} rows={rows} placeholder={placeholder}
         onChange={(text, position) => { onChange(text); setCaret(position); setDismissed(false); }}
-        onSelect={setCaret} onMode={setInsert}
-        onBlur={() => { setDismissed(true); onBlur?.(); }} onFocus={() => setDismissed(false)}
+        onSelect={position => { if (!pendingSelection.current) setCaret(position); }} onMode={setInsert}
+        onBlur={() => { setPreview(null); setDismissed(true); onBlur?.(); }} onFocus={() => setDismissed(false)}
         onKey={(e, mode) => {
           if (imeKey(e) || e.defaultPrevented) return;
           if (e.key === 'Escape' && e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
@@ -378,11 +400,17 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
               e.preventDefault();
               const back = tab ? e.shiftKey : e.key === 'ArrowUp' || e.key === 'ArrowLeft';
               const count = sug.items.length;
-              setIndex(i => (Math.min(i, count - 1) + (back ? -1 : 1) + count) % count);
+              const next = (cur + (back ? -1 : 1) + count) % count;
+              setIndex(next);
+              if (tab || cycle) previewOption(sug, sug.items[next]);
               return;
             }
             if ((!horizontal && e.key === 'Tab' && !e.shiftKey) || enter === 'complete') { e.preventDefault(); if (!e.repeat) pick(sug.items[cur]); return; }
-            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDismissed(true); return; }
+            if (e.key === 'Escape') {
+              e.preventDefault(); e.stopPropagation();
+              if (cycle) replaceCompletion(sug, cycle.original, cycle.originalCaret);
+              setPreview(null); setDismissed(true); return;
+            }
           }
           if (e.key === 'Escape' && mode.leave && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); }
         }} />

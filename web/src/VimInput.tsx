@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction, type Text } from '@codemirror/state';
 import { EditorView, drawSelection, keymap, placeholder } from '@codemirror/view';
-import { history, historyKeymap, isolateHistory, temporarilySetTabFocusMode } from '@codemirror/commands';
+import { cursorCharLeft, cursorCharRight, history, historyKeymap, isolateHistory, temporarilySetTabFocusMode } from '@codemirror/commands';
 import { getCM, Vim, vim } from '@replit/codemirror-vim';
 import { editorText, type DeskInput, type EditorProps } from './EditorInput.tsx';
 import { holdsImeEscape, imeKey, latinKey, releaseImeEscape, startEscapeStroke } from './keys.ts';
@@ -111,6 +111,12 @@ export function VimInput(props: EditorProps & {
         extensions: [
           vim(), drawSelection(), editHistory.current.of(history()), keymap.of(historyKeymap),
           Prec.low(keymap.of([
+            // Native arrow movement can report the new caret after the next Tab.
+            ...[cursorCharLeft, cursorCharRight].map((move, i) => ({
+              key: i ? 'ArrowRight' : 'ArrowLeft',
+              run: (view: EditorView) => !!latest.current.onSelect && !!getCM(view)?.state.vim?.insertMode &&
+                !view.compositionStarted && view.state.selection.main.empty && move(view),
+            })),
             { key: 'Tab', run: view => indentVim(view, 'indent'), shift: view => indentVim(view, 'outdent') },
             { key: 'Enter', run: view => indentVim(view, 'newline') },
           ])),

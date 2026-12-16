@@ -417,6 +417,11 @@ test('composer completes project folders and body paths using the runner filesys
   await t.test('Tab cycles paths and Cmd+Enter sends the highlighted path with spaces',async()=>{
    await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:"domcontentloaded"});
    await page.waitForSelector('[aria-label="새 작업"]');await page.click('[aria-label="새 작업"]');await page.waitForSelector(".compose textarea");
+   await fill('@측정 #new 수정 #cod');await options('#codex');
+   await page.keyboard.press('Tab');
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 #codex');
+   await page.keyboard.press('Escape');
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 #cod');
    const draft='@측정 #new 수정 ./source/hel';
    await fill(draft);await options('hello world.ts');
    const selected=()=>page.$eval('.compose [role=option][aria-selected=true]',el=>el.textContent);
@@ -427,7 +432,7 @@ test('composer completes project folders and body paths using the runner filesys
    assert.equal(await selected(),initial);
    if(!initial.includes('hello world.ts'))await page.keyboard.press('Tab');
    assert.match(await selected(),/hello world[.]ts/);
-   assert.equal(await page.$eval('.compose textarea',el=>el.value),draft);
+   assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./source/hello world.ts`');
    const request=page.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname==='/api/compose');
    await page.keyboard.down('Meta');await page.keyboard.press('Enter');await page.keyboard.up('Meta');
    assert.equal(JSON.parse((await request).postData()).text.trimEnd(),'@측정 #new 수정 `./source/hello world.ts`');
