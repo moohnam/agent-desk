@@ -389,7 +389,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector(box+' textarea');
       await page.type(box+' textarea','#lat');
       await page.waitForSelector(box+' .tag-strip .on');
-      await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
       assert.equal(await page.$eval(box+' textarea',el=>el.value),'#later ');
       assert.equal(await page.$eval(box+' .stop-btn + .primary',el=>el.textContent),'대기');
       await page.focus(box+' .stop-btn');
@@ -2182,19 +2182,6 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       }, false, editorMode));
     }
 
-    await t.test('Tab completes an open suggestion and Shift+Tab still outdents', () => withPage(async page => {
-      await openReply(page, origin);
-      await page.waitForSelector(textarea);
-      await page.keyboard.press('Tab');
-      await page.keyboard.type('#lat');
-      await page.waitForSelector('.reply-box [role="option"]');
-      await page.keyboard.down('Shift');
-      try { await page.keyboard.press('Tab'); } finally { await page.keyboard.up('Shift'); }
-      assert.equal(await page.$eval(textarea, el => el.value), '#lat');
-      await page.keyboard.press('Tab');
-      assert.equal(await page.$eval(textarea, el => el.value), '#later ');
-    }, false, 'emacs'));
-
     for (const editorMode of ['vim', 'emacs']) {
       await t.test(`a colon completes an emoji within a sentence (${editorMode})`, () => withPage(async page => {
         await openReply(page, origin);
@@ -2888,6 +2875,61 @@ test('Enter sending is opt-in and preserves existing editor behavior', { timeout
         await callback(page);
       } finally { await context.close(); }
     };
+    for (const mode of ['emacs', 'vim']) await t.test(`Tag cycling, completion and direct send (${mode})`, () => withPage(async page => {
+      const sends = [];
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/messages')) return void request.continue();
+        sends.push(JSON.parse(request.postData()).text);
+        void request.respond({status:200,contentType:'application/json',body:'{"task_id":"t0"}'});
+      });
+      const field = mode === 'vim' ? input : textarea;
+      const value = () => mode === 'vim' ? text(page) : page.$eval(field, el=>el.value);
+      const chord = async (modifier, key) => {
+        await page.keyboard.down(modifier);
+        try { await page.keyboard.press(key); } finally { await page.keyboard.up(modifier); }
+      };
+      await openReply(page, origin);
+      await page.waitForSelector(field);
+      await page.focus(field);
+      await page.keyboard.type('check #');
+      const options = '.reply-box .tag-strip [role=option]';
+      await page.waitForSelector(options);
+      const selected = () => page.$$eval(options, items=>items.findIndex(item=>item.getAttribute('aria-selected')==='true'));
+      const count = (await page.$$(options)).length;
+      assert.ok(count > 1);
+      await chord('Shift','Tab');
+      assert.equal(await selected(),count-1);
+      await page.keyboard.press('Tab');
+      assert.equal(await selected(),0);
+      await page.keyboard.press('Tab');
+      assert.equal(await selected(),1);
+      assert.equal(await value(),'check #');
+      await page.keyboard.press('Space');
+      assert.equal(await value(),'check # ');
+      await page.keyboard.type('#lat');
+      await page.waitForSelector(options);
+      await chord('Shift','Tab');
+      assert.equal(await value(),'check # #lat');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.type('t');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.type('a'); // #la|t
+      await page.waitForSelector(options);
+      await page.keyboard.press('Enter');
+      assert.equal(await value(),'check # #later ');
+      assert.deepEqual(sends,[]);
+      await page.keyboard.type('again #new');
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForSelector(options);
+      const label = await page.$eval(options+'[aria-selected=true] .k', el=>el.textContent);
+      assert.equal(label,'#new');
+      const sent = page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname.endsWith('/messages'));
+      await chord('Meta','Enter');
+      await sent;
+      assert.deepEqual(sends.map(s=>s.trimEnd()),['check # #later again '+label]);
+    }, false, mode));
     for (const editorMode of ['emacs', 'vim']) await t.test(`Enter sending is opt-in and keeps completion, IME and queue shortcuts safe (${editorMode})`, () => withPage(async page => {
       const sends = [], promotions = [];
       await page.setRequestInterception(true);
