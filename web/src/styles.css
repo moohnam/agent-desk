@@ -944,19 +944,29 @@ textarea.input { resize: none; }
 .conversation > .own-prompt.chain-up .av-wrap::before,
 .conversation > .own-prompt.chain-down .av-wrap::after {
   width: 4px; margin-left: -2px;
-  --taper: 24px;
+  --taper: 48px;
+  z-index: 1;
   pointer-events: none;
-  background: linear-gradient(var(--accent) 7px, var(--line) var(--taper));
+  background: linear-gradient(var(--prompt-rail, var(--accent)) 10px, var(--line) var(--taper));
   clip-path: polygon(0 0,100% 0,75% var(--taper),75% 100%,25% 100%,25% var(--taper));
 }
 .conversation > .own-prompt.chain-up .av-wrap::before { top: calc(-1 * var(--taper)); height: var(--taper); transform: rotate(180deg); }
+.conversation > .own-prompt.chain-down .av-wrap::after { min-height: var(--taper); }
+.conversation > .own-prompt.chain-down:has(+ .own-prompt) .av-wrap::after {
+  bottom: -31px; min-height: 0;
+  --end: min(var(--taper), 50%);
+  --rail: var(--prompt-rail, var(--accent));
+  background: linear-gradient(var(--rail) 10px, var(--line) var(--end), var(--line) calc(100% - var(--end)), var(--rail) calc(100% - 10px));
+  clip-path: polygon(0 -1px,100% -1px,75% var(--end),75% calc(100% - var(--end)),100% calc(100% + 1px),0 calc(100% + 1px),25% calc(100% - var(--end)),25% var(--end));
+}
+.conversation > .own-prompt + .own-prompt.chain-up .av-wrap::before { display: none; }
 .thread-prompt {
   position: sticky; top: 6px; height: 0; z-index: 4; margin-inline: 8px; overflow-anchor: none;
   --prompt-accent: var(--read-quoteLine, var(--accent));
   --prompt-bg: var(--read-quoteBg, color-mix(in srgb,var(--accent-soft) 65%,var(--col)));
 }
 .thread-prompt > div {
-  display: flex; background: color-mix(in srgb,var(--prompt-bg) var(--prompt-color-weight,55%),var(--col));
+  display: flex; background: color-mix(in srgb,var(--prompt-bg) var(--prompt-color-weight,32%),var(--col));
   box-shadow: 0 2px 6px rgb(0 0 0 / .08); border-radius: 10px;
   border: 1px solid color-mix(in srgb,var(--prompt-accent) 16%,var(--col));
   border-inline-start: 2px solid color-mix(in srgb,var(--prompt-accent) 58%,var(--col));
@@ -965,7 +975,6 @@ textarea.input { resize: none; }
 .thread-prompt > div:is(:hover,:focus-within) { background: var(--prompt-bg); border-inline-start-color: var(--prompt-accent); }
 .thread-prompt button:hover { background: color-mix(in srgb,var(--prompt-accent) 8%,transparent); }
 .thread-prompt .prompt-jump { flex: 1; min-width: 0; gap: 8px; color: var(--read-quote, var(--text)); font-size: calc(13px + var(--reading-offset, 0px)); text-align: left; }
-.thread-prompt > div:not(:hover,:focus-within) .prompt-jump { color: color-mix(in srgb,var(--read-quote, var(--text)) var(--prompt-color-weight,82%),var(--col)); }
 .thread-prompt > div:not(:hover,:focus-within) svg { opacity: .8; }
 .prompt-jump svg { flex: none; color: var(--prompt-accent); }
 .prompt-jump span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.5; }

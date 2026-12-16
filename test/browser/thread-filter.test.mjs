@@ -163,24 +163,29 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       await page.mouse.move(1,1);
       assert.ok(await page.$eval('.thread-prompt.reading-palette-dracula',el=>{
         const color=document.createElement('span');
-        color.style.color='color-mix(in srgb,var(--read-quoteBg) 55%,var(--col))';el.append(color);
+        color.style.color='color-mix(in srgb,var(--read-quoteBg) 32%,var(--col))';el.append(color);
         const match=getComputedStyle(color).color===getComputedStyle(el.firstElementChild).backgroundColor;
         color.remove();
-        return match && getComputedStyle(el.querySelector('button')).backgroundColor==='rgba(0, 0, 0, 0)';
+        color.style.color='var(--read-quote)';el.append(color);
+        const sharp=getComputedStyle(color).color===getComputedStyle(el.querySelector('.prompt-jump')).color;
+        color.remove();
+        return match && sharp && getComputedStyle(el.querySelector('button')).backgroundColor==='rgba(0, 0, 0, 0)';
       }));
       assert.ok(await page.$eval('.own-prompt.chain-up.chain-down .av-wrap',el=>{
         const up=getComputedStyle(el,'::before'),down=getComputedStyle(el,'::after');
-        return up.height==='24px' && up.top==='-24px' && up.clipPath===down.clipPath && up.clipPath.includes('24px') &&
+        return up.height==='48px' && up.top==='-48px' && up.clipPath===down.clipPath && up.clipPath.includes('48px') &&
           up.backgroundImage===down.backgroundImage && up.transform!=='none' && down.transform==='none';
       }));
       await page.evaluate(()=>{
         for (const mode of ['light','dark']) {
           const key='agent-desk.reading.colors.dracula.'+mode;
-          localStorage.setItem(key,JSON.stringify({quote:'#ffffff',quoteBg:'#555555'}));
+          localStorage.setItem(key,JSON.stringify({quote:'#ffffff',quoteBg:'#555555',quoteLine:'#abcdef'}));
           window.dispatchEvent(new StorageEvent('storage',{key}));
         }
       });
       await page.waitForFunction(()=>getComputedStyle(document.querySelector('.thread-prompt')).getPropertyValue('--prompt-color-weight').trim()==='100%');
+      assert.ok(await page.$eval('.own-prompt.chain-up.chain-down .av-wrap',el=>
+        ['::before','::after'].every(side=>getComputedStyle(el,side).backgroundImage.includes('rgb(171, 205, 239)'))));
       assert.ok(await page.$eval('.thread-prompt > div',el=>{
         const ctx=document.createElement('canvas').getContext('2d');
         const rgb=color=>{
