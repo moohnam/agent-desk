@@ -173,6 +173,31 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
         return up.height==='24px' && up.top==='-24px' && up.clipPath===down.clipPath && up.clipPath.includes('24px') &&
           up.backgroundImage===down.backgroundImage && up.transform!=='none' && down.transform==='none';
       }));
+      await page.evaluate(()=>{
+        for (const mode of ['light','dark']) {
+          const key='agent-desk.reading.colors.dracula.'+mode;
+          localStorage.setItem(key,JSON.stringify({quote:'#ffffff',quoteBg:'#555555'}));
+          window.dispatchEvent(new StorageEvent('storage',{key}));
+        }
+      });
+      await page.waitForFunction(()=>getComputedStyle(document.querySelector('.thread-prompt')).getPropertyValue('--prompt-color-weight').trim()==='100%');
+      assert.ok(await page.$eval('.thread-prompt > div',el=>{
+        const ctx=document.createElement('canvas').getContext('2d');
+        const rgb=color=>{
+          ctx.fillStyle=color;
+          ctx.fillRect(0,0,1,1);
+          return ctx.getImageData(0,0,1,1).data.join(',');
+        };
+        return rgb(getComputedStyle(el).backgroundColor)==='85,85,85,255' &&
+          rgb(getComputedStyle(el.firstElementChild).color)==='255,255,255,255';
+      }));
+      await page.evaluate(()=>{
+        for (const mode of ['light','dark']) {
+          const key='agent-desk.reading.colors.dracula.'+mode;
+          localStorage.removeItem(key);
+          window.dispatchEvent(new StorageEvent('storage',{key}));
+        }
+      });
       await page.focus('.prompt-jump');
       assert.ok(await page.$eval('.thread-prompt',el=>{
         const color=document.createElement('span');
