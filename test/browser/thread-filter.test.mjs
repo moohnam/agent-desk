@@ -163,15 +163,23 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       await page.mouse.move(1,1);
       assert.ok(await page.$eval('.thread-prompt.reading-palette-dracula',el=>{
         const color=document.createElement('span');
-        color.style.color='var(--read-quoteBg)';el.append(color);
+        color.style.color='color-mix(in srgb,var(--read-quoteBg) 55%,var(--col))';el.append(color);
         const match=getComputedStyle(color).color===getComputedStyle(el.firstElementChild).backgroundColor;
         color.remove();
         return match && getComputedStyle(el.querySelector('button')).backgroundColor==='rgba(0, 0, 0, 0)';
       }));
       assert.ok(await page.$eval('.own-prompt.chain-up.chain-down .av-wrap',el=>{
         const up=getComputedStyle(el,'::before'),down=getComputedStyle(el,'::after');
-        return up.height==='13px' && up.clipPath===down.clipPath && up.clipPath.includes('13px') &&
+        return up.height==='24px' && up.top==='-24px' && up.clipPath===down.clipPath && up.clipPath.includes('24px') &&
           up.backgroundImage===down.backgroundImage && up.transform!=='none' && down.transform==='none';
+      }));
+      await page.focus('.prompt-jump');
+      assert.ok(await page.$eval('.thread-prompt',el=>{
+        const color=document.createElement('span');
+        color.style.color='var(--read-quoteBg)';el.append(color);
+        const match=getComputedStyle(color).color===getComputedStyle(el.firstElementChild).backgroundColor;
+        color.remove();
+        return match;
       }));
       await page.click('[aria-label="이 질문 숨기기"]');
       await page.waitForSelector('.prompt-jump',{hidden:true});
