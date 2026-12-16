@@ -16,6 +16,7 @@ import { CONVERSATION_REMARK_PLUGINS, MARKDOWN_REHYPE_PLUGINS, MARKDOWN_REMARK_P
 import { codeBlockText, prepareMarkdown } from './markdownSource.ts';
 import type { Element, ElementContent, Root } from 'hast';
 import { ChartHeader, isShortMeasurement, TableChart } from './TableChart.tsx';
+import { markdownExternalUrl, type MarkdownLinkPolicy } from './markdownExternalUrl.ts';
 import { MarkdownImage } from './MarkdownImage.tsx';
 
 /** Links a local app opens: AKB documents (Lectern), file URLs, and paths (no scheme). */
@@ -143,9 +144,9 @@ function documentSections() {
  * Conversation bodies are Markdown. Raw HTML is not rendered. Web links open in a new tab; local links
  * go to `onLocalLink` (the hub opens them, since a web page can't reach local apps or files).
  */
-export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, resourceBase, taskId, linkBase, sections = !!resourceBase, mentions = false, emoji = false }: {
+export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, resourceBase, taskId, linkBase, linkPolicy, sections = !!resourceBase, mentions = false, emoji = false }: {
   text: string; mentions?: boolean; emoji?: boolean; onLocalLink?: (href: string) => void; onNotice?: (message: string) => void;
-  resourceBase?: string; taskId?: string; linkBase?: string; sections?: boolean;
+  resourceBase?: string; taskId?: string; linkBase?: string; linkPolicy?: MarkdownLinkPolicy; sections?: boolean;
 }) {
   // Hex colors are wrapped before mentions so a code like #FFFFFF is not styled as a desk tag.
   const rehypePlugins = useMemo(() => [
@@ -164,8 +165,10 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
         table: resourceBase ? DocumentTable : Table,
         th: DocumentHeader,
         td: TableCell,
-        img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={resourceBase}/>,
+        img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={linkPolicy ? undefined : resourceBase}/>,
         a: ({ node: _, ...props }) => {
+          if (linkPolicy?.kind === 'external') return props.href
+            ? <a {...props} target="_blank" rel="noopener noreferrer" /> : <span>{props.children}</span>;
           // A malformed app link is plain text, not a link that opens the desk itself in a new tab.
           if (props.href && /^agent-desk:/i.test(props.href) && !parseMessageLink(props.href, 'agent-desk://open')) return <span>{props.children}</span>;
           if (props.href && parseMessageLink(props.href, location.href)) return <a {...props} onClick={event => {
@@ -182,11 +185,11 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
               e.preventDefault();onLocalLink(path);
             }} />;
         },
-  }), [resourceBase, onLocalLink, taskId, linkBase]);
+  }), [resourceBase, onLocalLink, taskId, linkBase, linkPolicy]);
   return (
     <CopySource.Provider value={copySource}>
       <ReactMarkdown remarkPlugins={emoji && text.includes(':') ? CONVERSATION_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} rehypePlugins={rehypePlugins}
-        urlTransform={transformUrl} components={components}>
+        urlTransform={linkPolicy?.kind === 'external' ? url => markdownExternalUrl(url, linkPolicy.baseUrl) ?? '' : transformUrl} components={components}>
         {markdown.text}
       </ReactMarkdown>
     </CopySource.Provider>

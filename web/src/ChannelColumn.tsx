@@ -1,5 +1,5 @@
 import type { DeskInput } from './EditorInput.tsx';
-import { ArrowDown, CheckCheck, Search, Settings, X } from 'lucide-react';
+import { ArrowDown, CheckCheck, RefreshCw, Search, Settings, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from './api.ts';
 import { CHANNEL_CONTEXT_MAX_ENTRIES } from '../../shared/api.ts';
@@ -8,7 +8,7 @@ import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 import { applyChannelUpdates, mergeChannelEntries, safeChannelUrl } from './channelEntries.ts';
 import { latinKey } from './keys.ts';
 import { ResizeHandle } from './handles.tsx';
-import { LongText } from './Markdown.tsx';
+import { LongText, Markdown } from './Markdown.tsx';
 import { modalOpen } from './Modal.tsx';
 import { SearchHead } from './Search.tsx';
 import type { Channel, ChannelEntry, ColumnDef } from './types.ts';
@@ -28,6 +28,27 @@ export function ChannelColumn({ def, channel, active, keyboardEnabled, width, sy
   const [more, setMore] = useState(false);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshRequest = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    refreshRequest.current = null;
+    setRefreshing(false);
+    return () => { refreshRequest.current = null; };
+  }, [id, channel?.enabled, !!channel]);
+  const refresh = async () => {
+    if (refreshRequest.current || channel?.source !== 'feed' || !channel.enabled) return;
+    const request = {};
+    refreshRequest.current = request;
+    setRefreshing(true);
+    try {
+      const result = await api.refreshChannel(id);
+      if (refreshRequest.current === request && result.last_error) onError(`최근 수집: ${result.last_error}`);
+    } catch (error) {
+      if (refreshRequest.current === request) onError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (refreshRequest.current === request) { refreshRequest.current = null; setRefreshing(false); }
+    }
+  };
   const [selected, setSelected] = useState<number>();
   const [expanded, setExpanded] = useState(new Set<number>());
   const [search, setSearch] = useState<string | null>(null);
@@ -194,6 +215,15 @@ export function ChannelColumn({ def, channel, active, keyboardEnabled, width, sy
       <div className="channel-tools">
         {onBack && <button className="link" onClick={onBack}>← 전체 피드</button>}
         <span className="muted small">원본 읽기 전용 · {channel?.source === 'feed' ? 'RSS·Atom' : '봇 알림'}{channel?.enabled === false ? ' · 일시 중지' : ''}</span>
+        {channel?.source === 'feed' && <>
+          <span className="muted small channel-checked" title={channel.last_checked_at ? `최근 확인: ${new Date(channel.last_checked_at).toLocaleString('ko-KR')}` : '아직 확인하지 않았습니다.'}>
+            최근 확인 {channel.last_checked_at ? <time dateTime={channel.last_checked_at}>{new Date(channel.last_checked_at).toLocaleTimeString('ko-KR')}</time> : '없음'}
+          </span>
+          <button className="link" aria-label="채널 새로고침" aria-busy={refreshing} disabled={refreshing || !channel.enabled}
+            title={channel.enabled ? '지금 RSS·Atom 수집' : '일시 중지한 채널입니다.'} onClick={() => void refresh()}>
+            <RefreshCw />{refreshing ? '확인 중…' : '새로고침'}
+          </button>
+        </>}
         <button className="link" disabled={!channel?.latest_entry_id} onClick={() => mark(channel!.latest_entry_id)}><CheckCheck /> 모두 읽음</button>
       </div>
       <div className="channel-tabs" role="tablist" aria-label="채널 보기">
@@ -211,7 +241,9 @@ export function ChannelColumn({ def, channel, active, keyboardEnabled, width, sy
             <div className="channel-entry-meta"><span>{entry.author ?? channel?.name ?? def.title}</span><time dateTime={entry.published_at ?? entry.received_at}>{new Date(entry.published_at ?? entry.received_at).toLocaleString('ko-KR')}</time></div>
             <label className="channel-pick"><input type="checkbox" checked={picked.has(entry.id)} aria-label={`${entry.title || `글 #${entry.id}`} · 대화 자료로 선택`} onClick={(event) => event.stopPropagation()} onChange={() => pickSource(entry)} />대화 자료로 선택</label>
             {entry.title && <h3>{entry.title}</h3>}
-            <LongText full={expanded.has(entry.id)} className="body channel-body" onToggle={() => toggle(entry.id)}>{entry.body}</LongText>
+            <LongText full={expanded.has(entry.id)} className={`body channel-body${channel?.source === 'feed' ? ' md' : ''}`} onToggle={() => toggle(entry.id)}>
+              {channel?.source === 'feed' ? <Markdown text={entry.body} linkPolicy={{ kind: 'external', baseUrl: url ?? safeChannelUrl(channel.feed_url ?? null) }} /> : entry.body}
+            </LongText>
             <div className="channel-entry-actions">
               {url && <a href={url} target="_blank" rel="noreferrer noopener">원문 보기</a>}
               <button className="link" onClick={(event) => { event.stopPropagation(); openChat(entry); }}>이 글로 질문</button>
