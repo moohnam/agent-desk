@@ -10,7 +10,7 @@ import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
 import { ArrowDown, ArrowUp, Paperclip, Square, X } from 'lucide-react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from 'react';
 import {
   DEFAULT_ENGINE, DEFAULT_MODE, DELIVERY_LABEL, ENGINE_INFO, ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, TAG_HELP, effortNote, modelEngine,
@@ -93,7 +93,10 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     const modelOptions: Option[] = Object.entries(models).map(([tag,model]) => ({key:`model:${tag}`,insert:tag,label:`#${tag}`,desc:`${ENGINE_LABEL[modelEngine(model)]} · ${modelLabel(model)}`,space:true}));
     const noteOption: Option[] = creatingNote ? [{ key: 'create:note', insert: 'note', label: '#note', desc: '등록된 프로젝트에 메모 작업 만들기', space: true }] : [];
     const items = [...noteOption, ...TAG_OPTIONS, ...modelOptions, ...skillOptions].filter((t) => t.insert.startsWith(q) && t.insert !== q);
-    return { tag: true, start: caret - q.length, items, total: items.length };
+    // Replace a recognized tag across the caret without consuming adjacent prose.
+    const suffix = /^[a-z0-9.-]+(?=\s|$)/i.exec(text.slice(caret))?.[0] ?? '';
+    const end = suffix && items.some(t => t.insert.startsWith(q + suffix.toLowerCase())) ? caret + suffix.length : caret;
+    return { tag: true, start: caret - q.length, end, items, total: items.length };
   }
   return null;
 }
@@ -243,6 +246,9 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const sug: {start:number;end?:number;items:Option[];total:number}|null=token ? paths : regular;
   const horizontal = !!sug && (sug === paths || 'tag' in sug);
   const open = insert && !dismissed && !!sug?.items.length;
+  // A completed tag can change routing or validation. Submit with the committed draft's handler.
+  const committed = useRef({value, onSubmit});
+  useLayoutEffect(() => { committed.current = {value, onSubmit}; }, [value, onSubmit]);
   const cur = Math.min(index, (sug?.items.length ?? 1) - 1);
   const app = useDeskApp();
   const imageTarget = () => {
@@ -309,6 +315,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
         input?.setSelectionRange(pos, pos);
       }
     }
+    return next;
   };
 
   // The app handles native desk-drop events. In a browser, web addresses go in as text and files are uploaded.
@@ -353,11 +360,28 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
           if (imeKey(e) || e.defaultPrevented) return;
           if (e.key === 'Escape' && e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
           const enter = composeEnterAction(e, enterSends, mode.insert, open);
-          if (enter === 'send') { e.preventDefault(); if (!e.repeat) onSubmit(e.metaKey || e.ctrlKey); return; }
+          if (enter === 'send') {
+            e.preventDefault();
+            if (e.repeat) return;
+            if (open && horizontal && sug) {
+              const next = flushSync(() => pick(sug.items[cur]));
+              if (committed.current.value === next) committed.current.onSubmit(true);
+            } else onSubmit(e.metaKey || e.ctrlKey);
+            return;
+          }
           if (mode.insert && open && sug) {
-            if (e.key === 'ArrowDown' || (horizontal && e.key === 'ArrowRight' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) { e.preventDefault(); setIndex((cur + 1) % sug.items.length); return; }
-            if (e.key === 'ArrowUp' || (horizontal && e.key === 'ArrowLeft' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) { e.preventDefault(); setIndex((cur - 1 + sug.items.length) % sug.items.length); return; }
-            if ((e.key === 'Tab' && !e.shiftKey) || enter === 'complete') { e.preventDefault(); if (!e.repeat) pick(sug.items[cur]); return; }
+            const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+            const tab = horizontal && plain && e.key === 'Tab';
+            const arrow = horizontal && plain && !e.shiftKey;
+            if (tab || e.key === 'ArrowDown' || e.key === 'ArrowUp' ||
+                (arrow && (e.key === 'ArrowRight' || e.key === 'ArrowLeft'))) {
+              e.preventDefault();
+              const back = tab ? e.shiftKey : e.key === 'ArrowUp' || e.key === 'ArrowLeft';
+              const count = sug.items.length;
+              setIndex(i => (Math.min(i, count - 1) + (back ? -1 : 1) + count) % count);
+              return;
+            }
+            if ((!horizontal && e.key === 'Tab' && !e.shiftKey) || enter === 'complete') { e.preventDefault(); if (!e.repeat) pick(sug.items[cur]); return; }
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDismissed(true); return; }
           }
           if (e.key === 'Escape' && mode.leave && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); }
