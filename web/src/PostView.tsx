@@ -1,3 +1,4 @@
+import { isThreadPrompt } from './threadFilter.ts';
 import {PermissionApproval, PermissionProofView, permissionAllowLabel} from './PermissionApproval.tsx';
 import { MessageLinkMenu } from './MessageLinkMenu.tsx';
 import { createPortal } from 'react-dom';
@@ -178,7 +179,7 @@ function PostViewInner(props: Props) {
     : null;
   // Like Twitter, say whom a post answers unless that post is drawn right above it.
   const replyTo = !up && !isNote && !props.speaker && post.parent ? author(post.parent, task) : null;
-  const cls = ['post', post.kind, post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
+  const cls = ['post', post.kind, inThread && !isNote && isThreadPrompt(post) && 'own-prompt', post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
 
   return (
     <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId} data-selection-task={!isNote&&post.kind==='assistant'?post.taskId:undefined} data-selection-event={post.id}

@@ -15,6 +15,7 @@ import { sendCode } from './codeSend.ts';
 import { CodePanelBoundary, DeferredCodePanel } from './CodePanelBoundary.tsx';
 import { useRemovalView } from './useRemovalView.ts';
 import { feedCursor } from './feedCache.ts';
+import { ThreadPrompt } from './ThreadPrompt.tsx';
 import { ThreadPosts, type ThreadPostActions } from './ThreadPosts.tsx';
 import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
 import { ANSWER_COMPOSE } from './answerComposer.tsx';
@@ -2028,7 +2029,12 @@ export function App() {
             if (threadFilter === 'all' && f.scrollTop < 80 && !threadAtBottom.current && threadLoaded && threadMore && !threadLoadingEarlier
               && f.querySelector('.thread-content > article')?.getAttribute('data-post') === String(visibleThreadPosts[0]?.id)) loadEarlierThread();
           }}>
-          <div className="thread-content">
+          <div className={threadIsNote ? 'thread-content' : 'thread-content conversation'}>
+            {!threadIsNote && threadFilter === 'all' && <ThreadPrompt key={threadTask} onJump={id => {
+              readerSelection.current = id;
+              setActive(i);
+              select(THREAD, id);
+            }} />}
             {threadMore && (
               <div className="older-posts">
                 <button disabled={threadLoadingEarlier} onClick={threadFilter === 'all' ? loadEarlierThread : () => previousFilteredPage()}>

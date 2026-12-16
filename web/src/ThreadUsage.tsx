@@ -5,14 +5,15 @@ import { checkUsageReading, checkUsageTargets, type UsageReading } from '../../s
 import type { TaskView } from './types.ts';
 import { splitId } from './federation.ts';
 import { readUsageApi } from './usageReader.ts';
-import { missingWindows, threadUsageTarget, threadWindows } from './threadUsage.ts';
+import { agyUsageGroup, missingWindows, threadUsageTarget, threadWindows } from './threadUsage.ts';
 import './thread-usage.css';
 
 export function ThreadUsage({ task, model, profileId }: { task: TaskView; model: string | undefined; profileId?: string }) {
   const [source] = splitId(task.id);
   const [runnerSource, runner] = splitId(task.runner_id ?? '');
   const engine = engineOf(task.engine);
-  const enabled = !!runner && source === runnerSource && task.source !== 'external' && engine !== 'agy' && !!model;
+  const enabled = !!runner && source === runnerSource && task.source !== 'external'
+    && (engine === 'codex' || engine === 'claude' || (engine === 'agy' && !!agyUsageGroup(model)));
   const key = JSON.stringify([source, runner, engine, profileId ?? null]);
   const [result, setResult] = useState<{ key: string; reading: UsageReading }>();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -144,6 +145,7 @@ export function ThreadUsage({ task, model, profileId }: { task: TaskView; model:
       onPointerEnter={e => { if (e.pointerType === 'mouse') { clearTimeout(leaveTimer.current); setHovered(true); } }}
       onPointerLeave={leave} style={position} role="status" tabIndex={0}>
       {stale && <span>연결 대기 또는 조회 실패 · 마지막 조회값</span>}
+      {engine === 'claude' && !model && <span>현재 모델을 확인하기 전까지 계정 공통 한도만 표시합니다.</span>}
       {windows.map((w, i) => <span key={i}>{w.label}: {Math.round((100 - w.usedPercent!) * 10) / 10}% 남음<br />
         초기화 {w.resetsAt ? new Date(w.resetsAt).toLocaleString('ko-KR') : '정보 없음'}</span>)}
       {missingWindows(value).map(label => <span key={label}>{label}: 서버에서 받은 정보 없음</span>)}

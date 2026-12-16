@@ -8,7 +8,7 @@ import { Markdown } from './Markdown.tsx';
 import { previewLink, previewCodeLink } from './documentLinks.ts';
 import { DocumentLink } from './DocumentLink.tsx';
 import { splitId } from './federation.ts';
-import { ReferenceMoveButtons } from './ReferenceMoveButtons.tsx';
+import { ReferenceMoveButtons, ReferenceSection, pinMenu } from './ReferenceMoveButtons.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { InteractiveDocument } from './InteractiveDocument.tsx';
 import { TextFilePreview } from './TextFilePreview.tsx';
@@ -137,10 +137,11 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     setScriptApproval({scope,version});
   };
   const scriptLabel=scriptEnabled?'이 문서의 JS 실행 허용 취소':'이 문서에서 JS 실행';
-  return <section data-selection-task={taskId} data-selection-source={href} ref={ref} className="reference-card document-card">
-    <div className="reference-tools"><FileText/>{snapshot?<strong>{preview?.name??decodeURIComponent(href.split('/').at(-1)??'')}</strong>:<DocumentLink path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink>}<span className="spacer"/>
+  const actions={first,last,onMove:(direction:-1|1)=>onMove(href,direction),refresh,loading,onRemove:remove};
+  return <ReferenceSection visible={visible} actions={actions} data-selection-task={taskId} data-selection-source={href} ref={ref} className="reference-card document-card">
+    <div className="reference-tools"><FileText/>{snapshot?<strong>{preview?.name??decodeURIComponent(href.split('/').at(-1)??'')}</strong>:<DocumentLink extraMenu={close=>pinMenu(actions,close)} path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink>}<span className="spacer"/>
       {preview?.kind === 'markdown' && typeof preview.text === 'string' && <CopyButton text={preview.text} label="문서 Markdown 원문 복사" onNotice={onError} />}
-      <ReferenceMoveButtons first={first} last={last} onMove={direction=>onMove(href,direction)}/>
+      <ReferenceMoveButtons first={first} last={last} onMove={actions.onMove}/>
       <button className="icon-btn" title="원본 파일 다시 가져오기" aria-label="문서 새로고침" disabled={loading} onClick={refresh}><RotateCw/></button>
       {preview?.scriptVersion&&<button className="icon-btn document-script-toggle" aria-pressed={scriptEnabled}
         title={scriptLabel} aria-label={scriptLabel} disabled={loading||preview.request!==request} onClick={toggleScript}>
@@ -182,5 +183,5 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
       onLocalLink={snapshot?()=>onError('이 버전의 연결 파일은 코드뷰에서 직접 선택해 주세요.'):openLink} onNotice={onError}/></div>}
     {preview?.kind==='pdf'&&frameReady&&<Suspense fallback={<p className="muted" role="status">PDF 뷰어를 불러오는 중…</p>}><PdfPreview key={preview.url} url={preview.url} onNotice={onError}/></Suspense>}
     {preview?.kind==='image'&&frameReady&&<ImagePreview key={preview.url} url={preview.url} name={preview.name}/>}
-  </section>;
+  </ReferenceSection>;
 });

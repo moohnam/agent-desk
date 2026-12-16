@@ -123,6 +123,12 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     long=true;cursors.length=0;
     await openFiltered();
     await page.waitForFunction(()=>document.querySelector('.thread-feed').scrollTop>100 && document.querySelectorAll('.thread-content > article').length===30);
+    assert.ok(await page.$eval('.conversation > .own-prompt:has(+ .own-prompt)',row=>{
+      const rail=getComputedStyle(row.querySelector('.av-wrap'),'::after');
+      const next=getComputedStyle(row.nextElementSibling.querySelector('.av-wrap'),'::before');
+      return rail.width==='4px' && rail.clipPath==='none' && rail.backgroundImage==='none' &&
+        rail.backgroundColor!=='rgba(0, 0, 0, 0)' && next.display==='none';
+    }));
     await page.$eval('.thread-feed',el=>{el.scrollTop=0;});
     await page.waitForSelector('.thread-content > article[data-post="899"]');
     assert.deepEqual(cursors,[901,900]);
@@ -135,6 +141,85 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.touchscreen.touchEnd();
     await page.waitForSelector('.thread-content > article[data-post="899"]');
     assert.deepEqual(cursors,[901,900]);
+    probe=false;
+    data.data[9]=['첫 질문','답변 '.repeat(1000),'두 번째 질문','추가 답변 '.repeat(1000)].map((text,i)=>({
+      ...data.data[9][0],id:901+i,kind:i%2?'assistant':'user',payload:{text}
+    }));
+    for(const width of [1200,390]){
+      await page.evaluate(()=>localStorage.setItem('agent-desk.reading.scheme','dracula'));
+      await page.setViewport({width,height:840,isMobile:width===390,hasTouch:width===390});
+      await page.reload();await page.waitForSelector('[data-post]');await page.keyboard.press('r');
+      await page.waitForSelector('.thread-content > article[data-post="904"]');
+      await page.waitForFunction(()=>document.querySelector(".prompt-jump")?.textContent==="두 번째 질문");
+      for(const [id,label] of [[902,'첫 질문'],[904,'두 번째 질문']]){
+        await page.$eval('.thread-feed',(feed,id)=>{
+          const row=feed.querySelector('[data-post="'+id+'"]');
+          feed.scrollTop+=row.getBoundingClientRect().top-feed.getBoundingClientRect().top+120;
+        },id);
+        await page.waitForFunction(label=>document.querySelector('.prompt-jump')?.textContent===label,{},label);
+        assert.ok(await page.$eval('.prompt-jump',el=>Math.abs(el.getBoundingClientRect().top-el.closest('.thread-feed').getBoundingClientRect().top)<12));
+        await page.click('.prompt-jump');
+        await page.waitForSelector('.thread-content .selected[data-post="'+(id-1)+'"]');
+        await page.waitForSelector('.prompt-jump',{hidden:true});
+        assert.ok(await page.$eval('.thread-feed',(feed,id)=>Math.abs(feed.querySelector('[data-post="'+id+'"]').getBoundingClientRect().top-feed.getBoundingClientRect().top)<3,id-1));
+      }
+      assert.deepEqual(await page.$eval('.thread-content [data-post="903"] .av-wrap',el=>['::before','::after'].map(p=>getComputedStyle(el,p).width)),['4px','4px']);
+      await page.$eval('.thread-feed',el=>{el.scrollTop=el.scrollHeight;});
+      await page.waitForSelector('.prompt-jump');
+      await page.mouse.move(1,1);
+      assert.ok(await page.$eval('.thread-prompt.reading-palette-dracula',el=>{
+        const color=document.createElement('span');
+        color.style.color='color-mix(in srgb,var(--read-quoteBg) 32%,var(--col))';el.append(color);
+        const match=getComputedStyle(color).color===getComputedStyle(el.firstElementChild).backgroundColor;
+        color.remove();
+        color.style.color='var(--read-quote)';el.append(color);
+        const sharp=getComputedStyle(color).color===getComputedStyle(el.querySelector('.prompt-jump')).color;
+        color.remove();
+        return match && sharp && getComputedStyle(el.querySelector('button')).backgroundColor==='rgba(0, 0, 0, 0)';
+      }));
+      assert.ok(await page.$eval('.own-prompt.chain-up.chain-down .av-wrap',el=>{
+        const up=getComputedStyle(el,'::before'),down=getComputedStyle(el,'::after');
+        return up.height==='36px' && up.top==='-36px' && up.clipPath===down.clipPath && up.clipPath.includes('36px') &&
+          up.backgroundImage===down.backgroundImage && up.transform!=='none' && down.transform==='none';
+      }));
+      await page.evaluate(()=>{
+        for (const mode of ['light','dark']) {
+          const key='agent-desk.reading.colors.dracula.'+mode;
+          localStorage.setItem(key,JSON.stringify({quote:'#ffffff',quoteBg:'#555555',quoteLine:'#abcdef'}));
+          window.dispatchEvent(new StorageEvent('storage',{key}));
+        }
+      });
+      await page.waitForFunction(()=>getComputedStyle(document.querySelector('.thread-prompt')).getPropertyValue('--prompt-color-weight').trim()==='100%');
+      assert.ok(await page.$eval('.own-prompt.chain-up.chain-down .av-wrap',el=>
+        ['::before','::after'].every(side=>getComputedStyle(el,side).backgroundImage.includes('rgb(171, 205, 239)'))));
+      assert.ok(await page.$eval('.thread-prompt > div',el=>{
+        const ctx=document.createElement('canvas').getContext('2d');
+        const rgb=color=>{
+          ctx.fillStyle=color;
+          ctx.fillRect(0,0,1,1);
+          return ctx.getImageData(0,0,1,1).data.join(',');
+        };
+        return rgb(getComputedStyle(el).backgroundColor)==='85,85,85,255' &&
+          rgb(getComputedStyle(el.firstElementChild).color)==='255,255,255,255';
+      }));
+      await page.evaluate(()=>{
+        for (const mode of ['light','dark']) {
+          const key='agent-desk.reading.colors.dracula.'+mode;
+          localStorage.removeItem(key);
+          window.dispatchEvent(new StorageEvent('storage',{key}));
+        }
+      });
+      await page.focus('.prompt-jump');
+      assert.ok(await page.$eval('.thread-prompt',el=>{
+        const color=document.createElement('span');
+        color.style.color='var(--read-quoteBg)';el.append(color);
+        const match=getComputedStyle(color).color===getComputedStyle(el.firstElementChild).backgroundColor;
+        color.remove();
+        return match;
+      }));
+      await page.click('[aria-label="이 질문 숨기기"]');
+      await page.waitForSelector('.prompt-jump',{hidden:true});
+    }
     await page.close();
   } finally {await browser?.close();server.closeAllConnections();await new Promise(ok=>server.close(ok));}
 });

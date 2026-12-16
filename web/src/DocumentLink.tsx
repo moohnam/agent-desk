@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { splitId } from './federation.ts';
 import { api } from './api.ts';
@@ -6,9 +6,11 @@ import { documentHref } from './documentLinks.ts';
 import { writeClipboardText } from './clipboard.ts';
 import { ContextMenu } from './ContextMenu.tsx';
 
+type ExtraMenu = (close: (focus?: boolean) => void) => ReactNode;
+
 /** A supported file's normal click stays in the desk; only its auxiliary click uses the OS. */
-export function DocumentLink({ path, taskId, previewId, onPreview, ...props }: ComponentProps<'a'> & {
-  path: string; taskId: string; previewId?: string; onPreview: () => void;
+export function DocumentLink({ path, taskId, previewId, onPreview, extraMenu, ...props }: ComponentProps<'a'> & {
+  path: string; taskId: string; previewId?: string; onPreview: () => void; extraMenu?: ExtraMenu;
 }) {
   const anchor = useRef<HTMLAnchorElement>(null);
   const [menu, setMenu] = useState<{x:number;y:number} | null>(null);
@@ -35,12 +37,12 @@ export function DocumentLink({ path, taskId, previewId, onPreview, ...props }: C
         setNotice(''); setMenu({x:event.clientX || box.left,y:event.clientY || box.bottom});
       }} />
     {notice && <span className="muted small" role="status"> {notice}</span>}
-    {menu && createPortal(<PathMenu key={scope} {...menu} path={path} taskId={taskId} previewId={previewId}
+    {menu && createPortal(<PathMenu extraMenu={extraMenu} key={scope} {...menu} path={path} taskId={taskId} previewId={previewId}
       onClose={close} onCopied={() => { setNotice('원본 경로를 복사했습니다.'); close(true); }} />,document.body)}
   </>;
 }
 
-function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:number;path:string;taskId:string;previewId?:string;onClose:(focus?:boolean)=>void;onCopied:()=>void}) {
+function PathMenu({extraMenu,x,y,path,taskId,previewId,onClose,onCopied}:{extraMenu?:ExtraMenu;x:number;y:number;path:string;taskId:string;previewId?:string;onClose:(focus?:boolean)=>void;onCopied:()=>void}) {
   const root = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null), manual = useRef<HTMLTextAreaElement>(null);
   const active = useRef(true);
   const [documentPath,setDocumentPath] = useState<{path:string;canReveal?:boolean}>();
@@ -90,11 +92,12 @@ function PathMenu({x,y,path,taskId,previewId,onClose,onCopied}:{x:number;y:numbe
       if (active.current) onClose(true);
     } catch (error) { if (active.current) setError(error instanceof Error ? error.message : String(error)); }
   };
-  return <ContextMenu x={x} y={y} label="파일 링크" width={344} height={192} rootRef={root} navigation={!fallback} onClose={onClose}>
+  return <ContextMenu x={x} y={y} label="파일 링크" width={344} height={extraMenu ? 354 : 192} rootRef={root} navigation={!fallback} onClose={onClose}>
     <button ref={button} className="item" role="menuitem" disabled={!resolved} onClick={()=>{void copy();}}>원본 파일 경로 복사</button>
     {documentPath?.canReveal === true && <button className="item" role="menuitem" disabled={revealing} onClick={()=>{void reveal();}}>Finder에서 보기</button>}
     <button className="item" role="menuitem" disabled={!resolved} onClick={()=>{void openOriginal();}}>{documentPath?.canReveal || native ? '기본 앱으로 열기' : '원본 파일 다운로드'}</button>
     {!resolved && !error && <p className="lbl" role="status">원본 경로를 확인하는 중…</p>}
+    {extraMenu && <><hr/>{extraMenu(onClose)}</>}
     {error && <p className="lbl" role="alert">{error}</p>}
     {fallback && <><p className="lbl">자동 복사를 사용할 수 없습니다. 선택된 경로를 직접 복사해 주세요.</p>
       <textarea ref={manual} value={resolved} readOnly aria-label="원본 파일 경로" style={{width:'100%',boxSizing:'border-box'}} /></>}
