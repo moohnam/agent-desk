@@ -5,3 +5,5 @@
 
 .selection-actions .quote-code{order:1}.selection-actions .send-code{order:2}.selection-actions .row>button:not(.quote-code):not(.send-code):not(.icon){order:3}
 .selection-actions .code-actions button.icon{border:0;border-radius:5px;background:transparent;color:var(--muted)}.selection-actions .code-actions button.icon:hover{background:var(--hover);color:var(--text)}
+
+.code-view>.selection-actions{position:absolute;max-width:calc(100% - 16px)}

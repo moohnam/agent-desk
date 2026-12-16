@@ -1102,3 +1102,62 @@ for(const warning of ['disconnected','update','unavailable'])test('code opening 
   }
  }finally{await browser?.close();await f.close();}
 });
+
+
+test('code selection menu follows keyboard and pointer selections without resizing the diff',async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('a.local-link');
+  await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
+  await page.waitForSelector('.linked-line .code-sign');
+  const height=await page.$eval('.code-diff',e=>e.clientHeight);
+  await page.focus('.linked-line .code-sign');await page.keyboard.press('Enter');
+  await page.waitForSelector('.code-actions');
+  assert.equal(await page.$eval('.code-diff',e=>e.clientHeight),height,'선택 메뉴가 코드 영역 높이를 바꾸면 안 됩니다');
+  await page.waitForSelector('.code-view>.selection-actions',{visible:true});
+  await page.keyboard.down('Shift');await page.keyboard.press('ArrowDown');await page.keyboard.up('Shift');
+  assert.equal(await page.$$eval('.code-line.quoted',rows=>rows.length),2);
+  await page.waitForSelector('.code-view>.selection-actions',{visible:true});
+  await page.$eval('.code-diff',e=>{e.scrollTop+=80});
+  await page.waitForSelector('.code-view>.selection-actions',{hidden:true});
+  assert.equal(await page.$$eval('.code-line.quoted',rows=>rows.length),2);
+  await page.keyboard.press('Escape');assert.equal(await page.$$eval('.code-line.quoted',rows=>rows.length),0);
+  await page.focus('[data-diff-row="350"] .code-sign');await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');await page.keyboard.down('Shift');await page.keyboard.press('Enter');await page.keyboard.up('Shift');
+  assert.equal(await page.$$eval('.code-line.quoted',rows=>rows.length),2);
+  await page.keyboard.press('Tab');
+  assert.ok(await page.evaluate(()=>!!document.activeElement.closest('.selection-actions')),'Tab으로 인용 메뉴에 접근합니다');
+  await page.keyboard.press('Escape');
+  const coords=await page.$eval('[data-diff-row="350"]',e=>{const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}});
+  await page.mouse.move(coords.x,coords.y);await page.mouse.down();await page.mouse.move(coords.x,coords.y+40,{steps:5});await page.mouse.up();
+  await page.waitForSelector('.code-view>.selection-actions',{visible:true});
+  assert.ok(await page.$$eval('.code-line.quoted',rows=>rows.length)>1);
+  const geometry=await page.$eval('.code-view>.selection-actions',e=>{const b=e.getBoundingClientRect(),p=e.parentElement.getBoundingClientRect();return {width:b.width,left:b.left,right:b.right,top:b.top,bottom:b.bottom,pLeft:p.left,pRight:p.right,pTop:p.top,pBottom:p.bottom}});
+  assert.ok(geometry.width>=Math.min(320,geometry.pRight-geometry.pLeft-20),'중앙 선택에서 메뉴 폭을 과도하게 줄이지 않습니다');
+  assert.ok(geometry.left>=geometry.pLeft&&geometry.right<=geometry.pRight&&geometry.top>=geometry.pTop&&geometry.bottom<=geometry.pBottom);
+  await page.$eval('.code-diff',e=>{e.scrollTop+=40});await page.waitForSelector('.code-view>.selection-actions',{hidden:true});
+  await page.evaluate(()=>{const e=document.querySelector('[data-diff-row="355"]');e.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));e.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,clientX:e.getBoundingClientRect().left+30,clientY:e.getBoundingClientRect().top+10}));});
+  await page.waitForSelector('.code-view>.selection-actions',{visible:true});
+  assert.ok(await page.$$eval('.code-line.quoted',rows=>rows.length)>2,'터치가 기존 범위를 확장합니다');
+  await page.click('[aria-label="diff 보기"]');await page.waitForSelector('[aria-label="파일 diff"] .add');
+  await page.waitForSelector('.code-view>.selection-actions',{hidden:true});
+  assert.equal(await page.$$eval('.code-line.quoted',rows=>rows.length),0);
+ }finally{await browser?.close();await f.close()}
+});
+
+test('hidden quote preview does not consume Escape before clearing the selection', async()=>{
+ const f=await fixture();let browser;
+ try {
+ browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+ const page=await browser.newPage();await page.setViewport({width:1440,height:1000});await page.goto(f.origin);await page.waitForSelector('a.local-link');
+ await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(e=>e.textContent==='소스 열기').click());await page.waitForSelector('.linked-line .code-sign');
+ await page.focus('.linked-line .code-sign');await page.keyboard.press('Enter');await page.waitForSelector('.code-view>.selection-actions',{visible:true});
+ await page.click('.selection-actions summary');
+ await page.$eval('.code-diff',e=>{e.scrollTop+=80});await page.waitForSelector('.code-view>.selection-actions',{hidden:true});
+ await page.keyboard.press('Escape');
+ assert.equal(await page.$$('.code-line.quoted').then(a=>a.length),0);
+ assert.ok(await page.$('.code-panel'), 'Escape clears the selection before closing the panel');
+ }finally{await browser?.close();await f.close()}
+});
