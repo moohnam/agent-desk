@@ -140,6 +140,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       ...data.data[9][0],id:901+i,kind:i%2?'assistant':'user',payload:{text}
     }));
     for(const width of [1200,390]){
+      await page.evaluate(()=>localStorage.setItem('agent-desk.reading.scheme','dracula'));
       await page.setViewport({width,height:840,isMobile:width===390,hasTouch:width===390});
       await page.reload();await page.waitForSelector('[data-post]');await page.keyboard.press('r');
       await page.waitForSelector('.thread-content > article[data-post="904"]');
@@ -159,6 +160,19 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       assert.deepEqual(await page.$eval('.thread-content [data-post="903"] .av-wrap',el=>['::before','::after'].map(p=>getComputedStyle(el,p).width)),['4px','4px']);
       await page.$eval('.thread-feed',el=>{el.scrollTop=el.scrollHeight;});
       await page.waitForSelector('.prompt-jump');
+      await page.mouse.move(1,1);
+      assert.ok(await page.$eval('.thread-prompt.reading-palette-dracula',el=>{
+        const color=document.createElement('span');
+        color.style.color='var(--read-quoteBg)';el.append(color);
+        const match=getComputedStyle(color).color===getComputedStyle(el.firstElementChild).backgroundColor;
+        color.remove();
+        return match && getComputedStyle(el.querySelector('button')).backgroundColor==='rgba(0, 0, 0, 0)';
+      }));
+      assert.ok(await page.$eval('.own-prompt.chain-up.chain-down .av-wrap',el=>{
+        const up=getComputedStyle(el,'::before'),down=getComputedStyle(el,'::after');
+        return up.height==='13px' && up.clipPath===down.clipPath && up.clipPath.includes('13px') &&
+          up.backgroundImage===down.backgroundImage && up.transform!=='none' && down.transform==='none';
+      }));
       await page.click('[aria-label="이 질문 숨기기"]');
       await page.waitForSelector('.prompt-jump',{hidden:true});
     }

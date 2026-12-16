@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { useReadingClass } from './reading.ts';
 import { ArrowUp, X } from 'lucide-react';
 
 export function ThreadPrompt({ onJump }: { onJump: (id: number) => void }) {
+  const reading = useReadingClass('chat');
   const anchor = useRef<HTMLDivElement>(null);
   const [prompt, setPrompt] = useState<{ row: HTMLElement; text: string } | null>(null);
   const dismissed = useRef<HTMLElement | null>(null);
@@ -47,7 +49,7 @@ export function ThreadPrompt({ onJump }: { onJump: (id: number) => void }) {
     };
   }, []);
 
-  return <div ref={anchor} className="thread-prompt">
+  return <div ref={anchor} className={`thread-prompt ${reading}`}>
     {prompt && <div>
       <button className="prompt-jump" title="원문으로 이동" onClick={() => {
         const feed = anchor.current!.closest<HTMLElement>('.thread-feed')!;
