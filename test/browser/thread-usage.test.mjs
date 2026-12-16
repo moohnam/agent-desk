@@ -26,8 +26,11 @@ test('thread usage details support mouse, keyboard and touch within the viewport
   let browser;
   try{
     browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
-    // No started event in the loaded history. Only the next-turn model is known.
-    {
+    // A next-turn setting cannot identify the active model or its quota.
+    for(const [engine,next,current,remaining] of [
+      ['codex','astra',null,79], ['claude','opus',null,79],
+      ['agy','flash','gemini-4-neon-high',81], ['agy','flash','claude-sonnet-5-5-low',15],
+    ]){
       const page=await browser.newPage();page.setDefaultTimeout(5000);
       await page.setViewport({width:1280,height:900});
       const requests=[];
@@ -37,23 +40,29 @@ test('thread usage details support mouse, keyboard and touch within the viewport
         let body;
         if(url.pathname==='/api/state'){
           const state=data(url);
-          body={...state,tasks:state.tasks.map(t=>({...t,engine:'codex',model:'astra',runner_id:'test-runner',runner_connected:true,source:'app'}))};
-        }else if(/\/tasks\/[^/]+\/events$/.test(url.pathname))body={events:[],more:false};
+          body={...state,tasks:state.tasks.map(t=>({...t,engine,model:next,runner_id:'test-runner',runner_connected:true,source:'app'}))};
+        }else if(/\/tasks\/[^/]+\/events$/.test(url.pathname))body={events:current?[{
+          id:999,task_id:url.pathname.split('/')[3],kind:'status',ts:'2026-11-25T00:00:00Z',payload:{state:'started',detail:{model:current}},
+        }]:[],more:false};
         else if(url.pathname==='/api/runner-usage' && url.searchParams.has('engine')){
           requests.push([url.searchParams.get('runner'),url.searchParams.get('engine')]);
-          body={status:'ready',value:{engine:'codex',plan:null,fetchedAt:new Date().toISOString(),windows:[
+          body={status:'ready',value:{engine,plan:null,fetchedAt:new Date().toISOString(),windows:engine==='agy'?[
+            {label:'Gemini Models · 주간',usedPercent:19,resetsAt:null},
+            {label:'Gemini Models · 5시간',usedPercent:0,resetsAt:null},
+            {label:'Claude and GPT models · 주간',usedPercent:85,resetsAt:null},
+          ]:[
             {label:'주간',usedPercent:21,resetsAt:null,applicability:'all'},
-            {label:'특정 모델',usedPercent:99,resetsAt:null,applicability:'unknown'},
+            {label:'특정 모델',usedPercent:99,resetsAt:null,applicability:engine==='claude'?'opus':'unknown'},
           ]}};
         }else return void req.continue();
         void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
       });
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       await page.waitForSelector('[data-post]');await page.keyboard.press('r');
-      await page.waitForFunction(()=>document.querySelector('.thread')?.textContent.includes('Codex → Astra (다음 턴)'));
+      if(engine==='codex')await page.waitForFunction(()=>document.querySelector('.thread')?.textContent.includes('Codex → Astra (다음 턴)'));
       await page.waitForSelector('.thread-usage > button');
-      assert.equal(await page.$eval('.thread-usage > button',e=>e.textContent),'79% 남음');
-      assert.deepEqual(requests,[['test-runner','codex']]);
+      assert.equal(await page.$eval('.thread-usage > button',e=>e.textContent),remaining+'% 남음');
+      assert.deepEqual(requests,[['test-runner',engine]]);
       await page.close();
     }
     for(const touch of [false,true]){
