@@ -180,10 +180,7 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     await child.keyboard.press('/');
     const search = await child.waitForSelector('[aria-label="검색어"]');
     await search.focus();
-    await child.keyboard.press('End');
-    await child.keyboard.down('Shift');
-    await child.keyboard.press('Home');
-    await child.keyboard.up('Shift');
+    await search.evaluate(input=>input.select());
     await child.keyboard.type('other');
     await (await child.waitForSelector('.search-float a[href*="other.ts"]')).click();
     await main.bringToFront();
@@ -203,11 +200,31 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
       for (const stream of streams) stream.write('data: ' + JSON.stringify({source:'',message}) + '\n\n');
     }
     const followup = '[aria-label="후속 문의 허용"]';
-    const openQueue = await child.waitForSelector('[data-post="90001"] ::-p-text(메인 창에서 승인 요청 보기)');
-    assert.equal(await child.$('.thread button' + followup),null);
-    await openQueue.click();
+    const row = '.thread [data-post="90001"]';
     const dialog = '[role=dialog]' + followup;
-    assert.equal(Boolean(await child.$(dialog)),false,'분리 창에서 승인 대화상자가 열렸습니다');
+    await child.waitForSelector(row + ' button' + followup);
+    assert.ok(await child.$eval(row, el=>el.textContent.includes('후속 문의를 보내도 될까요?')));
+    await child.click(row + ' button' + followup);
+    await child.waitForSelector(dialog + ' time');
+    await child.keyboard.press('Escape');
+    await child.waitForSelector(dialog,{hidden:true});
+    const decision = child.waitForRequest(r=>r.method()==='POST' && r.url().endsWith('/api/approvals/desk-recurring'));
+    await child.click(row + ' button.yes');
+    assert.deepEqual(JSON.parse((await decision).postData()), {allow:true});
+    assert.equal(mainTargets.length,3);
+    const edit = {...approval, id:'edit-test',tool_name:'Edit',input:{file_path:'/benchmark/sample.ts',old_string:'before-edit',new_string:'after-edit'}};
+    for (const message of [{type:'approval',approval:edit},{type:'event',event:{...event,id:90002,
+      payload:{approvalId:edit.id,toolName:edit.tool_name,input:edit.input,decision:'pending'}}}]) {
+      for (const stream of streams) stream.write('data: ' + JSON.stringify({source:'',message}) + '\n\n');
+    }
+    const editRow = '.thread [data-post="90002"]';
+    await child.waitForSelector(editRow + ' button.no');
+    assert.match(await child.$eval(editRow,el=>el.innerText),/before-edit[\s\S]*after-edit/);
+    await child.click(editRow+' button.no');
+    await child.waitForSelector('[role=dialog]');
+    await child.keyboard.press('Escape');
+    await child.waitForSelector('[role=dialog]',{hidden:true});
+    await child.keyboard.press('a');
     await main.bringToFront();
     await main.waitForSelector('.queue.focused');
     assert.deepEqual(mainTargets.at(-1),{queue:true});

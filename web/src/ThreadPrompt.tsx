@@ -25,7 +25,7 @@ export function ThreadPrompt({ onJump }: { onJump: (id: number) => void }) {
       const row = users[lo - 1] as HTMLElement | undefined;
       if (row !== dismissed.current) dismissed.current = null;
       if (!row?.classList.contains('own-prompt') || row === dismissed.current || feed.clientHeight < 160 ||
-          (users[lo] && users[lo].getBoundingClientRect().top < top + 72)) {
+          (users[lo] && users[lo].getBoundingClientRect().top < top + feed.clientHeight)) {
         setPrompt(null);
         return;
       }

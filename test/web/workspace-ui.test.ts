@@ -1,3 +1,4 @@
+import * as markdownEdit from '../../web/src/markdownEdit.ts';
 import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
 import * as layout from '../../web/src/layout.ts';
@@ -31,7 +32,7 @@ import * as searchQuery from '../../shared/search-query.ts';
 // Execute the real browser modules with deterministic hooks and browser boundaries.
 function load(file: string, imports: Record<string, unknown>, globals: Record<string, unknown> = {}, extra = ''): any {
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
-  imports = {'./editorHeight.ts':{useEditorHeight:()=>({remember:false,rows:{}}),saveEditorHeight(){},trackEditorHeight(){return ()=>{};}},'react-dom':{createPortal:(node:unknown)=>node},'./composeSubmit.ts':{...composeSubmit,useEnterSends:()=>false},...imports};
+  imports = {'./editorHeight.ts':{useEditorHeight:()=>({remember:false,rows:{}}),saveEditorHeight(){},trackEditorHeight(){return ()=>{};}},'react-dom':{createPortal:(node:unknown)=>node},'./composeSubmit.ts':composeSubmit,'./booleanSetting.ts':{useEnterSends:()=>false,useThreadAutoScroll:()=>true,useMarkdownAssist:()=>true},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
   imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
@@ -43,6 +44,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
     if (name === './ThreadUsage.tsx' && !(name in imports)) return { ThreadUsage: 'ThreadUsage' };
     if (name === './Select.tsx') return {Select:'select'};
     if (name === './keys.ts') return keys;
+    if (name === './markdownEdit.ts') return markdownEdit;
     if (name === '../../shared/remote.ts') return remote;
     if (name === './emacsKeys.ts') return emacsKeys;
     if (name === './imageAttachments.tsx' && !(name in imports)) return {useImageAttachments:()=>({images:[],blocked:false}),draftImages:()=>[],withImages:(text:string)=>text,removeImages(){},ImageAttachments:()=>null};
@@ -92,7 +94,7 @@ test('Enter sending preference persists, follows other tabs and survives unavail
   const events: Record<string, (event: any) => void> = {};
   let stored: string | null = null, blocked = false, notices = 0;
   let unsubscribe: (() => void) | undefined;
-  const store = load('composeSubmit.ts', {
+  const store = load('booleanSetting.ts', {
     react: { useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => boolean) => {
       unsubscribe ??= subscribe(() => { notices++; });
       return snapshot();

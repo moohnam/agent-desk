@@ -27,7 +27,7 @@ interface Props {
   /** The subagents each post started, by post id (chips under it). */
   subagents?: Map<number, Subagent[]>;
   actions: RefObject<ThreadPostActions>; onError: (message: string) => void;
-  feed: RefObject<HTMLDivElement | null>; atBottom: RefObject<boolean>; onPostsMounted: () => void;
+  feed: RefObject<HTMLDivElement | null>; atBottom?: RefObject<boolean>; onPostsMounted: () => void;
 }
 
 interface Range { first: number; last: number }
@@ -85,7 +85,7 @@ export class ThreadPosts extends PureComponent<Props, Range, ScrollAnchor> {
         (!reordered && this.state.first === old.first && this.state.last === old.last)) return null;
     // A disjoint range is a keyboard jump or a new opening point. The caller reveals it.
     if (this.state.first > old.last || this.state.last < old.first) return null;
-    if (this.props.atBottom.current && position(previousPosts, previousPosts.length - 1, previous.noteOrder) <= old.last) return 'bottom';
+    if (this.props.atBottom?.current && position(previousPosts, previousPosts.length - 1, previous.noteOrder) <= old.last) return 'bottom';
     if (!reordered && this.state.first >= old.first) return null;
     const top = feed.getBoundingClientRect().top;
     const post = firstPostBelow(feed, top);

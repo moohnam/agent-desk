@@ -179,6 +179,7 @@ function PostViewInner(props: Props) {
     : null;
   // Like Twitter, say whom a post answers unless that post is drawn right above it.
   const replyTo = !up && !isNote && !props.speaker && post.parent ? author(post.parent, task) : null;
+  const detachedTask = window.__AGENT_DESK_WINDOWS__ && window.__AGENT_DESK_THREAD_WINDOW__?.taskId;
   const cls = ['post', post.kind, inThread && !isNote && isThreadPrompt(post) && 'own-prompt', post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
 
   return (
@@ -234,12 +235,12 @@ function PostViewInner(props: Props) {
         {post.kind === 'user' && p.handoff === 'reset' && <div className="replying">↻ 새 세션: 이전 대화 없이 이 정리본으로 이어 갑니다</div>}
         {post.kind === 'user' && p.forked_from && <div className="replying">⑂ {p.forked_from.seq ? `#${p.forked_from.seq} ` : ''}“{p.forked_from.title}”에서 포크</div>}
 
-        {canEditNote && editing ? <NoteEditor post={post} onClose={() => setEditing(false)} onError={props.onError} /> : post.kind === 'approval' && approval && window.__AGENT_DESK_THREAD_WINDOW__ && window.__AGENT_DESK_WINDOWS__ ? (
+        {canEditNote && editing ? <NoteEditor post={post} onClose={() => setEditing(false)} onError={props.onError} /> : post.kind === 'approval' && approval && detachedTask && approval.task_id !== detachedTask ? (
           <button className="btn" onClick={() => { void window.__AGENT_DESK_WINDOWS__!.openMain({ queue: true }).catch(error => props.onError?.(String(error))); }}>메인 창에서 승인 요청 보기</button>
         ) : post.kind === 'approval' && isAsk(p.toolName) ? (
           <AskCard post={post} approval={approval} onError={props.onError} />
         ) : post.kind === 'approval' ? (
-          <ApprovalCard task={task} onError={props.onError} post={post} approval={approval} unsettled={props.unsettled} expanded={expanded} onAllow={props.onAllow} onDeny={props.onDeny} />
+          <ApprovalCard task={task} onError={props.onError} post={post} approval={approval} unsettled={props.unsettled} expanded={expanded || (!!approval && !!inThread && detachedTask === post.taskId)} onAllow={props.onAllow} onDeny={props.onDeny} />
         ) : post.kind === 'question' ? (
           <QuestionCard reading={reading} post={post} question={question} full={!!inThread || expanded}
             onToggle={inThread ? undefined : props.onToggle} onError={props.onError} />

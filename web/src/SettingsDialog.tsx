@@ -19,7 +19,7 @@ import { ConnectorsPanel } from './Connectors.tsx';
 import { WorkspaceDeliveries } from './Workspaces.tsx';
 import { SettingsPanelContext, type PanelGuard } from './settingsPanel.tsx';
 import { setEditorMode, useEditorMode } from './editorMode.ts';
-import { setEnterSends, useEnterSends } from './composeSubmit.ts';
+import { setEnterSends, useEnterSends, useMarkdownAssist, setMarkdownAssist, useThreadAutoScroll, setThreadAutoScroll } from './booleanSetting.ts';
 import type { Channel, TaskView } from './types.ts';
 import { Updates } from './Updates.tsx';
 import type { UpdatesState } from './useUpdates.ts';
@@ -80,6 +80,8 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
   const pages=useRef<HTMLDivElement>(null);
   const editorMode = useEditorMode();
   const enterSends = useEnterSends();
+  const markdown = useMarkdownAssist();
+  const autoScroll = useThreadAutoScroll();
   const [notice,setNotice]=useState('');
   const guards=useRef(new Map<string,PanelGuard>());
   const register=useCallback((id:string,state:PanelGuard)=>{guards.current.set(id,state);return()=>{guards.current.delete(id);};},[]);
@@ -92,14 +94,14 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
   const terms=query.trim().toLowerCase().split(/\s+/);
   const searching=!!query.trim();
   const entries: Record<Section, [string,string][]> = {
-    appearance: [['화면 테마','시스템 다크 라이트 모드'],...(onThreadLayoutChange ? [['스레드 보기','컬럼 오른쪽 나눠 보기'] as [string,string]] : [])],
+    appearance: [['스레드 자동 스크롤','새 메시지 최신 대화 따라가기 읽는 위치'],['화면 테마','시스템 다크 라이트 모드'],...(onThreadLayoutChange ? [['스레드 보기','컬럼 오른쪽 나눠 보기'] as [string,string]] : [])],
     reading: [
       ['스레드 대화 스타일','문서형 소프트 카드형 개발자형 기존 스타일'],
       ['고정창 스타일','Markdown 파일 고정 메시지 문서형 소프트 카드형 개발자형 기존 스타일'],
       ['컬럼 목록 스타일','문서형 소프트 카드형 개발자형 기존 스타일'],
       ['읽기 글자 크기','폰트 작게 크게'],['읽기 컬러 스킴','세부 색상 편집 테마 '+colorKeywords],
     ],
-    input: [['Enter로 전송','메시지 전송 줄바꿈 Shift Return'],['조절한 입력창 높이 기억','크기 고정'],['대화·메모 편집 키','Vim Emacs']],
+    input: [['Markdown 편집 보조','마크다운 목록 서식 코드 인용 체크리스트'],['Enter로 전송','메시지 전송 줄바꿈 Shift Return'],['조절한 입력창 높이 기억','크기 고정'],['대화·메모 편집 키','Vim Emacs']],
     code: [['코드 diff 긴 줄 자동 줄바꿈','비교 wrap'],['프롬프트 템플릿','인용 문구']],
     agent: [['기본 모델·사용량','추론 강도 Claude Codex AGY Pi 한도'],['계정 관리','계정 추가 로그인 자동 전환 우선순위 사용량']],
     instructions: [['기본 지침','공통 지침 편집']],
@@ -171,6 +173,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
               <option value="column">컬럼으로 보기</option>
             </Select>
           </label>}
+          <label className="settings-row"><span><strong>스레드 자동 스크롤</strong><span className="muted small">맨 아래에서 새 메시지와 작성 중인 답변을 따라갑니다. 끄면 읽던 위치를 유지합니다.</span></span><input aria-label="스레드 자동 스크롤" type="checkbox" checked={autoScroll} onChange={e=>setThreadAutoScroll(e.target.checked)}/></label>
           <label className="settings-row"><strong>화면 테마</strong>
             <Select className="input" aria-label="화면 테마" value={theme} onChange={e=>setTheme(e.target.value==='dark'?'dark':e.target.value==='light'?'light':'system')}>
               <option value="system">시스템</option><option value="light">라이트</option><option value="dark">다크</option>
@@ -182,6 +185,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
         </section>
         <section className="settings-content" hidden={section!=='input'} aria-label="입력·편집">
           <label className="settings-row"><span><strong>조절한 입력창 높이 기억</strong><span className="muted small">입력창 용도별 높이를 이 기기에 저장해 다시 사용할 때 적용합니다.</span></span><input aria-label="조절한 입력창 높이 기억" type="checkbox" checked={editorHeight.remember} onChange={event=>setRememberEditorHeight(event.target.checked)}/></label>
+          <label className="settings-row"><span><strong>Markdown 편집 보조</strong><span className="muted small">대화와 메모에서 선택한 글에 ** 등으로 서식을 적용하고 줄바꿈할 때 목록과 인용을 이어 씁니다.</span></span><input aria-label="Markdown 편집 보조" type="checkbox" checked={markdown} onChange={e=>setMarkdownAssist(e.target.checked)}/></label>
           <label className="settings-row"><span><strong>Enter로 전송</strong><span className="muted small">새 작업과 스레드 입력창에서 Enter로 전송하고 Shift+Enter로 줄을 바꿉니다. ⌘/Ctrl+Enter도 사용할 수 있습니다.</span></span><input aria-label="Enter로 전송" type="checkbox" checked={enterSends} onChange={e=>setEnterSends(e.target.checked)}/></label>
           <label className="settings-row">
             <strong>대화·메모 편집 키</strong>
