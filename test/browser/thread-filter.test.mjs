@@ -123,6 +123,12 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     long=true;cursors.length=0;
     await openFiltered();
     await page.waitForFunction(()=>document.querySelector('.thread-feed').scrollTop>100 && document.querySelectorAll('.thread-content > article').length===30);
+    assert.ok(await page.$eval('.conversation > .own-prompt:has(+ .own-prompt)',row=>{
+      const rail=getComputedStyle(row.querySelector('.av-wrap'),'::after');
+      const next=getComputedStyle(row.nextElementSibling.querySelector('.av-wrap'),'::before');
+      return rail.width==='4px' && rail.clipPath==='none' && rail.backgroundImage==='none' &&
+        rail.backgroundColor!=='rgba(0, 0, 0, 0)' && next.display==='none';
+    }));
     await page.$eval('.thread-feed',el=>{el.scrollTop=0;});
     await page.waitForSelector('.thread-content > article[data-post="899"]');
     assert.deepEqual(cursors,[901,900]);

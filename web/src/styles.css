@@ -954,11 +954,8 @@ textarea.input { resize: none; }
 .conversation > .own-prompt.chain-down .av-wrap::after { min-height: var(--taper); }
 .conversation > .own-prompt.chain-down:has(+ .own-prompt) .av-wrap::after {
   bottom: -31px; min-height: 0;
-  --end: min(var(--taper), 50%);
-  --narrow: min(16px, 25%);
-  --rail: var(--prompt-rail, var(--accent));
-  background: linear-gradient(var(--rail) 10px, var(--line) var(--end), var(--line) calc(100% - var(--end)), var(--rail) calc(100% - 10px));
-  clip-path: polygon(0 -1px,100% -1px,75% var(--narrow),75% calc(100% - var(--narrow)),100% calc(100% + 1px),0 calc(100% + 1px),25% calc(100% - var(--narrow)),25% var(--narrow));
+  background: var(--prompt-rail, var(--accent));
+  clip-path: none;
 }
 .conversation > .own-prompt + .own-prompt.chain-up .av-wrap::before { display: none; }
 .thread-prompt {
