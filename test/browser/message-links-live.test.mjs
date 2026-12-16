@@ -243,6 +243,8 @@ test('running replies keep stop beside queue and offer delivery tags below the i
     await f.page.waitForSelector('.reply-box .tag-strip [role="option"]');
     assert.ok(await f.page.$eval('.reply-box .tag-strip',strip=>strip.getBoundingClientRect().top>=document.querySelector('.reply-box textarea').getBoundingClientRect().bottom));
     await f.page.keyboard.press('Tab');
+    assert.equal(await f.page.$eval(input,field=>field.value),'다음 작업 #no');
+    await f.page.keyboard.press('Enter');
     assert.equal(await f.page.$eval(input,field=>field.value),'다음 작업 #now ');
     assert.equal(f.sends.length,0);
   } finally {await f.close();}
