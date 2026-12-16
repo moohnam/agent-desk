@@ -48,8 +48,11 @@ function hasAttachment(event:HubEvent):boolean {
   }
   attachmentCache.set(event,found);return found;
 }
+export function isThreadPrompt(p:Post):boolean {
+  return p.kind==='user'&&!p.event.payload?.request&&p.event.payload?.handoff!=='request';
+}
 export function filterThreadPosts(posts:Post[],filter:ThreadFilter):Post[] {
   if(filter==='all')return posts;
-  if(filter==='user')return posts.filter(p=>p.kind==='user'&&!p.event.payload?.request&&p.event.payload?.handoff!=='request');
+  if(filter==='user')return posts.filter(isThreadPrompt);
   return posts.filter(p=>hasAttachment(p.event));
 }

@@ -135,6 +135,33 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.touchscreen.touchEnd();
     await page.waitForSelector('.thread-content > article[data-post="899"]');
     assert.deepEqual(cursors,[901,900]);
+    probe=false;
+    data.data[9]=['첫 질문','답변 '.repeat(1000),'두 번째 질문','추가 답변 '.repeat(1000)].map((text,i)=>({
+      ...data.data[9][0],id:901+i,kind:i%2?'assistant':'user',payload:{text}
+    }));
+    for(const width of [1200,390]){
+      await page.setViewport({width,height:840,isMobile:width===390,hasTouch:width===390});
+      await page.reload();await page.waitForSelector('[data-post]');await page.keyboard.press('r');
+      await page.waitForSelector('.thread-content > article[data-post="904"]');
+      await page.waitForFunction(()=>document.querySelector(".prompt-jump")?.textContent==="두 번째 질문");
+      for(const [id,label] of [[902,'첫 질문'],[904,'두 번째 질문']]){
+        await page.$eval('.thread-feed',(feed,id)=>{
+          const row=feed.querySelector('[data-post="'+id+'"]');
+          feed.scrollTop+=row.getBoundingClientRect().top-feed.getBoundingClientRect().top+120;
+        },id);
+        await page.waitForFunction(label=>document.querySelector('.prompt-jump')?.textContent===label,{},label);
+        assert.ok(await page.$eval('.prompt-jump',el=>Math.abs(el.getBoundingClientRect().top-el.closest('.thread-feed').getBoundingClientRect().top)<12));
+        await page.click('.prompt-jump');
+        await page.waitForSelector('.thread-content .selected[data-post="'+(id-1)+'"]');
+        await page.waitForSelector('.prompt-jump',{hidden:true});
+        assert.ok(await page.$eval('.thread-feed',(feed,id)=>Math.abs(feed.querySelector('[data-post="'+id+'"]').getBoundingClientRect().top-feed.getBoundingClientRect().top)<3,id-1));
+      }
+      assert.deepEqual(await page.$eval('.thread-content [data-post="903"] .av-wrap',el=>['::before','::after'].map(p=>getComputedStyle(el,p).width)),['4px','4px']);
+      await page.$eval('.thread-feed',el=>{el.scrollTop=el.scrollHeight;});
+      await page.waitForSelector('.prompt-jump');
+      await page.click('[aria-label="이 질문 숨기기"]');
+      await page.waitForSelector('.prompt-jump',{hidden:true});
+    }
     await page.close();
   } finally {await browser?.close();server.closeAllConnections();await new Promise(ok=>server.close(ok));}
 });
