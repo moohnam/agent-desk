@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CodeActions, quoteLines } from './CodeActions.tsx';
 import { messageLink } from './messageLinks.ts';
@@ -6,14 +6,13 @@ import type { CodeSendResult } from './codeSend.ts';
 import { writeClipboardText as copyText } from './clipboard.ts';
 import { markdownSelectionText } from './markdownSelection.ts';
 import './code-panel.css';
-import './selection-actions.css';
+import { SelectionPopup } from './SelectionPopup.tsx';
 
 type Pick={taskId:string;text:string;source:string;quote:string;x:number;y:number;key:number;copyText?:string};
 const element=(node:Node|null)=>node instanceof Element?node:node?.parentElement;
 export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(task:string)=>boolean;title:(task:string)=>string;onQuote:(task:string,text:string)=>void;onSend:(task:string,text:string)=>Promise<CodeSendResult|undefined>}) {
-  const [pick,setPick]=useState<Pick>();const [visible,setVisible]=useState(false);const root=useRef<HTMLDivElement>(null),generation=useRef(0);
+  const [pick,setPick]=useState<Pick>();const [visible,setVisible]=useState(false);const generation=useRef(0);
   const pointerPosition=useRef<{x:number;y:number}|undefined>(undefined);
-  const [position,setPosition]=useState<{key:number;left:number;top:number;maxHeight:number}>();
   const latest=useRef({canSelect,title});latest.current={canSelect,title};
   useEffect(()=>{
     let alive=true;
@@ -65,26 +64,9 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
     document.addEventListener('pointerdown',close);window.addEventListener('resize',close);document.addEventListener('scroll',close,true);document.addEventListener('keydown',key);
     return()=>{document.removeEventListener('pointerdown',close);window.removeEventListener('resize',close);document.removeEventListener('scroll',close,true);document.removeEventListener('keydown',key);};
   },[pick?.key,visible]);
-  useLayoutEffect(()=>{
-    const node=root.current;if(!node||!pick||!visible)return;
-    const place=()=>{
-      const edge=8,gap=12,y=Math.max(0,Math.min(pick.y,innerHeight));
-      const below=Math.max(0,innerHeight-y-gap-edge),above=Math.max(0,y-gap-edge);
-      const height=node.scrollHeight+node.offsetHeight-node.clientHeight;
-      const down=height<=below||below>=above,maxHeight=down?below:above;
-      const top=down?y+gap:y-gap-Math.min(height,maxHeight);
-      const left=Math.max(edge,Math.min(pick.x,innerWidth-node.getBoundingClientRect().width-edge));
-      const next={key:pick.key,left,top,maxHeight};
-      setPosition(old=>old&&Object.keys(next).every(k=>old[k as keyof typeof next]===next[k as keyof typeof next])?old:next);
-    };
-    place();
-    const observer=new ResizeObserver(place);observer.observe(node);if(node.firstElementChild)observer.observe(node.firstElementChild);
-    return()=>observer.disconnect();
-  },[pick?.key,visible]);
   if(!pick||!canSelect(pick.taskId))return null;
-  const placed=position?.key===pick.key?position:undefined;
-  return createPortal(<div className={visible?"selection-actions":"selection-actions-hidden"} ref={root} style={{left:placed?.left??0,top:placed?.top??0,maxHeight:placed?.maxHeight,visibility:placed?'visible':'hidden'}}>
+  return createPortal(<SelectionPopup point={visible?pick:undefined}>
     <CodeActions key={pick.taskId} taskId={pick.taskId} quote={visible?pick.quote:undefined} source={pick.source} anchor={pick.key} count={pick.text.split('\n').length} range={title(pick.taskId)} compact
       onQuote={text=>{onQuote(pick.taskId,text);setVisible(false);}} onSend={text=>onSend(pick.taskId,text)} onCopy={control=>copyText(pick.copyText??pick.text,control)} onClear={()=>setVisible(false)}/>
-  </div>,document.body);
+  </SelectionPopup>,document.body);
 }

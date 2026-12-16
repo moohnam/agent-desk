@@ -7,6 +7,7 @@ import { writeClipboardText } from './clipboard.ts';
 import { previewFormat } from '../../shared/file-preview.ts';
 import { checkBrowserListing, startCodeOpening } from './codeOpening.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
+import { SelectionPopup, type SelectionPoint } from './SelectionPopup.tsx';
 import { CodeActions, quoteLines } from './CodeActions.tsx';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, Quote } from 'lucide-react';
@@ -290,19 +291,36 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
   // Lines are picked by dragging over them (a click picks one, Shift+click extends); text selection is off in the diff.
   const dragFrom=useRef<number|null>(null);
   const pointer=useRef('');
+  const [menuPoint,setMenuPoint]=useState<SelectionPoint>();
+  const menuScroll=useRef({top:0,left:0});
+  const showMenu=(point:SelectionPoint)=>{
+    const pane=scroll.current;
+    if(pane)menuScroll.current={top:pane.scrollTop,left:pane.scrollLeft};
+    setMenuPoint(point);
+  };
+  const anchorToSign=(sign:HTMLElement)=>{
+    const box=sign.getBoundingClientRect();
+    showMenu({x:box.right,y:box.bottom});
+  };
   // The line the keyboard returns to: the last sign focused or line picked, by any pointer.
   const [cursor,setCursor]=useState<{rows:typeof rows;index:number}>();
   const pick=(index:number,extend:boolean)=>{if(content){setRange({source:content,anchor:extend&&active?active.anchor:index,end:index});setCursor({rows,index});}};
   // Focus on a line sign stays there; otherwise it returns to the diff so the panel keys keep working.
   const clear=()=>{setRange(undefined);dragFrom.current=null;dragY.current=null;if(!document.activeElement?.closest('button.code-sign'))scroll.current?.focus({preventScroll:true});};
   // Held past the top or bottom edge, a drag scrolls the diff and keeps extending to the edge line.
-  // NaN until the pointer moves: a plain click near the edge (the action bar appearing shortens the pane) must not scroll.
+  // NaN until the pointer moves: a plain click near the edge must not scroll.
   const dragY=useRef<number|null>(null);
   const pressY=useRef(0);
   // The release settles the pick on the line under the pointer, so a move that was not delivered before it is not lost.
-  const release=useRef((_:PointerEvent)=>{});
+  const release=useRef((_?:PointerEvent)=>{});
   release.current=e=>{
-    if(dragFrom.current===null||!content||e.type!=='pointerup')return;
+    if(dragFrom.current===null||!content)return;
+    if(e?.type!=='pointerup'){
+      const sign=scroll.current?.querySelector<HTMLElement>(`[data-diff-row="${active?.end??dragFrom.current}"] button.code-sign`);
+      if(sign)anchorToSign(sign);
+      return;
+    }
+    showMenu({x:e.clientX,y:e.clientY});
     const index=rowAt(document.elementFromPoint(e.clientX,e.clientY));
     if(index>=0&&rows[index].kind!=='header'&&index!==active?.end){setRange({source:content,anchor:dragFrom.current,end:index});setCursor({rows,index});}
   };
@@ -322,7 +340,10 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
   // A drag belongs to the diff it started in: switching file or scope mid-drag ends it.
   useEffect(()=>{dragFrom.current=null;dragY.current=null;},[content]);
   useEffect(()=>{
-    const stop=(e?:PointerEvent)=>{if(e)release.current(e);dragFrom.current=null;dragY.current=null;};
+    const stop=(e?:PointerEvent)=>{
+      release.current(e);
+      dragFrom.current=null;dragY.current=null;
+    };
     // A move with no button held ends the drag even if its pointerup was lost.
     // Edge scrolling waits for a few pixels of travel, so a click that wobbles is still a click.
     const move=(e:PointerEvent)=>{
@@ -330,14 +351,18 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
       if(!Number.isNaN(dragY.current)||Math.abs(e.clientY-pressY.current)>=4)dragY.current=e.clientY;
     };
     window.addEventListener('pointerup',stop);window.addEventListener('pointercancel',stop);window.addEventListener('pointermove',move);
-    return()=>{stop();window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop);window.removeEventListener('pointermove',move);};
+    return()=>{dragFrom.current=null;dragY.current=null;window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop);window.removeEventListener('pointermove',move);};
   },[]);
   // One tab stop for all line signs: the cursor above, else the picked end, else the first line.
   const signStop=cursor?.rows===rows?cursor.index:active?active.end:rows.findIndex(row=>row.kind!=='header');
   const moveSign=(from:number,dir:1|-1,extend:boolean)=>{
     let index=from+dir;while(index>=0&&index<rows.length&&rows[index].kind==='header')index+=dir;
     if(index<0||index>=rows.length||!content)return;
-    const focus=()=>scroll.current?.querySelector<HTMLElement>(`[data-diff-row="${index}"] button.code-sign`)?.focus();
+    const focus=()=>{
+      const sign=scroll.current?.querySelector<HTMLElement>(`[data-diff-row="${index}"] button.code-sign`);
+      sign?.focus();
+      if(extend&&sign)anchorToSign(sign);
+    };
     // Past the rendered rows, show the next page first, as the 다음 200줄 button would.
     if(index>=limit){setLimit(Math.ceil((index+1)/200)*200);requestAnimationFrame(focus);}else focus();
     // Shift+Arrow extends from the line it started on, like Shift+click and Shift+Enter.
@@ -450,7 +475,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
       e.stopPropagation();return; // Keep the native default that dismisses its popup.
     }
     const disclosure=(e.target as Element).closest<HTMLDetailsElement>('details[open]')
-      ??e.currentTarget.querySelector<HTMLDetailsElement>('details[open]');
+      ??Array.from(e.currentTarget.querySelectorAll<HTMLDetailsElement>('details[open]')).find(node=>node.getClientRects().length>0);
     if(disclosure){
       e.preventDefault();e.stopPropagation();disclosure.open=false;
       disclosure.querySelector('summary')?.focus();
@@ -509,7 +534,14 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
         {error&&<p role="alert">{error}</p>}
         {loading&&<p role="status">파일을 불러오는 중…</p>}
         <div className="code-diff-area">
-          <div className={`${wrap?'code-diff wrap':'code-diff'}${onQuote?' pickable':''}`} ref={scroll} tabIndex={0} aria-label={browse||content?.source!==undefined?'파일 원문':'파일 diff'} onScroll={followHunk}
+          <div className={`${wrap?'code-diff wrap':'code-diff'}${onQuote?' pickable':''}`} ref={scroll} tabIndex={0} aria-label={browse||content?.source!==undefined?'파일 원문':'파일 diff'} onScroll={e=>{
+            followHunk();
+            if(e.currentTarget.scrollTop!==menuScroll.current.top||e.currentTarget.scrollLeft!==menuScroll.current.left){
+              const focused=document.activeElement;
+              if(focused?.closest('.selection-actions')&&focused.closest('.code-view')===e.currentTarget.closest('.code-view'))e.currentTarget.focus({preventScroll:true});
+              setMenuPoint(undefined);
+            }
+          }}
             onPointerDown={e=>{
               pointer.current=e.pointerType;
               // A finger drag scrolls; touch picks on tap (see onClick).
@@ -517,7 +549,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
               const index=rowAt(e.target);
               if(index<0||rows[index]?.kind==='header')return;
               e.preventDefault();scroll.current?.focus({preventScroll:true});
-              pick(index,e.shiftKey);dragFrom.current=e.shiftKey&&active?active.anchor:index;
+              setMenuPoint(undefined);pick(index,e.shiftKey);dragFrom.current=e.shiftKey&&active?active.anchor:index;
               dragY.current=NaN;pressY.current=e.clientY;requestAnimationFrame(()=>edgeScroll.current());
             }}
             onPointerOver={e=>{
@@ -529,7 +561,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
               // A tap picks a line; a second tap extends to it, since a finger has no Shift.
               if(!onQuote||pointer.current!=='touch'||e.detail===0)return;
               const index=rowAt(e.target);
-              if(index>=0&&rows[index]?.kind!=='header')pick(index,!!active);
+              if(index>=0&&rows[index]?.kind!=='header'){pick(index,!!active);showMenu({x:e.clientX,y:e.clientY});}
             }}>
             {browse&&snapshot&&!file&&!loading&&!error&&!listError&&<p>{snapshot.data.files.length?'목록에서 읽을 파일을 선택해 주세요.':folder?.directories.length?'하위 폴더를 선택해 주세요.':'빈 폴더입니다.'}</p>}
             {!browse&&!loading&&!error&&!listError&&!snapshot?.data.files.length&&<p>{folder?'폴더를 선택해 파일을 찾아보세요.':base&&target?'두 브랜치 사이에 변경된 파일이 없습니다.':commit?'이 커밋에서 변경된 파일이 없습니다.':'미커밋 변경이 없습니다.'}</p>}
@@ -540,7 +572,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
               return <div key={index} data-diff-row={index} className={`code-line ${row.kind}${index===linkedRow?' linked-line':''}${index>=start && index<=end?' quoted':''}`}>{content?.source===undefined&&<span className="code-number">{row.old??''}</span>}<span className="code-number">{row.next??''}</span>
                 {onQuote&&row.kind!=='header'
                   ?<button type="button" className="code-sign" aria-label={`${content?.source!==undefined?'원문':'diff'} ${index+1}번째 줄 선택`} aria-pressed={index>=start&&index<=end} tabIndex={index===signStop?0:-1} onFocus={()=>setCursor({rows,index})}
-                    onClick={e=>{if(e.detail===0)pick(index,e.shiftKey);}}
+                    onClick={e=>{if(e.detail===0){pick(index,e.shiftKey);anchorToSign(e.currentTarget);}}}
                     onKeyDown={e=>{if((e.key==='ArrowDown'||e.key==='ArrowUp')&&!e.altKey&&!e.metaKey&&!e.ctrlKey){e.preventDefault();moveSign(index,e.key==='ArrowDown'?1:-1,e.shiftKey);}}}>{sign}</button>
                   :<span className="code-sign">{sign}</span>}
                 {html===undefined?<code>{row.text||' '}</code>:<code dangerouslySetInnerHTML={{__html:html||' '}}/>}</div>;
@@ -554,10 +586,10 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
           }}>{marks}</div>}
         </div>
         {/* Mounted while nothing is picked too, so the chosen template and sent state outlive a pick. */}
-        {onQuote&&onSend&&<CodeActions taskId={taskId} quote={active?selectedQuote():undefined} quoteWithoutSource={active?selectedQuote(false):undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
+        {onQuote&&onSend&&<SelectionPopup withinPanel point={active?menuPoint:undefined}><CodeActions taskId={taskId} quote={active?selectedQuote():undefined} quoteWithoutSource={active?selectedQuote(false):undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
           onQuote={text=>{onQuote(text);setRange(undefined);}} onSend={onSend} onClear={clear}
-          onCopy={control=>writeClipboardText(copySelection(),control)}/>}
-        {onQuote&&onSend&&!active&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 입력창에 인용하거나 바로 전송할 수 있습니다</p>}
+          onCopy={control=>writeClipboardText(copySelection(),control)}/></SelectionPopup>}
+        {onQuote&&onSend&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 입력창에 인용하거나 바로 전송할 수 있습니다</p>}
       </section>
     </div>
     </>}

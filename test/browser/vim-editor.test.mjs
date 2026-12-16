@@ -1801,7 +1801,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await openReply(page,origin);await page.type('.reply-box textarea','기존 초안');
       await openWorkingDiff(page);
       await page.waitForSelector('.code-line.add');
-      await page.click('.code-line.delete');await page.keyboard.down('Shift');await page.click('.code-line.add');await page.keyboard.up('Shift');
+      await page.click('.code-line.delete',{offset:{x:5,y:8}});await page.keyboard.down('Shift');await page.click('.code-line.add',{offset:{x:5,y:8}});await page.keyboard.up('Shift');
       await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForFunction(()=>!Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>b.textContent==='템플릿 추가')?.disabled);
       await clickText('[role="dialog"] button','템플릿 추가');
@@ -1853,7 +1853,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.click('.quote-code');
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안\n\n'+preview+'\n');
       if(width===390)await openWorkingDiff(page);
-      await page.waitForSelector('.code-line.add');await page.click('.code-line.add');
+      await page.waitForSelector('.code-line.add');await page.click('.code-line.add',{offset:{x:5,y:8}});
       await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[aria-label="템플릿 내용"]');
       assert.equal(await page.$eval('[aria-label="템플릿 내용"]',node=>node.value),'이 코드의 문제와 수정안을 설명해주세요.');
@@ -1984,7 +1984,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         if(path.endsWith('/messages')&&request.method()==='POST'){sends.push(request);pending=request;return;}
         void request.continue();
       });
-      const open=async()=>{await openWorkingDiff(page);await page.waitForSelector('.code-line.add');await page.click('.code-line.add');};
+      const open=async()=>{await openWorkingDiff(page);await page.waitForSelector('.code-line.add');await page.click('.code-line.add',{offset:{x:5,y:8}});};
       const send=()=>page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='바로 전송').click());
       await openReply(page,origin);await open();const sending=page.waitForRequest(request=>request.url().endsWith('/messages'));await send();await sending;
       assert.equal(sends.length,1);
@@ -2008,7 +2008,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       // A slow reply for the first pick must not announce a successful send on the second.
       await page.$$eval('.code-actions button',nodes=>nodes.find(node=>node.textContent==='같은 내용으로 새 요청').click());
       const last=page.waitForRequest(request=>request.url().endsWith('/messages'));await send();await last;
-      await page.click('.code-line.add:last-child');
+      await page.click('.code-line.add:last-child',{offset:{x:5,y:8}});
       await pending.respond({status:200,contentType:'application/json',body:JSON.stringify({task_id:'t0',queued_id:'last'})});
       await page.waitForFunction(()=>!document.querySelector('.code-actions .send-code')?.disabled);
       assert.equal(await page.$('.code-actions [role="status"]'),null,'the second pick has not been sent');
