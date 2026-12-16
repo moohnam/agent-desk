@@ -2,7 +2,7 @@ import { useReadingClass } from './reading.ts';
 import { ReadingPane, markReferenceScroll } from './ReadingPane.tsx';
 import { DocumentPreview } from './DocumentPreview.tsx';
 import { documentLinkKey, openLink } from './documentLinks.ts';
-import { ReferenceMoveButtons } from './ReferenceMoveButtons.tsx';
+import { ReferenceMoveButtons, ReferenceSection } from './ReferenceMoveButtons.tsx';
 import { ChevronUp, ChevronDown, ArrowUpRight, Bookmark, PanelLeftClose, X } from 'lucide-react';
 import { type RefObject, useImperativeHandle, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_LABEL, engineOf } from '../../shared/compose.ts';
@@ -171,14 +171,15 @@ function ThreadReferencesInner({ navigation, visible, task, ids, files, order, f
           focusRevision={fileFocus && focusedLink === documentLinkKey(entry.href) ? fileFocus.revision : 0}
           first={first} last={last} onMove={moveFile} onResolve={onResolveFile} onRemove={onRemoveFile} onError={onError}/>;
         const id = entry.id;
-        return <section className="reference-card" key={`event:${id}`} data-reference={id}>
+        const actions = {first, last, onMove: (direction: -1 | 1) => onMove(entry, direction), onReveal: () => onReveal(id), onRemove: () => onRemove(id)};
+        return <ReferenceSection className="reference-card" key={`event:${id}`} data-reference={id} visible={visible} actions={actions}>
         <div className="reference-tools"><span>{index + 1}</span><span className="spacer" />
-          <ReferenceMoveButtons first={first} last={last} onMove={direction => onMove(entry, direction)} />
-          <button className="icon-btn" title="스레드에서 원문 보기" aria-label={`고정한 글 ${index + 1} 원문 보기`} onClick={() => onReveal(id)}><ArrowUpRight /></button>
-          <button className="icon-btn" title="고정 해제" aria-label={`고정한 글 ${index + 1} 해제`} onClick={() => onRemove(id)}><X /></button>
+          <ReferenceMoveButtons first={first} last={last} onMove={actions.onMove} />
+          <button className="icon-btn" title="스레드에서 원문 보기" aria-label={`고정한 글 ${index + 1} 원문 보기`} onClick={actions.onReveal}><ArrowUpRight /></button>
+          <button className="icon-btn" title="고정 해제" aria-label={`고정한 글 ${index + 1} 해제`} onClick={actions.onRemove}><X /></button>
         </div>
         {originals.has(id) ? <ReferenceBody visible={visible} event={originals.get(id)!} task={task} onError={onError} />
           : <p className="empty">{absent.has(id) ? <>원문을 찾을 수 없습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></> : error ? '불러오기를 다시 시도해 주세요.' : '원문을 불러오는 중…'}</p>}
-      </section>; })}
+      </ReferenceSection>; })}
   </ReadingPane>;
 }

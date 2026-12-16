@@ -3,7 +3,7 @@ import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 export function focusMenuItem(root: HTMLElement | null, target: EventTarget | null, key: string) {
   const items = Array.from(root?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
   const index = items.indexOf(target as HTMLButtonElement);
-  const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
+  const next = key === 'Home' ? 0 : key === 'End' || (index < 0 && key === 'ArrowUp') ? items.length - 1
     : (index + (key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
   items[next]?.focus();
 }
@@ -33,7 +33,7 @@ export function ContextMenu({ x, y, label, width, height, rootRef, navigation = 
   }, [root, anchorRef]);
   return <div ref={root} className="menu" role={role} aria-label={role==='menu'?label:undefined} tabIndex={-1}
     style={{ left: Math.max(8, Math.min(x, window.innerWidth - width - 16)), top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
-      maxWidth: 'calc(100vw - 16px)', width, maxHeight: height, overflow: 'auto' }}
+      maxWidth: 'calc(100vw - 16px)', width, maxHeight: Math.min(height, window.innerHeight - 16), overflow: 'auto' }}
     onContextMenu={event => event.preventDefault()} onClick={event => event.stopPropagation()}
     onKeyDown={event => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(true); }

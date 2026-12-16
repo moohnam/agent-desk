@@ -48,6 +48,7 @@ async function fixture(message){
    if(parts[0]==='api'){
     let input={};if(req.method!=='GET'){let body='';for await(const c of req)body+=c;input=body?JSON.parse(body):{}}
     let body=data(url);
+    if(url.pathname==='/api/file-path' && state.filePath)body=state.filePath;
     if(message && parts[1]==='tasks' && parts[3]==='events')body={events:data.data.flat().filter(e=>e.task_id===parts[2]),more:false};
     if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks.map(task=>task.id===state.noteTask?{...task,kind:'note'}:task),{...body.tasks[0],id:'w:shared-runner:t0',title:'공유 미리보기'}]};
     if(url.pathname==='/api/forbidden'){state.forbidden++;body={}}
@@ -1423,4 +1424,73 @@ test('pinned documents follow content overflow and navigate in card order', asyn
   await page.keyboard.press(']');await focused('report.html');
   await page.click('[aria-label="이전 고정 항목"]');await focused('second.html');
  }finally{await browser?.close();await f.close()}
+});
+
+test('pinned card menus move, reveal and unpin the clicked item and preserve file actions',async()=>{
+ const f=await fixture('테스트 대화');let browser;
+ try {
+  f.state.texts['read.md']='문서 내용';
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  await page.setViewport({width:1440,height:240});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'read.md'}})));
+  const menu='[role=menu][aria-label="고정 항목"]',file='.document-card',post='.reference-card[data-reference]';
+  const open=async(selector,popup=menu)=>{
+   // Finish scrolling before the menu starts listening for outside scrolls.
+   await page.$eval(selector,el=>el.scrollIntoView({block:'nearest',behavior:'instant'}));
+   await page.locator(selector).click({button:'right'});
+   await page.waitForSelector(popup,{visible:true});
+  };
+  const pick=async(label,popup=menu)=>{
+   const buttons=await page.$$(popup+' [role=menuitem]');
+   for(const button of buttons)if(await button.evaluate(el=>el.textContent)===label){
+    await button.click();await page.waitForSelector(popup,{hidden:true});return;
+   }
+   assert.fail(label);
+  };
+  const disabled=()=>page.$$eval(menu+' button:disabled',els=>els.map(e=>e.textContent));
+  await page.waitForSelector(file+' .md');
+  await open(file+' .md');
+  assert.deepEqual(await disabled(),['위로 이동','아래로 이동']);
+  await page.keyboard.press('Escape');await page.waitForSelector(menu,{hidden:true});
+  f.state.filePath={path:'/tmp/read.md',canReveal:true};
+  const pathMenu='[role=menu][aria-label="파일 링크"]';
+  await open(file+' .reference-tools a',pathMenu);
+  await page.waitForFunction(sel=>document.querySelector(sel)?.textContent.includes('Finder에서 보기'),{},pathMenu);
+  await page.keyboard.press('End');
+  await page.waitForFunction(sel=>{
+   const menu=document.querySelector(sel), item=document.activeElement;
+   return menu?.contains(item) && item.textContent==='고정 해제' &&
+     item.getBoundingClientRect().bottom<=innerHeight && menu.getBoundingClientRect().bottom<=innerHeight;
+  },{},pathMenu);
+  await page.keyboard.press('Escape');await page.waitForSelector(pathMenu,{hidden:true});
+  await page.setViewport({width:1440,height:960});
+  await page.waitForSelector('.thread .post.assistant [aria-label="이 글 고정"]');
+  await page.$eval('.thread .post.assistant [aria-label="이 글 고정"]',el=>el.click());
+  await page.waitForSelector(post+' .reference-body');
+  const id=await page.$eval(post,el=>el.dataset.reference);
+  await open(post+' .reference-tools');
+  assert.deepEqual(await disabled(),['위로 이동']);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(()=>document.activeElement.textContent),'고정 해제');
+  await page.keyboard.press('Home');await page.keyboard.press('Enter');
+  await page.waitForSelector(file+' + '+post);
+  await page.waitForSelector(post+':focus');
+  await open(file+' .reference-tools a',pathMenu);
+  assert.match(await page.$eval(pathMenu,el=>el.textContent),/원본 파일 경로 복사/);
+  await pick('아래로 이동',pathMenu);
+  await page.waitForSelector(post+' + '+file);
+  await open(file+' .reference-tools');
+  await pick('위로 이동');
+  await page.waitForSelector(file+' + '+post);
+  await open(post+' .reference-body');
+  await pick('스레드에서 원문 보기');
+  await page.waitForFunction(id=>document.querySelector('.thread [data-post].selected')?.dataset.post===id,{},id);
+  await open(file+' .md');
+  await page.keyboard.press('End');await page.keyboard.press('Enter');
+  await page.waitForSelector(file,{hidden:true});
+  await page.waitForSelector(post+':focus');
+  assert.equal(await page.$eval(post,e=>e.dataset.reference),id);
+ }finally{await browser?.close();await f.close();}
 });
