@@ -18,6 +18,7 @@ test('thread meters use only known limits applicable to the actual model', () =>
 test('single custom Codex meter is not mistaken for a global limit', () => {
   const windows=codexWindows({rateLimitsByLimitId:{special:{limitId:'special-model',primary:{usedPercent:99,windowDurationMins:300}},codex:{limitId:'codex',primary:{usedPercent:20,windowDurationMins:300}}}});
   const value: EngineUsage={engine:'codex',plan:null,fetchedAt:new Date().toISOString(),windows};
+  assert.deepEqual(threadWindows(value,undefined).map(w=>w.usedPercent),[20]);
   assert.deepEqual(threadWindows(value,'gpt-5').map(w=>w.usedPercent),[20]);
 });
 

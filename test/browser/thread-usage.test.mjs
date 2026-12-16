@@ -26,6 +26,36 @@ test('thread usage details support mouse, keyboard and touch within the viewport
   let browser;
   try{
     browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
+    // No started event in the loaded history. Only the next-turn model is known.
+    {
+      const page=await browser.newPage();page.setDefaultTimeout(5000);
+      await page.setViewport({width:1280,height:900});
+      const requests=[];
+      await page.setRequestInterception(true);
+      page.on('request',req=>{
+        const url=new URL(req.url());
+        let body;
+        if(url.pathname==='/api/state'){
+          const state=data(url);
+          body={...state,tasks:state.tasks.map(t=>({...t,engine:'codex',model:'astra',runner_id:'test-runner',runner_connected:true,source:'app'}))};
+        }else if(/\/tasks\/[^/]+\/events$/.test(url.pathname))body={events:[],more:false};
+        else if(url.pathname==='/api/runner-usage' && url.searchParams.has('engine')){
+          requests.push([url.searchParams.get('runner'),url.searchParams.get('engine')]);
+          body={status:'ready',value:{engine:'codex',plan:null,fetchedAt:new Date().toISOString(),windows:[
+            {label:'주간',usedPercent:21,resetsAt:null,applicability:'all'},
+            {label:'특정 모델',usedPercent:99,resetsAt:null,applicability:'unknown'},
+          ]}};
+        }else return void req.continue();
+        void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+      });
+      await page.goto(`http://127.0.0.1:${server.address().port}`);
+      await page.waitForSelector('[data-post]');await page.keyboard.press('r');
+      await page.waitForFunction(()=>document.querySelector('.thread')?.textContent.includes('Codex → Astra (다음 턴)'));
+      await page.waitForSelector('.thread-usage > button');
+      assert.equal(await page.$eval('.thread-usage > button',e=>e.textContent),'79% 남음');
+      assert.deepEqual(requests,[['test-runner','codex']]);
+      await page.close();
+    }
     for(const touch of [false,true]){
       const page=await browser.newPage();page.setDefaultTimeout(5000);
       if(touch){const cdp=await page.createCDPSession();await cdp.send('Emulation.setCPUThrottlingRate',{rate:6});}
@@ -106,7 +136,13 @@ test('thread usage details support mouse, keyboard and touch within the viewport
         await page.waitForSelector(`.deck ${button}`);
         // Leave visible viewport space before the deck, to distinguish container
         // clipping from merely falling outside the browser viewport.
+        await page.mouse.move(1,1);
         await page.$eval('.deck',e=>e.style.marginLeft='160px');
+        // Start clipping from a fully visible meter, after the initial thread scroll.
+        await page.waitForFunction(selector=>{
+          const e=document.querySelector(selector), a=e.getBoundingClientRect(), clip=e.closest('.deck').getBoundingClientRect();
+          return a.left>=clip.left && a.right<=Math.min(innerWidth,clip.right);
+        },{},button);
         await page.focus(button);await page.keyboard.press('Enter');await page.waitForSelector(detail);
         const deckPoint=await page.$eval('.deck',e=>{const r=e.getBoundingClientRect();return {x:r.left+20,y:r.bottom-20};});
         await page.mouse.move(deckPoint.x,deckPoint.y);await page.mouse.wheel({deltaX:1});

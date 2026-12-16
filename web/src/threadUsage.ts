@@ -3,6 +3,8 @@ import type { UsageTarget } from '../../shared/runner-usage.ts';
 
 /** Unknown/legacy meters cannot safely be attributed to a thread's model. */
 export function threadWindows(value: EngineUsage, model: string | undefined) {
+  // Codex account-wide limits do not depend on seeing a started event in the current page.
+  if (value.engine === 'codex') return value.windows.filter(w => w.usedPercent !== null && w.applicability === 'all');
   if (!model || value.engine === 'agy') return [];
   return value.windows.filter(w => w.usedPercent !== null && (w.applicability === 'all'
     || (w.applicability === 'opus' || w.applicability === 'sonnet')

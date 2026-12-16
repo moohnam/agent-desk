@@ -12,7 +12,7 @@ export function ThreadUsage({ task, model, profileId }: { task: TaskView; model:
   const [source] = splitId(task.id);
   const [runnerSource, runner] = splitId(task.runner_id ?? '');
   const engine = engineOf(task.engine);
-  const enabled = !!runner && source === runnerSource && task.source !== 'external' && engine !== 'agy' && !!model;
+  const enabled = !!runner && source === runnerSource && task.source !== 'external' && engine !== 'agy' && (engine === 'codex' || !!model);
   const key = JSON.stringify([source, runner, engine, profileId ?? null]);
   const [result, setResult] = useState<{ key: string; reading: UsageReading }>();
   const anchor = useRef<HTMLSpanElement>(null);
