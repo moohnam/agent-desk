@@ -1,3 +1,5 @@
+import { useMarkdownAssist } from './booleanSetting.ts';
+import { markdownBreak, markdownKey, markdownSelection } from './markdownEdit.ts';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useEditorMode } from './editorMode.ts';
 import { holdsImeEscape, imeKey, releaseImeEscape, startEscapeStroke } from './keys.ts';
@@ -47,6 +49,7 @@ const loadVim = () => loading ??= import('./VimInput.tsx').then(module => loaded
 
 export function EditorInput(props: EditorProps) {
   const { inputRef, onMode } = props;
+  const markdown = useMarkdownAssist();
   const vim = useEditorMode() === 'vim';
   const [Loaded, setLoaded] = useState(() => vim ? loadedVim : undefined);
   const [failed, setFailed] = useState(false);
@@ -145,9 +148,20 @@ export function EditorInput(props: EditorProps) {
         }
         props.onKey?.(e.nativeEvent, { insert: !readOnly, leave: !pending });
         if (readOnly) return;
-        const key = indentationKey(e.nativeEvent);
-        if (!key) return;
         const input = e.currentTarget;
+        const key = indentationKey(e.nativeEvent);
+        if (markdown && (key === 'newline' || markdownKey(e.nativeEvent))) {
+          const { value, selectionStart: start, selectionEnd: end } = input;
+          const edit = key === 'newline'
+            ? (start === end ? markdownBreak(value, start) : undefined)
+            : markdownSelection(value, start, end, e.key);
+          if (edit) {
+            e.preventDefault();
+            replaceFieldText(input, edit.from, edit.to, edit.insert, edit);
+            return;
+          }
+        }
+        if (!key) return;
         if (key === 'newline') {
           const { from, to, insert } = breakLine(input.value, input.selectionStart, input.selectionEnd);
           if (insert === '\n') return; // Use native editing for a plain newline.

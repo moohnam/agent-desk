@@ -2147,6 +2147,30 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
     }));
 
     for (const editorMode of ['vim', 'emacs']) {
+      await t.test(`Markdown selection and lists in replies (${editorMode})`, () => withPage(async page => {
+        await openReply(page, origin);
+        const field = editorMode === 'vim' ? input : textarea;
+        await page.waitForSelector(field);
+        const value = () => editorMode === 'vim' ? text(page) : page.$eval(field, el => el.value);
+        const {insert} = editorEvents(page, await page.createCDPSession());
+        await insert('1. 항목');
+        await page.keyboard.press('Enter');
+        assert.equal(await value(), '1. 항목\n2. ');
+        await page.keyboard.press('Enter');
+        await insert('  - [x] 완료');
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('Enter');
+        await page.keyboard.up('Shift');
+        assert.equal(await value(), '1. 항목\n  - [x] 완료\n  - [ ] ');
+        await insert('선택');
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.up('Shift');
+        await page.keyboard.type('**');
+        assert.equal(await value(), '1. 항목\n  - [x] 완료\n  - [ ] **선택**');
+      }, false, editorMode));
+
       await t.test(`Tab and Enter keep indentation in the reply composer (${editorMode})`, () => withPage(async page => {
         await openReply(page, origin);
         const field = editorMode === 'vim' ? input : textarea;

@@ -13,21 +13,24 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     {id:902,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-25',payload:{text:'일반 답변'}},
     {id:903,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-25',payload:{text:'일반 답변 2'}},
   ];
-  let earlierRequests=0,probe=false,long=false; const cursors=[];
+  let earlierRequests=0,hasHistory=true,probe=false,long=false; const cursors=[];
   const earlier=[
     {id:898,task_id:'t9',session_id:'s',kind:'assistant',ts:'2026-11-24',payload:{text:'[첨부 문서](/benchmark/report.pdf)'}},
     {id:899,task_id:'t9',session_id:'s',kind:'tool',ts:'2026-11-24',payload:{name:'Edit',toolUseId:'edit',input:{file_path:'/benchmark/a.ts'}}},
     {id:900,task_id:'t9',session_id:'s',kind:'tool_result',ts:'2026-11-24',payload:{toolUseId:'edit',isError:false,text:'수정 완료'}},
   ];
+  const streams=new Set();
   const server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
-    if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
+    if(url.pathname==='/api/streams'){streams.add(res);res.on('close',()=>streams.delete(res));res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
+      if(url.pathname==='/api/updates')body={targets:[]};
+      if(url.pathname==='/api/prompt-templates')body={revision:'initial',items:[]};
       if(url.pathname.endsWith('/account-profiles'))body={requestId:'profiles-test'};
       if(url.pathname==='/api/account-profiles/profiles-test')body={requestId:'profiles-test',view:{profiles:[],defaultId:null,selectedId:null}};
       if(url.pathname==='/api/state') body={...body,tasks:body.tasks.map(t=>({...t,runner_id:'test-runner',runner_connected:false,source:'app'}))};
-      if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){const older=url.searchParams.has('before');if(older)earlierRequests++;body={events:older?earlier:data.data[9],more:!older};
+      if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){const older=url.searchParams.has('before');if(older)earlierRequests++;body={events:older?earlier:data.data[9],more:hasHistory&&!older};
         if(long&&!older)body={events:Array.from({length:30},(_,i)=>({...data.data[9][0],id:901+i})),more:true};
         if(probe&&older){
           const before=Number(url.searchParams.get('before'));cursors.push(before);
@@ -56,6 +59,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.$eval('.thread-feed',e=>e.focus());
     await page.keyboard.press('?');
     await page.waitForSelector('.shortcut-help');
+    assert.equal(await page.$$eval('.shortcut-help kbd',nodes=>nodes.some(n=>n.textContent==='gr')),false);
     const shortcuts=await page.$$eval('.shortcut-help .keys>div',rows=>rows.filter(r=>r.textContent.includes('스레드 내용 필터')).map(r=>[r.querySelector('kbd').textContent,r.querySelector('dd').textContent]));
     assert.deepEqual(shortcuts.map(([key])=>key),["'","Shift+'"]);
     assert.match(shortcuts[0][1],/다음.*전체 → 내 질문 → 첨부 자료/);
@@ -151,6 +155,15 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       await page.reload();await page.waitForSelector('[data-post]');await page.keyboard.press('r');
       await page.waitForSelector('.thread-content > article[data-post="904"]');
       await page.waitForFunction(()=>document.querySelector(".prompt-jump")?.textContent==="두 번째 질문");
+      // A newer prompt visible even at the bottom supersedes the floating question.
+      for (const offset of [1, 200]) {
+        await page.$eval('.thread-feed',async (feed, offset)=>{
+          const next=feed.querySelector('[data-post="903"]');
+          feed.scrollTop+=next.getBoundingClientRect().top-feed.getBoundingClientRect().bottom+offset;
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        },offset);
+        assert.equal(await page.$('.prompt-jump') !== null,false,'visible question suppresses the previous one');
+      }
       for(const [id,label] of [[902,'첫 질문'],[904,'두 번째 질문']]){
         await page.$eval('.thread-feed',(feed,id)=>{
           const row=feed.querySelector('[data-post="'+id+'"]');
@@ -220,6 +233,46 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       await page.click('[aria-label="이 질문 숨기기"]');
       await page.waitForSelector('.prompt-jump',{hidden:true});
     }
+    hasHistory=false;
+    await page.setViewport({width:1200,height:840});
+    await page.reload();
+    await page.waitForSelector('[data-post]');
+    await page.$eval('.settings-button',button=>button.click());
+    const toggle = await page.waitForSelector('[aria-label="스레드 자동 스크롤"]');
+    assert.equal(await toggle.evaluate(el=>el.checked),true);
+    await toggle.click();
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await page.waitForSelector('[data-post]');
+    await page.keyboard.press('r');
+    await page.waitForSelector('.thread-content > article[data-post="904"]');
+    await page.waitForFunction(()=>{const f=document.querySelector('.thread-feed');return f.scrollTop>0 && f.scrollHeight-f.scrollTop-f.clientHeight<2;});
+    const metric=()=>page.$eval('.thread-feed',async feed=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+      return feed.scrollTop;
+    });
+    const send=async(id,kind)=>{
+      const event={...data.data[9][0],id,kind,ts:new Date().toISOString(),payload:{text:'새 대화 '.repeat(500)}};
+      for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'event',event}})+'\n\n');
+      await page.waitForSelector('.thread-content > article[data-post="'+id+'"]');
+    };
+    const before=await metric();
+    await send(905,'assistant');
+    assert.equal(await metric(),before);
+    await page.evaluate(()=>dispatchEvent(new StorageEvent('storage',{key:'agent-desk.thread-auto-scroll',newValue:'on'})));
+    assert.equal(await metric(),before,'reactivating must respect the current reading position');
+    await page.focus('.thread-feed');
+    await page.keyboard.type('gg');
+    await page.waitForSelector('.thread-content .selected[data-post="901"]');
+    await page.keyboard.press('G');
+    await page.waitForSelector('.thread-content .selected[data-post="905"]');
+    await page.$eval('.thread-feed',feed=>{feed.scrollTop=feed.scrollHeight;});
+    const previousBottom=await metric();
+    await send(906,'user');
+    await page.waitForFunction(()=>{const f=document.querySelector('.thread-feed');return f.scrollHeight-f.scrollTop-f.clientHeight<2;});
+    assert.ok(await metric()>previousBottom);
+    await page.keyboard.type('gr');
+    await page.waitForSelector('.reply-box textarea:focus');
     await page.close();
   } finally {await browser?.close();server.closeAllConnections();await new Promise(ok=>server.close(ok));}
 });

@@ -27,7 +27,6 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['Ctrl Shift J / Ctrl Shift K', '다음 / 이전 작업의 내 지시', '같은 작업의 연속 글에서는 맨 위 지시 하나만 선택합니다.'],
     ['gg / G', '맨 위 / 맨 아래 글'],
     ['gh / gl', '맨 왼쪽 / 맨 오른쪽 컬럼'],
-    ['gr', '전체 컬럼의 최신 글', '필터 없는 전체 컬럼이 있어야 합니다.'],
     ['o / Space', '본문·도구 기록 펼치기 / 접기'],
     ['?', '단축키 도움말 열기 / 닫기', '상단 키보드 버튼으로도 열 수 있습니다.'],
   ] },
@@ -120,7 +119,7 @@ export interface DeckKeyContext {
   threadTask: string | null;
   tasks: Map<string, TaskView>;
   handoff: HandoffState | undefined;
-  /** When `g` and `D` were last pressed, for `gg`, `gr` and `DD`. */
+  /** When `g` and `D` were last pressed, for `gg`, `gh`, `gl` and `DD`. */
   pendingG: RefObject<number>;
   pendingDelete: RefObject<{id:string; at:number} | null>;
   taskRemoval?: {label:string; onRemove:()=>void};
@@ -140,7 +139,6 @@ export interface DeckKeyContext {
   fail: (err: unknown) => void;
   openQueueItem: (item: QueueItem) => void;
   select: (colId: string, postId: number) => void;
-  goRecent: () => void;
   stepColumn: (dir: 1 | -1) => void;
   edgeColumn: (dir: 1 | -1) => void;
   moveColumn: (from: number, dir: 1 | -1) => void;
@@ -188,7 +186,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       help, menu, phone, drawer, editable, queue, queueActive, activeCol,
       activeIdx, selectedPost, threadTask, tasks, handoff, pendingG, pendingDelete, pendingNoteDelete, noteAction, switchView,
       setHelp, setQueueActive, allow, setDenying, setToast, fail, openQueueItem, select,
-      goRecent, stepColumn, edgeColumn, moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus,
+      stepColumn, edgeColumn, moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus,
       openSearch, closeSearch, setDrawer, openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog,
       pinTask, toggleByTask, setFinder, deleteColumn, setWidth, widthOf,
     } = c;
@@ -306,13 +304,6 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     const note = !queueActive && activeCol?.id === THREAD && selectedPost?.kind === 'user' && selectedPost.taskId === threadTask
       && tasks.get(threadTask)?.kind === 'note' ? selectedPost : undefined;
     let handled = true;
-    // `gr`: back to the column showing everything, at its newest post.
-    if (e.key === 'r' && now - pendingG.current < 600) {
-      pendingG.current = 0;
-      goRecent();
-      e.preventDefault();
-      return;
-    }
     // `gh` / `gl`: the leftmost / rightmost column.
     if ((e.key === 'h' || e.key === 'l') && now - pendingG.current < 600) {
       pendingG.current = 0;

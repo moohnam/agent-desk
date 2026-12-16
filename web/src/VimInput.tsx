@@ -1,7 +1,9 @@
+import { useMarkdownAssist } from './booleanSetting.ts';
+import { markdownBreak, markdownKey, markdownSelection } from './markdownEdit.ts';
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction, type Text } from '@codemirror/state';
 import { EditorView, drawSelection, keymap, placeholder } from '@codemirror/view';
-import { cursorCharLeft, cursorCharRight, history, historyKeymap, isolateHistory, temporarilySetTabFocusMode } from '@codemirror/commands';
+import { cursorCharLeft, cursorCharRight, selectCharLeft, selectCharRight, history, historyKeymap, isolateHistory, temporarilySetTabFocusMode } from '@codemirror/commands';
 import { getCM, Vim, vim } from '@replit/codemirror-vim';
 import { editorText, type DeskInput, type EditorProps } from './EditorInput.tsx';
 import { holdsImeEscape, imeKey, latinKey, releaseImeEscape, startEscapeStroke } from './keys.ts';
@@ -28,7 +30,7 @@ function sameImeText(stroke: CommandStroke | undefined, text: string | null): st
     (text === stroke.key || koreanLetter(text)?.toLowerCase() === stroke.key.toLowerCase());
 }
 
-function indentVim(editor: EditorView, key: 'indent' | 'outdent' | 'newline') {
+function indentVim(editor: EditorView, key: 'indent' | 'outdent' | 'newline', markdown = false) {
   const cm = getCM(editor);
   const vim = cm?.state.vim;
   const { state } = editor;
@@ -37,6 +39,8 @@ function indentVim(editor: EditorView, key: 'indent' | 'outdent' | 'newline') {
   const text = state.doc.toString();
   if (key === 'newline') {
     const update = state.changeByRange(range => {
+      const md = markdown && range.empty ? markdownBreak(text, range.from) : undefined;
+      if (md) return { range: EditorSelection.cursor(md.start), changes: md };
       const edit = breakLine(text, range.from, range.to);
       return { range: EditorSelection.cursor(edit.from + edit.insert.length), changes: edit };
     });
@@ -62,6 +66,9 @@ export function VimInput(props: EditorProps & {
   const { inputRef, disabled = false, label, placeholder: hint } = props;
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
+  const markdown = useMarkdownAssist();
+  const assist = useRef(markdown);
+  useLayoutEffect(() => { assist.current = markdown; }, [markdown]);
   const latest = useRef(props);
   latest.current = props;
   const sent = useRef(props.value);
@@ -113,12 +120,15 @@ export function VimInput(props: EditorProps & {
           Prec.low(keymap.of([
             // Native arrow movement can report the new caret after the next Tab.
             ...[cursorCharLeft, cursorCharRight].map((move, i) => ({
+              shift: (view: EditorView) => assist.current && !!getCM(view)?.state.vim?.insertMode &&
+                !view.compositionStarted && (i ? selectCharRight : selectCharLeft)(view),
               key: i ? 'ArrowRight' : 'ArrowLeft',
               run: (view: EditorView) => !!latest.current.onSelect && !!getCM(view)?.state.vim?.insertMode &&
                 !view.compositionStarted && view.state.selection.main.empty && move(view),
             })),
             { key: 'Tab', run: view => indentVim(view, 'indent'), shift: view => indentVim(view, 'outdent') },
-            { key: 'Enter', run: view => indentVim(view, 'newline') },
+            { key: 'Enter', run: view => indentVim(view, 'newline', assist.current),
+              shift: view => indentVim(view, 'newline', assist.current) },
           ])),
           EditorView.lineWrapping, EditorState.allowMultipleSelections.of(true),
           settings.current.of(config()),
@@ -434,6 +444,18 @@ export function VimInput(props: EditorProps & {
         return;
       }
       props.onKey?.(e.nativeEvent, { insert: !!state?.insertMode, leave: false });
+      if (markdown && state?.insertMode && !state.exMode && !cm?.state.dialog && !editor.compositionStarted &&
+          markdownKey(event) && editor.state.selection.ranges.length === 1 && !editor.state.selection.main.empty) {
+        const { from, to } = editor.state.selection.main;
+        const edit = markdownSelection(editor.state.doc.toString(), from, to, e.key);
+        if (edit) {
+          e.preventDefault();
+          e.stopPropagation();
+          editor.dispatch({ changes: edit, selection: { anchor: edit.start, head: edit.end },
+            annotations: isolateHistory.of('full'), userEvent: 'input', scrollIntoView: true });
+          return;
+        }
+      }
       if (e.ctrlKey && e.code === 'KeyM' && !e.shiftKey && !e.altKey && !e.metaKey &&
           !e.defaultPrevented && !imeKey(event) && !editor.compositionStarted) {
         e.preventDefault();

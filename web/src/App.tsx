@@ -1,3 +1,4 @@
+import { useThreadAutoScroll } from './booleanSetting.ts';
 import {Select} from './Select.tsx';
 import {THREAD_FILTERS,filterThreadPosts,nextThreadFilter,type ThreadFilter} from './threadFilter.ts';
 import type { MainWindowTarget, ThreadWindowTarget } from './threadWindows.ts';
@@ -1087,6 +1088,8 @@ export function App() {
     addEventListener('popstate', onPop);
     return () => removeEventListener('popstate', onPop);
   }, []);
+  const autoScroll = useThreadAutoScroll();
+  const followThread = autoScroll || threadIsNote;
   const threadAtBottom = useRef(true);
   const sentFrom = useRef<number | null>(null);
   const threadFeedRef = useRef<HTMLDivElement>(null);
@@ -1125,6 +1128,13 @@ export function App() {
     threadAnchor.current = null;
     return () => { if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current); };
   }, [threadTask]);
+
+  // While following is off, arrivals change the bottom gap without a scroll event.
+  useLayoutEffect(() => {
+    const feed = threadFeed();
+    if (followThread && feed) threadAtBottom.current = atThreadBottom(feed, 2);
+    if (!followThread) sentFrom.current = null;
+  }, [followThread]);
 
   // When a thread opens, reveal the requested post at the top, or land at the newest post.
   useEffect(() => {
@@ -1261,19 +1271,19 @@ export function App() {
     // Until the open effect has landed, the thread is where that effect puts it.
     if (selection[THREAD] == null) return;
     const last = threadIsNote ? threadEvents.at(-1) : threadPosts.at(-1);
-    if (sentFrom.current != null && last && last.id > sentFrom.current && last.kind === 'user') {
+    if (followThread && sentFrom.current != null && last && last.id > sentFrom.current && last.kind === 'user') {
       sentFrom.current = null;
       threadAnchor.current = null;
       threadAtBottom.current = true;
       select(THREAD, last.id);
     }
-    if (!holdThreadAnchor()) stickThread();
+    if (!holdThreadAnchor() && followThread) stickThread();
   }, [threadPosts]);
   useEffect(() => {
     const feed = threadFeed();
-    if (!feed) return;
+    if (!feed || !followThread) return;
     return observeThreadSize(feed, stickThread);
-  }, [threadTask, threadAt, floatThread]);
+  }, [threadTask, threadAt, floatThread, followThread]);
   useLayoutEffect(() => {
     const anchor = floatAnchor.current;
     floatAnchor.current = null;
@@ -1294,6 +1304,7 @@ export function App() {
   const onThreadSend = () => {
     setThreadFilterState({taskId:threadTask,value:'all'});
     if (messageWindow && threadTask) openThread(threadTask);
+    if (!followThread) { sentFrom.current = null; return; }
     sentFrom.current = (threadIsNote ? threadEvents.at(-1) : threadPosts.at(-1))?.id ?? 0;
     threadAtBottom.current = true;
     stickThread();
@@ -1328,7 +1339,7 @@ export function App() {
   }, [threadPosts]);
   /** Opens the task's thread with the cursor in that question's answer box (or first option). */
   const answerQuestion = (taskId: string, questionId: string) => {
-    if (detached) { openResponseQueue(); return; }
+    if (detached && taskId !== detached.taskId) { openResponseQueue(); return; }
     setQueueActive(false);
     openThread(taskId, { main: true });
     questionFocus.current = { taskId, questionId };
@@ -1423,14 +1434,14 @@ export function App() {
   const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) =>
     resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);
   const beginDeny = (a: Approval, fromQueue = false) => {
-    if (detached) { openResponseQueue(); return; }
+    if (detached && a.task_id !== detached.taskId) { openResponseQueue(); return; }
     if (!approvalReady(a) || fromQueue && !queueDecisionReady()) return;
     denyingFromQueue.current = fromQueue;
     setDenying(a);
   };
   // An agent's question can't be approved blindly: `y` takes the user to its options instead.
   const allow = (a: Approval, fromQueue = false) => {
-    if (detached) { openResponseQueue(); return; }
+    if (detached && a.task_id !== detached.taskId) { openResponseQueue(); return; }
     if (!approvalReady(a)) return;
     if (isAsk(a.tool_name)) answerQuestion(a.task_id, a.id);
     else void resolveApproval(a, true, undefined, fromQueue).catch(fail);
@@ -1819,7 +1830,7 @@ export function App() {
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
         button.click();
       },
-      switchView, setHelp, setQueueActive, openResponseQueue, allow, setDenying: beginDeny, setToast, fail, openQueueItem, select, goRecent, stepColumn, edgeColumn,
+      switchView, setHelp, setQueueActive, openResponseQueue, allow, setDenying: beginDeny, setToast, fail, openQueueItem, select, stepColumn, edgeColumn,
       queueAllow: a => allow(a, true), queueDeny: a => beginDeny(a, true),
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
@@ -2042,7 +2053,7 @@ export function App() {
                 </button>
               </div>
             )}
-            <ThreadPosts key={`${threadTask}:${threadFilter}`} col={col} ctx={columnCtx.get(col.id)!} feed={threadFeedRef} atBottom={threadAtBottom}
+            <ThreadPosts key={`${threadTask}:${threadFilter}`} col={col} ctx={columnCtx.get(col.id)!} feed={threadFeedRef} atBottom={followThread ? threadAtBottom : undefined}
               cuttingNoteId={cuttingNoteId} noteOrder={threadIsNote} unsettled={!!messageWindow?.newer}
               target={selection[THREAD] ?? threadFocus ?? (!threadInteracted.current ? visibleThreadPosts.at(-1)?.id : undefined)}
               onPostsMounted={tryFocusQuestion}
