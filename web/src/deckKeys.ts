@@ -90,6 +90,8 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
     ['Ctrl A / Ctrl E', '줄 처음 / 끝으로 이동'],
     ['Ctrl B / Ctrl F', '한 글자 왼쪽 / 오른쪽으로 이동'],
     ['Ctrl P / Ctrl N', '이전 줄 / 다음 줄로 이동', '스레드의 #태그 제안은 ↑ / ↓로 이동합니다.'],
+    ['Ctrl Shift A/E/B/F/P/N', '줄 처음·끝, 글자, 위아래 줄까지 선택', 'Shift를 누른 채 반대로 이동하면 선택 범위가 줄어듭니다.'],
+    ['Option Shift B/F', '단어 단위로 선택'],
     ['Ctrl D / Ctrl H', '커서 뒤 / 앞 글자 삭제'],
     ['Ctrl K', '줄 끝까지 잘라내기', '줄 끝에서는 줄바꿈을 잘라냅니다.'],
     ['Ctrl W', '선택 영역 또는 앞 단어 잘라내기'],

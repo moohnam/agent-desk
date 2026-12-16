@@ -2146,7 +2146,63 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         'the first animation frame must move, even if keyboard repeat replaces the next frame');
     }));
 
+    await t.test('Shift extends Emacs motions from the original anchor', () => withPage(async page => {
+      await page.evaluateOnNewDocument(()=>Object.defineProperty(navigator,'platform',{value:'MacIntel'}));
+      await openReply(page, origin);
+      await page.waitForSelector(textarea);
+      const { insert } = editorEvents(page, await page.createCDPSession());
+      await insert('하나 둘\n가나 다');
+      const select = async (letter, expected, modifier='Control') => {
+        await page.keyboard.down(modifier);
+        await page.keyboard.down('Shift');
+        await page.keyboard.press(letter);
+        await page.keyboard.up('Shift');
+        await page.keyboard.up(modifier);
+        assert.equal(await page.$eval(textarea, el=>el.value.slice(el.selectionStart,el.selectionEnd)),expected);
+      };
+      await select('a','가나 다');
+      await select('f','나 다');
+      await select('p','나 둘\n가나 다');
+      await select('n','나 다');
+      await select('e','');
+      await select('b','다','Alt');
+      await select('b','가나 다','Alt');
+      await select('f',' 다','Alt');
+      await select('b','나 다');
+      await page.keyboard.type('**');
+      assert.equal(await page.$eval(textarea,el=>el.value),'하나 둘\n가**나 다**');
+      await page.$eval(textarea,el=>el.select());
+      await insert('a\n😀b');
+      await page.$eval(textarea,el=>el.setSelectionRange(1,1));
+      await select('n','\n😀');
+      await page.$eval(textarea,el=>el.select());
+      await insert('e\u0301!');
+      await page.$eval(textarea,el=>el.setSelectionRange(0,0));
+      await select('f','e\u0301','Alt');
+    },false,'emacs'));
+
     for (const editorMode of ['vim', 'emacs']) {
+      await t.test(`IME line breaks continue Markdown exactly once (${editorMode})`, () => withPage(async page => {
+        const sends=[];
+        page.on('request',r=>{if(r.method()==='POST' && r.url().endsWith('/messages')) sends.push(r.url());});
+        await openReply(page, origin);
+        const field = editorMode === 'vim' ? input : textarea;
+        await page.waitForSelector(field);
+        const value = () => editorMode === 'vim' ? text(page) : page.$eval(field, el => el.value);
+        const {insert,compose} = editorEvents(page, await page.createCDPSession());
+        let expected='';
+        for (const [prefix,next] of [['> ','> '],['1. ','2. '],['  - ','  - '],['- [x] ','- [ ] ']]) {
+          const line=(expected?'\n':'')+prefix+'문';
+          await insert(line);
+          await compose('장');
+          await page.keyboard.press('Enter');
+          await insert('다음');
+          expected+=line+'장\n'+next+'다음';
+          assert.equal(await value(),expected);
+          assert.ok(await page.$eval(field,el=>el===document.activeElement));
+        }
+        assert.deepEqual(sends,[]);
+      }, false, editorMode));
       await t.test(`Markdown selection and lists in replies (${editorMode})`, () => withPage(async page => {
         await openReply(page, origin);
         const field = editorMode === 'vim' ? input : textarea;
