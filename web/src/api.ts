@@ -460,8 +460,17 @@ export const api = {
   /** `answers`: picks for an agent's multiple-choice question, keyed by question text. */
   requestGrants: async (taskId:string, signal?:AbortSignal) => {
     const result=await call<{grants:import('../../shared/api.ts').AgentRequestGrant[]}>('GET', `/tasks/${taskId}/request-grants`, undefined, signal);
-    if(!Array.isArray(result?.grants))throw new Error('작업공간에서 문의 허용 목록을 확인할 수 없습니다.');
+    if(!Array.isArray(result?.grants))throw new Error('작업공간에서 전송 권한 목록을 확인할 수 없습니다.');
     return result;
+  },
+  createRequestGrant: async (taskId:string, target:string, expires:number) => {
+    if(splitId(taskId)[0]!==splitId(target)[0])throw new Error('같은 작업공간에서 선택하세요');
+    const result=await call<{ok:true}>('POST', `/tasks/${taskId}/request-grants`, {task_id:target,expires});
+    if(result?.ok!==true)throw new Error('등록 결과를 확인할 수 없습니다. 목록을 새로고침해 주세요.');
+  },
+  extendRequestGrant: async (taskId:string, grantId:string, expected:number, expires:number) => {
+    const result=await call<{ok:true}>('PATCH', `/tasks/${taskId}/request-grants/${encodeURIComponent(grantId)}`, {expected,expires});
+    if(result?.ok!==true)throw new Error('연장 결과를 확인할 수 없습니다. 목록을 새로고침해 주세요.');
   },
   revokeRequestGrant: async (taskId:string, grantId:string) => {
     const result=await call<{ok:true}>('DELETE', `/tasks/${taskId}/request-grants/${encodeURIComponent(grantId)}`);

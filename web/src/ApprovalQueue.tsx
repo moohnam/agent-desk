@@ -121,7 +121,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
           {item.kind === 'workspace' ? <span className="tool">{item.request.name} · {item.request.ownerName}</span>
             : item.kind === 'approval' && isAsk(item.approval.tool_name) ? <span className="tool" title={askSummary(item.approval.input)}>{askSummary(item.approval.input)}</span>
             : item.kind === 'approval' ? item.approval.tool_name === REQUEST_TOOL
-              ? <div className="request-message">{item.approval.input?.request_pair ? <RequestDirection pair={item.approval.input.request_pair}/> : <span className="qtag">{String(item.approval.input?.to ?? '')}에게</span>}<RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
+              ? <div className="request-message">{item.approval.input?.request_pair ? <RequestDirection taskId={item.task_id} pair={item.approval.input.request_pair}/> : <span className="qtag">{String(item.approval.input?.to ?? '')}에게</span>}<RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
               : <span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
             : <span className="tool" title={item.kind === 'ask' ? item.text : item.question.text}>{(item.kind === 'ask' ? item.text : item.question.text).split('\n')[0]}</span>}
           <time dateTime={item.created_at}>{relTime(item.created_at)}</time>

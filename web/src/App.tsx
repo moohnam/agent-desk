@@ -3,7 +3,7 @@ import {Select} from './Select.tsx';
 import {THREAD_FILTERS,filterThreadPosts,nextThreadFilter,type ThreadFilter} from './threadFilter.ts';
 import type { MainWindowTarget, ThreadWindowTarget } from './threadWindows.ts';
 import { AttachmentImageContext, AttachmentImagePane, type AttachmentImage } from './AttachmentImagePane.tsx';
-import {RequestGrantDialog, RequestGrantList, RequestGrantOpener} from './RequestGrants.tsx';
+import {RequestGrantDialog, RequestGrantList, RequestGrantOpener, RequestTasks} from './RequestGrants.tsx';
 import { isPermissionApproval } from './PermissionApproval.tsx';
 import { SelectionActions } from './SelectionActions.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
@@ -2087,7 +2087,7 @@ export function App() {
   };
 
   return (
-    <RequestGrantOpener value={setGrantApprovalId}><AttachmentImageContext value={(image,fullscreen=false) => setAttachmentImage({image,fullscreen})}><div className={detached ? 'app detached-thread' : 'app'}>
+    <RequestTasks value={hub.tasks}><RequestGrantOpener value={setGrantApprovalId}><AttachmentImageContext value={(image,fullscreen=false) => setAttachmentImage({image,fullscreen})}><div className={detached ? 'app detached-thread' : 'app'}>
       <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
         onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
           const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
@@ -2314,6 +2314,6 @@ export function App() {
         onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
       {workspaceOpen && <WorkspaceDialog value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
-    </div></AttachmentImageContext></RequestGrantOpener>
+    </div></AttachmentImageContext></RequestGrantOpener></RequestTasks>
   );
 }

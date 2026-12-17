@@ -556,6 +556,36 @@ test('HTTP gateway sends a cross-source MCP request through authenticated worksp
   }
 });
 
+test('a session grant only permits authenticated outgoing inquiries to the exact selected task',()=>{
+  const from=owner('session-grant');
+  try {
+    const {hub,store,session,task}=from;
+    const to=hub.createTask(task.project_id,'수신','준비','default','claude');
+    store.updateSession(session.id,{engine_session_id:'outgoing'});
+    const url=new URL('/tasks/'+task.id+'/request-grants','http://workspace');
+    const expires=Date.now()+3600000;
+    const add=(target:string,end=expires)=>workspaceApi(hub,'POST',url,{task_id:target,expires:end,approved_by:'ignored'},undefined,'device');
+    assert.throws(()=>add(task.id),/다른 작업/);
+    assert.throws(()=>add('@session-grant'),/다른 작업/);
+    assert.throws(()=>add(to.id,1),/미래/);
+    const pending=hub.atomic(()=>hub.requests.request({sessionId:'outgoing',to:to.id,text:'대기',timeoutSec:1,
+      callerProof:signRequest(hub.requests.sessionCredential(session.id),toolFields('desk_request',{session_id:'outgoing',to:to.id,question:'대기',timeout_sec:1}))}));
+    add(to.id);
+    workspaceApi(hub,'POST',new URL('/approvals/'+pending.approval_id,'http://workspace'),{allow:true,requestGrantMinutes:10});
+    assert.equal(Date.parse(hub.requests.listGrants(task.id)[0].expires_at),expires);
+    assert.throws(()=>add(to.id),/이미 허용/);
+    assert.deepEqual(hub.requests.listGrants(to.id),[]);
+    const [grant]=hub.requests.listGrants(task.id);
+    assert.equal(grant.approved_by,'device');
+    assert.equal(grant.to.task_id,to.id);
+    const args={session_id:'outgoing',to:to.id,question:'확인',timeout_sec:1};
+    const signed=signRequest(hub.requests.sessionCredential(session.id),toolFields('desk_request',args));
+    const r=hub.atomic(()=>hub.requests.request({sessionId:args.session_id,to:to.id,text:args.question,timeoutSec:1,callerProof:signed}));
+    assert.equal(r.approval_id,null);
+    assert.ok(hub.requests.request({sessionId:args.session_id,to:to.id,text:'서명 없음',timeoutSec:1}).approval_id);
+  }finally{from.close();}
+});
+
 test('a timed local request grant applies only to a verified caller and the approved direction', async()=>{
   const from=owner('grant-local');
   try{
@@ -582,6 +612,14 @@ test('a timed local request grant applies only to a verified caller and the appr
     assert.equal(grant.to.task_id,to.id);
     assert.equal(grant.from.workspace_id,from.dir);
     assert.equal(Date.parse(grant.expires_at),deadline);
+    const path='/tasks/'+task.id+'/request-grants/'+grant.id;
+    const expires=deadline+3600000;
+    const extend=()=>api('PATCH',path,{expected:deadline,expires});
+    assert.throws(()=>api('PATCH',path,{expected:deadline,expires:deadline}),/늦은/);
+    assert.throws(()=>api('PATCH',path.replace(task.id,to.id),{expected:deadline,expires}),/만료/);
+    extend();
+    assert.equal(Date.parse(hub.requests.listGrants(task.id)[0].expires_at),expires);
+    assert.throws(extend,/변경/);
     assert.equal(hub.requests.replyRequest(first.id,'첫 답변','receiver').status,'answered');
     const reverseArgs={session_id:'receiver',to:task.id,question:'반대 방향'};
     const reverse=hub.requests.request({sessionId:'receiver',to:task.id,text:reverseArgs.question,
@@ -595,7 +633,10 @@ test('a timed local request grant applies only to a verified caller and the appr
     assert.throws(()=>approve(unsigned.approval_id!,240),/발신 세션/);
     const other=hub.createTask(task.project_id,to.title,'준비','default','claude');
     assert.ok(ask('다른 작업',true,other.id).approval_id);
-    api('DELETE','/tasks/'+task.id+'/request-grants/'+grant.id);
+    store.database.prepare('UPDATE request_grant SET expires=1 WHERE id=?').run(grant.id);
+    assert.throws(()=>api('PATCH',path,{expected:1,expires}),/만료/);
+    api('DELETE',path);
+    assert.throws(extend,/만료/);
     assert.deepEqual(hub.requests.listGrants(task.id),[]);
     assert.ok(ask('철회 뒤').approval_id);
     assert.equal(hub.requests.replyRequest(second.id,'답변','receiver').status,'answered');

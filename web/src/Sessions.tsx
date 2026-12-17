@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { RequestGrantList } from './RequestGrants.tsx';
 import { X } from 'lucide-react';
 import { ENGINE_SHORT, engineOf } from '../../shared/compose.ts';
 import { api } from './api.ts';
@@ -18,10 +20,11 @@ const busy = (t: TaskView) => t.status === 'running' || t.status === 'waiting' |
 export function SessionsPanel({ tasks, onOpen }: {
   tasks: ReadonlyMap<string, TaskView>; onOpen: (taskId: string) => void;
 }) {
+  const [grantTask,setGrantTask]=useState<string>();
   const [confirm, setConfirm] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { active: visible } = useSettingsPanel();
-  useEffect(() => { if (!visible) setConfirm(null); }, [visible]);
+  useEffect(() => { if (!visible) {setConfirm(null);setGrantTask(undefined);} }, [visible]);
   const active = useMemo(() => [...tasks.values()].filter(t => t.live)
     .sort((a, b) => lastActive(b).localeCompare(lastActive(a))), [tasks]);
   const open = active.filter(t => t.source === 'app');
@@ -43,6 +46,7 @@ export function SessionsPanel({ tasks, onOpen }: {
           <button className="btn" onClick={() => setConfirm(null)}>취소</button></span>
       ) : <>
         <span className={`st${busy(t) ? ' busy' : ''}`}>{statusLabel(t)}{t.model ? ` · ${modelShort(t.model)}` : ''}</span>
+        {closable&&t.engine!=='agy'&&<button className="link session-grants" onClick={()=>setGrantTask(t.id)}>전송 권한</button>}
         <time dateTime={lastActive(t)}>{relTime(lastActive(t))}</time>
       </>}
       {confirm === t.id ? null : closable ? (
@@ -52,6 +56,7 @@ export function SessionsPanel({ tasks, onOpen }: {
   );
   return (
     <div className="sessions">
+      {grantTask&&createPortal(<RequestGrantList key={grantTask} taskId={grantTask} tasks={tasks} onClose={()=>setGrantTask(undefined)}/>,document.body)}
       <h3>열린 세션 {open.length}개</h3>
       <p className="muted small">데스크가 띄운 엔진 프로세스입니다. 닫아도 기록은 남고, 메시지를 전송하면 같은 대화로 다시 시작합니다.
         {' '}한가한 세션은 30분 뒤 저절로 닫힙니다.</p>

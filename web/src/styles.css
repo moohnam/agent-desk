@@ -72,6 +72,8 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .sessions h3 { font-size: 13px; margin-top: 4px; }
 .session-row { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto 28px; gap: 10px; align-items: center;
   padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.session-row:has(.session-grants) { grid-template-columns:auto minmax(0,1fr) minmax(0,auto) auto auto 28px; }
+.session-row .session-grants { font-size:12px; white-space:nowrap; }
 .session-row .where { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); font-size: 13px; text-align: left; }
 .session-row .where b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-row .where .ttl { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -80,7 +82,9 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .session-row time { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .session-row .acts { grid-column: 3 / -1; display: flex; gap: 6px; justify-content: flex-end; }
 @media (max-width: 800px) {
-  .session-row { grid-template-columns: auto minmax(0, 1fr) auto 28px; gap: 5px 8px; }
+  .session-row .session-grants { grid-area: 2 / 3; }
+  .session-row:has(.session-grants) time { display:none; }
+  .session-row:has(.session-grants), .session-row { grid-template-columns: auto minmax(0, 1fr) auto 28px; gap: 5px 8px; }
   .session-row .where { grid-column: 2 / 4; }
   .session-row .st { grid-area: 2 / 2; }
   .session-row time { grid-area: 2 / 3; }

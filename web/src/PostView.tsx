@@ -280,8 +280,8 @@ function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDe
   return (
     <div className={`approve-card${outcome ? ' resolved' : ''}`}>
       {p.toolName === REQUEST_TOOL ? (<>
-        <div className="what" title={p.input?.title}>{p.input?.to}에게 {outcome ? '보낼 질문' : '질문을 보내려 합니다'}</div>
-        <RequestDirection pair={approval?.input?.request_pair ?? p.input?.request_pair}/>
+        <div className="what" title={p.input?.request_pair?undefined:p.input?.title}>{!p.input?.request_pair && `${p.input?.to}에게 `} {outcome ? '보낼 질문' : '질문을 보내려 합니다'}</div>
+        <RequestDirection taskId={approval?.task_id} pair={approval?.input?.request_pair ?? p.input?.request_pair}/>
         <RequestMessage text={String(p.input?.description ?? '')} taskId={post.taskId} onError={onError} />
       </>) : (<>
         <div className="what">{p.toolName} {outcome ? '실행 요청' : '실행을 요청합니다'}</div>
