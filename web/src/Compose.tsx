@@ -101,6 +101,7 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     const items = [...noteOption, ...TAG_OPTIONS, ...modelOptions, ...skillOptions].filter(t => t.insert.startsWith(q));
     // Replace a recognized tag across the caret without consuming adjacent prose.
     const suffix = /^[a-z0-9.-]+(?=\s|$)/i.exec(text.slice(caret))?.[0] ?? '';
+    if (!suffix && items.length === 1 && items[0].insert === q) return null;
     const whole = q + suffix.toLowerCase();
     const end = suffix && items.some(t => t.insert.startsWith(whole)) ? caret + suffix.length : caret;
     const exact = items.findIndex(t => t.insert === whole);
@@ -391,7 +392,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
           if (enter === 'send') {
             e.preventDefault();
             if (e.repeat) return;
-            if (open && horizontal && sug) {
+            const completeTag = sug && 'tag' in sug && value.slice(sug.start, sug.end ?? caret).toLowerCase() === sug.items[cur]?.insert;
+            if (open && horizontal && sug && !completeTag) {
               const next = flushSync(() => pick(sug.items[cur]));
               if (committed.current.value === next) committed.current.onSubmit(true);
             } else onSubmit(e.metaKey || e.ctrlKey);
