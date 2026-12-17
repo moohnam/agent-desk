@@ -104,3 +104,22 @@ test('panel baselines detect a single slow action and retained heap or DOM growt
   ]) assert.equal(compareSummaries('approval-queue',base,changed).passed,false);
   assert.throws(()=>compareSummaries('approval-queue',base,{current}));
 });
+
+test('thread-live catches a slower reply even when the overall p95 stays flat', () => {
+  const before = {p95FrameMs:130,userMs:130,assistantMs:80};
+  assert.equal(comparePerformance('thread-live',before,{...before,assistantMs:125}).passed,false);
+  assert.equal(comparePerformance('thread-live',before,{...before,assistantMs:86}).passed,true);
+  assert.throws(()=>comparePerformance('thread-live',before,{p95FrameMs:110,userMs:110}));
+});
+
+test('thread-live rejects lost visibility and compares visible latency only with complete samples', () => {
+  const current={p95FrameMs:100,userMs:100,assistantMs:100,p95VisibleMs:99,samples:20,visibleSamples:20};
+  const compare = (change:Partial<typeof current>) => compareSummaries('thread-live',{current},{current:{...current,...change}});
+  assert.equal(compare({visibleSamples:19}).passed,false);
+  const partial={current:{...current,visibleSamples:19}};
+  const result=compareSummaries('thread-live',partial,partial);
+  assert.deepEqual('incomparable' in result && result.incomparable,['p95VisibleMs']);
+  assert.equal(compare({p95VisibleMs:160}).passed,false);
+  assert.equal(compare({p95VisibleMs:101}).passed,true);
+  assert.throws(()=>compare({samples:19}));
+});

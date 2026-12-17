@@ -36,6 +36,7 @@ await registerRuntimeControl({ role: 'remote', ready: () => !stopping,
 while (!stopping) {
   if (maintenanceActive()) { await new Promise(resolve => setTimeout(resolve, 100)); continue; }
   let more = false;
+  let sentThrough: number | undefined;
   exchanging = true;
   try {
     // Replacing a revoked token must not require restarting engines that are still working.
@@ -65,6 +66,7 @@ while (!stopping) {
     if (lastError) console.log('허브에 다시 연결했습니다');
     lastError = '';
     retryMs = 1000;
+    sentThrough = events.at(-1)?.seq ?? journal.eventAck;
   } catch(e) {
     const error = e instanceof Error ? e.message : String(e);
     if (error !== lastError) console.error(`${error}. 실행 중 작업과 미전달 기록을 유지하며 재시도합니다.`);
@@ -72,7 +74,11 @@ while (!stopping) {
     retryMs = Math.min(30_000, retryMs * 2);
   }
   finally { exchanging = false; }
-  if (!more) await new Promise(r=>setTimeout(r,retryMs));
+  if (!more && !stopping) {
+    // Never interrupt failure backoff, even when an engine keeps producing output.
+    if (sentThrough === undefined) await new Promise(r=>setTimeout(r,retryMs));
+    else await journal.waitForPoll(sentThrough, retryMs);
+  }
 }
 for (const s of agent.runner.snapshot()) agent.runner.handle({type:'close',sessionId:s.sessionId});
 journal.close();

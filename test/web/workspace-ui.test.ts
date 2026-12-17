@@ -1959,3 +1959,44 @@ for(const fallback of [false,true])test(`native image tickets preserve bytes and
   assert.equal(image.name,'photo.png');assert.equal(image.type,'image/png');
   assert.deepEqual([...new Uint8Array(await image.arrayBuffer())],[...bytes]);assert.equal(image.size,bytes.length);
 });
+
+test('open thread posts expedite the whole pending SSE batch without reconnecting', () => {
+  const h = hooks(), streams: any[] = [];
+  const active = {current:'a'};
+  const timers = new Map<number,{fn:()=>void, ms:number}>();
+  let seq=0;
+  const module = load('useHub.ts', {
+    react:h.react, './api.ts':{api:{remember(){}}},
+    './federation.ts':{...federation,discoverSources:async()=>{},getSources:()=>[],subscribeSources:()=>()=>{}},
+    './posts.ts':posts,'./feedCache.ts':feedCache,'./projects.ts':{assignProjectColors(){}},
+  }, {EventSource:class {constructor(){streams.push(this);} close(){}},
+    setTimeout(fn:()=>void,ms:number){timers.set(++seq,{fn,ms});return seq;},
+    clearTimeout(id:number){timers.delete(id);},setInterval:()=>0,clearInterval(){}});
+  try {
+    const hub = h.render(()=>module.useHub(active));
+    const received:number[]=[];
+    hub.onEvent((e:HubEvent)=>received.push(e.id));
+    const send=(id:number,task_id:string,kind:string)=>streams[0].onmessage({data:JSON.stringify({
+      type:'event',event:{id,task_id,kind,ts:'2026-01-01T00:00:00Z',payload:{text:'post'}}
+    })});
+    const flush=(delay:number)=>{
+      assert.equal(timers.size,1);
+      const [timer]=timers.values();
+      assert.equal(timer.ms,delay);
+      timers.clear();
+      timer.fn();
+    };
+    send(1,'b','assistant');
+    send(2,'a','tool');
+    flush(50);
+    send(3,'b','user');
+    send(4,'a','user');
+    send(5,'a','assistant');
+    flush(0);
+    active.current='b';
+    send(6,'b','assistant');
+    flush(0);
+    assert.deepEqual(received,[1,2,3,4,5,6]);
+    assert.equal(streams.length,1);
+  } finally {h.unmount();}
+});

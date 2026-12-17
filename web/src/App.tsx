@@ -121,7 +121,8 @@ export function App() {
   const referenceNavigation = useRef<((direction: -1 | 1) => void) | null>(null);
   const subagentKeys = useRef<SubagentPaneKeys | null>(null);
   const closeSubagents = useCallback(() => { setSubagentTask(null); setSubagentReveal(undefined); }, []);
-  const rawHub = useHub();
+  const activeThread = useRef<string | null>(null);
+  const rawHub = useHub(activeThread);
   const hub = useRemovalView(rawHub);
   const updates = useUpdates();
   const updateVersion = updates.view?.latest ?? updates.view?.available;
@@ -308,6 +309,7 @@ export function App() {
   const messageNavigation = useMessageNavigation();
   const messageWindow = messageNavigation.window;
   const threadIsNote = !!threadTask && hub.tasks.get(threadTask)?.kind === 'note';
+  useLayoutEffect(() => { activeThread.current = messageWindow ? null : threadTask; }, [messageWindow, threadTask]);
   const liveThread = useTaskEvents(messageWindow ? null : threadTask, hub.onEvent, threadFocus ?? undefined, hub.synced,
       threadTask ? hub.sourceSynced.get(splitId(threadTask)[0]) : undefined, threadIsNote);
   // The live subscription is off while a message window is open or opening; new events still offer the next page.
