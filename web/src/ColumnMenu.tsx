@@ -38,7 +38,7 @@ export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, acco
       {confirmRemove ? '한 번 더 누르면 영구 삭제' : remove.label}
     </button>
   );
-  const requestGrants=onRequestGrants&&<button className="item" role="menuitem" onClick={onRequestGrants}>후속 문의 허용 목록</button>;
+  const requestGrants=onRequestGrants&&<button className="item" role="menuitem" onClick={onRequestGrants}>에이전트 간 전송 권한</button>;
   const mobile = !!mobileThreadActions;
   useEffect(() => {
     if (mobile) ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });

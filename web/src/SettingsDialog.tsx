@@ -106,7 +106,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
     agent: [['기본 모델·사용량','추론 강도 Claude Codex AGY Pi 한도'],['계정 관리','계정 추가 로그인 자동 전환 우선순위 사용량']],
     instructions: [['기본 지침','공통 지침 편집']],
     connections: [['외부 서비스','Slack Jira Confluence'],...(manageChannels ? [['RSS·Atom / 봇 알림','구독 수신 채널'] as [string,string]] : [])],
-    runners: [['열린 세션','터미널'],['러너 연결 관리','공유 원격 머신 등록'],['공유 러너 전달 내역','실패 대기']],
+    runners: [['열린 세션','터미널 전송 권한 일정 기간 전송 허용 기간 연장'],['러너 연결 관리','공유 원격 머신 등록'],['공유 러너 전달 내역','실패 대기']],
     version: [['업데이트','버전 설치 예약']],
   };
   const results=searching ? SECTIONS.flatMap(({id,label,group})=>entries[id].filter(([title,keywords])=>{

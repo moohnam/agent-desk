@@ -18,11 +18,26 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   if(url.pathname==='/api/streams'){streams.add(res);req.on('close',()=>streams.delete(res));res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
   if(url.pathname.startsWith('/api/')){
    let body=data(url)??[];
+   if(url.pathname==="/api/updates")body={phase:"idle",targets:[]};
    if(/\/tasks\/t[0-9]+\/events$/.test(url.pathname)){const index=Number(url.pathname.split('/')[3].slice(1));body={events:data.data[index],more:false};}
    if(req.method==='POST'&&url.pathname.includes('/approvals/desk-')){
     let raw='';for await(const chunk of req)raw+=chunk;requestDecisions.push(JSON.parse(raw));body={ok:true};
    }
    if(url.pathname.endsWith('/request-grants'))body={grants:activeGrants};
+   if(req.method==='POST'&&url.pathname.endsWith('/request-grants')){
+    let raw='';for await(const c of req)raw+=c;
+    const input=JSON.parse(raw);
+    assert.equal(input.task_id,'t1');
+    assert.ok(input.expires>Date.now());
+    activeGrants=[{id:'added',from:{label:'측정#1'},to:{label:'측정#2'},expires_at:new Date(input.expires).toISOString()}];
+    body={ok:true};
+   }
+   if(req.method==='PATCH'&&url.pathname.endsWith('/request-grants/grant1')){
+    let raw='';for await(const c of req)raw+=c;
+    const {expected,expires}=JSON.parse(raw);
+    assert.equal(expected,Date.parse(activeGrants[0].expires_at));
+    activeGrants[0].expires_at=new Date(expires).toISOString();body={ok:true};
+   }
    if(req.method==='DELETE'&&url.pathname.includes('/request-grants/')){
     const id=url.pathname.split('/').at(-1);revoked.push(id);activeGrants=activeGrants.filter(g=>g.id!==id);body={ok:true};
    }
@@ -35,7 +50,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
     body={...rules,taskId:url.pathname.split('/')[3],projectId:'project',runnerId:'runner',cwd:'/work'};
     if(req.method==='GET'&&holdNext){holdNext=false;const snapshot=JSON.stringify(body);res.writeHead(200,{'content-type':'application/json','cache-control':'no-store','x-fixture-delayed':'1'});res.flushHeaders();releaseRead=()=>res.end(snapshot);readStarted();return;}
    }
-   if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,source:'app'}))};
+   if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,source:'app',live:true}))};
    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
   }
   try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
@@ -160,7 +175,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   pushApproval({...approval,id:'input-request',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
   pushApproval({...approval,id:'desk-question',tool_name:'desk_request'});
   await page.waitForSelector('.queue-row');assert.equal(await page.$('.queue-row .permission-approval'),null);
-  assert.equal(await page.$('.queue-row button[aria-label="후속 문의 허용"]'),null);
+  assert.equal(await page.$('.queue-row button[aria-label="일정 기간 전송 허용"]'),null);
   await page.click('.queue-row .yes');
   await page.waitForFunction(()=>document.querySelector('.queue-row .yes').disabled);
   assert.deepEqual(requestDecisions,[{allow:true}]);
@@ -169,14 +184,14 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   const to={workspace_id:'검토 작업공간',task_id:'target',title:'검토',label:'프로젝트#7'};
   const inquiry={...approval,id:'desk-recurring',tool_name:'desk_request',input:{to:'@프로젝트#7',description:'검토 결과를 알려주세요.',request_pair:{from,to,can_grant:true}}};
   pushApproval(inquiry);const inquiryPost=pushCard(inquiry);
-  await page.waitForSelector(`[data-post="${inquiryPost}"] button[aria-label="후속 문의 허용"]`);
-  await page.click('.queue-row button[aria-label="후속 문의 허용"]');
-  const dialog='[role=dialog][aria-label="후속 문의 허용"]';
+  await page.waitForSelector(`[data-post="${inquiryPost}"] button[aria-label="일정 기간 전송 허용"]`);
+  await page.click('.queue-row button[aria-label="일정 기간 전송 허용"]');
+  const dialog='[role=dialog][aria-label="일정 기간 전송 허용"]';
   await page.waitForSelector(dialog+' time');
   const expiryTime=()=>page.$eval(dialog+' time',node=>Date.parse(node.dateTime));
   const firstExpiry=await expiryTime();
   assert.ok(Math.abs(firstExpiry-Date.now()-3600000)<35000);
-  assert.match(await page.$eval(dialog,el=>el.textContent),/구현.*프로젝트#8.*구현 작업공간.*검토.*프로젝트#7.*검토 작업공간/);
+  assert.match(await page.$eval(dialog,el=>el.textContent),/측정 작업 .*@측정#.*구현 작업공간.*검토.*@프로젝트#7.*검토 작업공간/);
   assert.match(await page.$eval(dialog,el=>el.textContent),/검토 결과를 알려주세요/);
   await chooseSelect(page,dialog+' select','240');
   assert.ok(Math.abs((await expiryTime())-firstExpiry-3*3600000)<35000);
@@ -190,13 +205,43 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await page.waitForSelector(dialog,{hidden:true});
   assert.deepEqual(requestDecisions.at(-1),{allow:true,requestGrantMinutes:90,requestGrantExpiresAt:displayedDeadline});
   pushApproval({...inquiry,status:'allowed'});await page.waitForSelector('.queue-row',{hidden:true});
-  activeGrants=[{id:'grant1',from,to,expires_at:new Date(Date.now()+5400000).toISOString(),approved_by:'operator'}];
-  await page.click('.thread [aria-label="컬럼 메뉴"]');await clickText('.menu button','후속 문의 허용 목록');
-  const list='[role=dialog][aria-label="후속 문의 허용 목록"]';
-  await page.waitForSelector(list+' time');assert.match(await page.$eval(list,el=>el.textContent),/구현.*검토/);
-  await clickText(list+' button','허용 철회');
-  await page.waitForFunction(sel=>document.querySelector(sel)?.textContent.includes('허용이 없습니다'),{},list);
+  const workspace_id='00000000-0000-4000-8000-000000000001';
+  activeGrants=[{id:'grant1',from:{...from,workspace_id},to:{...to,task_id:'t1',workspace_id},expires_at:new Date(Date.now()+5400000).toISOString(),approved_by:'operator'}];
+  await page.click('.thread [aria-label="컬럼 메뉴"]');await clickText('.menu button','에이전트 간 전송 권한');
+  const list='[role=dialog][aria-label="에이전트 간 전송 권한"]';
+  await page.waitForSelector(list+' time');
+  const direction=list+' .request-direction';
+  assert.equal(await page.$eval(direction,el=>el.textContent.trim()),'측정 작업 9 @측정#10 → 측정 작업 1 @측정#2');
+  assert.deepEqual(await page.$$eval(direction+' .mention',nodes=>nodes.map(el=>el.textContent)),['@측정#10','@측정#2']);
+  assert.ok(await page.$eval(direction+' bdi',(el,id)=>el.title.includes(id),workspace_id));
+  const original=Date.parse(activeGrants[0].expires_at);
+  await clickText(list+' button','기간 연장');
+  await clickText(list+' button','연장 확인');
+  await page.waitForFunction((sel,old)=>Date.parse(document.querySelector(sel+' time')?.dateTime)>old,{},list,original);
+  assert.ok(Date.parse(activeGrants[0].expires_at)>original);
+  await clickText(list+' button','권한 철회');
+  await page.waitForFunction(sel=>document.querySelector(sel)?.textContent.includes('등록된 전송 권한이 없습니다'),{},list);
   assert.deepEqual(revoked,['grant1']);await page.keyboard.press('Escape');
+  await page.waitForSelector(list,{hidden:true});
+  await page.click('.settings-button');
+  await clickText('.settings-nav button','러너·세션');
+  await clickText('.settings-row','열린 세션');
+  await page.click('.session-row:has([title^="측정 작업 0 ·"]) .session-grants');
+  await clickText(list+' button','전송 대상 추가');
+  assert.equal(await page.$(list+' option[value=t0]'),null);
+  await chooseSelect(page,list+' select','t1');
+  const submit=list+' .form-actions .primary';
+  await page.waitForSelector(submit+':enabled');
+  await page.evaluate(()=>{window.originalNow=Date.now;Date.now=()=>window.originalNow()+7200000;});
+  await page.waitForSelector(submit+':disabled');
+  await page.evaluate(()=>{Date.now=window.originalNow;delete window.originalNow;});
+  await page.waitForSelector(submit+':enabled');
+  await clickText(list+' button','전송 허용');
+  await page.waitForSelector(list+' time');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(list,{hidden:true});
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.settings-nav',{hidden:true});
   pushApproval({...approval,id:'turn-request',permission:{...approval.permission,kind:'turn',lifetime:'turn',targets:[{path:'/work',action:'write',tree:true}]}});
   await page.waitForFunction(()=>document.querySelector('.queue-row .yes')?.textContent==='이번 턴에 허가');
   assert.match(await page.$eval('.queue-row .permission-approval-note',e=>e.textContent),/현재 턴/);

@@ -199,7 +199,7 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     for (const message of [{type:'approval',approval},{type:'event',event}]) {
       for (const stream of streams) stream.write('data: ' + JSON.stringify({source:'',message}) + '\n\n');
     }
-    const followup = '[aria-label="후속 문의 허용"]';
+    const followup = '[aria-label="일정 기간 전송 허용"]';
     const row = '.thread [data-post="90001"]';
     const dialog = '[role=dialog]' + followup;
     await child.waitForSelector(row + ' button' + followup);

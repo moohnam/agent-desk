@@ -96,6 +96,8 @@ const routes = [
   'POST /tasks/:id/close',
   'POST /approvals/:id',
   'GET /tasks/:id/request-grants',
+  'POST /tasks/:id/request-grants',
+  'PATCH /tasks/:id/request-grants/:id',
   'DELETE /tasks/:id/request-grants/:id',
   'GET /approvals/:id/mcp-consent',
   'POST /approvals/:id/mcp-consent',
@@ -361,6 +363,12 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           hub.closeSession(id);
           return reply(202, { ok: true });
         case 'GET /tasks/:id/request-grants':return reply(200,{grants:hub.requests.listGrants(id)});
+        case 'POST /tasks/:id/request-grants':
+          hub.requests.createGrant(id,body.task_id,body.expires,approvalActor);
+          return reply(200,{ok:true});
+        case 'PATCH /tasks/:id/request-grants/:id':
+          hub.requests.extendGrant(id,parts[4],body.expected,body.expires,approvalActor);
+          return reply(200,{ok:true});
         case 'DELETE /tasks/:id/request-grants/:id':hub.requests.revokeGrant(id,parts[4]);return reply(200,{ok:true});
         case 'GET /approvals/:id/mcp-consent':return reply(200,hub.mcpConnectionReview(id));
         case 'POST /approvals/:id/mcp-consent':{hub.approveMcpConnection(id,{registration:body.registration,rulesRevision:body.rulesRevision});return reply(200,{ok:true});}

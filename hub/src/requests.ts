@@ -212,9 +212,21 @@ export class AgentRequests {
     return rows.map(row=>({id:row.id,...JSON.parse(row.endpoints),approved_by:row.approved_by,expires_at:new Date(row.expires).toISOString()}));
   }
 
-  private recordGrant(id:string, kind:'approved'|'revoked'|'send', requestId?:string) {
+  private recordGrant(id:string, kind:'approved'|'extended'|'revoked'|'send', requestId?:string) {
     this.core.store.database.prepare('INSERT INTO request_grant_event(grant_id,kind,request_id,at) VALUES(?,?,?,?)')
       .run(id,kind,requestId??null,now());
+  }
+
+  extendGrant(taskId:string, id:string, expected:number, expires:number, actor='local') {
+    if (!Number.isSafeInteger(expected) || !Number.isSafeInteger(expires) || expires<=expected || !Number.isFinite(new Date(expires).getTime()))
+      throw new HttpError(400,'기존 만료 시각보다 늦은 시각을 선택하세요');
+    this.core.atomic(()=>{
+      const result=this.core.store.database.prepare(`UPDATE request_grant SET expires=?,approved_by=?
+        WHERE from_workspace=? AND from_task=? AND id=? AND expires=? AND expires>?`)
+        .run(expires,actor,this.core.workspaceId,taskId,id,expected,Date.now());
+      if (!result.changes) throw new HttpError(409,'허용이 만료되거나 변경되었습니다. 목록을 새로고침해 주세요.');
+      this.recordGrant(id,'extended');
+    });
   }
 
   revokeGrant(taskId: string, id: string) {
@@ -235,11 +247,30 @@ export class AgentRequests {
     if (!pair?.can_grant || pair.from.task_id!==r.from_task_id || pair.to.task_id!==r.to_task_id ||
         pair.from.workspace_id!==this.core.workspaceId || !pair.to.workspace_id)
       throw new HttpError(409,'발신 세션과 대상 작업공간을 확인한 문의만 기간을 지정할 수 있습니다');
+    this.storeGrant(pair,actor,expires,at,r.id);
+  }
+
+  createGrant(taskId:string,target:string,expires:number,actor='local') {
+    this.core.atomic(()=>{
+      const at=Date.now();
+      if(!Number.isSafeInteger(expires)||expires<=at||!Number.isFinite(new Date(expires).getTime()))
+        throw new HttpError(400,'미래의 만료 시각을 선택하세요');
+      if(typeof target!=='string'||taskId===target||!this.core.store.getTask(taskId)||!this.core.store.getTask(target))
+        throw new HttpError(400,'같은 작업공간의 다른 작업을 선택하세요');
+      const pair={from:this.localEndpoint(this.requestTarget(taskId).task),
+        to:this.localEndpoint(this.requestTarget(target).task),can_grant:true};
+      if(this.grantFor(pair))throw new HttpError(409,'이미 허용된 방향입니다. 목록에서 기간을 연장하세요.');
+      this.storeGrant(pair,actor,expires,at);
+    });
+  }
+
+  private storeGrant(pair:AgentRequestPair,actor:string,expires:number,at:number,requestId?:string) {
     const saved=this.core.store.database.prepare(`INSERT INTO request_grant VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(from_workspace,from_task,to_workspace,to_task) DO UPDATE SET id=CASE WHEN request_grant.expires>? THEN request_grant.id ELSE excluded.id END, endpoints=excluded.endpoints,
-      approved_by=excluded.approved_by,expires=excluded.expires RETURNING id`).get(randomUUID(),this.core.workspaceId,r.from_task_id,
-      pair.to.workspace_id,r.to_task_id,JSON.stringify({from:pair.from,to:pair.to}),actor,expires,at) as {id:string};
-    this.recordGrant(saved.id,'approved',r.id);
+      approved_by=CASE WHEN request_grant.expires>excluded.expires THEN request_grant.approved_by ELSE excluded.approved_by END,
+      expires=max(request_grant.expires,excluded.expires) RETURNING id`).get(randomUUID(),this.core.workspaceId,pair.from.task_id,
+      pair.to.workspace_id,pair.to.task_id,JSON.stringify({from:pair.from,to:pair.to}),actor,expires,at) as {id:string};
+    this.recordGrant(saved.id,'approved',requestId);
   }
 
   private approvalCard(r: AgentRequest, pair: AgentRequestPair) {
