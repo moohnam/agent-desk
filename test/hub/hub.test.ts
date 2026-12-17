@@ -1855,6 +1855,29 @@ test('async answers resolve individual questions, reserve the queue, and reopen 
   assert.deepEqual(hub.store.openAsyncQuestions(taskId), []);
 });
 
+test('async question indexes migrate old history without changing pending answers', t => {
+  const { hub, dir, taskId, sessionId } = started();
+  t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
+  const db = hub.store.database;
+  db.exec('DROP INDEX event_async_answers; DROP INDEX event_async_questions');
+  const question = (text: string) => hub.store.addEvent(sessionId, taskId, 'assistant', { text, questions: [{ question: text }] });
+  const a = question('first'), b = question('second');
+  hub.store.addEvent(sessionId, taskId, 'user', { text: 'answer', async_question_id: a.id });
+  hub.store.addEvent(sessionId, taskId, 'user', { text: 'request', request: {} });
+  for (const kind of ['assistant', 'user']) {
+    db.prepare("INSERT INTO event(session_id, task_id, ts, kind, payload_json) VALUES (?, ?, ?, ?, 'broken')")
+      .run(sessionId, taskId, new Date().toISOString(), kind);
+  }
+  const persisted = join(dir, 'old-history.sqlite');
+  db.prepare('VACUUM INTO ?').run(persisted);
+  const reopened = new Store(persisted);
+  try {
+    assert.deepEqual(reopened.openAsyncQuestions(taskId).map(q => q.event_id), [b.id]);
+    reopened.addEvent(sessionId, taskId, 'user', { text: 'done' });
+    assert.deepEqual(reopened.openAsyncQuestions(taskId), []);
+  } finally { reopened.database.close(); }
+});
+
 test('async answers never consume approval questions and reject another task or old session', (t) => {
   const { hub, runner, dir, taskId, sessionId } = started();
   t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });

@@ -98,10 +98,13 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     }));
     const modelOptions: Option[] = Object.entries(models).map(([tag,model]) => ({key:`model:${tag}`,insert:tag,label:`#${tag}`,desc:`${ENGINE_LABEL[modelEngine(model)]} · ${modelLabel(model)}`,space:true}));
     const noteOption: Option[] = creatingNote ? [{ key: 'create:note', insert: 'note', label: '#note', desc: '등록된 프로젝트에 메모 작업 만들기', space: true }] : [];
-    const items = [...noteOption, ...TAG_OPTIONS, ...modelOptions, ...skillOptions].filter((t) => t.insert.startsWith(q) && t.insert !== q);
+    const items = [...noteOption, ...TAG_OPTIONS, ...modelOptions, ...skillOptions].filter(t => t.insert.startsWith(q));
     // Replace a recognized tag across the caret without consuming adjacent prose.
     const suffix = /^[a-z0-9.-]+(?=\s|$)/i.exec(text.slice(caret))?.[0] ?? '';
-    const end = suffix && items.some(t => t.insert.startsWith(q + suffix.toLowerCase())) ? caret + suffix.length : caret;
+    const whole = q + suffix.toLowerCase();
+    const end = suffix && items.some(t => t.insert.startsWith(whole)) ? caret + suffix.length : caret;
+    const exact = items.findIndex(t => t.insert === whole);
+    if (exact > 0) items.unshift(...items.splice(exact, 1));
     return { tag: true, start: caret - q.length, end, items, total: items.length };
   }
   return null;
@@ -277,6 +280,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   });
   const picker = useRef<HTMLInputElement>(null);
 
+  const typedTag = !cycle && sug && 'tag' in sug ? value.slice(sug.start, caret) : undefined;
+  useLayoutEffect(() => { if (typedTag !== undefined) setIndex(0); }, [typedTag]);
   useEffect(() => { setIndex(0); }, [sug?.start, sug?.items.length]);
   useLayoutEffect(() => {
     const options = list.current;
@@ -401,7 +406,8 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
               e.preventDefault();
               const back = tab ? e.shiftKey : e.key === 'ArrowUp' || e.key === 'ArrowLeft';
               const count = sug.items.length;
-              const next = (cur + (back ? -1 : 1) + count) % count;
+              const next = tab && !back && !cycle && 'tag' in sug
+                ? cur : (cur + (back ? -1 : 1) + count) % count;
               setIndex(next);
               if (tab || cycle) previewOption(sug, sug.items[next]);
               return;

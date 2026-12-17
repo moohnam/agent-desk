@@ -2955,6 +2955,57 @@ test('Enter sending is opt-in and preserves existing editor behavior', { timeout
         await callback(page);
       } finally { await context.close(); }
     };
+    for (const mode of ['emacs','vim']) await t.test(`Exact connector tag wins over longer skills (${mode})`, () => withPage(async page => {
+      const sends = [];
+      await page.setRequestInterception(true);
+      page.on('request', req => {
+        const path = new URL(req.url()).pathname;
+        if (path === '/api/skills') return void req.respond({status:200,contentType:'application/json',
+          body:JSON.stringify([{name:'slack-recent-thread',description:'최근 스레드'}])});
+        if (req.method()==='POST' && path.endsWith('/messages')) {
+          sends.push(JSON.parse(req.postData()).text.trimEnd());
+          return void req.respond({status:200,contentType:'application/json',body:'{"task_id":"t0"}'});
+        }
+        void req.continue();
+      });
+      await openReply(page, origin);
+      const field = mode === 'vim' ? input : textarea;
+      const value = () => mode === 'vim' ? text(page) : page.$eval(field, el=>el.value);
+      await page.waitForSelector(field);
+      await page.focus(field);
+      await page.keyboard.type('read #sla');
+      const options = '.reply-box .tag-strip [role=option] .k';
+      await page.waitForFunction(sel=>document.querySelectorAll(sel).length===2,{},options);
+      await page.keyboard.press('Tab');
+      assert.equal(await value(),'read #slack');
+      await page.keyboard.press('Tab');
+      assert.equal(await value(),'read #slack-recent-thread');
+      await page.keyboard.press('Escape');
+      assert.equal(await value(),'read #sla');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.type('ck');
+      assert.deepEqual(await page.$$eval(options, els=>els.map(e=>e.textContent)),['#slack','#slack-recent-thread']);
+      await page.keyboard.press('Enter');
+      assert.equal(await value(),'read #slack ');
+      assert.deepEqual(sends,[]);
+      await page.keyboard.press('Backspace');
+      const sent=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname.endsWith('/messages'));
+      await page.keyboard.down('Meta');
+      try { await page.keyboard.press('Enter'); } finally { await page.keyboard.up('Meta'); }
+      await sent;
+      assert.deepEqual(sends,['read #slack']);
+      if (mode === 'emacs') {
+        await page.waitForFunction(sel=>document.querySelector(sel)?.value==='',{},field);
+        await page.type(field,'#slack-recent-thread');
+        await page.$eval(field, el => {
+          el.setSelectionRange(6,6);
+          el.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'ArrowLeft'}));
+        });
+        await page.waitForFunction(sel=>document.querySelectorAll(sel).length===2,{},options);
+        await page.keyboard.press('Enter');
+        assert.equal(await value(),'#slack-recent-thread ');
+      }
+    },false,mode));
     for (const mode of ['emacs', 'vim']) await t.test(`Tag cycling, completion and direct send (${mode})`, () => withPage(async page => {
       const sends = [];
       await page.setRequestInterception(true);
