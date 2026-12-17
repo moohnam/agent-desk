@@ -12,6 +12,7 @@ import { runnerModelCatalogs } from './model-catalog.ts';
 import type { Capabilities, Engine, EngineAdapter, HubToRunner, LiveSession, RunnerToHub } from '../../../shared/protocol.ts';
 import { config } from '../config.ts';
 import { requireAdmission } from '../runtime-control.ts';
+import type { ClaudeHandoff } from './claude-handoff.ts';
 import { startClaude } from './claude.ts';
 import type { StartEngine } from './engine.ts';
 import { startPi } from './pi.ts';
@@ -26,6 +27,9 @@ import { readRunnerUsage, invalidateEngineUsage } from '../usage.ts';
 const ENGINES: Record<Engine, StartEngine> = { claude: startClaude, codex: startCodex, agy: startAgy, pi: startPi };
 
 interface Entry {
+  commands?: ClaudeHandoff;
+  inherited?: ClaudeHandoff;
+  foregroundTasks?: LiveSession['background'];
   adapter: EngineAdapter | null;
   codeClosed?: boolean;
   live: LiveSession;
@@ -37,7 +41,7 @@ interface Entry {
   quotaUntil?: number;
   quotaCheck?: Promise<void>;
   quotaRetry?: {kind:'continue'}|{kind:'retry';prompt:string};
-  quotaInputs?: {input:boolean; deliver:()=>void}[];
+  quotaInputs?: {restart?:boolean;input:boolean; deliver:()=>void}[];
   autoHandoff?: { closed?: ()=>void; awaitingContinuation?: boolean; cancelled?: boolean };
   resumeCommand?: Extract<HubToRunner,{type:'start'}>;
   resumeMcp?: RunnerMcp;
@@ -50,7 +54,11 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : String
 const effectiveBusy = (e: Entry) => e.live.busy || e.pendingSends.size > 0;
 const hasQueuedInput = (e:Entry) => e.quotaInputs?.some(item=>item.input);
 const quotaPending = (e?:Entry) => !!e && (!!e.autoHandoff || !!e.quotaInputs?.length || (e.quotaUntil??0)>Date.now());
-const idle = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length && !e.live.background?.length;
+const quiet = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length;
+const idle = (e: Entry) => quiet(e) && !e.live.background?.length && !e.inherited;
+const canDrain = (e:Entry) => quiet(e) && !e.inherited && !!e.commands?.ready && !!e.adapter &&
+  !!e.resumeCommand?.resume && !e.resumeCommand.fork && !e.quotaInputs?.some(i=>i.restart) &&
+  (!!e.quotaRetry || hasQueuedInput(e));
 
 /** Runs engine sessions on this machine. Talks to the hub only through protocol messages. */
 export class Runner {
@@ -102,6 +110,9 @@ export class Runner {
           this.profiles.setAutoSwitch(request.enabled);
           if (!request.enabled) for (const [sessionId,entry] of this.sessions) {
             entry.quotaUntil=undefined;
+            if (entry.inherited) entry.inherited.cancelled=true;
+            entry.commands?.endCheck();
+            entry.commands?.cancelUnread?.();
             entry.quotaRetry=undefined;
             if (entry.autoHandoff) entry.autoHandoff.cancelled=true;
             else if (!this.switchingProfiles.has(sessionId)) this.releaseQuotaInputs(sessionId,entry);
@@ -115,7 +126,7 @@ export class Runner {
         case 'check':await this.profiles.check(request.id,true);break;
         case 'login':loginCommand=this.profiles.loginCommand(request.id);break;
         case 'remove':
-          if(this.switchingProfiles.size || [...this.sessions.values()].some(entry=>entry.autoHandoff))throw new Error('계정 변경 중입니다. 완료 후 다시 제거하세요');
+          if(this.switchingProfiles.size || [...this.sessions.values()].some(entry=>entry.autoHandoff || entry.inherited))throw new Error('계정 변경 중입니다. 완료 후 다시 제거하세요');
           this.profiles.remove(request.id,retainedSessionIds===undefined?undefined:new Set([...retainedSessionIds,...this.sessions.keys()]));break;
         case 'default':throw new Error('기본 계정은 계정 순위의 1순위입니다. 계정 순위를 변경하세요.');
         case 'select':{
@@ -242,7 +253,25 @@ export class Runner {
   private schedule(sessionId: string, entry: Entry) {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
-    if (!idle(entry) || (this.switchingProfiles.has(sessionId) && quotaPending(entry))) return;
+    if (entry.inherited?.canReport && quiet(entry)) {
+      const inherited=entry.inherited;
+      const relay=inherited.relay();
+      const deliver=inherited.deliver;
+      if (inherited.complete) {
+        inherited.update=inherited.deliver=inherited.flush=undefined;
+        entry.inherited=undefined;
+      }
+      if (relay && entry.adapter && !entry.quotaUntil && !hasQueuedInput(entry)) {
+        try {
+          if (deliver) deliver(relay);
+          else entry.adapter.send(relay);
+          if (inherited.hasMissing) this.warnHandoff(sessionId);
+        } catch { this.warnHandoff(sessionId); }
+      } else {
+        this.warnHandoff(sessionId);
+      }
+    }
+    if ((!idle(entry) && !(entry.quotaUntil && canDrain(entry))) || (this.switchingProfiles.has(sessionId) && quotaPending(entry))) return;
     this.switchAfterQuota(sessionId,entry);
     if (entry.autoHandoff) return;
     this.releaseQuotaInputs(sessionId,entry);
@@ -251,12 +280,18 @@ export class Runner {
     entry.idleTimer.unref?.();
   }
 
+  private warnHandoff(sessionId:string) {
+    this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{
+      message:'이전 계정의 명령 결과를 자동으로 이어서 처리하지 못했습니다. 실행 기록을 확인하세요.',
+    }}});
+  }
+
   private switchAfterQuota(sessionId: string, entry: Entry, retryReturnWhenIdle?:()=>void) {
     const returning = !!retryReturnWhenIdle;
     const until = entry.quotaUntil ?? 0;
     if (entry.autoHandoff || this.switchingProfiles.has(sessionId)) return;
     entry.quotaUntil = undefined;
-    if ((!returning && until <= Date.now()) || !this.profiles.autoSwitch) { entry.quotaRetry=undefined; return; }
+    if ((!returning && until <= Date.now()) || !this.profiles.autoSwitch) { entry.commands?.endCheck(); entry.quotaRetry=undefined; return; }
     const switching: NonNullable<Entry['autoHandoff']> = {};
     entry.autoHandoff = switching;
     this.emit({type:'busy',sessionId,busy:true});
@@ -274,12 +309,13 @@ export class Runner {
         if (!active()) return;
         if (nextCandidate() !== id) continue;
         // A background task or approval can appear while the CLI checks the candidate.
-        if (!idle(entry)) {
+        const drain = !returning && canDrain(entry) ? entry.commands : undefined;
+        if (!idle(entry) && !drain) {
           if (returning) retryReturnWhenIdle?.();
           else entry.quotaUntil = until;
           return;
         }
-        if (entry.adapter) {
+        if (entry.adapter && !drain) {
           await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(() => this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',
               detail:{message:'계정 자동 전환을 위해 이전 Claude 프로세스의 종료를 기다리고 있습니다.'}}}),15000);
@@ -291,16 +327,27 @@ export class Runner {
         if (!active()) return;
         if (nextCandidate() !== id) continue;
         this.profiles.bind(sessionId,id,'auto');
+        if (drain) {
+          const old=entry.adapter!;
+          drain.stop=()=>old.close();
+          drain.draining=true;
+          entry.adapter=null;
+        }
         entry.quotaUntil = undefined;
         const profile = this.profiles.view().profiles.find(p => p.id === id)!;
         const retry=!returning && !hasQueuedInput(entry) && entry.resumeCommand?.resume && !entry.resumeCommand.fork ? entry.quotaRetry : undefined;
         const suffix=retry?.kind==='continue'?' · 기존 대화에서 이어서 진행합니다':retry?' · 거절된 입력을 한 번 재시도합니다':'';
         this.emit({type:'event',sessionId,event:{kind:'status',state:'account_changed',
-          detail:{message:returning?'우선순위가 높은 계정으로 복귀했습니다':'사용 한도에 도달해 계정을 자동 전환했습니다'+suffix,profileId:id,profileName:profile.name}}});
+          detail:{message:returning?'우선순위가 높은 계정으로 복귀했습니다':'사용 한도에 도달해 계정을 자동 전환했습니다'+suffix+(drain?' · 이전 명령은 계속 실행되며 확인된 결과를 전달합니다':''),profileId:id,profileName:profile.name}}});
+        if (drain && hasQueuedInput(entry)) {
+          entry.autoHandoff=undefined;
+          this.releaseQuotaInputs(sessionId,entry);
+          return;
+        }
         if(retry && active() && entry.quotaRetry===retry && !hasQueuedInput(entry)){
           entry.autoHandoff=undefined;
           this.releaseQuotaInputs(sessionId,entry);
-          this.dispatch({...entry.resumeCommand!,prompt:retry.kind==='continue'?'이어서 진행해주세요.':retry.prompt},entry.resumeMcp,true,true);
+          this.dispatch({...entry.resumeCommand!,prompt:retry.kind==='continue'?(drain?'':entry.commands?.handoffNote()??'')+'이어서 진행해주세요.':retry.prompt},entry.resumeMcp,true,true);
         }
         return;
       }
@@ -309,6 +356,7 @@ export class Runner {
       if (this.sessions.get(sessionId) === entry)
         this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{message:'계정 자동 전환 실패: '+errorText(error)}}});
     }).finally(() => {
+      if (!entry.quotaUntil) entry.commands?.endCheck();
       entry.autoHandoff = undefined;
       if(!entry.quotaUntil)entry.quotaRetry=undefined;
       if (this.sessions.get(sessionId) !== entry) return;
@@ -350,6 +398,7 @@ export class Runner {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
     if (this.sessions.get(sessionId) === entry) {this.sessions.delete(sessionId);this.finishCode(sessionId,entry);}
+    if (entry.inherited) { entry.inherited.update=undefined; entry.inherited.close(); }
     entry.autoHandoff?.closed?.();
   }
 
@@ -371,7 +420,10 @@ export class Runner {
         if (entry.autoHandoff && m.awaitingContinuation) entry.autoHandoff.awaitingContinuation = true;
         m.busy = effectiveBusy(entry) || !!entry.autoHandoff;
         break;
-      case 'background': s.background = m.tasks; this.schedule(m.sessionId, entry); break;
+      case 'background':
+        entry.foregroundTasks=m.tasks;
+        if (entry.inherited) m.tasks=[...entry.inherited.tasks,...m.tasks];
+        s.background = m.tasks; this.schedule(m.sessionId, entry); break;
       case 'approval_request':
         s.approvals.push({ approvalId: m.approvalId, toolName: m.toolName, input: m.input, ...(m.permission?{permission:m.permission}:{}) });
         this.schedule(m.sessionId, entry);
@@ -382,6 +434,19 @@ export class Runner {
         break;
       case 'closed':
         this.finishCode(m.sessionId,entry);
+        if (entry.inherited && !entry.inherited.complete) {
+          entry.adapter=null;
+          entry.live.busy=false;
+          entry.inherited.cancelled=true;
+          entry.foregroundTasks=[];
+          for (const a of s.approvals) this.emit({type:'approval_cancelled',sessionId:m.sessionId,approvalId:a.approvalId});
+          s.approvals=[];
+          this.emit({type:'event',sessionId:m.sessionId,event:{kind:'status',state:'warning',detail:{
+            message:'새 Claude 연결이 종료됐습니다. 이전 계정의 명령이 끝날 때까지 새 입력을 대기합니다.'+(m.error?' '+m.error:''),
+          }}});
+          this.emit({type:'busy',sessionId:m.sessionId,busy:false});
+          return false;
+        }
         if (!entry.profileClosed && quotaPending(entry)) {
           // Keep the logical session addressable: the hub may already have dispatched a follow-up.
           entry.adapter = null;
@@ -448,9 +513,12 @@ export class Runner {
         }
         return false;
       };
-      if (entry && !entry.profileClosed && quotaPending(entry)) {
+      // If the fork failed, keep the old process and its transcript exclusively owned until
+      // its last result arrives. A replacement start must not close it via drop().
+      if (entry && !entry.profileClosed && (quotaPending(entry) ||
+          (entry.inherited && !entry.inherited.complete && (!entry.adapter || cmd.type==='start')))) {
         if (knownInput()) return;
-        (entry.quotaInputs??=[]).push({input:cmd.type==='start'||cmd.type==='send',deliver:()=>this.handle(cmd,mcp)});
+        (entry.quotaInputs??=[]).push({restart:cmd.type==='start',input:cmd.type==='start'||cmd.type==='send',deliver:()=>this.handle(cmd,mcp)});
         this.schedule(cmd.sessionId,entry);
         return;
       }
@@ -517,8 +585,29 @@ export class Runner {
         }});
         if(this.switchingProfiles.has(cmd.sessionId)){this.switchingProfiles.get(cmd.sessionId)!.rejectedInput=true;this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
         const old = this.sessions.get(cmd.sessionId);
+        const inherited=old?.commands?.draining ? old.commands : undefined;
         if (old) { this.drop(cmd.sessionId, old); old.adapter?.close(); }
         const entry: Entry = { adapter: null, engine:cmd.engine, live: { sessionId: cmd.sessionId, busy: false, approvals: [] }, idleTimer: null, skillsHome: cmd.skillsHome, snapshotHomes: new Set(), deliveryVersion:0, pendingSends:new Set() };
+        if (inherited) {
+          entry.resumeCommand=old!.resumeCommand;
+          entry.resumeMcp=old!.resumeMcp;
+          entry.inherited=inherited;
+          entry.live.background=inherited.tasks;
+          entry.snapshotHomes=new Set(old!.snapshotHomes);
+          inherited.flush=()=>{
+            if (this.sessions.get(cmd.sessionId)===entry) this.schedule(cmd.sessionId,entry);
+          };
+          inherited.update=result=>{
+            if (this.sessions.get(cmd.sessionId)!==entry) return;
+            if (result) this.emit({type:'subagent',sessionId:cmd.sessionId,subagent:result});
+            const tasks=entry.live.background=[...inherited.tasks,...(entry.foregroundTasks??[])];
+            this.emit({type:'background',sessionId:cmd.sessionId,tasks});
+            if (inherited.complete && !entry.adapter && !hasQueuedInput(entry)) {
+              this.drop(cmd.sessionId,entry);
+              this.emit({type:'closed',sessionId:cmd.sessionId,busy:false,error:'계정 전환 후 Claude 연결이 종료됐습니다. 이전 명령의 결과를 확인하세요.'});
+            } else this.schedule(cmd.sessionId,entry);
+          };
+        }
         this.sessions.set(cmd.sessionId, entry);
         // An engine this runner doesn't know (a newer hub talking to an older daemon) must not run as another engine.
         const start = this.start ?? (Object.hasOwn(ENGINES, cmd.engine) ? ENGINES[cmd.engine] : null);
@@ -539,7 +628,8 @@ export class Runner {
           entry.adapter = start({
             ...(profileId && {claudeConfigDir:this.profiles.directory(profileId)}),
             sessionId: cmd.sessionId, cwd: cmd.cwd, prompt: cmd.prompt, requestInputId: cmd.requestInputId,
-            quotaRetry,
+            quotaRetry, inheritedCommands:inherited,
+            registerCommands:commands=>{entry.commands=commands;},
             onQuotaRetry: action=>{
               if(this.sessions.get(cmd.sessionId)===entry && entry.quotaUntil && !hasQueuedInput(entry) && this.profiles.autoSwitch)
                 entry.quotaRetry=action;
@@ -550,9 +640,12 @@ export class Runner {
                 if(this.sessions.get(cmd.sessionId)!==entry)return;
                 if(entry.autoHandoff)entry.autoHandoff.cancelled=true;
                 entry.quotaUntil=undefined;
+                entry.commands?.endCheck();
                 this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'warning',detail:{message:'계정 사용 한도 저장 실패: '+errorText(error)}}});
               });
               if(!this.profiles.autoSwitch)return;
+              // A task may leave the list between the quota signal and the turn result.
+              entry.commands?.beginCheck();
               if(lateRetry && !hasQueuedInput(entry))entry.quotaRetry=lateRetry;
               entry.quotaUntil=Math.max(entry.quotaUntil??0,until);
               this.schedule(cmd.sessionId,entry);
@@ -561,7 +654,7 @@ export class Runner {
               if (this.sessions.get(cmd.sessionId) !== entry) return;
               const changed = this.receipts?.prepare('UPDATE receipt SET started=1 WHERE session=? AND id=? AND started=0').run(cmd.sessionId,id).changes;
               if (changed) this.receipt(cmd.sessionId,id,'started');
-            }, resume: cmd.resume, fork: cmd.fork, permissionMode: cmd.permissionMode,
+            }, resume: cmd.resume, fork: inherited ? true : cmd.fork, permissionMode: cmd.permissionMode,
             mcpObserver:(this.mcpRegistrations??=new McpRegistrationStore(this.receiptStore())).session(),
             connectorMcp: cmd.connectorMcp, instructions: cmd.instructions, assistantStreaming: cmd.assistantStreaming, model: cmd.model, effort: cmd.effort, skills: cmd.skills, skillsHome: cmd.skillsHome, skillSnapshotHome, subagents: cmd.subagents, subagentLinks: cmd.subagentLinks, mcp: mcp && cmd.requestCredential ? {...mcp,sessionCredential:cmd.requestCredential} : mcp,
             emit: (m) => {
@@ -574,6 +667,10 @@ export class Runner {
             },
           });
         } catch (err) {
+          if (entry.inherited && !entry.inherited.complete) {
+            this.track(entry,{type:'closed',sessionId:cmd.sessionId,error:errorText(err)});
+            break;
+          }
           if (this.sessions.get(cmd.sessionId) === entry) this.drop(cmd.sessionId, entry);
           this.emit({ type: 'closed', sessionId: cmd.sessionId, busy: false, error: errorText(err) });
           break;
@@ -652,6 +749,7 @@ export class Runner {
         if (entry) {
           const pending = entry.pendingSends.size > 0 || !!hasQueuedInput(entry);
           entry.quotaInputs=undefined;
+          if (entry.inherited) entry.inherited.cancelled=true;
           entry.quotaRetry=undefined;
           entry.deliveryVersion++;
           entry.pendingSends.clear();

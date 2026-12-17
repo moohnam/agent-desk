@@ -18,6 +18,8 @@ export interface StartOptions {
   subagentLinks?: { id: string; toolUseId: string; info?: SubagentInfo }[];
   requestInputId?:string;
   quotaRetry?:boolean;
+  inheritedCommands?: import('./claude-handoff.ts').ClaudeHandoff;
+  registerCommands?(commands:import('./claude-handoff.ts').ClaudeHandoff):void;
   onQuotaRetry?(action:QuotaRetry):void;
   onUsageLimit?(until:number,estimated?:boolean,lateRetry?:QuotaRetry):void;
   onRequestStarted?(id:string):void;

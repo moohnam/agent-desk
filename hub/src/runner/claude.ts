@@ -1,3 +1,4 @@
+import {ClaudeHandoff} from './claude-handoff.ts';
 import {resultEvidence} from '../code-activity-evidence.ts';
 import {canonicalInput} from '../../../shared/permissions.ts';
 import {normalizePermission} from './permission-request.ts';
@@ -32,7 +33,7 @@ export function claudeQuotaReset(limit:SDKRateLimitInfo, now=Date.now()):number|
 
 /** Push-based prompt stream so one long-lived query can take follow-up messages. */
 class PromptQueue implements AsyncIterable<SDKUserMessage> {
-  private items: SDKUserMessage[] = [];
+  private items: {msg:SDKUserMessage; onRead?:()=>void}[] = [];
   private waiter: ((r: IteratorResult<SDKUserMessage>) => void) | null = null;
   private done = false;
 
@@ -40,12 +41,19 @@ class PromptQueue implements AsyncIterable<SDKUserMessage> {
    * Mid-turn, the CLI folds a 'next' message into the running turn and runs a 'later' one as its
    * own turn afterwards ('now' would abort the turn); when idle, either starts a turn right away.
    */
-  push(text: string, priority: 'next' | 'later',uuid?:string) {
+  push(text: string, priority: 'next' | 'later',uuid?:string,onRead?:()=>void) {
     const msg: SDKUserMessage = {
       type: 'user', ...(uuid && {uuid}), message: { role: 'user', content: text }, parent_tool_use_id: null, priority,
     } as SDKUserMessage;
-    if (this.waiter) { this.waiter({ value: msg, done: false }); this.waiter = null; }
-    else this.items.push(msg);
+    if (this.waiter) { onRead?.(); this.waiter({ value: msg, done: false }); this.waiter = null; }
+    else {
+      const item={msg,onRead};
+      this.items.push(item);
+      if (onRead) return ()=>{
+        const index=this.items.indexOf(item);
+        if (index>=0) this.items.splice(index,1);
+      };
+    }
   }
   end() {
     this.done = true;
@@ -56,7 +64,7 @@ class PromptQueue implements AsyncIterable<SDKUserMessage> {
     return {
       next: () => {
         const item = this.items.shift();
-        if (item) return Promise.resolve({ value: item, done: false });
+        if (item) { item.onRead?.(); return Promise.resolve({ value: item.msg, done: false }); }
         if (this.done) return Promise.resolve({ value: undefined, done: true });
         return new Promise((resolve) => { this.waiter = resolve; });
       },
@@ -245,6 +253,10 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
 export const startClaude: StartEngine = (opts) => {
   const { sessionId, emit } = opts;
   const prompts = new PromptQueue();
+  const commands = new ClaudeHandoff();
+  opts.registerCommands?.(commands);
+  const inherited = opts.inheritedCommands;
+  const restriction = '계정 전환 후 이전 프로세스는 새 도구를 실행할 수 없습니다.';
   const pending = new Map<string, { resolve: (r: PermissionResult) => void; mcp?:import('../../../shared/mcp-consent.ts').McpRegistration; resolving?:boolean; recheck?:()=>Promise<import('../../../shared/permissions.ts').PermissionRequest>; input: Record<string, unknown> }>();
   // The SDK ends an interrupted turn with an error result; report it as an interruption instead.
   let interrupting = false;
@@ -307,6 +319,7 @@ export const startClaude: StartEngine = (opts) => {
       systemPrompt: { type: 'preset', preset: 'claude_code', append: deskInstructions(opts.skillsHome, opts.instructions) },
       hooks:{PreToolUse:[{hooks:[async input=>{
         if(input.hook_event_name==='PreToolUse'){
+          if (commands.draining) return {hookSpecificOutput:{hookEventName:'PreToolUse' as const,permissionDecision:'deny' as const,permissionDecisionReason:restriction}};
           if(turn)turn.progress=true;
           try{permissionContexts.set(input.tool_use_id,{name:input.tool_name,input:canonicalInput(input.tool_input),cwd:input.cwd,agent:input.agent_id});
             while(permissionContexts.size>256)permissionContexts.delete(permissionContexts.keys().next().value!);
@@ -315,6 +328,7 @@ export const startClaude: StartEngine = (opts) => {
         return {};
       }]}]},
       canUseTool: (toolName, input, { signal, toolUseID, blockedPath, suppressAlwaysAllowRule, matchedAskRule, defaultToNo, agentID, mcpServer }) => new Promise<PermissionResult>((resolve) => {
+        if (commands.draining) {resolve({behavior:'deny',message:restriction});return;}
         if(signal.aborted){resolve({behavior:'deny',message:'Request aborted'});return;}
         const approvalId = randomUUID();
         pending.set(approvalId, { resolve, input });
@@ -343,8 +357,36 @@ export const startClaude: StartEngine = (opts) => {
     },
   });
 
-  const subagents = opts.subagents ? subagentTracker(sessionId, emit, opts.subagentLinks) : undefined;
+  for (const link of opts.subagentLinks??[]) if (link.info) commands.remember(link.info);
+  const subagents = opts.subagents ? subagentTracker(sessionId, message=>{
+    if (message.type==='subagent') commands.remember(message.subagent);
+    if (message.type==='subagent_event' && message.event.kind==='user') commands.instruction(message.subagentId,message.event.text);
+    emit(message);
+  }, opts.subagentLinks) : undefined;
+  const forkParents=new Map<string,string>();
   const handle = (m: SDKMessage) => {
+    if (inherited && m.type==='system') {
+      if (m.subtype==='background_tasks_changed') {
+        m={...m,tasks:m.tasks.flatMap(task=>{
+          const task_id=inherited.forkId(task.task_id,task.run_id);
+          return task_id ? [{...task,task_id}] : [];
+        })};
+      } else if ('task_id' in m && typeof m.task_id==='string' && inherited.owns(m.task_id)) {
+        const task_id=inherited.forkId(m.task_id,'run_id' in m ? m.run_id : undefined);
+        if (!task_id) return;
+        if (m.subtype==='task_started') forkParents.set(m.task_id,task_id);
+        m={...m,task_id};
+      }
+      if (m.subtype==='task_started' && m.parent_task_id) {
+        const parent=forkParents.get(m.parent_task_id);
+        if (parent) m={...m,parent_task_id:parent};
+      }
+    }
+    if (m.type==='system' && m.subtype==='task_notification') commands.finish(m,outputTail);
+    if (commands.draining) {
+      if (m.type==='system' && m.subtype==='background_tasks_changed') commands.observe(m,[]);
+      return;
+    }
     if (m.type==='rate_limit_event') {
       const limit=m.rate_limit_info;
       const until=claudeQuotaReset(limit);
@@ -386,6 +428,7 @@ export const startClaude: StartEngine = (opts) => {
       // The whole list each time; ambient tasks (watchers) are not work the agent is doing.
       const tasks: BackgroundTask[] = m.tasks.filter((t) => !t.ambient)
         .map((t) => ({ id: t.task_id, type: t.task_type, description: t.description, ...(t.subagent_type && { agent: t.subagent_type }) }));
+      commands.observe(m,tasks);
       awaitingBackgroundTurn = !tasks.length && (awaitingBackgroundTurn || hadBackground && !busy);
       hadBackground = tasks.length > 0;
       emit({ type: 'background', sessionId, tasks });
@@ -452,24 +495,44 @@ export const startClaude: StartEngine = (opts) => {
   (async () => {
     try {
       for await (const m of q) handle(m);
+      if (commands.draining) { commands.lost(); return; }
       emit({ type: 'closed', sessionId });
     } catch (err) {
+      if (commands.draining) { commands.lost(); return; }
       if (closing) emit({ type: 'closed', sessionId });
       else emit({ type: 'closed', sessionId, error: err instanceof Error ? err.message : String(err) });
     }
   })();
 
+  let firstPrompt=true;
   const deliver = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string,requestInputId?:string) => {
     lateRetry=undefined;
     const fromBackground=backgroundTurn;
     backgroundTurn = awaitingBackgroundTurn = false;
     busy = true;
     emit({ type: 'busy', sessionId, busy: true });
+    const handoffNote=inherited && firstPrompt ? inherited.handoffNote() : '';
     const prompt=skillSnapshotHome ? steeringSkillText(text, skills, skillSnapshotHome) : withSkills(text, skills);
     if(turn)turn.ambiguous=true;
     else turn={prompt,progress:false,quota:false,rejected:false,ambiguous:!!retryInput || fromBackground};
     retryInput=false;
-    prompts.push(prompt, steer ? 'next' : 'later',requestInputId);
+    firstPrompt=false;
+    prompts.push(handoffNote+prompt, steer ? 'next' : 'later',requestInputId);
+  };
+  if (inherited) inherited.deliver=text=>{
+    if (closing || busy || !initialized) throw new Error('Claude 연결이 준비되지 않았습니다.');
+    // An internal notification is not a user input to replay on another quota error.
+    lateRetry=undefined;
+    turn=undefined;
+    const remove=prompts.push(text,'later',undefined,()=>{
+      commands.cancelUnread=undefined;
+    });
+    if (remove) commands.cancelUnread=()=>{
+      commands.cancelUnread=undefined;
+      remove();
+      if (!turn) setBusy(false);
+    };
+    setBusy(true);
   };
   let selectedChoice = opts.model, selectedEffort = opts.effort;
   const validateModel = async (choice?: ModelName, effort?: Effort) => {
@@ -518,8 +581,10 @@ export const startClaude: StartEngine = (opts) => {
       if (!busy) return;
       deliveryVersion++;
       if (!initialized) { setBusy(false); return; }
-      interrupting = true;
-      await q.interrupt();
+      interrupting = !commands.cancelUnread;
+      const interrupted=q.interrupt();
+      commands.cancelUnread?.();
+      await interrupted;
     },
     setMode: (mode) => q.setPermissionMode(mode),
     setModel: async (model, effort) => {

@@ -146,7 +146,8 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.waitForSelector('.thread-content > article[data-post="899"]');
     assert.deepEqual(cursors,[901,900]);
     probe=false;
-    data.data[9]=['첫 질문','답변 '.repeat(1000),'두 번째 질문','추가 답변 '.repeat(1000)].map((text,i)=>({
+    // Keep both answers taller than the viewport regardless of fallback font metrics.
+    data.data[9]=['첫 질문','답변\n\n'.repeat(80),'두 번째 질문','추가 답변\n\n'.repeat(80)].map((text,i)=>({
       ...data.data[9][0],id:901+i,kind:i%2?'assistant':'user',payload:{text}
     }));
     for(const width of [1200,390]){
@@ -169,6 +170,11 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
           const row=feed.querySelector('[data-post="'+id+'"]');
           feed.scrollTop+=row.getBoundingClientRect().top-feed.getBoundingClientRect().top+120;
         },id);
+        assert.ok(await page.$eval('.thread-feed',(feed,id)=>{
+          const row=feed.querySelector('[data-post="'+id+'"]').getBoundingClientRect();
+          const top=feed.getBoundingClientRect().top;
+          return row.top<top && row.bottom>=top+feed.clientHeight;
+        },id),'only the long answer is in the reading viewport');
         await page.waitForFunction(label=>document.querySelector('.prompt-jump')?.textContent===label,{},label);
         assert.ok(await page.$eval('.prompt-jump',el=>Math.abs(el.getBoundingClientRect().top-el.closest('.thread-feed').getBoundingClientRect().top)<12));
         await page.click('.prompt-jump');

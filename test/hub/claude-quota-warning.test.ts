@@ -11,15 +11,17 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const messages=[],usageLimits=[],delivered=[];let publish;
+const messages=[],usageLimits=[],delivered=[];let publish,holdResult;const instances=[];
 mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(input){
   let finish;
-  void(async()=>{for await(const message of input.prompt)delivered.push([input.options.resume,message.message.content])})();
-  return {
+  const instance={options:input.options,closed:false};
+  if(input.options.canUseTool)instances.push(instance);
+  void(async()=>{for await(const message of input.prompt){delivered.push([input.options.resume,message.message.content]);if(input.options.forkSession&&holdResult)await holdResult.promise;}})();
+  return instance.adapter={
     supportedModels:async()=>[],applyFlagSettings:async()=>{},
-    interrupt:async()=>{},close(){finish?.({done:true});},
+    interrupt:async()=>{},close(){instance.closed=true;finish?.({done:true});},
     [Symbol.asyncIterator](){return {next:()=>new Promise(resolve=>{
-      finish=resolve;if(input.options.canUseTool)publish=value=>resolve({value,done:false});
+      finish=resolve;if(input.options.canUseTool)instance.publish=publish=value=>resolve({value,done:false});
     })};},
   };
 }}});
@@ -134,7 +136,11 @@ try{
     if(mode==='disabled'||mode==='interrupt'||mode==='lateCancel')assert.equal(delivered.length,1,mode);
     else {
       assert.equal(delivered.length,mode==='followup'?3:2,mode);
-      assert.deepEqual(delivered.at(-1),['history',expected],mode);
+      if(mode==='continue'||mode==='mixed'){
+        assert.equal(delivered.at(-1)[0],'history');
+        assert.match(delivered.at(-1)[1],/데스크 계정 전환/);
+        assert.ok(delivered.at(-1)[1].endsWith(expected));
+      } else assert.deepEqual(delivered.at(-1),['history',expected],mode);
       if(mode==='retry'||mode==='continue'){
         await reject();
         assert.equal(delivered.length,2,'do not repeat an automatic retry');
@@ -142,13 +148,182 @@ try{
     }
     await runner.shutdown();runner=undefined;
   }
+  for (const mode of ['partial','mixedLoss','cancelUnread','disableUnread','beforeResult','removed','allRemoved','drain','pending','stop','unsupported','newFailure','oldFailure','disableAfter','pendingApproval','throw','completedEarly']) {
+    const store=new AccountProfiles(join(root,mode),join(root,'original'),async()=>({loggedIn:true,authMethod:'claude.ai'}));
+    for(const name of ['A','B'])await store.check(store.create(name).id);
+    store.setAutoSwitch(true);
+    const sessionId=mode;
+    output.length=delivered.length=instances.length=0;
+    holdResult=(mode==='drain'||mode.endsWith('Unread'))?Promise.withResolvers():undefined;
+    runner=new Runner(mode,m=>output.push(m),{profiles:store,start:opts=>{
+      if (mode==='throw' && opts.fork) throw Error('startup failed');
+      return startClaude(opts);
+    },receiptPath:join(root,mode+'.db')});
+    const post=async(i,m)=>{instances[i].publish(m);await tick()};
+    const done={type:'result',subtype:'success',is_error:false,num_turns:1};
+    const task={task_id:'cmd',run_id:'r2',task_type:mode==='unsupported'?'local_agent':'local_bash',description:'slow',ambient:false};
+    const background=tasks=>({type:'system',subtype:'background_tasks_changed',tasks});
+    const notice={type:'system',subtype:'task_notification',task_id:'cmd',run_id:'r2',status:'completed',summary:'actual result'};
+    runner.handle({type:'start',sessionId,engine:'claude',cwd:root,prompt:'first',permissionMode:'default',subagents:true});
+    await tick();await tick();
+    await post(0,background([task]));
+    if(mode==='partial'||mode==='mixedLoss'){
+      await post(0,{type:'system',subtype:'task_started',task_id:'agent',task_type:'local_agent',description:'review',prompt:'inspect changes'});
+      await post(0,{...notice,task_id:'agent',status:'failed',summary:'interrupted review'});
+      await post(0,background([task,{...task,task_id:'second',run_id:'r3'}]));
+      await reject(true);
+      assert.match(delivered[1][1],/inspect changes/);
+      assert.match(delivered[1][1],/interrupted review/);
+      assert.match(delivered[1][1],/second/);
+      await post(1,{type:'system',subtype:'init',session_id:'fork-id',model:'opus'});
+      const abort=new AbortController();
+      const permission=instances[1].options.canUseTool('Bash',{command:'pwd'},{signal:abort.signal,toolUseID:'run'});
+      assert.equal(output.at(-1).type,'approval_request');
+      abort.abort();
+      assert.equal((await permission).behavior,'deny');
+      const fresh={...task,task_type:'local_agent',run_id:'r5',description:'new agent'};
+      await post(1,{type:'system',subtype:'task_started',...fresh,is_backgrounded:true});
+      await post(1,{type:'system',subtype:'task_started',task_id:'child',parent_task_id:'cmd',task_type:'local_agent',run_id:'child-run',description:'child'});
+      assert.ok(output.some(m=>m.type==='subagent'&&m.subagent.id==='child'&&m.subagent.parentId==='cmd@r5'));
+      await post(1,background([task,fresh]));
+      assert.deepEqual(runner.snapshot()[0].background.map(t=>t.id),['cmd','second','cmd@r5']);
+      await post(1,{...notice,run_id:'r5',summary:'new result'});
+      assert.ok(output.some(m=>m.type==='subagent'&&m.subagent.id==='cmd@r5'&&m.subagent.summary==='new result'));
+      await post(1,background([]));
+      await post(1,done);
+      await post(0,notice);await post(0,notice);
+      if(mode==='mixedLoss'){
+        instances[0].adapter.close();await tick();await tick();
+        assert.match(delivered[2][1],/actual result/);
+        assert.ok(output.some(m=>m.event?.state==='warning'&&m.event.detail.message.includes('실행 기록')));
+        runner.shutdown();runner=undefined;continue;
+      }
+      await new Promise(resolve=>setTimeout(resolve,300));
+      assert.equal(delivered.length,3);
+      assert.match(delivered[2][1],/actual result/);
+      assert.equal(instances[0].closed,false);
+      assert.deepEqual(runner.snapshot()[0].background.map(t=>t.id),['second']);
+      await post(0,{...notice,task_id:'second',run_id:'r3',summary:'SECOND RESULT'});
+      assert.equal(delivered.length,3);
+      await post(1,done);await tick();
+      assert.equal(delivered.length,4);
+      assert.match(delivered[3][1],/SECOND RESULT/);
+      assert.doesNotMatch(delivered[3][1],/actual result/);
+      runner.shutdown();runner=undefined;continue;
+    }
+    if(mode==='removed'||mode==='allRemoved'||mode==='beforeResult'){
+      const gate=Promise.withResolvers(), check=store.check.bind(store);
+      store.check=async id=>{await gate.promise;return check(id)};
+      await post(0,background([task,{...task,task_id:'second',run_id:'r3'}]));
+      if (mode==='beforeResult') {
+        await limit({status:'rejected',rateLimitType:'five_hour',resetsAt:reset});
+        await post(0,background([task]));
+      }
+      await reject(true);
+      if(mode!=='beforeResult')await post(0,background(mode==='removed'?[task]:[]));
+      gate.resolve();await tick();await tick();
+      assert.equal(instances[0].closed,false);
+      await post(0,{...notice,task_id:'second',run_id:'r3',summary:'SECOND RESULT'});
+      await post(0,notice);await post(1,done);
+      assert.equal(delivered.length,3);
+      assert.match(delivered[2][1],/SECOND RESULT/);
+      assert.match(delivered[2][1],/actual result/);
+      runner.shutdown();runner=undefined;continue;
+    }
+    if(mode==='completedEarly'){
+      await post(0,background([task,{...task,task_id:'agent',task_type:'local_agent'}]));
+      await post(0,{type:'system',subtype:'task_started',...task,is_backgrounded:true});
+      await post(0,notice);
+      await post(0,background([task]));
+    }
+    if(mode==='pendingApproval')void instances[0].options.canUseTool('Read',{}, {signal:new AbortController().signal,toolUseID:'read'});
+    if(mode==='pending'){
+      await limit({status:'rejected',rateLimitType:'five_hour',resetsAt:reset});
+      runner.handle({type:'send',sessionId,text:'latest'});
+    }
+    await reject(true);
+    if(mode==='unsupported'||mode==='pendingApproval'){
+      assert.equal(instances.length,1);assert.equal(instances[0].closed,false);
+      runner.shutdown();runner=undefined;continue;
+    }
+    if(mode==='throw'){
+      assert.equal(instances[0].closed,false);
+      await post(0,notice);
+      assert.equal(output.filter(m=>m.type==='subagent'&&m.subagent.status==='completed').length,1);
+      runner.shutdown();runner=undefined;continue;
+    }
+    assert.equal(instances.length,2,mode);
+    if(mode==='completedEarly'){
+      await post(1,done);await tick();
+      assert.equal(output.filter(m=>m.type==='subagent'&&m.subagent.status==='completed').length,1);
+      assert.match(delivered[2][1],/actual result/);
+      runner.shutdown();runner=undefined;continue;
+    }
+    const [old,next]=instances;
+    assert.ok(next.options.forkSession);assert.equal(next.options.resume,'history');
+    assert.notEqual(old.options.env.CLAUDE_CONFIG_DIR,next.options.env.CLAUDE_CONFIG_DIR);
+    assert.ok(delivered[1][1].endsWith(mode==='pending'?'latest':'이어서 진행해주세요.'));
+    const hook=(client,name)=>client.options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name:name,tool_input:{},tool_use_id:'x'});
+    assert.equal((await hook(old,'Read')).hookSpecificOutput.permissionDecision,'deny');
+    assert.deepEqual(await hook(next,'Bash'),{});
+    assert.deepEqual(await hook(next,'Read'),{});
+    await post(1,{...notice,status:'stopped',reason:'worker_restart'});
+    await post(1,{type:'system',subtype:'init',session_id:'fork-id',model:'opus'});
+    await post(1,background([]));
+    assert.deepEqual(runner.snapshot()[0].background.map(t=>t.id),['cmd']);
+    await post(0,{...notice,run_id:'r1'});
+    await post(0,{type:'system',subtype:'init',session_id:'stale'});
+    assert.equal(old.closed,false);
+    assert.deepEqual(output.filter(m=>m.type==='engine_session').map(m=>m.engineSessionId),['history','fork-id']);
+    if(mode==='stop')runner.handle({type:'interrupt',sessionId});
+    if(mode==='disableAfter')runner.handle({type:'account_profiles',sessionId:'settings',request:{action:'autoSwitch',enabled:false}});
+    if(mode==='newFailure'){await post(1,done);next.adapter.close();await tick();
+      runner.handle({type:'send',sessionId,text:'after failure'});
+      assert.equal(instances.length,2);assert.equal(old.closed,false);}
+    if(mode==='oldFailure'){old.adapter.close();await tick();}
+    else {
+      await post(0,background([]));
+      await post(0,notice);
+      assert.equal(old.closed,true);
+      if(mode==='drain')assert.deepEqual(await hook(next,'Bash'),{});
+      assert.equal(output.filter(m=>m.type==='subagent'&&m.subagent.status==='completed').length,1);
+    }
+    if(mode==='newFailure'){
+      await tick();await tick();
+      assert.deepEqual(delivered.at(-1),['fork-id','after failure']);
+    } else assert.equal(delivered.length,2,'wait for interactive turn');
+    if(mode!=='newFailure'){
+      await post(1,done);await tick();
+      if(holdResult){
+        assert.equal(delivered.length,2);
+        assert.deepEqual(await hook(next,'Bash'),{});
+        assert.equal(runner.snapshot()[0].busy,true);
+        if(mode==='cancelUnread')runner.handle({type:'interrupt',sessionId});
+        if(mode==='disableUnread')runner.handle({type:'account_profiles',sessionId:'settings',request:{action:'autoSwitch',enabled:false}});
+        await tick();holdResult.resolve();await tick();
+        if(mode.endsWith('Unread')){
+          assert.equal(delivered.length,2,mode);
+          assert.equal(runner.snapshot()[0].busy,false);
+          runner.handle({type:'send',sessionId,text:'manual'});
+          await tick();
+          assert.deepEqual(delivered[2],['history','manual']);
+          runner.shutdown();runner=undefined;continue;
+        }
+      }
+      const resumed=mode==='pending'||mode==='drain';
+      assert.equal(delivered.length,resumed?3:2,mode);
+      if(resumed)assert.match(delivered[2][1],/actual result/);
+      assert.deepEqual(await hook(next,'Bash'),{});
+    }
+    runner.shutdown();runner=undefined;
+  }
 }finally{
   await runner?.shutdown();
   rmSync(root,{recursive:true,force:true});
 }
 `;
   const result=spawnSync(process.execPath,['--experimental-test-module-mocks','--input-type=module','-e',driver],{
-    cwd:resolve(import.meta.dirname,'../..'),encoding:'utf8',timeout:6000,
+    cwd:resolve(import.meta.dirname,'../..'),encoding:'utf8',timeout:15000,
   });
   assert.equal(result.status,0,result.stderr||String(result.error));
 });
