@@ -129,8 +129,32 @@ export class RemoteJournal {
     }
     return rows.length;
   }
+  private wakeReply?: () => void;
+  private lastReply = 0;
+
+  // Called by the single exchange loop only after success. A reply may have
+  // arrived during the HTTP request. Keep a short window to batch its tail.
+  waitForPoll(sentThrough: number, interval: number): Promise<void> {
+    return new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timeout);
+        clearTimeout(batch);
+        this.wakeReply = undefined;
+        resolve();
+      };
+      const timeout = setTimeout(done, interval);
+      let batch: ReturnType<typeof setTimeout> | undefined;
+      this.wakeReply = () => { batch ??= setTimeout(done, 50); };
+      if (this.lastReply > sentThrough) this.wakeReply();
+    });
+  }
+
   emit(message: RunnerToHub) {
-    this.db.prepare('INSERT INTO outbox (payload,created_at) VALUES (?,?)').run(JSON.stringify(message),new Date().toISOString());
+    const row = this.db.prepare('INSERT INTO outbox (payload,created_at) VALUES (?,?)').run(JSON.stringify(message),new Date().toISOString());
+    if (message.type === 'event' && message.event.kind === 'assistant') {
+      this.lastReply = Number(row.lastInsertRowid);
+      this.wakeReply?.();
+    }
   }
   events(): Sequenced<RunnerToHub>[] {
     // Bound each HTTP batch by bytes too; a single large user question must still fit the hub limit.

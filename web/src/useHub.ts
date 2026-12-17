@@ -22,7 +22,7 @@ type FeedEventBatch = { event: HubEvent; task?: TaskView }[];
 type SubscribeEventBatch = (fn: (batch: FeedEventBatch) => void) => () => void;
 
 /** Hub state and the recent cross-task event feed, kept live over SSE. */
-export function useHub() {
+export function useHub(activeThread?: { readonly current: string | null }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const currentProjects=useRef(projects);currentProjects.current=projects;
   const [channels, setChannels] = useState<Map<string, Channel>>(new Map());
@@ -340,7 +340,9 @@ export function useHub() {
           if (!mapped) return;
           api.remember(source.id,mapped);
           batch.push(mapped);
-          if (!urgentFlush && (mapped.type === 'approval' || mapped.type === 'question')) {
+          const newPost = mapped.type === 'event' && mapped.event.task_id === activeThread?.current &&
+            (mapped.event.kind === 'user' || mapped.event.kind === 'assistant');
+          if (!urgentFlush && (newPost || mapped.type === 'approval' || mapped.type === 'question')) {
             clearTimeout(timer);
             urgentFlush = true;
             timer = setTimeout(flush, 0);
@@ -360,7 +362,7 @@ export function useHub() {
     void discoverSources(true).then(update,()=>{});
     return()=>{subscribed.current=false;refreshQueue.current.clear();unsubscribe();unsubscribeNotes();clearInterval(poll);
       for(const [id, es] of streams){cancelRecovery(id);es.close();}clearTimeout(timer);clearTimeout(projectTimer);};
-  }, [refresh, commitTasks, updateProject]);
+  }, [refresh, commitTasks, updateProject, activeThread]);
 
   const onEvent = useCallback((fn: (e: HubEvent, task?: TaskView) => void) => {
     listeners.current.add(fn);

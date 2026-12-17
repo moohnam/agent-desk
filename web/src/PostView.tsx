@@ -116,8 +116,9 @@ function samePost(a: Props, b: Props): boolean {
   if ((a.task?.engine ?? null) !== (b.task?.engine ?? null)) return false;
   if (a.task?.kind !== b.task?.kind) return false;
   if (a.speaker?.name !== b.speaker?.name || a.speaker?.avatar !== b.speaker?.avatar || a.speaker?.tag !== b.speaker?.tag) return false;
-  if ((a.task?.status === 'running') !== (b.task?.status === 'running')) return false;
-  if (x.event.payload.questions?.length && (a.task?.pending_asks !== b.task?.pending_asks || a.task?.queued !== b.task?.queued)) return false;
+  // Only AsyncChoices uses the running flag to decide whether to steer the current turn.
+  if (x.event.payload.questions?.length && ((a.task?.status === 'running') !== (b.task?.status === 'running')
+    || a.task?.pending_asks !== b.task?.pending_asks || a.task?.queued !== b.task?.queued)) return false;
   for (const k of ['model', 'approval', 'question', 'colId', 'selected', 'expanded', 'working', 'flash', 'inThread', 'unsettled', 'up', 'down', 'draft', 'picked', 'referenced', 'cuttingNote', 'subagents'] as const) {
     if (a[k] !== b[k]) return false;
   }

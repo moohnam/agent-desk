@@ -10,7 +10,7 @@ export function isCodePanelScenario(scenario: string) {
 
 /** Same-environment comparisons; small absolute tolerances cover frame scheduling jitter. */
 export function comparePerformance(scenario: string, before: Record<string, number>, after: Record<string, number>) {
-  const metrics = Object.hasOwn(panelMetrics,scenario) ? panelMetrics[scenario] : scenario === 'table-preview' ? ['openMs', 'pageMs', 'graphMs'] : isCodePanelScenario(scenario) ? ['openMs', 'fileMs', 'resizeMs', 'templatesMs'] : scenario === 'thread' ? ['settledMs'] : scenario === 'subagents' ? ['openMs', 'maxFrameGapMs', 'framesOver50ms'] : [
+  const metrics = scenario === 'thread-live' ? ['p95FrameMs', 'userMs', 'assistantMs'] : Object.hasOwn(panelMetrics,scenario) ? panelMetrics[scenario] : scenario === 'table-preview' ? ['openMs', 'pageMs', 'graphMs'] : isCodePanelScenario(scenario) ? ['openMs', 'fileMs', 'resizeMs', 'templatesMs'] : scenario === 'thread' ? ['settledMs'] : scenario === 'subagents' ? ['openMs', 'maxFrameGapMs', 'framesOver50ms'] : [
     'p95FeedbackMs', 'maxFrameGapMs', 'framesOver50ms',
     ...(scenario === 'columns' ? ['motionMs', 'p95MotionMs'] : []),
     ...(scenario === 'repeat' ? ['p95FirstMotionMs', 'p95TailMotionMs'] : []),
@@ -23,7 +23,7 @@ function compareMetrics(metrics: string[], before: Record<string, number>, after
     const previous = before[metric], current = after[metric];
     if (!Number.isFinite(previous) || !Number.isFinite(current) || previous < 0 || current < 0)
       throw new Error(`유효하지 않은 성능 지표: ${metric}`);
-    const tolerance = metric.endsWith('DomMs') ? 1 : metric === 'jsHeapBytes' ? 1024*1024 : metric === 'domNodes' ? 100 : metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs', 'pageMs', 'graphMs','editMs','saveMs','arrivalMs','approveMs','diffMs'].includes(metric) ? 17 : 0;
+    const tolerance = metric.endsWith('DomMs') ? 1 : metric === 'jsHeapBytes' ? 1024*1024 : metric === 'domNodes' ? 100 : metric === 'maxFrameGapMs' ? 8 : metric === 'framesOver50ms' ? 2 : /motion/i.test(metric) || ['p95FrameMs','p95VisibleMs','userMs','assistantMs','openMs', 'fileMs', 'resizeMs', 'templatesMs', 'p95PageMs', 'p95LatencyMs', 'pageMs', 'graphMs','editMs','saveMs','arrivalMs','approveMs','diffMs'].includes(metric) ? 17 : 0;
     const limit = Math.max(previous * 1.2, previous + tolerance);
     return { metric, previous, current, limit, passed: current <= limit };
   });
@@ -33,6 +33,21 @@ function compareMetrics(metrics: string[], before: Record<string, number>, after
 type Summary = { worst?: Record<string,number>; retained?: Record<string,number>; current: Record<string, number>; phases?: Record<string, Record<string, number>> };
 export function compareSummaries(scenario: string, before: Summary, after: Summary) {
   const overall = comparePerformance(scenario, before.current, after.current);
+  if (scenario === 'thread-live') {
+    const a = before.current, b = after.current;
+    if (!a.samples || a.samples !== b.samples) throw Error('기준 결과와 메시지 수가 다릅니다.');
+    for (const row of [a,b]) {
+      if (!Number.isInteger(row.visibleSamples) || row.visibleSamples < 1 || row.visibleSamples > row.samples)
+        throw Error('화면에 나타난 메시지 수가 유효하지 않습니다.');
+    }
+    const previous = a.samples - a.visibleSamples, current = b.samples - b.visibleSamples;
+    overall.checks.push({metric:'offscreen', previous, current, limit:previous, passed:current<=previous});
+    overall.passed &&= current <= previous;
+    if (previous || current) return {...overall, incomparable: ['p95VisibleMs']};
+    const visible = compareMetrics(['p95VisibleMs'], a, b);
+    overall.checks.push(...visible.checks);
+    overall.passed &&= visible.passed;
+  }
   for (const section of ['worst', 'retained'] as const) {
     const prev=before[section], next=after[section];
     if (!prev && !next) continue;

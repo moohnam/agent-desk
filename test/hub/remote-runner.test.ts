@@ -945,3 +945,37 @@ for(const offered of [false,true])test(`AGY forks recheck capability after downg
     assert.equal(exchange(true).commands.some(c=>c.value.type!=='auth'&&c.value.sessionId===sessionId),false,'an upgrade cannot replay a rejected fork');
   } finally {t.cleanup();}
 });
+
+test('remote replies wake successful polls, batch bursts and preserve journal order', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const journal = new RemoteJournal(':memory:');
+  t.after(() => journal.close());
+  const reply = () => journal.emit({type:'event',sessionId:'s',event:{kind:'assistant',text:'답변'}});
+  let polls = 0;
+  const wait = () => journal.waitForPoll(journal.eventAck,1000).then(()=>++polls);
+  const first = wait();
+  journal.emit({type:'busy',sessionId:'s',busy:true});
+  t.mock.timers.tick(600);
+  await Promise.resolve();
+  assert.equal(polls,0);
+  reply();
+  t.mock.timers.tick(49);
+  reply();
+  await Promise.resolve();
+  assert.equal(polls,0);
+  t.mock.timers.tick(1);
+  await first;
+  assert.deepEqual(journal.events().map(e=>e.seq),[1,2,3]);
+  reply(); // arrives while sending the first three
+  journal.acknowledge(3,3);
+  const second = wait();
+  t.mock.timers.tick(50);
+  await second;
+  journal.acknowledge(4,4);
+  const idle = wait();
+  t.mock.timers.tick(999);
+  await Promise.resolve();
+  assert.equal(polls,2);
+  t.mock.timers.tick(1);
+  await idle;
+});
