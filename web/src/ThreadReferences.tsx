@@ -3,7 +3,8 @@ import { ReadingPane, markReferenceScroll } from './ReadingPane.tsx';
 import { DocumentPreview } from './DocumentPreview.tsx';
 import { documentLinkKey, openLink } from './documentLinks.ts';
 import { ReferenceMoveButtons, ReferenceSection } from './ReferenceMoveButtons.tsx';
-import { ChevronUp, ChevronDown, ArrowUpRight, Bookmark, PanelLeftClose, X } from 'lucide-react';
+import { ReferenceSearch } from './ReferenceSearch.tsx';
+import { Search, ChevronUp, ChevronDown, ArrowUpRight, Bookmark, Maximize2, Minimize2, PanelLeftClose, X } from 'lucide-react';
 import { type RefObject, useImperativeHandle, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_LABEL, engineOf } from '../../shared/compose.ts';
 import { api } from './api.ts';
@@ -35,26 +36,27 @@ const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
 });
 
 /** Parse a long Markdown body only as its card approaches the reading viewport, then retain it. */
-const ReferenceBody = memo(function ReferenceBody({ visible, ...props }: { visible: boolean; event: HubEvent; task: TaskView; onError: (message: string) => void }) {
+const ReferenceBody = memo(function ReferenceBody({ visible, searching, ...props }: { searching:boolean; visible: boolean; event: HubEvent; task: TaskView; onError: (message: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(typeof IntersectionObserver === 'undefined' && visible);
   useEffect(() => {
     if (ready || !visible || !ref.current) return;
-    if (typeof IntersectionObserver === 'undefined') { setReady(true); return; }
+    if (searching || typeof IntersectionObserver === 'undefined') { setReady(true); return; }
     let alive = true;
     const observer = new IntersectionObserver(entries => {
       if (alive && entries.some(entry => entry.isIntersecting)) { setReady(true); observer.disconnect(); }
     }, { root: ref.current.closest('.reference-feed'), rootMargin: '300px' });
     observer.observe(ref.current);
     return () => { alive = false; observer.disconnect(); };
-  }, [ready, visible]);
+  }, [ready, visible, searching]);
   return <div className="reference-body" ref={ref}>{ready ? <ReferenceCard {...props} /> : <p className="muted">본문을 준비하고 있습니다…</p>}</div>;
 });
 
 export const ThreadReferences = memo(ThreadReferencesInner, (a, b) => !a.visible && !b.visible && a.task.id === b.task.id && a.ids === b.ids && a.files === b.files && a.order === b.order && a.fileFocus === b.fileFocus);
 
-function ThreadReferencesInner({ navigation, visible, task, ids, files, order, fileFocus, events, reload, onMove, onResolveFile, onRemoveFile, onRemove, onClear, onClose, onReveal, onError }: {
+function ThreadReferencesInner({ navigation, visible, expanded, onExpand, task, ids, files, order, fileFocus, events, reload, onMove, onResolveFile, onRemoveFile, onRemove, onClear, onClose, onReveal, onError }: {
   navigation: RefObject<((direction: -1 | 1) => void) | null>;
+  expanded: boolean; onExpand?: () => void;
   visible: boolean; files?: string[]; onRemoveFile: (href:string)=>void;
   onMove: (entry: ReferenceEntry, direction: -1 | 1) => void;
   onResolveFile: (href: string, identity: string | undefined) => void;
@@ -69,6 +71,34 @@ function ThreadReferencesInner({ navigation, visible, task, ids, files, order, f
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const feed = useRef<HTMLDivElement>(null);
+  const [query,setQuery]=useState<string|null>(null);
+  const searching=!!query?.trim();
+  const openSearch=()=>{
+    setQuery(q=>q??'');
+    feed.current?.parentElement?.querySelector<HTMLInputElement>('.pin-find input')?.select();
+  };
+  const closeSearch=()=>{
+    setQuery(null);
+    feed.current?.parentElement?.focus({preventScroll:true});
+  };
+  useLayoutEffect(()=>{
+    if(!visible){setQuery(null);return;}
+    const pane=feed.current!.parentElement!;
+    const key=(e:KeyboardEvent)=>{
+      if(e.defaultPrevented||e.isComposing)return;
+      if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.code==='KeyF'){
+        e.preventDefault();e.stopPropagation();openSearch();
+      }else if(e.key==='Escape'&&pane.querySelector('.pin-find')){
+        e.preventDefault();e.stopPropagation();closeSearch();
+      }
+    };
+    pane.addEventListener('keydown',key);
+    return ()=>pane.removeEventListener('keydown',key);
+  },[visible]);
+  useLayoutEffect(()=>{
+    const pane=feed.current?.parentElement;
+    if(expanded && pane && !pane.contains(document.activeElement))pane.focus({preventScroll:true});
+  },[expanded]);
   // Short cards at the end can share a scroll position. Keep the exact target until the user scrolls.
   const cursor = useRef<{card: HTMLElement; top: number} | null>(null);
   const rememberFocus = useCallback(() => {
@@ -154,20 +184,28 @@ function ThreadReferencesInner({ navigation, visible, task, ids, files, order, f
   const entries = useMemo(() => referenceOrder({ ids, files, order }), [ids, files, order]);
   const moveFile = useCallback((href: string, direction: -1 | 1) => onMove({ kind: 'file', href }, direction), [onMove]);
   const focusedLink = fileFocus ? documentLinkKey(fileFocus.href) : undefined;
-  return <ReadingPane visible={visible} label="고정한 글" feedRef={feed} header={<>
+  return <ReadingPane visible={visible} label="고정한 글" feedRef={feed}
+    toolbar={query!==null&&<ReferenceSearch feed={feed} query={query} change={setQuery} close={closeSearch}/>} header={<>
       <div><h2><Bookmark /> 고정한 글·문서 <span>{entries.length}</span></h2><p>{task.project_name}#{task.seq}</p></div>
+      <button className="icon-btn" aria-label="고정창 검색" title="고정창 검색 (⌘F / Ctrl+F)" aria-keyshortcuts="Meta+F Control+F" onClick={openSearch}><Search/></button>
       {entries.length > 1 && <span className="reference-navigation" onPointerDown={rememberFocus}>
         <button className="icon-btn" aria-label="이전 고정 항목" aria-keyshortcuts="[" title="이전 고정 항목 ([)" onClick={()=>step(-1)}><ChevronUp/></button>
         <button className="icon-btn" aria-label="다음 고정 항목" aria-keyshortcuts="]" title="다음 고정 항목 (])" onClick={()=>step(1)}><ChevronDown/></button>
       </span>}
       {(ids.length > 0 || !!files?.length) && <button className="link" onClick={onClear}>모두 해제</button>}
+      {onExpand && <button className="icon-btn" onClick={onExpand}
+        aria-keyshortcuts="Shift+F"
+        title={expanded ? '고정창 원래 크기로 (Shift+F 또는 Esc)' : '고정창 전체 화면으로 확대 (Shift+F)'}
+        aria-label={expanded ? '고정창 원래 크기로' : '고정창 전체 화면으로 확대'}>
+        {expanded ? <Minimize2 /> : <Maximize2 />}
+      </button>}
       <button className="icon-btn" title="고정한 글 창 닫기 · 선택은 유지" aria-label="고정한 글 창 닫기" onClick={onClose}><PanelLeftClose /></button>
     </>}>
       {error && <p className="error" role="alert">글을 불러오지 못했습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></p>}
       {ids.length === 0 && !files?.length && <p className="empty">스레드의 글에서 <Bookmark aria-label="고정" /> 버튼을 누르면 이곳에 차례로 쌓입니다.</p>}
       {entries.map((entry, index) => {
         const first = index === 0, last = index === entries.length - 1;
-        if (entry.kind === 'file') return <DocumentPreview key={`file:${entry.href}`} taskId={task.id} href={entry.href} visible={visible}
+        if (entry.kind === 'file') return <DocumentPreview searching={searching} key={`file:${entry.href}`} taskId={task.id} href={entry.href} visible={visible}
           focusRevision={fileFocus && focusedLink === documentLinkKey(entry.href) ? fileFocus.revision : 0}
           first={first} last={last} onMove={moveFile} onResolve={onResolveFile} onRemove={onRemoveFile} onError={onError}/>;
         const id = entry.id;
@@ -178,7 +216,7 @@ function ThreadReferencesInner({ navigation, visible, task, ids, files, order, f
           <button className="icon-btn" title="스레드에서 원문 보기" aria-label={`고정한 글 ${index + 1} 원문 보기`} onClick={actions.onReveal}><ArrowUpRight /></button>
           <button className="icon-btn" title="고정 해제" aria-label={`고정한 글 ${index + 1} 해제`} onClick={actions.onRemove}><X /></button>
         </div>
-        {originals.has(id) ? <ReferenceBody visible={visible} event={originals.get(id)!} task={task} onError={onError} />
+        {originals.has(id) ? <ReferenceBody searching={searching} visible={visible} event={originals.get(id)!} task={task} onError={onError} />
           : <p className="empty">{absent.has(id) ? <>원문을 찾을 수 없습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></> : error ? '불러오기를 다시 시도해 주세요.' : '원문을 불러오는 중…'}</p>}
       </ReferenceSection>; })}
   </ReadingPane>;

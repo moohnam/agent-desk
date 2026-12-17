@@ -150,6 +150,7 @@ export function App() {
   const [attachmentImage,setAttachmentImage] = useState<{image:AttachmentImage;fullscreen:boolean} | null>(null);
   useEffect(() => { setAttachmentImage(null); }, [threadTask]);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
+  const [expandedReferenceTask, setExpandedReferenceTask] = useState<string | null>(null);
   const [referenceTask, setReferenceTask] = useState<string | null>(null);
   /** The thread column sits right of this column (or last, when unset or deleted). */
   const [threadAfter, setThreadAfter] = useState<string | null>(null);
@@ -289,6 +290,7 @@ export function App() {
 
   const setDrawer = (open: boolean) => {
     if (detached) return;
+    if (open) setExpandedReferenceTask(null);
     if (!open) focusDrawer.current = false;
     setDrawerState(open);
     try { localStorage.setItem(DRAWER_KEY, open ? '1' : '0'); } catch { /* ignore */ }
@@ -676,6 +678,11 @@ export function App() {
   const documentOverlay = !canReference && (!!detached || phone || !!references.files?.length || codeVisible);
   const canRead = canReference || documentOverlay;
   const referencesVisible = !attachmentImage && !codeVisible && canRead && references.open && !!threadTask && hub.tasks.has(threadTask);
+  const referencesExpanded = referencesVisible && canReference && expandedReferenceTask === threadTask;
+  const overlayReading = referencesExpanded || (documentOverlay && (referencesVisible || codeVisible));
+  useLayoutEffect(() => {
+    if (!referencesExpanded && expandedReferenceTask) setExpandedReferenceTask(null);
+  }, [referencesExpanded, expandedReferenceTask]);
   // The subagent pane takes the same place: opening the pinned posts or the code view closes it.
   const subagentsVisible = !attachmentImage && !!subagentTask && subagentTask === threadTask && canReference && !codeVisible && !referencesVisible
     && hub.tasks.has(subagentTask);
@@ -1355,6 +1362,7 @@ export function App() {
    * `from`: the column the post was picked in, so the thread opens beside it.
    */
   const replyTo = (taskId: string, from?: string) => {
+    if (referencesExpanded) flushSync(() => setExpandedReferenceTask(null));
     if (hub.tasks.get(taskId)?.source === 'external') {
       const q = questionOf(taskId);
       if (q) answerQuestion(taskId, q);
@@ -1722,6 +1730,20 @@ export function App() {
     setToast('검색을 컬럼으로 저장했습니다.');
   };
 
+  const toggleReferenceSize = () => {
+    if (!canReference || !threadTask) return;
+    if (referencesExpanded) { setExpandedReferenceTask(null); return; }
+    if (!references.ids.length && !references.files?.length) {
+      setToast('고정한 항목이 없습니다. 글을 고정하거나 파일 링크를 여세요.');
+      return;
+    }
+    if (drawer) setDrawer(false);
+    if (!referencesVisible) {
+      setActive(threadSlot(threadAfter));
+      references.show(true);
+    }
+    setExpandedReferenceTask(threadTask);
+  };
   const toggleReferences = () => {
     if (attachmentImage) { setAttachmentImage(null); references.show(true); return; }
     if (codeVisible) { closeCode(); references.show(true); return; }
@@ -1838,7 +1860,10 @@ export function App() {
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
       closeCode: codeVisible ? closeFilePane : subagentsVisible ? closeSubagents : undefined,
       stepReference: referencesVisible && !drawerOverlays ? referenceNavigation.current ?? undefined : undefined,
-      closeReferences: referencesVisible ? closeFilePane : undefined,
+      referencesExpanded,
+      toggleReferenceSize: canReference && !attachmentImage && !codeVisible && !subagentsVisible && !drawerOverlays &&
+        (referencesVisible || activeCol?.id === THREAD) ? toggleReferenceSize : undefined,
+      closeReferences: referencesExpanded ? () => setExpandedReferenceTask(null) : referencesVisible ? closeFilePane : undefined,
       toggleSubagents: subagentsShown ? toggleSubagents : undefined,
       subagentPane: subagentsVisible ? subagentKeys : undefined,
       setWidth, widthOf, toggleReferences: codeVisible ? closeFilePane : canRead ? toggleReferences : undefined,
@@ -1847,10 +1872,18 @@ export function App() {
     const onKey = (ev: KeyboardEvent) => onDeckKey(ev, keys);
     const onDocumentKey = (event: MessageEvent) => {
       const type = event.data?.type;
-      if (!referencesVisible || (type !== 'desk-document-escape' && type !== 'desk-document-step')) return;
+      if (!referencesVisible || (type !== 'desk-document-escape' && type !== 'desk-document-step' && type !== 'desk-document-expand' && type !== 'desk-document-find')) return;
       const frame = [...document.querySelectorAll<HTMLIFrameElement>('.thread-references:not([inert]) iframe[data-selection-task]')]
         .find(frame => frame.contentWindow === event.source);
       if (!frame || document.activeElement !== frame || !frame.getClientRects().length || frame.closest('[inert]')) return;
+      if(type==='desk-document-find'){
+        frame.dispatchEvent(new KeyboardEvent('keydown',{key:'f',code:'KeyF',ctrlKey:true,bubbles:true,cancelable:true}));
+        return;
+      }
+      if (type === 'desk-document-expand') {
+        frame.dispatchEvent(new KeyboardEvent('keydown', {key:'F', code:'KeyF', shiftKey:true, bubbles:true, cancelable:true}));
+        return;
+      }
       // Bubble through the same selection/menu handlers before the deck closes its reading pane.
       const key = type === 'desk-document-escape' ? 'Escape' : event.data.key;
       if (key === 'Escape' || key === '[' || key === ']')
@@ -2170,7 +2203,7 @@ export function App() {
         decisionStates={queueDecisionStates} onAllow={a => allow(a, true)} onDeny={a => beginDeny(a, true)}
         onOpen={openQueueItem} onFocus={setQueueActive} />}
 
-      <div className={`workspace${detached && search == null && !(attachmentImage || referencesVisible || codeVisible || subagentsVisible) ? ' thread-only' : ''}${documentOverlay&&(referencesVisible||codeVisible)?' document-overlay':''}`} ref={workspaceRef}>
+      <div className={`workspace${detached && search == null && !(attachmentImage || referencesVisible || codeVisible || subagentsVisible) ? ' thread-only' : ''}${overlayReading?' document-overlay':''}`} ref={workspaceRef}>
         {!hub.removalsReady && <p className="empty" role="status">삭제 처리 상태를 확인하고 있습니다…</p>}
         {drawer && (
           <ComposeDrawer projects={hub.projects} tasks={taskList} inputRef={composeRef}
@@ -2188,10 +2221,12 @@ export function App() {
         <div className="deck-space" inert={drawerOverlays && !attachmentImage}>
         {attachmentImage && <AttachmentImagePane key={attachmentImage.image.id} image={attachmentImage.image} fullscreen={attachmentImage.fullscreen || phone} onClose={() => setAttachmentImage(null)} />}
         {canRead && threadTaskView && (referencesVisible || (referenceTask === threadTask && (references.ids.length > 0 || !!references.files?.length))) && <ThreadReferences navigation={referenceNavigation} key={threadTaskView.id} task={threadTaskView}
-          visible={referencesVisible}
+          visible={referencesVisible} expanded={referencesExpanded}
+          onExpand={canReference ? toggleReferenceSize : undefined}
           ids={references.ids} files={references.files} order={references.order} fileFocus={references.fileFocus} onMove={references.move} onResolveFile={references.resolveFile}
           onRemoveFile={references.removeFile} events={threadEvents} reload={hub.synced} onRemove={references.toggle} onClear={references.clear}
           onClose={closeFilePane} onReveal={(id) => {
+            setExpandedReferenceTask(null);
             if (documentOverlay) references.show(false);
             openThread(threadTaskView.id, { post: id });
           }} onError={setToast} />}
@@ -2228,7 +2263,7 @@ export function App() {
         </div>
         {floatThread && threadIdx >= 0 && (
           // Covering the whole workspace, the thread steps aside (keeping its place) while the focus is in the deck.
-          <div inert={drawerOverlays || documentOverlay && (referencesVisible || codeVisible)} className={`thread-split${paneCover ? ` cover${activeCol?.id === THREAD ? '' : ' away'}` : ''}`}
+          <div inert={drawerOverlays || overlayReading} className={`thread-split${paneCover ? ` cover${activeCol?.id === THREAD ? '' : ' away'}` : ''}`}
             style={paneCover ? undefined : { flexBasis: paneWidth }}>
             {!paneCover && (!detached || referencesVisible || codeVisible || subagentsVisible) && <SplitHandle split={split} onResize={resizeSplit} />}
             {renderColumn(deck[threadIdx], threadIdx)}

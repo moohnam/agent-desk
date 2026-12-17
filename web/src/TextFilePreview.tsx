@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useFindSource, mountedMatch } from './referenceFind.ts';
 import hljs from 'highlight.js/lib/common';
 import type { PreviewResult, TextPreviewPage } from '../../shared/file-preview.ts';
 import './text-file-preview.css';
@@ -22,7 +23,7 @@ export function prettyJson(source:string) {
 const ROW=21;
 // Browsers clamp scrollable heights. Map a bounded scrollbar onto all source rows.
 const MAX_SCROLL_HEIGHT=8_000_000;
-export function TextFilePreview({preview}:{preview:PreviewResult}) {
+export function TextFilePreview({preview,searching}:{preview:PreviewResult;searching?:boolean}) {
   const [page,setPage]=useState<TextPreviewPage>(preview.page!);
   const [pretty,setPretty]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState('');
   const [top,setTop]=useState(0),[height,setHeight]=useState(500);
@@ -85,6 +86,25 @@ export function TextFilePreview({preview}:{preview:PreviewResult}) {
     }catch(error){if(active.current)setError(error instanceof Error?error.message:String(error));}
     finally{if(active.current)setLoading(false);}
   };
+  useLayoutEffect(()=>{
+    if(searching&&page.before&&!loading&&!error)void earlier();
+  },[searching,page,loading,error]);
+  useFindSource(root,({pattern,add})=>{
+    for(const [i,line] of lines.entries()){
+      let n=0;
+      for(const _ of line.matchAll(pattern)){
+        const occurrence=n++;
+        if(!add(async signal=>{
+          const el=root.current!;
+          el.scrollTop=(i*ROW-height/2)/scale;
+          setTop(el.scrollTop);
+          const number=(pretty?1:page.firstLine)+i;
+          return mountedMatch(()=>el.querySelector('[data-line="'+number+'"] code'),pattern,occurrence,signal);
+        }))return;
+      }
+    }
+    if(page.before)throw Error('앞부분 로딩 중');
+  },[lines,height,scale,page,pretty]);
   return <div className="text-file-preview">
     <div className="text-file-tools">
       {preview.format==='json'&&<><button type="button" className="btn" aria-pressed={!pretty} onClick={()=>{setPretty(false);if(root.current)root.current.scrollTop=0;setTop(0);}}>원문</button>

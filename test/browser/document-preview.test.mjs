@@ -712,6 +712,7 @@ test('모바일에서 문서를 닫은 뒤 고정창 버튼으로 다시 읽는�
  const p=await browser.newPage();p.setDefaultTimeout(5000);await p.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
  await p.goto(f.origin);const link='[data-col="phone"] a.local-link';await p.waitForSelector(link);await p.tap(link);
  await p.waitForFunction(()=>[...document.querySelectorAll('.document-card h2')].some(e=>e.textContent==='모바일 문서 본문'));
+ assert.equal(await p.$('[aria-label="고정창 전체 화면으로 확대"]'),null);
  await p.tap('[aria-label="고정한 글 창 닫기"]');
  await p.waitForSelector('.thread-references',{hidden:true});
  await p.tap('[aria-label="고정한 글 창"]');
@@ -1398,6 +1399,57 @@ test('pinned HTML fits its document on load and after width changes without relo
  }finally{await browser?.close();await f.close()}
 });
 
+test('pinned pane expands in place and restores the split on Escape', async()=>{
+ const f=await fixture();let browser;
+ try{
+  f.state.html='<!doctype html><details><summary>내용</summary>본문</details>';
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
+  await page.waitForSelector('.document-card iframe');
+  const frame=await frameOf(page);
+  await frame.waitForSelector('summary');
+  await frame.click('summary');
+  const expand='[aria-label="고정창 전체 화면으로 확대"]',restore='[aria-label="고정창 원래 크기로"]';
+  const width=()=>page.$eval('.thread-references',e=>e.getBoundingClientRect().width);
+  const initial=await width();
+  for(const byKey of [false,'Enter','Space','Escape']){
+   await page.click(expand);
+   await page.waitForSelector(restore);
+   assert.ok(await width()>initial+100);
+   assert.ok(await page.evaluate(()=>document.querySelector('.thread-split').inert && document.querySelector('.thread-references').offsetWidth>=document.querySelector('.workspace').clientWidth-20));
+   if(byKey)await page.keyboard.press(byKey);else await page.click(restore);
+   await page.waitForSelector(expand);
+   assert.equal(await width(),initial);
+   assert.ok(await frame.$eval('details',e=>e.open));
+  }
+  const interrupts=[];
+  page.on('request',req=>{if(req.url().endsWith('/interrupt'))interrupts.push(req.url())});
+  await page.click(expand);
+  await page.keyboard.press('s');
+  await page.keyboard.press('r');
+  await page.keyboard.press('s');
+  await page.waitForFunction(()=>document.activeElement.matches('.reply-box textarea') && document.activeElement.value==='s');
+  assert.deepEqual(interrupts,[]);
+  await page.setViewport({width:1280,height:1000});
+  await page.click(expand);
+  const checkComposer=async()=>{
+    await page.keyboard.press('i');
+    await page.waitForFunction(()=>{
+      const el=document.activeElement, r=el.getBoundingClientRect();
+      return el.closest('.compose') && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.compose');
+    });
+    await page.keyboard.press('Escape');
+  };
+  await checkComposer();
+  await page.waitForSelector(expand,{visible:true});
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.thread-references',{hidden:true});
+  await checkComposer();
+ }finally{await browser?.close();await f.close()}
+});
+
 test('pinned documents follow content overflow and navigate in card order', async()=>{
  const f=await fixture();let browser;
  try{
@@ -1493,4 +1545,56 @@ test('pinned card menus move, reveal and unpin the clicked item and preserve fil
   await page.waitForSelector(post+':focus');
   assert.equal(await page.$eval(post,e=>e.dataset.reference),id);
  }finally{await browser?.close();await f.close();}
+});
+
+test('pinned search spans static HTML, virtual text, paginated tables, Markdown and PDF',async()=>{
+ const f=await fixture();let browser;
+ try{
+  f.state.html='<details><summary>Title</summary><div style="display:none">Needle</div></details><div id="inner" style="height:100px;overflow:auto"><p style="height:1200px">top</p><p><span style="display:contents">Needle HTML</span></p></div>';
+  f.state.texts['sample.pdf']=tinyPdf(0,1,{streams:['BT /F1 20 Tf 40 150 Td (first) Tj ET','BT /F1 20 Tf 40 150 Td (Nee) Tj 0 -30 Td (dle) Tj 0 -30 Td (Needle) Tj ET']});
+  f.state.texts['notes.md']='**Nee**dle markdown';
+  f.state.texts['long.txt']='nothing\n'.repeat(900)+'Needle TXT';
+  f.state.texts['rows.csv']='value,n\n'+ 'nothing,1\n'.repeat(123)+'Needle,2';
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(6000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  const chord=async mod=>{await page.keyboard.down(mod);await page.keyboard.press('KeyF');await page.keyboard.up(mod)};
+  for(const href of ['report.html','notes.md','long.txt','rows.csv','sample.pdf']){
+    await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+    await page.waitForSelector('.document-card[data-selection-source="'+href+'"]');
+    if(href==='report.html'){
+      await page.waitForSelector(".document-card iframe");
+      const frame=await frameOf(page);
+      await frame.waitForSelector('#inner');await frame.click('#inner');
+      await chord('Shift');
+      await page.waitForSelector('[aria-label="고정창 원래 크기로"]');
+      await chord('Control');
+      await page.waitForSelector('.pin-find input');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.pin-find',{hidden:true});
+      await chord('Shift');
+      await page.waitForSelector('[aria-label="고정창 전체 화면으로 확대"]');
+    }
+  }
+  await page.click('[aria-label="고정창 검색"]');
+  await page.keyboard.type('needle');
+  const status=text=>page.waitForFunction(text=>document.querySelector('.pin-find span')?.textContent===text,{},text);
+  await status('1/5');
+  await page.waitForFunction(()=>document.querySelector('.pdf-preview .textLayer')?.textContent.includes('Needle'));
+  await page.waitForFunction(()=>[...CSS.highlights.get('pin-current')??[]][0]?.startContainer.parentElement.textContent==='Needle');
+  await page.keyboard.press('Enter');await status('2/5');
+  await page.waitForFunction(()=>document.querySelector('.document-card tbody')?.textContent.includes('Needle'));
+  await page.keyboard.press('Enter');await status('3/5');
+  await page.waitForSelector('.text-file-line[data-line="901"]');
+  await page.keyboard.press('Enter');await status('4/5');
+  await page.waitForFunction(()=>[...CSS.highlights.get('pin-current')??[]][0]?.startContainer.parentElement.closest('strong'));
+  await page.keyboard.press('Enter');await status('5/5');
+  await (await frameOf(page)).waitForFunction(()=>getSelection().toString()==='Needle'&&document.getElementById('inner').scrollTop>0);
+  await chord('Meta');
+  await page.keyboard.type('[.*');
+  await status('결과 없음');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.$('.pin-find'),null);
+  assert.equal(f.state.activations,0);
+ }finally{await browser?.close();await f.close()}
 });
