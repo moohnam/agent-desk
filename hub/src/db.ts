@@ -207,6 +207,12 @@ CREATE INDEX IF NOT EXISTS event_assistant_stream ON event(session_id, json_extr
   WHERE kind='assistant' AND json_valid(payload_json) AND json_extract(payload_json, '$.streamId') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS event_turn_input ON event(task_id, session_id, id DESC)
   WHERE kind='user' AND json_valid(payload_json) AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1;
+CREATE INDEX IF NOT EXISTS event_async_answers ON event(task_id, id,
+  json_extract(payload_json, '$.async_question_id'), json_type(payload_json, '$.async_question_id'),
+  COALESCE(json_extract(payload_json, '$.async_question_watermark'), id))
+  WHERE kind='user' AND json_valid(payload_json) AND json_type(payload_json)='object' AND json_type(payload_json, '$.request') IS NULL;
+CREATE INDEX IF NOT EXISTS event_async_questions ON event(task_id, session_id, id)
+  WHERE kind='assistant' AND json_valid(payload_json) AND json_array_length(payload_json, '$.questions') > 0;
 CREATE TABLE IF NOT EXISTS subagent (
   session_id TEXT NOT NULL, id TEXT NOT NULL, task_id TEXT NOT NULL, status TEXT NOT NULL,
   detailed INTEGER NOT NULL, listed INTEGER NOT NULL, info_json TEXT NOT NULL,
