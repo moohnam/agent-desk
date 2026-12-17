@@ -57,6 +57,8 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
   { title: '고정창·코드뷰', keys: [
     ['[ / ]', '이전 / 다음 고정 항목', '고정창이 열려 있을 때 글과 문서를 표시 순서대로 이동합니다.'],
     ['Ctrl ;', '고정 글·문서 창 열기 / 닫기', '스레드에 입력하는 중에도 사용할 수 있습니다.'],
+    ['⌘F / Ctrl+F', '고정창 검색', '고정창 안에서 고정한 글과 문서를 모두 찾습니다. Enter는 다음, Shift+Enter는 이전 결과, Esc는 검색 닫기입니다.'],
+    ['Shift + F', '고정창 확대 / 복원', '스레드를 옆에 띄운 넓은 화면에서 사용합니다. 고정창이 닫혀 있으면 바로 확대하고, Esc로 원래 크기로 돌아갑니다.'],
     ['f', '선택한 스레드 글 고정 / 해제', '스레드를 오른쪽에 나눠 볼 때 사용합니다. 보기 방식은 설정에서 바꿀 수 있습니다.'],
     ['[ / ] · n / p', '코드뷰에서 이전 / 다음 파일 · 변경 구간', '코드뷰에 포커스가 있을 때 덱의 n(거절)·p(고정)보다 우선합니다. 줄은 드래그나 줄 앞 기호에서 Enter로 고르고 Shift로 범위를 늘립니다.'],
     ['b', '서브 에이전트·백그라운드 창 열기 / 닫기', '스레드에서 h로 창의 컬럼에 들어가 덱처럼 h/l·j/k·o·</>를 씁니다.'],
@@ -157,6 +159,8 @@ export interface DeckKeyContext {
   stepReference?: (direction: -1 | 1) => void;
   toggleReferences?: () => void;
   closeCode?: () => void;
+  referencesExpanded?: boolean;
+  toggleReferenceSize?: () => void;
   closeReferences?: () => void;
   /** Opens or closes the subagent pane beside the thread. */
   toggleSubagents?: () => void;
@@ -218,6 +222,10 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       if (close) { ev.preventDefault(); close(); }
       return;
     }
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target instanceof Element &&
+        ev.target.closest('.thread-references button')) return;
+    if (c.referencesExpanded && !help && !queueActive && !references &&
+        !['[', ']', 'r', 'i', 'a', '/', '?', 'F'].includes(key)) return;
     if (references) {
       if (!help && threadTask && c.toggleReferences) {
         ev.preventDefault();
@@ -258,6 +266,11 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       return;
     }
 
+    if (ev.shiftKey && ev.code === 'KeyF' && c.toggleReferenceSize) {
+      ev.preventDefault();
+      if (!ev.repeat) c.toggleReferenceSize();
+      return;
+    }
     if (c.stepReference && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey &&
         (key === '[' || key === ']')) {
       ev.preventDefault();

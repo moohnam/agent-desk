@@ -1,3 +1,4 @@
+import { useFindSource, mountedMatch } from './referenceFind.ts';
 import { Select } from './Select.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
@@ -77,7 +78,7 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
     if(!pdf||!canvas.current||!layer.current)return;
     let alive=true,render:RenderTask|undefined,textLayer:TextLayer|undefined;
     setBusy(true);setPageText('');setError('');
-    const target=canvas.current,container=layer.current;container.replaceChildren();
+    const target=canvas.current,container=layer.current;delete container.dataset.rendered;container.replaceChildren();
     void (async()=>{
       const documentPage=await pdf.getPage(page);if(!alive)return;
       const viewport=documentPage.getViewport({scale:zoom});
@@ -91,7 +92,7 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
       const text=textOf(content);textCache.current.set(page,text);setPageText(text);
       textLayer=new TextLayer({textContentSource:content,container,viewport});
       await Promise.all([render.promise,textLayer.render()]);
-      if(alive){setBusy(false);scroll.current?.scrollTo(0,0);}
+      if(alive){container.dataset.rendered=String(page);setBusy(false);scroll.current?.scrollTo(0,0);}
     })().catch(reason=>{if(alive){setBusy(false);setError(reason instanceof Error?reason.message:'PDF 페이지를 표시하지 못했습니다.');}});
     return()=>{alive=false;render?.cancel();textLayer?.cancel();};
   },[pdf,page,zoom]);
@@ -128,6 +129,25 @@ export default function PdfPreview({url,onNotice}:{url:string;onNotice:(message:
     if (page===target && layer.current && scroll.current) revealMatch(layer.current,scroll.current);
     setPage(target);
   };
+  useFindSource(scroll,async({pattern,signal,add})=>{
+    if(!pdf)throw Error('PDF 로딩 중');
+    for(let number=1;number<=pdf.numPages&&!signal.aborted;number++){
+      let text=textCache.current.get(number);
+      if(text===undefined){
+        text=textOf(await (await pdf.getPage(number)).getTextContent());
+        if(signal.aborted)return;
+        textCache.current.set(number,text);
+      }
+      let n=0;
+      for(const _ of text.matchAll(pattern)){
+        const occurrence=n++;
+        if(!add(async active=>{
+          setPage(number);
+          return mountedMatch(()=>layer.current?.dataset.rendered===String(number)?layer.current:null,pattern,occurrence,active);
+        }))return;
+      }
+    }
+  },[pdf]);
   return <div className="pdf-preview">
     <div className="media-preview-tools" role="group" aria-label="PDF 페이지와 확대">
       <button className="btn" disabled={!pdf||page===1} onClick={()=>setPage(value=>value-1)} aria-label="PDF 이전 페이지">이전</button>

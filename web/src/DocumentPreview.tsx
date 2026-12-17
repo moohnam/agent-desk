@@ -28,8 +28,8 @@ function saveScript(scope:string,version?:string) {
   try { if (version) localStorage.setItem(scriptKey(scope), version); else localStorage.removeItem(scriptKey(scope)); } catch { /* Private storage is optional. */ }
 }
 type PreviewRequest = {revision:number;refresh:boolean};
-export const DocumentPreview = memo(function DocumentPreview({taskId,href,visible,focusRevision=0,first,last,onMove,onResolve,onRemove,onError}: {
-  taskId:string; href:string; visible:boolean; focusRevision?:number; first:boolean; last:boolean;
+export const DocumentPreview = memo(function DocumentPreview({taskId,href,visible,searching,focusRevision=0,first,last,onMove,onResolve,onRemove,onError}: {
+  taskId:string; href:string; visible:boolean; searching?:boolean; focusRevision?:number; first:boolean; last:boolean;
   onMove:(href:string,direction:-1|1)=>void; onResolve:(href:string,identity:string|undefined)=>void;
   onRemove:(href:string)=>void; onError:(message:string)=>void;
 }) {
@@ -64,6 +64,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
   },[scope,focusRevision,visible]);
   useEffect(()=>{
     if(!visible||frameReady||!ref.current)return;
+    if(searching)setReady(true);
     if(typeof IntersectionObserver==='undefined'){setReady(true);setFrameReady(true);return;}
     let alive=true;
     const observer=new IntersectionObserver(entries=>{
@@ -72,7 +73,7 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     },{root:ref.current.closest('.reference-feed'),rootMargin:'100px'});
     observer.observe(ref.current);
     return()=>{alive=false;observer.disconnect();};
-  },[visible,frameReady]);
+  },[visible,frameReady,searching]);
   useEffect(()=>{
     if(!ready)return;
     const controller=new AbortController();let alive=true;
@@ -172,16 +173,16 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
         <button type="button" className="btn" onClick={remove}>취소</button>
       </div>
     </div>}
-    {preview?.kind==='html'&&frameReady&&(runningScript
+    {preview?.kind==='html'&&(frameReady||(searching&&!runningScript))&&(runningScript
       ? <InteractiveDocument key={preview.url} id={preview.url.split('/')[2]} version={preview.scriptVersion!} title={preview.name} taskId={taskId} href={href}
           onChanged={changed} onFailure={setScriptError}/>
-      : <iframe title={preview.name} data-selection-task={taskId} data-selection-source={href} src={preview.url} sandbox="allow-scripts" referrerPolicy="no-referrer" className="document-frame"/>)}
-    {preview?.kind==='html'&&!frameReady&&<div className="document-frame"/>}
+      : <iframe data-static-preview="" title={preview.name} data-selection-task={taskId} data-selection-source={href} src={preview.url} sandbox="allow-scripts" referrerPolicy="no-referrer" className="document-frame"/>)}
+    {preview?.kind==='html'&&!frameReady&&(!searching||runningScript)&&<div className="document-frame"/>}
     {preview?.kind==='table'&&<TablePreview key={preview.url} text={preview.text??''} separator={/\.tsv$/i.test(preview.name)?'\t':','}/>}
-    {preview?.kind==='text'&&preview.page&&<TextFilePreview key={preview.url} preview={preview}/>}
+    {preview?.kind==='text'&&preview.page&&<TextFilePreview searching={searching} key={preview.url} preview={preview}/>}
     {preview?.kind==='markdown'&&<div className={'body md ' + reading}><Markdown text={preview.text??''} resourceBase={preview.url} taskId={taskId} linkBase={href}
       onLocalLink={snapshot?()=>onError('이 버전의 연결 파일은 코드뷰에서 직접 선택해 주세요.'):openLink} onNotice={onError}/></div>}
-    {preview?.kind==='pdf'&&frameReady&&<Suspense fallback={<p className="muted" role="status">PDF 뷰어를 불러오는 중…</p>}><PdfPreview key={preview.url} url={preview.url} onNotice={onError}/></Suspense>}
+    {preview?.kind==='pdf'&&(frameReady||searching)&&<Suspense fallback={<p className="muted" role="status">PDF 뷰어를 불러오는 중…</p>}><PdfPreview key={preview.url} url={preview.url} onNotice={onError}/></Suspense>}
     {preview?.kind==='image'&&frameReady&&<ImagePreview key={preview.url} url={preview.url} name={preview.name}/>}
   </ReferenceSection>;
 });
