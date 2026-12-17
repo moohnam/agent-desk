@@ -2963,7 +2963,7 @@ test('Enter sending is opt-in and preserves existing editor behavior', { timeout
         if (path === '/api/skills') return void req.respond({status:200,contentType:'application/json',
           body:JSON.stringify([{name:'slack-recent-thread',description:'최근 스레드'}])});
         if (req.method()==='POST' && path.endsWith('/messages')) {
-          sends.push(JSON.parse(req.postData()).text.trimEnd());
+          sends.push(JSON.parse(req.postData()).text);
           return void req.respond({status:200,contentType:'application/json',body:'{"task_id":"t0"}'});
         }
         void req.continue();

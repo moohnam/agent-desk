@@ -15,6 +15,7 @@ test('message links reveal old cards, preserve drafts, reject stale navigation, 
     if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"source":"","connected":true}\n\n');return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
+      if(url.pathname==='/api/skills')body=[{name:'slack-recent-thread',description:'최근 스레드'}];
       if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
         requests.push(url.search);
@@ -48,7 +49,7 @@ test('message links reveal old cards, preserve drafts, reject stale navigation, 
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,text);
       el.dispatchEvent(new Event('input',{bubbles:true}));
     },value);
-    for(const input of [oversize,'> '.repeat(33)+'#auto']) {
+    for(const input of [oversize,'> '.repeat(33)+'#auto','> '.repeat(33)+'#slack','> '.repeat(33)+'#Slack']) {
       await editReply(input);
       await page.waitForSelector('.reply-box .reply-note.warn');
       assert.ok(await page.$eval('.reply-box button.primary',el=>el.disabled));
