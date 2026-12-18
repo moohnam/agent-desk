@@ -43,6 +43,7 @@ export class ClaudeHandoff {
   get draining() { return this.retiring; }
   set draining(value:boolean) {
     this.retiring=value;
+    if (value) this.onPendingChange=undefined;
     if (value) {
       // A start may precede the switch while its first snapshot is still in flight.
       if (!this.current.size) this.waitForNotices();
@@ -84,10 +85,13 @@ export class ClaudeHandoff {
   update?: (result?: SubagentInfo) => void;
   stop?: () => void;
   tasks: BackgroundTask[] = [];
+  get pendingStart() {
+    return !this.disposed && !this.draining && [...this.starting.values()].some(t=>t.is_backgrounded);
+  }
   get ready() {
-    if (this.disposed || this.draining) return false;
+    if (this.disposed || this.draining || [...this.starting.values()].some(t=>t.is_backgrounded && !transferable(t))) return false;
     // A confirmed background start can precede even the first SDK snapshot.
-    return this.eligible || (!this.tasks.length && [...this.starting.values()].some(t=>t.is_backgrounded));
+    return this.eligible || (!this.tasks.length && this.pendingStart);
   }
   get complete() { return !this.tasks.length; }
   owns(id:string) { return this.runs.has(id); }
@@ -101,6 +105,13 @@ export class ClaudeHandoff {
   }
 
   private starting=new Map<string,Start>();
+  onPendingChange?:()=>void;
+  private retireStart(id:string,run?:string) {
+    const task=this.starting.get(id);
+    if (!task || (run && task.run_id && task.run_id!==run)) return;
+    this.starting.delete(id);
+    if (task.is_backgrounded && !this.draining) this.onPendingChange?.();
+  }
   private adopt(t:SnapshotTask|Start) {
     if (this.disposed || !transferable(t) || this.owns(t.task_id)) return false;
     this.runs.set(t.task_id,t.run_id);
@@ -112,18 +123,21 @@ export class ClaudeHandoff {
   }
   trackStart(m:Start|Extract<SDKMessage,{subtype:'task_updated'}>) {
     if (this.disposed || this.owns(m.task_id)) return;
-    if (m.subtype==='task_started' && transferable(m)) {
+    if (m.subtype==='task_started' && !m.ambient && !m.skip_transcript) {
       this.starting.set(m.task_id,{...m,prompt:undefined,description:m.description.slice(0,500)});
       if (this.starting.size>256) this.starting.delete(this.starting.keys().next().value!);
     }
     const task=this.starting.get(m.task_id);
     if (!task || (task.run_id && m.run_id && task.run_id!==m.run_id)) return;
     if (m.subtype==='task_updated' && m.patch.status && !['pending','running'].includes(m.patch.status)) {
-      this.starting.delete(m.task_id);
+      this.retireStart(m.task_id,m.run_id);
       return;
     }
     if (m.subtype==='task_updated' ? m.patch.is_backgrounded : m.is_backgrounded) {
-      if (!this.draining) this.starting.set(m.task_id,{...task,is_backgrounded:true});
+      if (!this.draining) {
+        this.starting.set(m.task_id,{...task,is_backgrounded:true});
+        this.onPendingChange?.();
+      }
       else if (this.adopt(task)) this.update?.();
     }
   }
@@ -160,7 +174,7 @@ export class ClaudeHandoff {
   }
 
   finish(m:Notice, readTail:(path:string)=>Promise<string|undefined>) {
-    this.starting.delete(m.task_id);
+    this.retireStart(m.task_id,m.run_id);
     if (!this.owns(m.task_id) || this.results.has(m.task_id) || this.disposed) return;
     const run=this.runs.get(m.task_id);
     if (run && run!==m.run_id) return;

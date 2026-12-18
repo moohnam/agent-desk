@@ -56,7 +56,7 @@ const effectiveBusy = (e: Entry) => e.live.busy || e.pendingSends.size > 0;
 const hasQueuedInput = (e:Entry) => e.quotaInputs?.some(item=>item.input);
 const quotaPending = (e?:Entry) => !!e && (!!e.autoHandoff || !!e.quotaInputs?.length || (e.quotaUntil??0)>Date.now());
 const quiet = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length;
-const idle = (e: Entry) => quiet(e) && !e.live.background?.length && !e.inherited;
+const idle = (e: Entry) => quiet(e) && !e.live.background?.length && !e.commands?.pendingStart && !e.inherited;
 const canDrain = (e:Entry) => quiet(e) && !e.inherited && !!e.commands?.ready && !!e.adapter &&
   !!e.resumeCommand?.resume && !e.resumeCommand.fork && !e.quotaInputs?.some(i=>i.restart) &&
   (!!e.quotaRetry || hasQueuedInput(e));
@@ -697,7 +697,12 @@ export class Runner {
             ...(profileId && {claudeConfigDir:this.profiles.directory(profileId)}),
             sessionId: cmd.sessionId, cwd: cmd.cwd, prompt: cmd.prompt, requestInputId: cmd.requestInputId,
             quotaRetry, inheritedCommands:inherited,
-            registerCommands:commands=>{entry.commands=commands;},
+            registerCommands:commands=>{
+              entry.commands=commands;
+              commands.onPendingChange=()=>queueMicrotask(()=>{
+                if (this.sessions.get(cmd.sessionId)===entry && !entry.autoHandoff) this.schedule(cmd.sessionId,entry);
+              });
+            },
             onQuotaRetry: action=>{
               if(this.sessions.get(cmd.sessionId)===entry && entry.quotaUntil && !hasQueuedInput(entry) && this.profiles.autoSwitch)
                 entry.quotaRetry=action;
