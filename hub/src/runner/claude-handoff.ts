@@ -48,6 +48,11 @@ export class ClaudeHandoff {
       // A start may precede the switch while its first snapshot is still in flight.
       if (!this.current.size) this.waitForNotices();
       for (const task of this.starting.values()) if (task.is_backgrounded) this.adopt(task);
+      for (const [id,timer] of this.terminalWait) {
+        clearTimeout(timer);
+        this.terminalWait.set(id,undefined);
+      }
+      this.checkFinished();
       for (const finish of this.ended.values()) finish();
       this.ended.clear();
     }
@@ -105,10 +110,21 @@ export class ClaudeHandoff {
   }
 
   private starting=new Map<string,Start>();
+  // Before handoff, expire orphan starts. While draining, keep late results
+  // eligible until all remaining tasks have signalled completion.
+  private terminalWait=new Map<string,NodeJS.Timeout|undefined>();
+  private checkFinished() {
+    if (this.draining && this.tasks.every(t=>this.terminalWait.has(t.id) || this.results.has(t.id))) this.waitForNotices();
+  }
+  private clearWait(id:string) {
+    clearTimeout(this.terminalWait.get(id));
+    this.terminalWait.delete(id);
+  }
   onPendingChange?:()=>void;
   private retireStart(id:string,run?:string) {
     const task=this.starting.get(id);
     if (!task || (run && task.run_id && task.run_id!==run)) return;
+    this.clearWait(id);
     this.starting.delete(id);
     if (task.is_backgrounded && !this.draining) this.onPendingChange?.();
   }
@@ -122,14 +138,33 @@ export class ClaudeHandoff {
     return true;
   }
   trackStart(m:Start|Extract<SDKMessage,{subtype:'task_updated'}>) {
-    if (this.disposed || this.owns(m.task_id)) return;
+    if (this.disposed) return;
+    const ended=m.subtype==='task_updated' && m.patch.status && !['pending','running'].includes(m.patch.status);
+    if (this.owns(m.task_id)) {
+      const run=this.runs.get(m.task_id);
+      if (ended && (!run || run===m.run_id) && !this.results.has(m.task_id)) {
+        this.terminalWait.set(m.task_id,undefined);
+        this.checkFinished();
+      }
+      return;
+    }
     if (m.subtype==='task_started' && !m.ambient && !m.skip_transcript) {
+      this.clearWait(m.task_id);
       this.starting.set(m.task_id,{...m,prompt:undefined,description:m.description.slice(0,500)});
       if (this.starting.size>256) this.starting.delete(this.starting.keys().next().value!);
     }
     const task=this.starting.get(m.task_id);
     if (!task || (task.run_id && m.run_id && task.run_id!==m.run_id)) return;
-    if (m.subtype==='task_updated' && m.patch.status && !['pending','running'].includes(m.patch.status)) {
+    if (ended) {
+      if (task.is_backgrounded && transferable(task)) {
+        if (!this.terminalWait.has(m.task_id)) {
+          const id=m.task_id;
+          const timer=setTimeout(()=>this.retireStart(id,task.run_id),5000);
+          timer.unref();
+          this.terminalWait.set(id,timer);
+        }
+        return;
+      }
       this.retireStart(m.task_id,m.run_id);
       return;
     }
@@ -149,7 +184,7 @@ export class ClaudeHandoff {
       // A command admitted before switch can first appear in a later snapshot.
       let added=false;
       for (const t of m.tasks) if (this.adopt(t)) added=true;
-      if (m.tasks.some(t=>this.owns(t.task_id) && !this.results.has(t.task_id))){
+      if (m.tasks.some(t=>this.owns(t.task_id) && !this.terminalWait.has(t.task_id) && !this.results.has(t.task_id))){
         clearTimeout(this.gone);
         this.gone=undefined;
       } else this.waitForNotices();
@@ -162,6 +197,10 @@ export class ClaudeHandoff {
     for (const task of missing) runs.set(task.id,this.runs.get(task.id));
     this.tasks=missing.length ? [...tasks,...missing] : tasks;
     for (const t of m.tasks) {
+      if (this.starting.has(t.task_id) && this.terminalWait.has(t.task_id)) {
+        this.clearWait(t.task_id);
+        if (this.starting.get(t.task_id)?.run_id===t.run_id) this.terminalWait.set(t.task_id,undefined);
+      }
       this.starting.delete(t.task_id);
       if (transferable(t))
         runs.set(t.task_id,t.run_id);
@@ -169,6 +208,7 @@ export class ClaudeHandoff {
     for (const id of this.ended.keys()) {
       if (!runs.has(id) || runs.get(id)!==this.runs.get(id)) this.ended.delete(id);
     }
+    for (const [id,run] of this.runs) if (!runs.has(id) || runs.get(id)!==run) this.clearWait(id);
     this.runs=runs;
     this.eligible=runs.size>0 && runs.size===tasks.length+missing.length;
   }
@@ -178,6 +218,7 @@ export class ClaudeHandoff {
     if (!this.owns(m.task_id) || this.results.has(m.task_id) || this.disposed) return;
     const run=this.runs.get(m.task_id);
     if (run && run!==m.run_id) return;
+    this.clearWait(m.task_id);
     // A terminal edge can arrive during login verification, before removal from the snapshot.
     if (!this.draining) {
       if (!this.ended.has(m.task_id)) this.ended.set(m.task_id,()=>this.finish(m,readTail));
@@ -192,6 +233,7 @@ export class ClaudeHandoff {
       ...(m.usage && {usage:{tokens:m.usage.total_tokens,toolUses:m.usage.tool_uses,durationMs:m.usage.duration_ms}}),
       ...(m.reason==='worker_restart' && {detailNote:'Claude 실행 프로세스가 재시작되어 기존 작업이 중단됐습니다. (worker_restart)'})};
     this.results.set(m.task_id,result);
+    this.checkFinished();
     void (task?.type==='local_bash' && m.output_file ? readTail(m.output_file) : Promise.resolve(undefined)).catch(()=>undefined)
       .then(output=>this.record({...result,output},reported));
   }
@@ -212,12 +254,13 @@ export class ClaudeHandoff {
     this.update?.(reported ? undefined : {...task,description:task.description.slice(0,500),background:true,status:'unknown',...result});
   }
 
+  private markLost(id:string) {
+    this.missing=true;
+    this.record({id,status:'unknown',summary:'이전 Claude 실행에서 종료 결과를 확인하지 못했습니다.'});
+  }
+
   lost() {
-    for (const task of this.tasks) {
-      if (this.results.has(task.id)) continue;
-      this.missing=true;
-      this.record({id:task.id,status:'unknown',summary:'이전 Claude 실행에서 종료 결과를 확인하지 못했습니다.'});
-    }
+    for (const task of this.tasks) if (!this.results.has(task.id)) this.markLost(task.id);
   }
 
   relay() {
@@ -231,6 +274,7 @@ export class ClaudeHandoff {
   close() {
     if (this.disposed) return;
     this.disposed=true;
+    for (const id of this.terminalWait.keys()) this.clearWait(id);
     clearTimeout(this.gone);
     clearTimeout(this.batch);
     this.flush=undefined;
