@@ -18,7 +18,7 @@ mock.module('@anthropic-ai/claude-agent-sdk',{namedExports:{query(input){
   if(input.options.canUseTool)instances.push(instance);
   void(async()=>{for await(const message of input.prompt){delivered.push([input.options.resume,message.message.content]);if(input.options.forkSession&&holdResult)await holdResult.promise;}})();
   return instance.adapter={
-    supportedModels:async()=>[],applyFlagSettings:async()=>{},
+    setPermissionMode:async()=>{},setModel:async()=>{},supportedModels:async()=>[],applyFlagSettings:async()=>{},
     interrupt:async()=>{},close(){instance.closed=true;finish?.({done:true});},
     [Symbol.asyncIterator](){return {next:()=>new Promise(resolve=>{
       finish=resolve;if(input.options.canUseTool)instance.publish=publish=value=>resolve({value,done:false});
@@ -148,7 +148,7 @@ try{
     }
     await runner.shutdown();runner=undefined;
   }
-  for (const mode of ['partial','mixedLoss','cancelUnread','disableUnread','beforeResult','removed','allRemoved','drain','pending','stop','unsupported','newFailure','oldFailure','disableAfter','pendingApproval','throw','completedEarly']) {
+  for (const mode of ['agentLoop','toggleLoop','disableLoop','slowLoop','autoLoop','loginLoop','probeLoop','ambientLoop','recoveredLoop','interruptLoop','currentLoop','partial','mixedLoss','cancelUnread','disableUnread','beforeResult','removed','allRemoved','drain','pending','stop','unsupported','newFailure','oldFailure','disableAfter','pendingApproval','throw','completedEarly']) {
     const store=new AccountProfiles(join(root,mode),join(root,'original'),async()=>({loggedIn:true,authMethod:'claude.ai'}));
     for(const name of ['A','B'])await store.check(store.create(name).id);
     store.setAutoSwitch(true);
@@ -167,6 +167,83 @@ try{
     runner.handle({type:'start',sessionId,engine:'claude',cwd:root,prompt:'first',permissionMode:'default',subagents:true});
     await tick();await tick();
     await post(0,background([task]));
+    if(mode.endsWith('Loop')){
+      const disable=mode==='disableLoop'||mode==='toggleLoop';
+      const slow=mode==='slowLoop'||disable;
+      const automatic=mode==='autoLoop'||slow;
+      const currentFirst=mode==='currentLoop'||mode==='agentLoop'||automatic;
+      const delay=slow?598000:currentFirst?900000:30000;
+      const second={...task,task_id:'second',run_id:'r3',task_type:mode==='agentLoop'?'local_agent':'local_bash'};
+      await post(0,background([task,second,...(mode==='ambientLoop'?[{...task,task_id:'watch',ambient:true}]:[])]));
+      if(mode!=='ambientLoop'){
+        mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+        store.markExhausted(store.view().profiles.find(p=>p.name==='B').id,Date.now()+delay);
+      }
+      await limit({status:'rejected',rateLimitType:'five_hour',resetsAt:reset});
+      if(!automatic)runner.handle({type:'send',sessionId,text:'continue once'});
+      await reject(true);
+      if(mode!=='ambientLoop'){
+        assert.equal(instances.length,1);
+        if(mode==='loginLoop'){
+          const id=store.create('C').id;
+          runner.handle({type:'account_profiles',sessionId:'settings',request:{action:'check',id}});
+          await tick();await tick();await tick();
+          assert.equal(instances.length,2);
+          assert.equal(store.selected(sessionId),id);
+        }
+        if(slow)store.check=async()=>{
+          if(disable){
+            runner.handle({type:'send',sessionId,text:'during check'});
+            runner.handle({type:'account_profiles',sessionId:'settings',request:{action:'autoSwitch',enabled:false}});
+            if(mode==='toggleLoop')runner.handle({type:'account_profiles',sessionId:'settings',request:{action:'autoSwitch',enabled:true}});
+          }
+          mock.timers.tick(3000);
+        };
+        if(mode==='probeLoop')store.check=async()=>{
+          await limit({status:'rejected',rateLimitType:'seven_day',resetsAt:reset+3600});
+          throw Error('login failed');
+        };
+        if(mode==='autoLoop'){
+          runner.handle({type:'set_mode',sessionId,permissionMode:'default'});
+          runner.handle({type:'set_model',sessionId,model:'opus'});
+        }
+        if(mode==='interruptLoop')runner.handle({type:'interrupt',sessionId});
+        mock.timers.tick(Math.min(delay+1,601000));await tick();await tick();await tick();
+        if(mode==='probeLoop'){
+          assert.equal(delivered.length,1);
+          assert.equal(instances.length,1);
+          mock.timers.tick(601000);await tick();await tick();
+          assert.equal(delivered.length,1);
+          mock.timers.tick(3600000);await tick();await tick();
+        }
+        mock.timers.reset();
+        if(mode==='probeLoop'||mode==='interruptLoop'||currentFirst){
+          assert.equal(instances.length,1);
+          assert.equal(instances[0].closed,false);
+          assert.equal(delivered.length,mode==='interruptLoop'?1:2);
+          if(mode==='currentLoop')assert.equal(delivered[1][1],'continue once');
+          if(disable)assert.equal(delivered[1][1],'during check');
+          else if(automatic){
+            assert.equal(delivered[1][1],'이어서 진행해주세요.');
+            await reject(true);
+            assert.equal(delivered.length,2);
+          }
+          runner.shutdown();runner=undefined;continue;
+        }
+      }
+      assert.equal(instances.length,2,mode);
+      assert.equal(instances[0].closed,false);
+      assert.equal(delivered.length,2);
+      assert.ok(delivered[1][1].endsWith('continue once'));
+      assert.match(delivered[1][1],/"runningCount":2/);
+      await post(0,notice);
+      await post(0,{...notice,task_id:'second',run_id:'r3',summary:'second result'});
+      await post(1,done);
+      assert.equal(delivered.length,3);
+      assert.match(delivered[2][1],/second result/);
+      assert.match(delivered[2][1],/actual result/);
+      runner.shutdown();runner=undefined;continue;
+    }
     if(mode==='partial'||mode==='mixedLoss'){
       await post(0,{type:'system',subtype:'task_started',task_id:'agent',task_type:'local_agent',description:'review',prompt:'inspect changes'});
       await post(0,{...notice,task_id:'agent',status:'failed',summary:'interrupted review'});

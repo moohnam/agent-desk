@@ -9,6 +9,7 @@ export class ClaudeHandoff {
   private eligible = false;
   private checking = false;
   private current = new Set<string>();
+  retryRecovered?: (text:string) => void;
   cancelUnread?: () => void;
 
   // Removal from a snapshot does not mean the SDK has delivered the result.
@@ -93,7 +94,7 @@ export class ClaudeHandoff {
       if (!m.tasks.some(t=>this.owns(t.task_id))) this.waitForNotices();
       return;
     }
-    this.current=new Set(m.tasks.map(t=>t.task_id));
+    this.current=new Set(tasks.map(t=>t.id));
     const missing=this.checking ? this.tasks.filter(t=>this.owns(t.id) && !this.current.has(t.id)) : [];
     const runs=new Map<string,string|undefined>();
     for (const task of missing) runs.set(task.id,this.runs.get(task.id));
@@ -107,7 +108,7 @@ export class ClaudeHandoff {
       if (!runs.has(id) || runs.get(id)!==this.runs.get(id)) this.ended.delete(id);
     }
     this.runs=runs;
-    this.eligible=runs.size>0 && runs.size===m.tasks.length+missing.length;
+    this.eligible=runs.size>0 && runs.size===tasks.length+missing.length;
   }
 
   finish(m:Notice, readTail:(path:string)=>Promise<string|undefined>) {

@@ -519,6 +519,11 @@ export const startClaude: StartEngine = (opts) => {
     firstPrompt=false;
     prompts.push(handoffNote+prompt, steer ? 'next' : 'later',requestInputId);
   };
+  commands.retryRecovered=text=>{
+    if (closing || busy || !initialized) throw new Error('Claude 연결이 준비되지 않았습니다.');
+    retryInput=true;
+    deliver(text);
+  };
   if (inherited) inherited.deliver=text=>{
     if (closing || busy || !initialized) throw new Error('Claude 연결이 준비되지 않았습니다.');
     // An internal notification is not a user input to replay on another quota error.
