@@ -39,6 +39,7 @@ interface Entry {
   modelChange?: Promise<void>;
   modelError?: string;
   quotaUntil?: number;
+  quotaWake?: NodeJS.Timeout;
   quotaCheck?: Promise<void>;
   quotaRetry?: {kind:'continue'}|{kind:'retry';prompt:string};
   quotaInputs?: {restart?:boolean;input:boolean; deliver:()=>void}[];
@@ -55,7 +56,7 @@ const effectiveBusy = (e: Entry) => e.live.busy || e.pendingSends.size > 0;
 const hasQueuedInput = (e:Entry) => e.quotaInputs?.some(item=>item.input);
 const quotaPending = (e?:Entry) => !!e && (!!e.autoHandoff || !!e.quotaInputs?.length || (e.quotaUntil??0)>Date.now());
 const quiet = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length;
-const idle = (e: Entry) => quiet(e) && !e.live.background?.length && !e.inherited;
+const idle = (e: Entry) => quiet(e) && !e.live.background?.length && !e.commands?.pendingStart && !e.inherited;
 const canDrain = (e:Entry) => quiet(e) && !e.inherited && !!e.commands?.ready && !!e.adapter &&
   !!e.resumeCommand?.resume && !e.resumeCommand.fork && !e.quotaInputs?.some(i=>i.restart) &&
   (!!e.quotaRetry || hasQueuedInput(e));
@@ -110,6 +111,8 @@ export class Runner {
           this.profiles.setAutoSwitch(request.enabled);
           if (!request.enabled) for (const [sessionId,entry] of this.sessions) {
             entry.quotaUntil=undefined;
+            clearTimeout(entry.quotaWake);
+            entry.quotaWake=undefined;
             if (entry.inherited) entry.inherited.cancelled=true;
             entry.commands?.endCheck();
             entry.commands?.cancelUnread?.();
@@ -168,6 +171,15 @@ export class Runner {
             this.emit({type:'event',sessionId:request.session,event:{kind:'status',state:'account_changed',detail:{message:'사용자가 계정을 변경했습니다',profileId:id,profileName:this.profiles.view().profiles.find(p=>p.id===id)?.name??'기존 CLI 로그인'}}});
           }finally{if(!awaitingClose||!this.sessions.has(request.session))release();}
           break;
+        }
+      }
+      if (request.action==='check' || (request.action==='list' && request.identify)) {
+        for (const [id,entry] of this.sessions) {
+          if (entry.quotaWake && this.profiles.nextProfile(this.profiles.selected(id))) {
+            clearTimeout(entry.quotaWake);
+            entry.quotaWake=undefined;
+            this.schedule(id,entry);
+          }
         }
       }
       const view=this.profiles.view(session,existingSession);
@@ -271,7 +283,39 @@ export class Runner {
         this.warnHandoff(sessionId);
       }
     }
-    if ((!idle(entry) && !(entry.quotaUntil && canDrain(entry))) || (this.switchingProfiles.has(sessionId) && quotaPending(entry))) return;
+    if (entry.quotaWake) return;
+    if (entry.quotaUntil && entry.quotaUntil<=Date.now() && quiet(entry) && entry.adapter && !entry.autoHandoff && !this.switchingProfiles.has(sessionId)) {
+      if (entry.quotaInputs?.length && !hasQueuedInput(entry)) {
+        this.releaseQuotaInputs(sessionId,entry);
+        if (!quiet(entry)) return;
+      }
+      const retry=entry.quotaRetry;
+      entry.quotaUntil=undefined;
+      entry.quotaRetry=undefined;
+      entry.commands?.endCheck();
+      if (retry && !entry.modelError && this.profiles.autoSwitch && !entry.quotaInputs?.length && entry.commands?.retryRecovered) {
+        try {
+          entry.commands.retryRecovered(retry.kind==='retry' ? retry.prompt : '이어서 진행해주세요.');
+        } catch (error) {
+          this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{message:'한도 회복 후 재개 실패: '+errorText(error)}}});
+        }
+        return;
+      }
+      if (hasQueuedInput(entry) && !entry.quotaInputs?.some(i=>i.restart)) {
+        this.releaseQuotaInputs(sessionId,entry);
+        return;
+      }
+    }
+    if (this.switchingProfiles.has(sessionId) && quotaPending(entry)) return;
+    if (!idle(entry) && !(entry.quotaUntil && canDrain(entry))) {
+      if (entry.quotaUntil && quiet(entry) && entry.adapter && (entry.quotaRetry || hasQueuedInput(entry))) {
+        entry.idleTimer=setTimeout(()=>{
+          if (this.sessions.get(sessionId)===entry) this.schedule(sessionId,entry);
+        },Math.min(2147483647,Math.max(1,entry.quotaUntil-Date.now())));
+        entry.idleTimer.unref?.();
+      }
+      return;
+    }
     this.switchAfterQuota(sessionId,entry);
     if (entry.autoHandoff) return;
     this.releaseQuotaInputs(sessionId,entry);
@@ -282,7 +326,7 @@ export class Runner {
 
   private warnHandoff(sessionId:string) {
     this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{
-      message:'이전 계정의 명령 결과를 자동으로 이어서 처리하지 못했습니다. 실행 기록을 확인하세요.',
+      message:'이전 계정의 작업 결과를 자동으로 이어서 처리하지 못했습니다. 실행 기록을 확인하세요.',
     }}});
   }
 
@@ -304,6 +348,20 @@ export class Runner {
       while (active()) {
         const id = nextCandidate();
         if (returning && !id) return;
+        if (!id && (hasQueuedInput(entry) || entry.quotaRetry) && active()) {
+          const recoveries=this.profiles.view().profiles.filter(p=>p.id!==current && p.status==='ready' && p.recovery);
+          entry.quotaUntil=Math.max(until,entry.quotaUntil??0);
+          const wake=Math.min(entry.quotaUntil,...recoveries.map(p=>p.recovery!.until));
+          entry.quotaWake=setTimeout(()=>{
+            entry.quotaWake=undefined;
+            if (this.sessions.get(sessionId)===entry) this.schedule(sessionId,entry);
+          },Math.min(2147483647,Math.max(1,wake-Date.now())));
+          entry.quotaWake.unref?.();
+          this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{
+            message:'지금 전환할 수 있는 계정이 없습니다. 한도 회복 또는 로그인 확인 후 다시 확인합니다.',
+          }}});
+          return;
+        }
         if (!id) throw new Error('전환할 로그인 계정이 없습니다.');
         try { await this.profiles.check(id); } catch { attempted.add(id); continue; }
         if (!active()) return;
@@ -312,7 +370,7 @@ export class Runner {
         const drain = !returning && canDrain(entry) ? entry.commands : undefined;
         if (!idle(entry) && !drain) {
           if (returning) retryReturnWhenIdle?.();
-          else entry.quotaUntil = until;
+          else entry.quotaUntil = Math.max(until,entry.quotaUntil??0);
           return;
         }
         if (entry.adapter && !drain) {
@@ -338,7 +396,7 @@ export class Runner {
         const retry=!returning && !hasQueuedInput(entry) && entry.resumeCommand?.resume && !entry.resumeCommand.fork ? entry.quotaRetry : undefined;
         const suffix=retry?.kind==='continue'?' · 기존 대화에서 이어서 진행합니다':retry?' · 거절된 입력을 한 번 재시도합니다':'';
         this.emit({type:'event',sessionId,event:{kind:'status',state:'account_changed',
-          detail:{message:returning?'우선순위가 높은 계정으로 복귀했습니다':'사용 한도에 도달해 계정을 자동 전환했습니다'+suffix+(drain?' · 이전 명령은 계속 실행되며 확인된 결과를 전달합니다':''),profileId:id,profileName:profile.name}}});
+          detail:{message:returning?'우선순위가 높은 계정으로 복귀했습니다':'사용 한도에 도달해 계정을 자동 전환했습니다'+suffix+(drain?' · 이전 백그라운드 작업은 유지하고 확인된 결과를 전달합니다':''),profileId:id,profileName:profile.name}}});
         if (drain && hasQueuedInput(entry)) {
           entry.autoHandoff=undefined;
           this.releaseQuotaInputs(sessionId,entry);
@@ -356,10 +414,19 @@ export class Runner {
       if (this.sessions.get(sessionId) === entry)
         this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{message:'계정 자동 전환 실패: '+errorText(error)}}});
     }).finally(() => {
+      // A login probe may span the current account's reset time.
+      if (!returning && !switching.cancelled && this.profiles.autoSwitch && entry.adapter &&
+          !entry.quotaUntil && until<=Date.now() && (entry.quotaRetry || hasQueuedInput(entry))) {
+        entry.quotaUntil=until;
+      }
       if (!entry.quotaUntil) entry.commands?.endCheck();
       entry.autoHandoff = undefined;
       if(!entry.quotaUntil)entry.quotaRetry=undefined;
       if (this.sessions.get(sessionId) !== entry) return;
+      if (switching.cancelled && !entry.quotaUntil && !entry.quotaInputs?.some(i=>i.restart)) {
+        this.releaseQuotaInputs(sessionId,entry);
+        if (this.sessions.get(sessionId)!==entry) return;
+      }
       this.schedule(sessionId,entry);
       if (this.sessions.get(sessionId) === entry && !entry.autoHandoff)
         this.emit({type:'busy',sessionId,busy:effectiveBusy(entry),awaitingContinuation:switching.awaitingContinuation});
@@ -395,6 +462,7 @@ export class Runner {
     for(const receipt of this.codeCollector?.finishSession(sessionId)??[])this.emit({type:'code_activity',sessionId,receipt});
   }
   private drop(sessionId: string, entry: Entry) {
+    clearTimeout(entry.quotaWake);
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
     if (this.sessions.get(sessionId) === entry) {this.sessions.delete(sessionId);this.finishCode(sessionId,entry);}
@@ -442,7 +510,7 @@ export class Runner {
           for (const a of s.approvals) this.emit({type:'approval_cancelled',sessionId:m.sessionId,approvalId:a.approvalId});
           s.approvals=[];
           this.emit({type:'event',sessionId:m.sessionId,event:{kind:'status',state:'warning',detail:{
-            message:'새 Claude 연결이 종료됐습니다. 이전 계정의 명령이 끝날 때까지 새 입력을 대기합니다.'+(m.error?' '+m.error:''),
+            message:'새 Claude 연결이 종료됐습니다. 이전 계정의 작업이 끝날 때까지 새 입력을 대기합니다.'+(m.error?' '+m.error:''),
           }}});
           this.emit({type:'busy',sessionId:m.sessionId,busy:false});
           return false;
@@ -629,7 +697,12 @@ export class Runner {
             ...(profileId && {claudeConfigDir:this.profiles.directory(profileId)}),
             sessionId: cmd.sessionId, cwd: cmd.cwd, prompt: cmd.prompt, requestInputId: cmd.requestInputId,
             quotaRetry, inheritedCommands:inherited,
-            registerCommands:commands=>{entry.commands=commands;},
+            registerCommands:commands=>{
+              entry.commands=commands;
+              commands.onPendingChange=()=>queueMicrotask(()=>{
+                if (this.sessions.get(cmd.sessionId)===entry && !entry.autoHandoff) this.schedule(cmd.sessionId,entry);
+              });
+            },
             onQuotaRetry: action=>{
               if(this.sessions.get(cmd.sessionId)===entry && entry.quotaUntil && !hasQueuedInput(entry) && this.profiles.autoSwitch)
                 entry.quotaRetry=action;
@@ -749,6 +822,8 @@ export class Runner {
         if (entry) {
           const pending = entry.pendingSends.size > 0 || !!hasQueuedInput(entry);
           entry.quotaInputs=undefined;
+          clearTimeout(entry.quotaWake);
+          entry.quotaWake=undefined;
           if (entry.inherited) entry.inherited.cancelled=true;
           entry.quotaRetry=undefined;
           entry.deliveryVersion++;
