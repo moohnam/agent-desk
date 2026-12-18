@@ -161,7 +161,15 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
     reported.set(info.id, Date.now());
     emit({ type: 'subagent', sessionId, subagent: info });
   };
-  const send = (subagentId: string, event: SubagentEvent) => emit({ type: 'subagent_event', sessionId, subagentId, event: fit(event) });
+  // Apply the same result tracking when replaying events buffered before task_started.
+  const send = (subagentId: string, event: SubagentEvent) => {
+    if (event.kind==='tool' && event.name==='SubagentHandback') {
+      const text=(event.input as {message?:unknown})?.message;
+      if (typeof text==='string') answers.set(subagentId,{call:event.toolUseId,text});
+    }
+    if (event.kind==='tool_result' && event.isError && answers.get(subagentId)?.call===event.toolUseId) answers.delete(subagentId);
+    emit({ type: 'subagent_event', sessionId, subagentId, event: fit(event) });
+  };
   const update = (id: string, patch: Partial<SubagentInfo>) => {
     const info = known.get(id);
     if (info) report({ ...info, ...patch });
@@ -181,13 +189,6 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
     if ((m.type === 'assistant' || m.type === 'user') && m.parent_tool_use_id) {
       const id = byToolUse.get(m.parent_tool_use_id);
       const events = eventsOf(m);
-      if (id && m.type === 'assistant') for (const block of m.message.content) {
-        const message = block.type === 'tool_use' && block.name === 'SubagentHandback' ? (block.input as { message?: unknown })?.message : undefined;
-        if (block.type==='tool_use' && typeof message === 'string') answers.set(id, {call:block.id,text:message});
-      }
-      if (id) for (const event of events) {
-        if (event.kind==='tool_result' && event.isError && answers.get(id)?.call===event.toolUseId) answers.delete(id);
-      }
       if (id) for (const event of events) send(id, event);
       else {
         const waiting = early.get(m.parent_tool_use_id) ?? [];

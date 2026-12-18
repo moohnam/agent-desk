@@ -54,7 +54,7 @@ interface Entry {
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const effectiveBusy = (e: Entry) => e.live.busy || e.pendingSends.size > 0;
 const hasQueuedInput = (e:Entry) => e.quotaInputs?.some(item=>item.input);
-const quotaPending = (e?:Entry) => !!e && (!!e.autoHandoff || !!e.quotaInputs?.length || (e.quotaUntil??0)>Date.now());
+const quotaPending = (e?:Entry) => !!e && (!!e.autoHandoff || !!e.quotaWake || !!e.quotaInputs?.length || (e.quotaUntil??0)>Date.now());
 const quiet = (e: Entry) => !e.profileClosed && !effectiveBusy(e) && !e.modelChange && !e.live.approvals.length;
 const idle = (e: Entry) => quiet(e) && !e.live.background?.length && !e.commands?.pendingStart && !e.inherited;
 const canDrain = (e:Entry) => quiet(e) && !e.inherited && !!e.commands?.ready && !!e.adapter &&

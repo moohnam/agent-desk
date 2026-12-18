@@ -148,7 +148,7 @@ try{
     }
     await runner.shutdown();runner=undefined;
   }
-  for (const mode of ['agentPending','agentBefore','agentNoSnapshot','agentMixed','agentStarted','agentLate','agentDenied','agentFailed','agentOnly','agentLoop','toggleLoop','disableLoop','slowLoop','autoLoop','loginLoop','probeLoop','ambientLoop','recoveredLoop','interruptLoop','currentLoop','partial','mixedLoss','cancelUnread','disableUnread','beforeResult','removed','allRemoved','drain','pending','stop','unsupported','newFailure','oldFailure','disableAfter','pendingApproval','throw','completedEarly']) {
+  for (const mode of ['recoveryRaceLoop','agentPending','agentRepeated','agentBefore','agentNoSnapshot','agentMixed','agentStarted','agentLate','agentDenied','agentFailed','agentOnly','agentLoop','toggleLoop','disableLoop','slowLoop','autoLoop','loginLoop','probeLoop','ambientLoop','recoveredLoop','interruptLoop','currentLoop','partial','mixedLoss','cancelUnread','disableUnread','beforeResult','removed','allRemoved','drain','pending','stop','unsupported','newFailure','oldFailure','disableAfter','pendingApproval','throw','completedEarly']) {
     const store=new AccountProfiles(join(root,mode),join(root,'original'),async()=>({loggedIn:true,authMethod:'claude.ai'}));
     for(const name of ['A','B'])await store.check(store.create(name).id);
     store.setAutoSwitch(true);
@@ -167,13 +167,21 @@ try{
     runner.handle({type:'start',sessionId,engine:'claude',cwd:root,prompt:'first',permissionMode:'default',subagents:true});
     await tick();await tick();
     if(!['agentLate','agentBefore','agentNoSnapshot','agentMixed','agentStarted'].includes(mode))await post(0,background([task]));
-    if(['agentPending','agentBefore','agentNoSnapshot','agentMixed','agentStarted','agentLate','agentDenied','agentFailed'].includes(mode)){
+    if(['agentPending','agentRepeated','agentBefore','agentNoSnapshot','agentMixed','agentStarted','agentLate','agentDenied','agentFailed'].includes(mode)){
       const agent={task_id:'worker',run_id:'agent-run',task_type:'local_agent',description:'build check',ambient:false};
       const nested={...task,parent_task_id:'worker'};
       await post(0,{type:'system',subtype:'task_started',...agent,tool_use_id:'invoke',prompt:'check board CI',is_backgrounded:true});
       if(mode==='agentMixed')await post(0,{type:'system',subtype:'task_started',...agent,task_id:'main',subagent_type:'main-session',is_backgrounded:true});
       if(mode!=='agentNoSnapshot'&&mode!=='agentMixed')await post(0,background(['agentLate','agentBefore','agentNoSnapshot','agentMixed','agentStarted'].includes(mode)?[agent]:[agent,nested]));
       if(mode==='agentBefore'||mode==='agentNoSnapshot'||mode==='agentMixed')await post(0,{type:'system',subtype:'task_started',...nested,tool_use_id:'bash',is_backgrounded:true});
+      const terminal={type:'system',subtype:'task_updated',task_id:'cmd',run_id:'r2',patch:{status:'completed'}};
+      if(mode==='agentBefore'||mode==='agentNoSnapshot')mock.timers.enable({apis:['setTimeout']});
+      if(mode==='agentBefore')await post(0,terminal);
+      if(mode==='agentRepeated'){
+        mock.timers.enable({apis:['setTimeout']});
+        await post(0,terminal);
+        await post(0,background([agent,nested]));
+      }
       await limit({status:'rejected',rateLimitType:'five_hour',resetsAt:reset});
       runner.handle({type:'send',sessionId,text:'continue once'});
       await reject(true);
@@ -188,8 +196,8 @@ try{
       if(mode==='agentStarted') {
         await post(0,{type:'system',subtype:'task_started',...nested,tool_use_id:'bash',is_backgrounded:true});
         const late={...agent,task_id:'late',run_id:'late-run'};
-        await post(0,{...late,type:'system',subtype:'task_started',tool_use_id:'late-invoke',is_backgrounded:true});
         await post(0,{type:'assistant',parent_tool_use_id:'late-invoke',message:{content:[{type:'tool_use',name:'SubagentHandback',input:{message:'late actual answer'},id:'late-answer'}]}});
+        await post(0,{...late,type:'system',subtype:'task_started',tool_use_id:'late-invoke',is_backgrounded:true});
         await post(0,{...notice,task_id:'late',run_id:'late-run',summary:'sent'});
       }
       if(mode==='agentLate'){
@@ -208,15 +216,28 @@ try{
       }
       const status=mode==='agentFailed'?'failed':'completed';
       const finished={...notice,task_id:'worker',run_id:'agent-run',status,summary:mode==='agentPending'?'sent':'actual terminal notice'};
+      if(mode==='agentBefore') {
+        mock.timers.tick(5100);await tick();
+        assert.deepEqual(runner.snapshot()[0].background.map(t=>t.id),['worker','cmd'],'keep listening while the parent runs');
+      }
+      if(mode==='agentNoSnapshot')await post(0,terminal);
       await post(1,{...finished,status:'stopped'});
       await post(0,finished);await post(0,finished);
       assert.equal(instances[0].closed,false);
+      if(mode==='agentNoSnapshot'||mode==='agentRepeated'){
+        mock.timers.tick(5100);await tick();await post(1,done);
+        assert.equal(instances[0].closed,true);
+        assert.match(delivered[2][1],/"missing":true/);
+        assert.equal(delivered[2][1].split('board is ready').length,2);
+        mock.timers.reset();runner.shutdown();runner=undefined;continue;
+      }
+      if(mode==='agentBefore')mock.timers.reset();
       await post(0,notice);await post(1,done);
       assert.equal(instances[0].closed,true);
       assert.equal(delivered.length,3);
       if(mode==='agentStarted')assert.match(delivered[2][1],/late actual answer/);
       else if(mode==='agentLate')assert.match(delivered[2][1],/중략.*board is ready/);
-      else if(mode==='agentPending'||mode==='agentBefore'||mode==='agentNoSnapshot'||mode==='agentMixed')assert.equal(delivered[2][1].split('board is ready').length,2);
+      else if(mode==='agentPending'||mode==='agentBefore'||mode==='agentMixed')assert.equal(delivered[2][1].split('board is ready').length,2);
       else {assert.doesNotMatch(delivered[2][1],/board is ready/);assert.match(delivered[2][1],/actual terminal notice/);}
       assert.match(delivered[2][1],/actual result/);
       assert.equal(output.filter(m=>m.type==='subagent'&&m.subagent.id==='worker'&&m.subagent.status===status).length,1);
@@ -225,7 +246,7 @@ try{
     if(mode.endsWith('Loop')){
       const disable=mode==='disableLoop'||mode==='toggleLoop';
       const slow=mode==='slowLoop'||disable;
-      const automatic=mode==='autoLoop'||slow;
+      const automatic=mode==='autoLoop'||mode==='recoveryRaceLoop'||slow;
       const currentFirst=mode==='currentLoop'||mode==='agentLoop'||automatic;
       // Measure both recovery deadlines from this scenario, independent of earlier cases.
       const reset=Math.floor(Date.now()/1000)+600;
@@ -239,6 +260,14 @@ try{
       await limit({status:'rejected',rateLimitType:'five_hour',resetsAt:reset});
       if(!automatic)runner.handle({type:'send',sessionId,text:'continue once'});
       await reject(true);
+      if(mode==='recoveryRaceLoop'){
+        mock.timers.setTime(Date.now()+601000);
+        runner.handle({type:'send',sessionId,text:'new instruction'});
+        await tick();mock.timers.tick(1);await tick();
+        await post(0,done);await tick();await tick();
+        assert.deepEqual(delivered.map(x=>x[1]),['first','new instruction']);
+        mock.timers.reset();runner.shutdown();runner=undefined;continue;
+      }
       if(mode!=='ambientLoop'){
         assert.equal(instances.length,1);
         if(mode==='loginLoop'){
