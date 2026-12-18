@@ -127,7 +127,7 @@ const fit = (event: SubagentEvent): SubagentEvent => {
  * say and do. A subagent's messages carry the id of the Agent tool call that started it, even when a
  * follow-up (SendMessage) resumes it; `task_started` ties that call to the task.
  */
-export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>[0]['emit'], links: {id:string;toolUseId:string;info?:SubagentInfo}[] = []) {
+export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>[0]['emit'], links: {id:string;toolUseId:string;info?:SubagentInfo}[] = [], answers = new Map<string,{call:string;text:string}>()) {
   const known = new Map<string, SubagentInfo>(links.map(link => [link.id, link.info
     ? { ...link.info, id:link.id, toolUseId:link.toolUseId }
     : { id:link.id, toolUseId:link.toolUseId, type:'unknown', description:'재개된 작업 '+link.id, status:'unknown',
@@ -140,8 +140,6 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
   const foreground = new Map<string, SubagentInfo>();
   // Bash calls' commands, by call: a background command's task names only its call.
   const commands = new Map<string, string>();
-  // What a background subagent handed back (SubagentHandback): its result, where the notice says only that it was sent.
-  const answers = new Map<string, string>();
   const remember = (m: SDKMessage) => {
     if (m.type !== 'assistant') return;
     for (const block of m.message.content) {
@@ -185,7 +183,10 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
       const events = eventsOf(m);
       if (id && m.type === 'assistant') for (const block of m.message.content) {
         const message = block.type === 'tool_use' && block.name === 'SubagentHandback' ? (block.input as { message?: unknown })?.message : undefined;
-        if (typeof message === 'string') answers.set(id, message);
+        if (block.type==='tool_use' && typeof message === 'string') answers.set(id, {call:block.id,text:message});
+      }
+      if (id) for (const event of events) {
+        if (event.kind==='tool_result' && event.isError && answers.get(id)?.call===event.toolUseId) answers.delete(id);
       }
       if (id) for (const event of events) send(id, event);
       else {
@@ -237,7 +238,7 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
         update(m.task_id, { ...(status && { status }), ...(m.patch.is_backgrounded !== undefined && { background: m.patch.is_backgrounded }) });
     } else if (m.subtype === 'task_notification') {
       if (late(m.task_id, m.run_id) || foreground.delete(m.task_id)) return true;
-      update(m.task_id, { status: m.status, summary: clipResult(answers.get(m.task_id) ?? m.summary ?? ''),
+      update(m.task_id, { status: m.status, summary: clipResult((m.status==='completed' ? answers.get(m.task_id)?.text : undefined) ?? m.summary ?? ''),
         ...(m.reason==='worker_restart' && {detailNote:'Claude 실행 프로세스가 재시작되어 기존 작업이 중단됐습니다. (worker_restart)'}),
         ...(m.usage && { usage: { tokens: m.usage.total_tokens, toolUses: m.usage.tool_uses, durationMs: m.usage.duration_ms } }) });
       // A command's output stays in its file on this machine; its end goes with the record.
@@ -362,7 +363,7 @@ export const startClaude: StartEngine = (opts) => {
     if (message.type==='subagent') commands.remember(message.subagent);
     if (message.type==='subagent_event' && message.event.kind==='user') commands.instruction(message.subagentId,message.event.text);
     emit(message);
-  }, opts.subagentLinks) : undefined;
+  }, opts.subagentLinks,commands.answers) : undefined;
   const forkParents=new Map<string,string>();
   const handle = (m: SDKMessage) => {
     if (inherited && m.type==='system') {
@@ -382,8 +383,11 @@ export const startClaude: StartEngine = (opts) => {
         if (parent) m={...m,parent_task_id:parent};
       }
     }
+    if (m.type==='system' && (m.subtype==='task_started' || m.subtype==='task_updated')) commands.trackStart(m);
     if (m.type==='system' && m.subtype==='task_notification') commands.finish(m,outputTail);
     if (commands.draining) {
+      if ((m.type==='system' && m.subtype==='task_started') ||
+          ((m.type==='assistant' || m.type==='user') && m.parent_tool_use_id)) subagents?.(m);
       if (m.type==='system' && m.subtype==='background_tasks_changed') commands.observe(m,[]);
       return;
     }

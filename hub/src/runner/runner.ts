@@ -326,7 +326,7 @@ export class Runner {
 
   private warnHandoff(sessionId:string) {
     this.emit({type:'event',sessionId,event:{kind:'status',state:'warning',detail:{
-      message:'이전 계정의 명령 결과를 자동으로 이어서 처리하지 못했습니다. 실행 기록을 확인하세요.',
+      message:'이전 계정의 작업 결과를 자동으로 이어서 처리하지 못했습니다. 실행 기록을 확인하세요.',
     }}});
   }
 
@@ -396,7 +396,7 @@ export class Runner {
         const retry=!returning && !hasQueuedInput(entry) && entry.resumeCommand?.resume && !entry.resumeCommand.fork ? entry.quotaRetry : undefined;
         const suffix=retry?.kind==='continue'?' · 기존 대화에서 이어서 진행합니다':retry?' · 거절된 입력을 한 번 재시도합니다':'';
         this.emit({type:'event',sessionId,event:{kind:'status',state:'account_changed',
-          detail:{message:returning?'우선순위가 높은 계정으로 복귀했습니다':'사용 한도에 도달해 계정을 자동 전환했습니다'+suffix+(drain?' · 이전 명령은 계속 실행되며 확인된 결과를 전달합니다':''),profileId:id,profileName:profile.name}}});
+          detail:{message:returning?'우선순위가 높은 계정으로 복귀했습니다':'사용 한도에 도달해 계정을 자동 전환했습니다'+suffix+(drain?' · 이전 백그라운드 작업은 유지하고 확인된 결과를 전달합니다':''),profileId:id,profileName:profile.name}}});
         if (drain && hasQueuedInput(entry)) {
           entry.autoHandoff=undefined;
           this.releaseQuotaInputs(sessionId,entry);
@@ -510,7 +510,7 @@ export class Runner {
           for (const a of s.approvals) this.emit({type:'approval_cancelled',sessionId:m.sessionId,approvalId:a.approvalId});
           s.approvals=[];
           this.emit({type:'event',sessionId:m.sessionId,event:{kind:'status',state:'warning',detail:{
-            message:'새 Claude 연결이 종료됐습니다. 이전 계정의 명령이 끝날 때까지 새 입력을 대기합니다.'+(m.error?' '+m.error:''),
+            message:'새 Claude 연결이 종료됐습니다. 이전 계정의 작업이 끝날 때까지 새 입력을 대기합니다.'+(m.error?' '+m.error:''),
           }}});
           this.emit({type:'busy',sessionId:m.sessionId,busy:false});
           return false;
