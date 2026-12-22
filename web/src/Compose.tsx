@@ -22,7 +22,7 @@ import { composeSource, splitId } from './federation.ts';
 import { useSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
-import { type ScheduleTime, type Series, type Repeat, durationMinutes, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 import { useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
@@ -728,7 +728,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
           {ENGINES.map((e) => <Fragment key={e}><code>{modelTagsOf(e)}</code><span>{modelHelpOf(e)} (작업에 유지)</span></Fragment>)}
           <code>#low … #max</code><span>effort 고르기 (작업에 유지, {effortNote()})</span>
           <code>#스킬이름</code><span>데스크 스킬을 이 메시지에만 사용</span>
-          <code>#repeat</code><span>반복 예약 · #repeat {'{+1h:~+8h}'}로 8시간 동안 매시간 전송</span>
+          <code>#repeat</code><span>반복 예약 · {'{now+1h}'} 지금부터 매시간 · {'{09:00+1d}'} 다음 9시부터 매일</span>
           <code>#later</code><span>실행 중이면 현재 턴이 끝난 뒤 전송 · 스레드 입력창에서 #later {'{+2m}'}로 전송 예약</span>
           <code>#now</code><span>실행 중인 턴에 바로 끼워넣기</span>
           <code>#fork</code><span>작업의 대화를 이어받은 새 작업으로 동시에 진행</span>
@@ -879,16 +879,17 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     const reservation = schedule && parseScheduledReply(text);
     if (reservation && "error" in reservation) { refreshSchedule(n => n + 1); onError(reservation.error); return; }
     if (!scheduledAttempt.current && scheduled?.repeat && reservation?.repeat &&
-        repeatCount(scheduled.repeat, scheduled.at) !== repeatCount(reservation.repeat, reservation.at)) {
+        (repeatCount(scheduled.repeat, scheduled.at) !== repeatCount(reservation.repeat, reservation.at)
+          || (scheduled.clockStart && scheduled.at!==reservation.at))) {
       refreshSchedule(n => n + 1);
-      onError('남은 전송 횟수가 달라졌습니다. 새 일정을 확인하고 다시 예약해 주세요.');
+      onError('시작 시각이나 남은 전송 횟수가 달라졌습니다. 새 일정을 확인하고 다시 예약해 주세요.');
       return;
     }
     const request = !reservation && fromShortcut && content && !branch && delivery !== 'now' ? shortcut.current.begin(task.id) : null;
     const unchanged = revision.current;
     const submittedDraft = getDraft(draftKey);
     if (!reservation) onSend?.();
-    const attempt = reservation ? scheduledAttempt.current ??= { at: reservation.repeat ? {at:reservation.at,repeat:reservation.repeat} : reservation.at, operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
+    const attempt = reservation ? scheduledAttempt.current ??= { at: scheduleTime(reservation), operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
     const r = reservation ? await send(withImages(reservation.text,attached), attempt) : await send(withImages(text,attached));
     if (!r) { if (request !== null) shortcut.current.finish(request); return; }
     removeImages(draftKey,attached.map(image => image.id));
@@ -969,7 +970,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
-        {scheduled && !warning && <div className="reply-note" role="status">{scheduled.repeat ? '↻ '+repeatLabel(scheduled.repeat,scheduled.at)+' · 첫 전송 ' : '예약 '}{scheduledTime.format(new Date(scheduled.at))}</div>}
+        {scheduled && !warning && <div className="reply-note" role="status">{scheduled.repeat ? '↻ '+repeatLabel(scheduled.repeat,scheduled.at)+' · 첫 전송 ' : '예약 '}{scheduled.immediate?'지금':scheduledTime.format(new Date(scheduled.at))}</div>}
         {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>

@@ -21,7 +21,7 @@ import type { Approval, ChannelMessageInput, MessageReceipt, NoteContext, Settin
 import type { UserPayload } from '../../shared/events.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
 import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
-import { durationMinutes, parseRepeat, hasScheduledReply, scheduledReplyHint, scheduledReplyInstant, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { durationMinutes, hasScheduledReply, scheduledReplyHint, resolveSchedule, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { channelContext, channelPrompt } from './channel-context.ts';
 import { DeskCore, OWNER } from './core.ts';
 import { HttpError } from './errors.ts';
@@ -846,10 +846,11 @@ export class Hub extends DeskCore {
 
   scheduleReply(taskId: string, text: string, scheduledAt: unknown, acceptedAt = Date.now(), expectedSession?: unknown, requestMentions?: UserPayload['request_mentions']) {
     requireAdmission();
-    const instant = scheduledReplyInstant(scheduledAt);
-    if (!Number.isFinite(instant))
+    const resolved=resolveSchedule(scheduledAt,Date.now());
+    if (!resolved || !Number.isFinite(resolved.instant))
       throw new HttpError(400, '예약 시각 형식이 잘못되었습니다');
-    if (instant <= acceptedAt) throw new HttpError(400, '예약 시각이 지났습니다. 새로운 시각으로 예약해 주세요');
+    const {instant,immediate,repeat}=resolved;
+    if (!immediate && instant <= acceptedAt) throw new HttpError(400, '예약 시각이 지났습니다. 새로운 시각으로 예약해 주세요');
     const session = this.store.latestSession(taskId);
     if (session?.source !== 'app') throw new HttpError(409, '예약할 에이전트 스레드를 선택해 주세요');
     if (expectedSession !== undefined && expectedSession !== session.id)
@@ -860,12 +861,18 @@ export class Hub extends DeskCore {
       throw new HttpError(400, scheduledReplyPlainText);
     if (this.remotes.canQueue(session.id) && body.includes(config.uploadsDir + '/'))
       throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에서 읽을 수 있는 경로를 입력하세요');
-    const repeat = typeof scheduledAt==='object' ? parseRepeat((scheduledAt as {repeat:unknown}).repeat,instant) : undefined;
     const q: ScheduledReply = { ...(repeat && {repeat:{...repeat,sent:0}}), async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
-    this.store.scheduleReply(q);
-    this.publishTask(taskId);
-    this.armScheduledReplies();
-    return { task_id: taskId, queued_id: q.id };
+    const queuedId=this.atomic(()=>{
+      this.store.scheduleReply(q);
+      const id=immediate?this.releaseSeries(q,instant,true):q.id;
+      this.publishTask(taskId);
+      this.afterCommit(()=>{
+        this.armScheduledReplies();
+        if(immediate&&!this.remotes.canQueue(session.id))this.drainScheduledReply(session.id);
+      });
+      return id;
+    });
+    return { task_id: taskId, queued_id: queuedId };
   }
 
   private armScheduledReplies(minimumDelay = 0) {
@@ -906,14 +913,14 @@ export class Hub extends DeskCore {
     if (!runnerId) for (const id of tasks.keys()) this.drainScheduledReply(id);
   }
 
-  private releaseSeries(q:ScheduledReply, clock:number) {
+  private releaseSeries(q:ScheduledReply, clock:number, immediate=false) {
     const rule=q.repeat!;
     const step=durationMinutes(rule.every)*60000;
     const original = Date.parse(q.scheduled_at);
     const until = rule.until ? Date.parse(rule.until) : Infinity;
     const due = original + Math.floor((Math.min(clock, until) - original) / step) * step;
     const next = due + step;
-    if (due >= this.scheduleStartedAt && !this.seriesPending(q)) {
+    if (immediate || (due >= this.scheduleStartedAt && !this.seriesPending(q))) {
       const id=randomUUID();
       this.store.origins.restore(q.id,()=>this.store.enqueue(this.queuedScheduledReply({...q,id,created_at:now()})));
       rule.pending=id;
@@ -921,10 +928,11 @@ export class Hub extends DeskCore {
     }
     if ((rule.count && rule.sent>=rule.count) || next > until || next>=253402300800000) {
       this.store.dropScheduledReply(q.task_id,q.id);
-    } else {
-      q.scheduled_at=new Date(next).toISOString();
-      this.store.updateSeries(q);
+      return rule.pending??q.id;
     }
+    q.scheduled_at=new Date(next).toISOString();
+    this.store.updateSeries(q);
+    return q.id;
   }
 
   private seriesPending(q:ScheduledReply) {

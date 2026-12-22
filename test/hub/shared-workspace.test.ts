@@ -1303,3 +1303,24 @@ for (const delay of [4999,15000,145000]) test('shared repeat keeps its pause and
     assert.equal(series.scheduled_at,delay>=120000?'2026-11-18T07:45:00.000Z':'2026-11-18T07:43:00.000Z');
   } finally {restarted?.close();f.close();}
 });
+
+test('shared repeat now accepts a retried operation only once and preserves cadence',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-11-18T07:40:00Z')});
+  const f=fixture();
+  try{
+    const peer=f.runtime.workspace.grant('repeat');
+    const task=f.runtime.workspace.execute(peer.id,{id:randomUUID(),method:'POST',path:'/compose',
+      body:{text:`@scheduled:shared@worker:${f.project} #codex initial`}}).body;
+    f.runtime.exchange();
+    const op={id:randomUUID(),method:'POST',path:`/tasks/${task.id}/scheduled-replies`,
+      body:{text:'inspect',scheduled_at:{at:'now',repeat:{every:'+1m',count:2}}}};
+    const receipt=f.runtime.workspace.execute(peer.id,op);
+    assert.equal(receipt.status,202);
+    t.mock.timers.tick(3000);
+    assert.deepEqual(f.runtime.workspace.execute(peer.id,op),receipt);
+    const store=f.runtime.hub.store;
+    assert.deepEqual(store.queued({taskId:task.id}).map(q=>q.text),['inspect']);
+    assert.equal(store.scheduledReplies(task.id)[0].scheduled_at,'2026-11-18T07:41:00.000Z');
+    assert.equal(store.scheduledReplies(task.id)[0].repeat?.sent,1);
+  }finally{f.close();}
+});

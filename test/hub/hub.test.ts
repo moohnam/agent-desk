@@ -10,7 +10,7 @@ import { Hub } from '../../hub/src/hub.ts';
 import { workspaceApi } from '../../hub/src/workspace-api.ts';
 import type { RunnerPort } from '../../hub/src/runner/client.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
-import { parseScheduledReply, scheduledReplyDraft } from '../../shared/scheduled-reply.ts';
+import { parseScheduledReply, scheduleTime, scheduledReplyDraft } from '../../shared/scheduled-reply.ts';
 import { HttpError } from '../../hub/src/errors.ts';
 import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
@@ -2394,4 +2394,94 @@ test('repeat late delivery keeps the next slot even if only one second away',t=>
   t.mock.timers.tick(1000);
   assert.equal(runner.sent.filter(c=>c.type==='send' && c.text==='check').length,2);
   assert.equal(hub.store.scheduledReplies(taskId).length,0);
+});
+
+test('repeat explicit starts use local dates, inclusive endpoints and preserve anchored edits',()=>{
+  const now=new Date(2026,11,22,10,0,0,123).getTime();
+  const iso=(day:number,hour:number)=>new Date(2026,11,day,hour).toISOString();
+  const read=(spec:string)=>{
+    const r=parseScheduledReply('점검 #repeat {'+spec+'}',now);
+    assert.ok(r&&'at' in r,spec);
+    return r;
+  };
+  assert.equal(read('09:00+1h:~18:00').at,iso(23,9));
+  assert.equal(read('09:00+1h:~18:00').repeat?.until,iso(23,18));
+  assert.equal(read('22:00+1h:~01:00').repeat?.until,iso(23,1));
+  assert.equal(read('22:00+1h:~22:00').repeat?.until,iso(22,22));
+  assert.equal(read('2026-12-25 09:00+1d:5').at,iso(25,9));
+  assert.equal(read('2026-12-25 09:00+1h:~+3h').repeat?.until,iso(25,12));
+  assert.equal(read('+1h:3@2026-12-23 09:00').at,iso(23,9));
+  assert.equal(read('now+30m:~+3h').repeat?.until,new Date(now+10800000).toISOString());
+  for(const spec of ['now+1h@2027-01-01 09:00','24:00+1h','09:70+1h','09:00+1h:~24:00','2026-12-21 09:00+1h','now+0m','now+1h:0']){
+    assert.ok('error' in (parseScheduledReply('#repeat {'+spec+'} x',now)??{}),spec);
+  }
+});
+
+test('repeat now queues once on acceptance even while busy and counts first delivery',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  const parsed=parseScheduledReply('#repeat {now+1m:2} check');
+  assert.ok(parsed&&'at' in parsed);
+  t.mock.timers.tick(3250);
+  const post=(scheduled_at:unknown)=>workspaceApi(hub,'POST',new URL('/tasks/'+taskId+'/scheduled-replies','http://workspace'),{text:'check',scheduled_at});
+  assert.equal(post(scheduleTime(parsed)).status,202);
+  const read=()=>hub.store.scheduledReplies(taskId);
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['check']);
+  assert.equal(read()[0].repeat?.sent,1);
+  assert.equal(read()[0].scheduled_at,'2026-12-22T10:01:03.250Z');
+  t.mock.timers.tick(60000);
+  assert.equal(hub.store.queued().length,1);
+  runner.say({type:'busy',sessionId,busy:false});
+  assert.equal(runner.last('send')?.text,'check');
+  t.mock.timers.tick(60000);
+  assert.equal(read().length,0);
+  assert.equal(hub.store.queued().length,1);
+});
+
+test('repeat now resolves a relative end at receipt, one-shot and invalid requests leave no extra series',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,dir,taskId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  const parsed=parseScheduledReply('#repeat {now+1h:~+3h} check');
+  assert.ok(parsed&&'at' in parsed);
+  t.mock.timers.tick(15000);
+  hub.scheduleReply(taskId,'check',scheduleTime(parsed));
+  assert.equal(hub.store.scheduledReplies(taskId)[0].repeat?.until,'2026-12-22T13:00:15.000Z');
+  hub.scheduleReply(taskId,'once',{at:'now',repeat:{every:'+1h',count:1}});
+  for(const bad of ['now',{at:'now'},{at:'now',repeat:{every:'+0m'}},{at:'now',repeat:{every:'+1m',until:'2026-12-22T10:00:00.000Z'}}])
+    assert.throws(()=>hub.scheduleReply(taskId,'bad',bad));
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['check','once']);
+  assert.equal(hub.store.scheduledReplies(taskId).length,1);
+});
+
+for(const rollback of [0,1000])test('repeat now single occurrence returns a cancellable queued id, clock rollback '+rollback,t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,dir,taskId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  t.mock.timers.setTime(Date.now()-rollback);
+  const receipt=hub.scheduleReply(taskId,'once',{at:'now',repeat:rollback?{every:'+1h',until:'+1m'}:{every:'+1m',count:1}});
+  assert.equal(hub.store.queued().length,1);
+  assert.equal(hub.store.scheduledReplies(taskId).length,0);
+  hub.cancelQueued(taskId,receipt.queued_id);
+  assert.equal(hub.store.queued().length,0);
+});
+
+test('repeat preview only uses the actual tag and selects the nearest valid local clock on DST days',()=>{
+  const example=parseScheduledReply('#repeat {now+1h:5} 확인 `#repeat {09:00+1h}`',1000);
+  assert.ok(example&&'at' in example&&example.immediate&&!example.clockStart);
+  const previous=process.env.TZ;
+  try{
+    process.env.TZ='America/New_York';
+    for(const [from,clock,expected] of [
+      ['2026-03-08T12:00:00-04:00','02:30','2026-03-09T06:30:00.000Z'],
+      ['2026-11-01T01:45:00-04:00','01:30','2026-11-01T06:30:00.000Z']
+    ]){
+      const parsed=parseScheduledReply('#repeat {'+clock+'+1h} 확인',Date.parse(from));
+      assert.ok(parsed&&'at' in parsed&&parsed.clockStart);
+      assert.equal(parsed.at,expected);
+    }
+  }finally{
+    if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;
+  }
 });
