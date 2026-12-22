@@ -501,6 +501,10 @@ textarea.input { resize: none; }
 .reply-note { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .queued { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 3px; }
 .queued li { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 3px 8px; border: 1px dashed var(--border); border-radius: 6px; }
+.queued li.repeating { flex-wrap: wrap; row-gap: 3px; }
+.queued .repeat-rule { flex-basis: 100%; color: var(--accent); }
+.queued .repeating .t { min-width: 6em; }
+.queued .repeating .q-acts { flex-wrap: wrap; max-width: 100%; margin-left: auto; }
 .queued .n { color: var(--muted); flex: none; }
 .queued .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued .q-acts { flex: none; display: flex; gap: 6px; align-items: baseline; }

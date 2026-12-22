@@ -22,7 +22,7 @@ import { composeSource, splitId } from './federation.ts';
 import { useSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
-import { parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { type ScheduleTime, type Series, type Repeat, durationMinutes, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 import { useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
@@ -40,6 +40,16 @@ import type { Approval, Project, Settings, Skill, TaskView } from './types.ts';
 const scheduledTime = new Intl.DateTimeFormat('ko-KR', {
   month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
 });
+
+function repeatCount(r:Repeat, at:string) {
+  return r.until ? 1 + Math.floor((Date.parse(r.until) - Date.parse(at)) / (durationMinutes(r.every) * 60000)) : r.count;
+}
+
+function repeatLabel(r:Repeat, at:string) {
+  const unit=({m:'분',h:'시간',d:'일',w:'주'} as Record<string,string>)[r.every.slice(-1).toLowerCase()];
+  const total = repeatCount(r, at);
+  return `${r.every.slice(1,-1)}${unit}마다 · ${r.until?scheduledTime.format(new Date(r.until))+'까지 · ':''}${total===undefined?'∞ 무기한':total+'회'}`;
+}
 
 interface Option { key: string; insert: string; label: string; desc?: string; workdir?: string; color?: string; space?: boolean; caretOffset?: number }
 interface Suggestions { start:number; end?:number; items:Option[]; total:number }
@@ -717,6 +727,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
           {ENGINES.map((e) => <Fragment key={e}><code>{modelTagsOf(e)}</code><span>{modelHelpOf(e)} (작업에 유지)</span></Fragment>)}
           <code>#low … #max</code><span>effort 고르기 (작업에 유지, {effortNote()})</span>
           <code>#스킬이름</code><span>데스크 스킬을 이 메시지에만 사용</span>
+          <code>#repeat</code><span>반복 예약 · #repeat {'{+1h:~+8h}'}로 8시간 동안 매시간 전송</span>
           <code>#later</code><span>실행 중이면 현재 턴이 끝난 뒤 전송 · 스레드 입력창에서 #later {'{+2m}'}로 전송 예약</span>
           <code>#now</code><span>실행 중인 턴에 바로 끼워넣기</span>
           <code>#fork</code><span>작업의 대화를 이어받은 새 작업으로 동시에 진행</span>
@@ -790,7 +801,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const shortcut = useRef(new QueuedShortcut());
   const revision = useRef(0);
   const mounted = useRef(true);
-  const scheduledAttempt = useRef<{ at: string; operation: string; session?: string }>(undefined);
+  const scheduledAttempt = useRef<{ at: ScheduleTime; operation: string; session?: string }>(undefined);
   const edited = () => { revision.current++; shortcut.current.reset(); scheduledAttempt.current = undefined; };
   useEffect(() => {
     mounted.current = true;
@@ -801,7 +812,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const skills = useSkills(splitId(task.id)[0]);
   const inventory = useModelCatalogs(splitId(task.id)[0]);
   const modelTags = catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:task.runner_id && splitId(task.runner_id)[1]}),skillNames(skills));
-  const schedule = parseScheduledReply(text);
+  const [previewRevision, refreshSchedule] = useState(0);
+  const schedule = useMemo(() => parseScheduledReply(text), [text, previewRevision]);
   const scheduled = schedule && 'at' in schedule ? schedule : undefined;
   const c = parseCompose(scheduled?.text ?? text, skillNames(skills), false,modelTags);
   const scheduleError = schedule && (answerTarget ? '질문에 답하는 동안에는 메시지를 예약할 수 없습니다'
@@ -864,12 +876,18 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     if (!ok || busy) return;
     shortcut.current.reset();
     const reservation = schedule && parseScheduledReply(text);
-    if (reservation && 'error' in reservation) { onError(reservation.error); return; }
+    if (reservation && "error" in reservation) { refreshSchedule(n => n + 1); onError(reservation.error); return; }
+    if (!scheduledAttempt.current && scheduled?.repeat && reservation?.repeat &&
+        repeatCount(scheduled.repeat, scheduled.at) !== repeatCount(reservation.repeat, reservation.at)) {
+      refreshSchedule(n => n + 1);
+      onError('남은 전송 횟수가 달라졌습니다. 새 일정을 확인하고 다시 예약해 주세요.');
+      return;
+    }
     const request = !reservation && fromShortcut && content && !branch && delivery !== 'now' ? shortcut.current.begin(task.id) : null;
     const unchanged = revision.current;
     const submittedDraft = getDraft(draftKey);
     if (!reservation) onSend?.();
-    const attempt = reservation ? scheduledAttempt.current ??= { at: reservation.at, operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
+    const attempt = reservation ? scheduledAttempt.current ??= { at: reservation.repeat ? {at:reservation.at,repeat:reservation.repeat} : reservation.at, operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
     const r = reservation ? await send(withImages(reservation.text,attached), attempt) : await send(withImages(text,attached));
     if (!r) { if (request !== null) shortcut.current.finish(request); return; }
     removeImages(draftKey,attached.map(image => image.id));
@@ -886,10 +904,12 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   };
 
   /** Takes a queued message out of the queue into the box, above anything already typed there. */
-  const editQueued = async (q: { id: string; text: string; scheduled_at?: string }) => {
+  const editQueued = async (q: { id: string; text: string; scheduled_at?: string; repeat?:Series }) => {
     edited();
     // Preserve the original before any durable DELETE, including thread switches and timeouts.
-    const message = q.scheduled_at ? scheduledReplyDraft(q.scheduled_at, q.text) : q.text;
+    const r=q.repeat;
+    const end=r?.until ? ':~'+r.until.replace('T',' ') : r?.count ? ':'+(r.count-r.sent) : '';
+    const message = r && q.scheduled_at ? `#repeat {${r.every}${end}@${q.scheduled_at.replace('T',' ')}} ${q.text}` : q.scheduled_at ? scheduledReplyDraft(q.scheduled_at, q.text) : q.text;
     const next = text.trim() ? `${message}\n${text}` : message;
     setDraft(draftKey, { text: next }, { taskId: task.id, empty: false });
     const input = inputRef.current;
@@ -915,8 +935,9 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       {(task.queued ?? []).length > 0 && (
         <ol className="queued" aria-label="대기 중인 메시지">
           {(task.queued ?? []).map((q, i) => (
-            <li key={q.id}>
-              <span className="n">{q.scheduled_at ? `예약 ${scheduledTime.format(new Date(q.scheduled_at))}` : `대기 ${i + 1}`}</span>
+            <li key={q.id} className={q.repeat?'repeating':undefined}>
+              {q.repeat && q.scheduled_at && <span className="repeat-rule">↻ {repeatLabel(q.repeat,q.scheduled_at)} · 대기열 등록 {q.repeat.sent}회</span>}
+              <span className="n">{q.repeat?.paused ? '일시정지' : q.scheduled_at ? `${q.repeat?'다음':'예약'} ${scheduledTime.format(new Date(q.scheduled_at))}` : `대기 ${i + 1}`}</span>
               {q.kind ? <span className="t" title={q.text}>{q.kind === 'reset' ? '컨텍스트 재구성: 새 세션으로 넘기기' : '컨텍스트 재구성: 정리본 요청'}</span>
                 : <span className="t" title={q.text}>{q.text}</span>}
               <span className="q-acts">
@@ -925,7 +946,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
                 <button className="icon-btn" disabled={i === waitingCount - 1} title="나중에 보내기"
                   aria-label="나중에 보내기" onClick={() => api.moveQueued(task.id, q.id, i + 1).catch((e) => onError(e.message))}><ArrowDown /></button></>}
                 {!q.kind && <>
-                  <button className="link" title={running ? '실행 중인 턴에 바로 끼워넣기 (#now)' : '바로 전송'}
+                  {q.repeat && <button className="link" title="이미 대기열에 들어간 메시지는 유지됩니다" onClick={()=>api.pauseSeries(task.id,q.id,!q.repeat?.paused).catch(e=>onError(e.message))}>{q.repeat.paused?'재개':'일시정지'}</button>}
+                  <button className="link" title={q.repeat?'반복 일정은 유지하고 한 번 더 전송':running ? '실행 중인 턴에 바로 끼워넣기 (#now)' : '바로 전송'}
                     onClick={() => { shortcut.current.reset(); api.sendQueuedNow(task.id, q.id).catch((e) => onError(e.message)); }}>지금 전송</button>
                   {q.channel_entry_count === undefined && q.note_context_count === undefined &&
                     <button className="link" title="대기열에서 빼서 입력창에서 고치기" onClick={() => void editQueued(q)}>편집</button>}
@@ -946,6 +968,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
+        {scheduled && !warning && <div className="reply-note" role="status">{scheduled.repeat ? '↻ '+repeatLabel(scheduled.repeat,scheduled.at)+' · 첫 전송 ' : '예약 '}{scheduledTime.format(new Date(scheduled.at))}</div>}
         {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>

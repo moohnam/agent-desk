@@ -93,6 +93,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
   const close=async()=>{if(await canClose())onClose();};
   const terms=query.trim().toLowerCase().split(/\s+/);
   const searching=!!query.trim();
+  const reservations=[...tasks.values()].flatMap(task=>(task.queued??[]).filter(q=>q.scheduled_at).map(q=>({task,q})));
   const entries: Record<Section, [string,string][]> = {
     appearance: [['스레드 자동 스크롤','새 메시지 최신 대화 따라가기 읽는 위치'],['화면 테마','시스템 다크 라이트 모드'],...(onThreadLayoutChange ? [['스레드 보기','컬럼 오른쪽 나눠 보기'] as [string,string]] : [])],
     reading: [
@@ -106,7 +107,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
     agent: [['기본 모델·사용량','추론 강도 Claude Codex AGY Pi 한도'],['계정 관리','계정 추가 로그인 자동 전환 우선순위 사용량']],
     instructions: [['기본 지침','공통 지침 편집']],
     connections: [['외부 서비스','Slack Jira Confluence'],...(manageChannels ? [['RSS·Atom / 봇 알림','구독 수신 채널'] as [string,string]] : [])],
-    runners: [['열린 세션','터미널 전송 권한 일정 기간 전송 허용 기간 연장'],['러너 연결 관리','공유 원격 머신 등록'],['공유 러너 전달 내역','실패 대기']],
+    runners: [['예약 메시지','반복 예약 전송 repeat later 일시정지 취소'],['열린 세션','터미널 전송 권한 일정 기간 전송 허용 기간 연장'],['러너 연결 관리','공유 원격 머신 등록'],['공유 러너 전달 내역','실패 대기']],
     version: [['업데이트','버전 설치 예약']],
   };
   const results=searching ? SECTIONS.flatMap(({id,label,group})=>entries[id].filter(([title,keywords])=>{
@@ -212,6 +213,13 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
         </section>
         <section className="settings-content" hidden={section!=='runners'} aria-label="러너·세션">
           {runnerProblem && <p className="error small" role="status">{runnerGuidance[runnerProblem]}</p>}
+          {panel('runners','예약 메시지','스레드를 열어 편집·일시정지·취소', reservations.length ? <ul className="queued">
+            {reservations.map(({task,q})=><li className="repeating" key={q.id}>
+              <span className="repeat-rule">{q.repeat ? '↻ '+q.repeat.every+' · ' : ''}{q.repeat?.paused?'일시정지':new Date(q.scheduled_at!).toLocaleString()}</span>
+              <button className="link" onClick={async()=>{if(await canClose()){onOpenSession(task.id);onClose();}}}>{task.title}</button>
+              <span className="t" title={q.text}>{q.text}</span>
+            </li>)}
+          </ul> : <p className="muted small">예약한 메시지가 없습니다.</p>)}
           {panel('runners','열린 세션','현재 실행 중인 엔진과 터미널 세션',<SessionsPanel tasks={tasks} onOpen={async id=>{if(await canClose()){onOpenSession(id);onClose();}}}/>)}
           {local?panel('runners','러너 연결 관리','원격 머신 등록과 공유 러너 연결',<RunnersDialog onManagePeers={onManagePeers} onClose={close}/>):<p className="muted small">러너 등록과 연결 관리는 허브가 실행 중인 기기에서 할 수 있습니다.</p>}
           {panel('runners','공유 러너 전달 내역','연결 대기 또는 처리에 실패한 요청',<WorkspaceDeliveries/>)}

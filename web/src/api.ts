@@ -419,7 +419,7 @@ export const api = {
   answerAsync: (taskId: string, eventId: number, text: string) => call<{ task_id: string; pending?: boolean; approvalId?: string } & MessageReceipt>('POST', `/tasks/${taskId}/async-answers`, { event_id: nativeEventId(eventId), text }),
   send: (taskId: string, text: string) => call<{ task_id: string } & MessageReceipt>('POST', `/tasks/${taskId}/messages`, { text }),
   sendCode: (taskId: string, text: string, operationId: string) => call<{ task_id: string } & MessageReceipt>('POST', `/tasks/${taskId}/messages`, { text, code_review: true },undefined,undefined,operationId),
-  scheduleReply: (taskId: string, text: string, at: string, operationId: string, sessionId?: string) =>
+  scheduleReply: (taskId: string, text: string, at: import('../../shared/scheduled-reply.ts').ScheduleTime, operationId: string, sessionId?: string) =>
     call<{ task_id: string; queued_id: string }>('POST', `/tasks/${taskId}/scheduled-replies`, { text, scheduled_at: at, session_id: sessionId }, undefined, undefined, operationId),
   writeNote: (taskId: string, text: string) => call('POST', `/tasks/${taskId}/messages`, { text, note_only: true }),
   editNote: (taskId: string, eventId: number, text: string) =>
@@ -443,6 +443,7 @@ export const api = {
   /** Sends a waiting message at once: into the running turn, like #now. */
   sendQueuedNow: (taskId: string, queuedId: string) => call('POST', `/tasks/${taskId}/queue/${queuedId}/send`),
   /** Moves a waiting message to `index` (0 = sent first). */
+  pauseSeries: (taskId:string, queuedId:string, paused:boolean) => call('PUT', `/tasks/${taskId}/queue/${queuedId}`, {paused}),
   moveQueued: (taskId: string, queuedId: string, index: number) => call('PUT', `/tasks/${taskId}/queue/${queuedId}`, { index }),
   /** Asks the task's agent for a handoff summary of the conversation (컨텍스트 재구성), or to revise `current`. */
   requestHandoff: (taskId: string, a: { picked?: number[]; feedback?: string; current?: string }) =>

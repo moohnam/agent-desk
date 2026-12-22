@@ -2255,3 +2255,135 @@ test('the original context reset API still queues and restarts the same task', (
   assert.equal(start.prompt, '정리본');
   assert.ok(runner.sent.some(c => c.type === 'close' && c.sessionId === sessionId));
 });
+
+test('repeat syntax is bounded, inclusive and ignored in Markdown code',()=>{
+  const now=Date.parse('2026-12-22T10:00:00Z');
+  for (const [unit,minutes] of Object.entries({m:1,h:60,d:1440,w:10080})) {
+    const at=new Date(now+minutes*60000).toISOString();
+    assert.deepEqual(parseScheduledReply(`#later {+1${unit}} x`,now),{at,relativeMinutes:minutes,text:'x'});
+    assert.deepEqual(parseScheduledReply(`x #repeat {+1${unit}} y`,now),{text:'x y',at,repeat:{every:'+1'+unit}});
+  }
+  for (const end of ['+1h','2026-12-22 11:00Z']) {
+    const at='2026-12-22T11:00:00.000Z';
+    assert.deepEqual(parseScheduledReply('#repeat {+1h:~'+end+'} x',now),{at,text:'x',repeat:{every:'+1h',until:at}});
+  }
+  const day=parseScheduledReply('x #repeat {+1h:~2026-12-22}',new Date(2026,11,22,10).getTime());
+  assert.ok(day && 'at' in day);
+  assert.equal(day.repeat?.until,new Date(2026,11,22,23,59,59,999).toISOString());
+  assert.equal(parseScheduledReply('예시 `#repeat {+1h}`',now),undefined);
+  for (const spec of ['+0m','+1h30m','+1s','+1h:0','+1h:~+30m','+1w:~2026-02-30','+1d:~2026-12-22','+999999w:999999']) {
+    assert.ok('error' in (parseScheduledReply('#repeat {'+spec+'} x',now)??{}),spec);
+  }
+  for (const text of ['#repeat x','#repeat(+1m) x','#repeat:+1m x','#repeat {+1h}', '#repeat {+1d} #later {+1m} x'])
+    assert.ok('error' in (parseScheduledReply(text,now)??{}));
+});
+
+test('repeat waits one interval, queues once while busy, counts deliveries and allows pause and resume',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,runner,dir,taskId,sessionId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  const schedule=parseScheduledReply('#repeat {+1m:2} check');
+  assert.ok(schedule && 'at' in schedule);
+  const url=(suffix:string)=>new URL('/tasks/'+taskId+'/'+suffix,'http://workspace');
+  const receipt=workspaceApi(hub,'POST',url('scheduled-replies'),{text:schedule.text,scheduled_at:{at:schedule.at,repeat:schedule.repeat}});
+  assert.equal(receipt.status,202);
+  const read=()=>hub.store.scheduledReplies(taskId);
+  const id=read()[0].id;
+  t.mock.timers.tick(59999);
+  assert.equal(hub.store.queued().length,0);
+  t.mock.timers.tick(1);t.mock.timers.tick(60000);
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['check']);
+  assert.equal(read()[0].repeat?.sent,1);
+  assert.equal(read()[0].scheduled_at,'2026-12-22T10:03:00.000Z');
+  assert.equal(workspaceApi(hub,'PUT',url('queue/'+id),{paused:true}).status,200);
+  runner.say({type:'busy',sessionId,busy:false});
+  assert.equal(runner.last('send')?.text,'check');
+  t.mock.timers.tick(180000);
+  assert.equal(read()[0].repeat?.paused,true);
+  assert.equal(hub.store.queued().length,0);
+  assert.equal(workspaceApi(hub,'PUT',url('queue/'+id),{paused:false}).status,200);
+  assert.equal(read()[0].scheduled_at,'2026-12-22T10:06:00.000Z');
+  t.mock.timers.tick(60000);
+  assert.equal(read().length,0);
+  assert.equal(hub.store.queued().length,1);
+});
+
+test('repeat queues only the latest missed slot and skips the next while pending',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,dir,taskId}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  const at=new Date(Date.now()+60000).toISOString();
+  for(const every of ['+0m','+1s',null])
+    assert.throws(()=>hub.scheduleReply(taskId,'bad',{at,repeat:{every}}),/형식/);
+  hub.scheduleReply(taskId,'end',{at,repeat:{every:'+1m',until:'2026-12-22T10:05:00.000Z'}});
+  t.mock.timers.setTime(Date.now()+245000);t.mock.timers.tick(1);
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['end']);
+  assert.equal(hub.store.scheduledReplies(taskId)[0].repeat?.sent,1);
+  assert.equal(hub.store.scheduledReplies(taskId)[0].scheduled_at,'2026-12-22T10:05:00.000Z');
+  t.mock.timers.tick(55000);
+  assert.equal(hub.store.scheduledReplies(taskId).length,0);
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['end']);
+  const series=hub.scheduleReply(taskId,'forever',{at:new Date(Date.now()+60000).toISOString(),repeat:{every:'+1m'}});
+  t.mock.timers.tick(60000);
+  assert.equal(hub.store.queued().length,2);
+  hub.cancelQueued(taskId,series.queued_id);
+  t.mock.timers.tick(60000);
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['end']);
+});
+
+test('repeat edit keeps the original next slot, including a single remaining slot',()=>{
+  const at='2026-12-22T11:00:00.000Z';
+  const now=Date.parse(at)-1800000;
+  assert.deepEqual(parseScheduledReply('#repeat {+1H:~2026-12-22 11:00:00.000Z@2026-12-22 11:00:00.000Z} edited',now),
+    {at,text:'edited',repeat:{every:'+1h',until:at}});
+});
+
+test('repeat skips a slot missed just before hub restart',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,taskId,sessionId,dir}=started();
+  const at=new Date(Date.now()+60000).toISOString();
+  hub.scheduleReply(taskId,'end',{at,repeat:{every:'+1m',until:at}});
+  hub.scheduleReply(taskId,'next',{at,repeat:{every:'+1m',until:'2026-12-22T10:02:00.000Z'}});
+  hub.dispose();
+  t.mock.timers.tick(119500);
+  let runner!:FakeRunner;
+  const restarted=new Hub(hub.store,{skills:hub.skills,runner:(a,b)=>runner=new FakeRunner(a,b)});
+  t.after(()=>{restarted.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  t.mock.timers.tick(100);
+  runner.hello([{sessionId,busy:true,approvals:[]}]);
+  assert.equal(hub.store.queued().length,0);
+  for (let i=0;i<15;i++) t.mock.timers.tick(100);
+  assert.equal(hub.store.scheduledReplies(taskId).length,0);
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['next']);
+});
+
+for (const skew of [0,1,6000,59000,60000,180000]) test('repeat wake on or after last slot delivers only that slot, skew '+skew,t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,runner,taskId,sessionId,dir}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  hub.scheduleReply(taskId,'last',{at:'2026-12-22T10:01:00.000Z',repeat:{every:'+1m',until:'2026-12-22T10:02:00.000Z'}});
+  runner.say({type:'busy',sessionId,busy:false});
+  t.mock.timers.setTime(Date.now()+120000+skew);
+  t.mock.timers.tick(0);
+  const sends=()=>runner.sent.filter(c=>c.type==='send' && c.text==='last').length;
+  assert.equal(sends(),1);
+  t.mock.timers.tick(1000);
+  assert.equal(sends(),1);
+  assert.equal(hub.store.scheduledReplies(taskId).length,0);
+});
+
+test('repeat late delivery keeps the next slot even if only one second away',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,runner,taskId,sessionId,dir}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  hub.scheduleReply(taskId,'check',{at:'2026-12-22T10:01:00.000Z',repeat:{every:'+1m',count:2}});
+  runner.say({type:'busy',sessionId,busy:false});
+  t.mock.timers.setTime(Date.now()+119000);
+  t.mock.timers.tick(0);
+  assert.equal(runner.last('send')?.text,'check');
+  assert.equal(hub.store.scheduledReplies(taskId)[0].scheduled_at,'2026-12-22T10:02:00.000Z');
+  runner.say({type:'busy',sessionId,busy:false});
+  t.mock.timers.tick(1000);
+  assert.equal(runner.sent.filter(c=>c.type==='send' && c.text==='check').length,2);
+  assert.equal(hub.store.scheduledReplies(taskId).length,0);
+});

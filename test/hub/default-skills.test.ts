@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SKILLS, installDefaultSkills } from '../../hub/src/default-skills.ts';
@@ -33,4 +33,16 @@ test('existing skill stores, even empty ones, are not seeded or overwritten', ()
     assert.equal(installDefaultSkills(store.home), false);
     assert.deepEqual(store.names(), ['personal']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a legacy repeat skill cannot break listing or overwrite the built-in tag', t => {
+  const home = mkdtempSync(join(tmpdir(), 'desk-repeat-skill-'));
+  t.after(() => rmSync(home, {recursive:true,force:true}));
+  const store = new SkillStore(home);
+  store.create('other');
+  const dir = join(home, 'skills', 'repeat');
+  mkdirSync(dir);
+  writeFileSync(join(dir,'SKILL.md'), 'legacy');
+  assert.deepEqual(store.list().map(skill => skill.name), ['other']);
+  assert.equal(readFileSync(join(dir,'SKILL.md'),'utf8'), 'legacy');
 });
