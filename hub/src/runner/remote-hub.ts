@@ -16,17 +16,17 @@ import type { SkillStore } from '../skills.ts';
 import { checkUsageReport, type UsageReading, type UsageReport, type UsageRequest, type UsageTarget } from '../../../shared/runner-usage.ts';
 import { UsageProbe } from './usage-probe.ts';
 
-type Peer = { id: string; address: string; token_hash: string; journal_id: string | null; event_ack: number; sent_through: number; last_seen: string | null; engines: string; sessions: string; skill_snapshot: number; instructions: number; connector_mcp: number; agy_steering: number; agy_fork: number };
+type Peer = { id: string; address: string; token_hash: string; journal_id: string | null; event_ack: number; sent_through: number; last_seen: string | null; engines: string; sessions: string; skill_snapshot: number; instructions: number; connector_mcp: number; agy_mcp: number; agy_steering: number; agy_fork: number };
 type CommandRow = { seq: number; payload: string };
 type PreviousModel = Pick<Session, 'model' | 'effort'>;
-type StoredCommand = HubToRunner & { previousModel?: PreviousModel };
-type RejectedCommand = { message: string; busy: boolean; uncertain: boolean; sequences: number[]; invalidatesQueue: boolean; previousModel?: PreviousModel };
+type StoredCommand = HubToRunner & { previousModel?: PreviousModel; agyRequest?: boolean };
+type RejectedCommand = { message: string; busy: boolean; uncertain: boolean; sequences: number[]; invalidatesQueue: boolean; previousModel?: PreviousModel; agyMcpUnsupported?: boolean };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const integer = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
 const ALIVE_MS = 15_000;
 const UPDATE_RUNNER = '러너를 업데이트한 뒤 스레드에서 필요한 요청을 다시 보내세요.';
 
-function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean; autoSwitch?:boolean; priority?:boolean; paths?:boolean; agySteering?:boolean; agyFork?:boolean }) {
+function unsupported(command: HubToRunner, caps: { models?: boolean; connector?: boolean; instructions?: boolean; skills?: boolean; accounts?:boolean; autoSwitch?:boolean; priority?:boolean; paths?:boolean; agySteering?:boolean; agyFork?:boolean; agyMcp?:boolean }, agyRequest = false) {
   if(command.type==='start' && command.engine==='agy' && command.fork && !caps.agyFork)return 'AGY 대화 복제(#fork)';
   if(command.type==='send' && command.requiresAgySteering && !caps.agySteering)return 'AGY 현재 턴 전달';
   if(command.type==='path_completion'&&!caps.paths)return '경로 자동완성';
@@ -37,6 +37,7 @@ function unsupported(command: HubToRunner, caps: { models?: boolean; connector?:
   if (command.type === 'start' && command.connectorMcp && !caps.connector) return '외부 연결 도구';
   if (command.type === 'start' && command.instructions !== undefined && command.instructions !== DEFAULT_INSTRUCTIONS && !caps.instructions) return '사용자 지침';
   if ((command.type === 'start' || command.type === 'send') && command.skillSnapshot && !caps.skills) return '고정 스킬 버전';
+  if ((command.type === 'start' || command.type === 'send') && agyRequest && !caps.agyMcp) return 'Antigravity desk_reply 연결';
 }
 
 /** The delivery tables also exist before a migrated workspace starts its Hub. */
@@ -67,6 +68,8 @@ export function ensureRemoteTables(db:DatabaseSync) {
     db.exec('ALTER TABLE remote_runner ADD COLUMN agy_steering INTEGER NOT NULL DEFAULT 0');
   if (!(db.prepare('PRAGMA table_info(remote_runner)').all() as {name:string}[]).some(c=>c.name==='connector_mcp'))
     db.exec('ALTER TABLE remote_runner ADD COLUMN connector_mcp INTEGER NOT NULL DEFAULT 0');
+  if (!(db.prepare('PRAGMA table_info(remote_runner)').all() as {name:string}[]).some(c=>c.name==='agy_mcp'))
+    db.exec('ALTER TABLE remote_runner ADD COLUMN agy_mcp INTEGER NOT NULL DEFAULT 0');
 }
 
 export class RemoteRunners implements RunnerPort {
@@ -88,6 +91,7 @@ export class RemoteRunners implements RunnerPort {
   private localUsage = new UsageProbe();
   private localUsageId?: string;
   private localUsageSupported = false;
+  private agyRequestDepth = 0;
   private remoteUsage = new Map<string, UsageProbe>();
   private usageSupported = new Set<string>();
 
@@ -276,6 +280,14 @@ export class RemoteRunners implements RunnerPort {
   }
   canConnector(sessionId: string) { const peer = this.sessionPeer(sessionId);
     return peer ? peer.connector_mcp === 1 : this.local.connectorMcpSupported === true; }
+  canAgyMcp(sessionId: string) { const peer = this.sessionPeer(sessionId);
+    if (peer) return this.online(peer) && peer.agy_mcp === 1;
+    return this.local.connected && this.local.agyMcpSupported === true; }
+  asAgyRequest<T>(fn: () => T): T {
+    this.agyRequestDepth++;
+    try { return fn(); }
+    finally { this.agyRequestDepth--; }
+  }
   canSnapshot(sessionId?: string) { const peer = sessionId ? this.sessionPeer(sessionId) : undefined;
     return peer ? peer.skill_snapshot === 1 : this.local.skillSnapshotSupported !== false; }
   canSnapshotForPath(path: string) { const peer = this.forPath(path);
@@ -355,8 +367,9 @@ export class RemoteRunners implements RunnerPort {
     }
     const peer = this.sessionPeer(cmd.sessionId);
     if (!peer) { this.local.handle(cmd); return; }
+    const agyRequest = this.agyRequestDepth > 0 && (cmd.type === 'start' || cmd.type === 'send') && this.store.getSession(cmd.sessionId)?.engine === 'agy';
     const feature = unsupported(cmd, { models: this.modelSupport.get(peer.id),
-      agySteering: peer.agy_steering === 1, agyFork: peer.agy_fork === 1, connector: peer.connector_mcp === 1, instructions: peer.instructions === 1, skills: peer.skill_snapshot === 1, accounts:this.profileSupport.has(peer.id) });
+      agySteering: peer.agy_steering === 1, agyFork: peer.agy_fork === 1, agyMcp: this.online(peer) && peer.agy_mcp === 1, connector: peer.connector_mcp === 1, instructions: peer.instructions === 1, skills: peer.skill_snapshot === 1, accounts:this.profileSupport.has(peer.id) }, agyRequest);
     if (feature) throw new HttpError(409, `현재 원격 러너는 ${feature} 기능을 지원하지 않습니다. ${UPDATE_RUNNER}`);
     if (cmd.type === 'start') {
       const location = remoteLocation(cmd.cwd);
@@ -368,8 +381,9 @@ export class RemoteRunners implements RunnerPort {
       if (Buffer.byteLength(JSON.stringify(files)) > 4 * 1024 * 1024) throw new HttpError(413, '원격 전송할 데스크 스킬은 합계 4 MiB 이하여야 합니다');
       cmd = { ...cmd, skillFiles: files };
     }
+    const stored: StoredCommand = { ...cmd, ...(previousModel ? { previousModel } : {}), ...(agyRequest ? { agyRequest: true } : {}) };
     const inserted = this.db.prepare('INSERT INTO remote_command (runner_id, session_id, kind, payload) VALUES (?, ?, ?, ?)')
-      .run(peer.id, cmd.sessionId, cmd.type, JSON.stringify(previousModel ? { ...cmd, previousModel } : cmd));
+      .run(peer.id, cmd.sessionId, cmd.type, JSON.stringify(stored));
     // Only coalesce commands never offered in an exchange. Unacknowledged deliveries must replay unchanged.
     if (cmd.type === 'set_mode') this.db.prepare(`DELETE FROM remote_command
       WHERE runner_id = ? AND session_id = ? AND kind = 'set_mode'
@@ -395,15 +409,17 @@ export class RemoteRunners implements RunnerPort {
     let rejected = false;
     let uncertainThrough = 0;
     const live = new Map(input.sessions.map(session => [session.sessionId, session]));
-    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, paths:input.pathCompletion,accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true };
-    if (caps.paths && caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts && caps.autoSwitch && caps.priority && caps.agySteering && caps.agyFork) return false;
+    const caps = { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, paths:input.pathCompletion,accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true, agyMcp:input.agyMcp===true };
+    if (caps.paths && caps.models && caps.connector && caps.instructions && caps.skills && caps.accounts && caps.autoSwitch && caps.priority && caps.agySteering && caps.agyFork && caps.agyMcp) return false;
     for (const row of this.commandBatch(peer.id)) {
       const command = JSON.parse(row.payload) as StoredCommand;
-      const feature = unsupported(command, caps);
+      const feature = unsupported(command, caps, command.agyRequest === true);
       if (!feature || command.type === 'auth') continue;
+      const agyOnly = feature === 'Antigravity desk_reply 연결';
+      const agySendOnly = agyOnly && command.type === 'send';
       const removed = this.db.prepare(`DELETE FROM remote_command WHERE runner_id = ? AND session_id = ? AND
         (seq = ? OR (? AND seq > ? AND (kind IN ('start','send') OR (? = 1 AND kind = 'set_model')))) RETURNING seq`)
-        .all(peer.id, command.sessionId, row.seq, Number(!(command.type === 'send' && command.requiresAgySteering && !caps.agySteering)), row.seq, command.type === 'set_model' ? 1 : 0) as { seq: number }[];
+        .all(peer.id, command.sessionId, row.seq, Number(!(agySendOnly || (command.type === 'send' && command.requiresAgySteering && !caps.agySteering))), row.seq, command.type === 'set_model' ? 1 : 0) as { seq: number }[];
       if (!removed.length) continue;
       rejected = true;
       const sequences = removed.map(entry => entry.seq).sort((a, b) => a - b);
@@ -416,7 +432,7 @@ export class RemoteRunners implements RunnerPort {
       if(command.type==='path_completion')this.acceptPaths({requestId:command.sessionId,error:message},peer.id);
       else if(command.type==='account_profiles')this.acceptProfiles({requestId:command.sessionId,error:message},peer.id);
       else this.onRejected(command.sessionId, { message, sequences, uncertain, busy: !!(pending || session?.busy || session?.approvals.length),
-        invalidatesQueue: command.type !== 'send', previousModel: command.previousModel });
+        invalidatesQueue: agySendOnly ? false : command.type !== 'send', previousModel: command.previousModel, ...(agyOnly ? { agyMcpUnsupported: true } : {}) });
     }
     // A fresh sequence, using the existing no-op close on a reserved non-session ID, lets even
     // an old journal advance its watermark. Never change the payload of an already offered seq.
@@ -433,7 +449,7 @@ export class RemoteRunners implements RunnerPort {
     if (!input || input.version !== 1 || typeof input.journalId !== 'string' || input.journalId.length > 100 || !input.journalId
       || !integer(input.commandAck) || input.commandAck > peer.sent_through || !Array.isArray(input.events) || input.events.length > 64
       || typeof input.more !== 'boolean' || !Array.isArray(input.sessions) || !Array.isArray(input.engines)
-      || input.engines.some(e => !['claude','codex','agy'].includes(e)) || (input.skillSnapshot !== undefined && typeof input.skillSnapshot !== 'boolean') || (input.connectorMcp !== undefined && typeof input.connectorMcp !== 'boolean') || (input.instructions !== undefined && typeof input.instructions !== 'boolean')) throw new HttpError(400, '원격 러너 교환 형식이 잘못되었습니다');
+      || input.engines.some(e => !['claude','codex','agy'].includes(e)) || (input.skillSnapshot !== undefined && typeof input.skillSnapshot !== 'boolean') || (input.connectorMcp !== undefined && typeof input.connectorMcp !== 'boolean') || (input.agyMcp !== undefined && typeof input.agyMcp !== 'boolean') || (input.instructions !== undefined && typeof input.instructions !== 'boolean')) throw new HttpError(400, '원격 러너 교환 형식이 잘못되었습니다');
     if (input.modelCatalogs !== undefined && !checkModelCatalogs(input.modelCatalogs)) throw new HttpError(400, '모델 목록 형식이 잘못되었습니다');
     if (peer.journal_id && peer.journal_id !== input.journalId) throw new HttpError(409, '러너 전달 DB가 바뀌었습니다. 이전 DB를 복구하거나 새 러너로 등록하세요');
     const snapshot = checkRunnerToHub({ type: 'hello', runnerId: id, host: peer.address, capabilities: { engines: input.engines }, sessions: input.sessions });
@@ -459,7 +475,7 @@ export class RemoteRunners implements RunnerPort {
       ack = item.seq;
     }
     const reconcile = !this.online(peer) || peer.sessions !== JSON.stringify(input.sessions) || ack > peer.event_ack
-      || peer.connector_mcp !== (input.connectorMcp === true ? 1 : 0) || peer.instructions !== (input.instructions === true ? 1 : 0) || peer.skill_snapshot !== (input.skillSnapshot === true ? 1 : 0);
+      || peer.connector_mcp !== (input.connectorMcp === true ? 1 : 0) || peer.agy_mcp !== (input.agyMcp === true ? 1 : 0) || peer.instructions !== (input.instructions === true ? 1 : 0) || peer.skill_snapshot !== (input.skillSnapshot === true ? 1 : 0);
     this.syncing.add(id);
     const priorModelSupport = this.modelSupport.get(id);
     this.modelSupport.set(id, input.modelCatalogs !== undefined);
@@ -475,8 +491,8 @@ export class RemoteRunners implements RunnerPort {
       }
       this.pathsHello(id,input.pathCompletion===true);
       this.profilesHello(id,input.accountProfiles===true,input.accountAutoSwitch===true,input.accountPriority===true);
-      this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ?, agy_steering = ?, agy_fork = ? WHERE id = ?')
-        .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, input.agySteering === true ? 1 : 0, input.agyFork === true ? 1 : 0, id);
+      this.db.prepare('UPDATE remote_runner SET journal_id = ?, event_ack = ?, last_seen = ?, engines = ?, sessions = ?, skill_snapshot = ?, instructions = ?, connector_mcp = ?, agy_mcp = ?, agy_steering = ?, agy_fork = ? WHERE id = ?')
+        .run(input.journalId, ack, new Date().toISOString(), JSON.stringify(input.engines), JSON.stringify(input.sessions), input.skillSnapshot === true ? 1 : 0, input.instructions === true ? 1 : 0, input.connectorMcp === true ? 1 : 0, input.agyMcp === true ? 1 : 0, input.agySteering === true ? 1 : 0, input.agyFork === true ? 1 : 0, id);
       if (!input.more) {
         const rejected = this.rejectUnsupported(peer, input);
         this.syncing.delete(id);
@@ -488,9 +504,9 @@ export class RemoteRunners implements RunnerPort {
       let bytes = 0;
       const commands: { seq: number; value: HubToRunner }[] = [];
       if (!input.more) for (const row of this.commandBatch(id)) {
-        const { previousModel: _, ...value } = JSON.parse(row.payload) as StoredCommand;
+        const { previousModel: _, agyRequest, ...value } = JSON.parse(row.payload) as StoredCommand;
         // A batch may reveal more commands after pruning. Leave an incompatible sequence for the next exchange.
-        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, paths:input.pathCompletion,accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true })) break;
+        if (unsupported(value, { models: input.modelCatalogs !== undefined, connector: input.connectorMcp, instructions: input.instructions, skills: input.skillSnapshot, paths:input.pathCompletion,accounts:input.accountProfiles, autoSwitch:input.accountAutoSwitch, priority:input.accountPriority, agySteering:input.agySteering===true, agyFork:input.agyFork===true, agyMcp:input.agyMcp===true }, agyRequest === true)) break;
         bytes += Buffer.byteLength(row.payload);
         if (bytes > 8 * 1024 * 1024) break;
         commands.push({ seq: row.seq, value });

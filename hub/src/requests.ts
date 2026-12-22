@@ -20,6 +20,7 @@ export interface Delivery {
   scheduleResume(sessionId:string): void;
   ready(sessionId: string): boolean;
   connected(sessionId: string): boolean;
+  agyMcpSupported?(sessionId: string): boolean;
   bindApproval?(approvalId: string, sessionId: string): void;
 }
 
@@ -380,7 +381,8 @@ export class AgentRequests {
         throw new HttpError(409, '같은 요청 ID의 내용이 바뀌었습니다');
       return old;
     }
-    if (session.engine === 'agy') throw new HttpError(409, 'Antigravity 작업은 desk_reply 연결을 지원하지 않아 문의를 받을 수 없습니다');
+    if (session.engine === 'agy' && this.delivery.connected(session.id) && this.delivery.agyMcpSupported?.(session.id) === false)
+      throw new HttpError(409, '이 러너의 Antigravity 작업은 desk_reply 연결을 지원하지 않습니다. 러너를 업데이트하세요');
     const r: AgentRequest = { id, from_task_id: a.from.task_id, from_session_id: a.from.session_id,
       to_task_id: task.id, to_session_id: session.id, text: a.text.trim(), status: 'queued', answer: null,
       approval_id: null, queued_id: null, prompt_event_id: null, created_at: now(), answered_at: null };
@@ -486,7 +488,8 @@ export class AgentRequests {
     if (session.source !== 'app') {
       throw new HttpError(409, `@${this.core.taskLabel(task)}는 터미널에서 붙은 작업이라 데스크가 질문을 넣을 수 없습니다. 데스크가 실행하는 작업을 지정하세요`);
     }
-    if (session.engine === 'agy') throw new HttpError(409, `@${this.core.taskLabel(task)}는 desk_reply 연결을 지원하지 않아 문의를 받을 수 없습니다`);
+    if (session.engine === 'agy' && this.delivery.connected(session.id) && this.delivery.agyMcpSupported?.(session.id) === false)
+      throw new HttpError(409, `@${this.core.taskLabel(task)}의 러너는 Antigravity desk_reply 연결을 지원하지 않습니다. 러너를 업데이트하세요`);
     return { task, session };
   }
 
@@ -570,6 +573,10 @@ export class AgentRequests {
     const session = this.core.store.latestSession(r.to_task_id)!;
     const busy = this.core.runner.has(session.id) && this.core.busy.has(session.id);
     const ready = this.delivery.ready(session.id);
+    if (ready && session.engine === 'agy' && this.delivery.agyMcpSupported?.(session.id) === false) {
+      this.settleRequest(r, 'failed', '이 러너의 Antigravity 작업은 desk_reply 연결을 지원하지 않습니다. 러너를 업데이트하세요');
+      return;
+    }
     const steer = busy && session.engine !== 'agy';
     if (!ready || this.awaitsContinuation(session.id) || (busy && !steer) ||
         (!busy && this.core.store.queued({ sessionId: session.id }).length)) {

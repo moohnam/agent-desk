@@ -72,7 +72,7 @@ export class SharedRuntime {
       const events=this.journal.events();
       const reply=this.hub.atomic(()=>this.hub.remotes.exchange(this.runnerId,{version:1,journalId:this.journal.id,commandAck:this.journal.commandAck,events,
         more:this.journal.lastEvent>(events.at(-1)?.seq??this.journal.eventAck),sessions:this.agent.runner.snapshot(),engines:this.agent.runner.capabilities.engines,
-        modelCatalogs:this.agent.runner.capabilities.modelCatalogs,skillSnapshot:this.agent.runner.capabilities.skillSnapshot,instructions:true,connectorMcp:true,usageReports,
+        modelCatalogs:this.agent.runner.capabilities.modelCatalogs,skillSnapshot:this.agent.runner.capabilities.skillSnapshot,instructions:true,connectorMcp:true,agyMcp:this.agent.runner.capabilities.agyMcp,usageReports,
         pathCompletion:true,accountProfiles:this.agent.runner.capabilities.accountProfiles,accountAutoSwitch:this.agent.runner.capabilities.accountAutoSwitch,agySteering:this.agent.runner.capabilities.agySteering,agyFork:this.agent.runner.capabilities.agyFork,accountPriority:this.agent.runner.capabilities.accountPriority}));
       if (reply.refreshModels) this.agent.runner.refreshModels(reply.forceModelRefresh);
       this.agent.runner.exchangeUsage(usageReports, reply.usageRequests);

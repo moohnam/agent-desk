@@ -196,6 +196,7 @@ export class Hub extends DeskCore {
   private localModelCatalogs: ModelCatalogs = {};
   private localModelLabel = '로컬 러너';
   private localModelsSupported = false;
+  private localAgyMcp?: boolean;
   private pathAddress?: string;
   private inboundSkillSnapshot?: SkillSnapshot;
   private mcpConsents:McpConsents;
@@ -209,11 +210,12 @@ export class Hub extends DeskCore {
     this.mcpConsents=new McpConsents(store.database);
     this.pathAddress = opts.pathAddress;
     this.requests = new AgentRequests(this, {
-      dispatch: (sessionId, body, skills, steer, inputEventId) => this.connectorContext.run(null, () => this.dispatch(sessionId, body, skills, steer, undefined, undefined, inputEventId)),
+      dispatch: (sessionId, body, skills, steer, inputEventId) => this.connectorContext.run(null, () => this.remotes.asAgyRequest(() => this.dispatch(sessionId, body, skills, steer, undefined, undefined, inputEventId))),
       drain: (sessionId) => this.drain(sessionId),
       scheduleResume: (sessionId) => this.scheduleResume(sessionId),
       ready: (sessionId) => !this.foreignRun(sessionId) && !this.store.origins.stopping(sessionId) && this.remotes.ready(sessionId) && !this.approvalPending(sessionId) && !this.connectorSwitchBlocked(sessionId,null,false),
       connected: (sessionId) => this.remotes.ready(sessionId),
+      agyMcpSupported: (sessionId) => this.canAgyMcp(sessionId),
       bindApproval: (approvalId, sessionId) => this.connectorBroker?.bindApproval(approvalId, sessionId),
     });
     this.external = new ExternalSessions(this, (name, rootPath) => this.createProject(name, rootPath));
@@ -229,7 +231,7 @@ export class Hub extends DeskCore {
         });
       },
       (connected, problem) => {
-        if (!connected) { this.localNeedsReceiptSync = true; this.remotes?.localUsageDisconnected(); }
+        if (!connected) { this.localAgyMcp = false; this.localNeedsReceiptSync = true; this.remotes?.localUsageDisconnected(); }
         this.publish({ type: 'runner', connected, problem });
       },
     );
@@ -241,6 +243,9 @@ export class Hub extends DeskCore {
         if (!session) return;
         if (rejected.previousModel && !rejected.uncertain) this.store.updateSession(id, rejected.previousModel);
         if (rejected.invalidatesQueue) this.dropQueue(id, session.task_id, '러너가 이전 요청의 기능을 지원하지 않아서');
+        if (rejected.agyMcpUnsupported) {
+          for (const r of this.store.openRequests()) if (r.to_session_id === id && r.status === 'running') this.requests.settleRequest(r, 'failed', rejected.message);
+        }
         this.onRunnerMessage({ type: 'event', sessionId: id, event: { kind: 'status', state: rejected.busy ? 'warning' : 'error',
           detail: { message: rejected.message, sequences: rejected.sequences, reason: rejected.uncertain ? 'remote_delivery_uncertain' : 'remote_feature_unsupported' } } });
         this.publishTask(session.task_id);
@@ -321,6 +326,11 @@ export class Hub extends DeskCore {
     const approvals = sessions.flatMap((s) => s.approvals.map((a) => ({ ...a, sessionId: s.sessionId })));
     const { lost, touched, expired } = this.store.reconcile(
       new Set(sessions.map((s) => s.sessionId)), new Set(approvals.map((a) => a.approvalId)), owns);
+    for (const r of this.store.openRequests()) {
+      if (r.status === 'running' && ownedSession(r.to_session_id) && this.store.getSession(r.to_session_id)?.engine === 'agy' && !this.canAgyMcp(r.to_session_id)) {
+        this.requests.settleRequest(r, 'failed', '이 러너의 Antigravity 작업은 desk_reply 연결을 지원하지 않습니다. 러너를 업데이트하세요');
+      }
+    }
     // App sessions the runner no longer has died with it (runner restart, crash): say so instead of going quiet.
     for (const r of lost) {
       this.addEvent(r.id, r.task_id, 'status', { kind: 'status', state: 'error', detail: {
@@ -1155,6 +1165,14 @@ export class Hub extends DeskCore {
     this.resumeTimers.set(sessionId,timer);
   }
 
+  private canAgyMcp(sessionId: string): boolean {
+    const s = this.store.getSession(sessionId);
+    if (s && this.remotes.owns(s.runner_id)) return this.remotes.canAgyMcp(sessionId);
+    if (!this.remotes.connected) return false;
+    if (this.localAgyMcp !== undefined) return this.localAgyMcp;
+    return this.remotes.canAgyMcp(sessionId);
+  }
+
   private drainInner(sessionId: string) {
     if (maintenanceActive() || this.approvalReplayDepth>0) return;
     if (!this.remotes.ready(sessionId) || this.busy.has(sessionId) || this.approvalPending(sessionId)
@@ -1168,7 +1186,17 @@ export class Hub extends DeskCore {
     this.store.origins.restore(next.id, () => this.connectorContext.run(next.connector_context, () => {
       if (!this.store.dequeue(next.id)) return;
       if (next.kind === 'reset') { this.reset(this.store.getSession(sessionId)!, next.body, next.created_at, next.async_question_watermark); return; }
-      this.atTime(undefined, () => { const inputEventId = this.sendQueued(next, 'later'); this.dispatch(sessionId, next.body, next.skills, false, next.skill_snapshot, undefined, inputEventId); });
+      const pendingReq = this.store.openRequests().find((x) => x.queued_id === next.id);
+      if (pendingReq && this.store.getSession(sessionId)?.engine === 'agy' && !this.canAgyMcp(sessionId)) {
+        this.requests.settleRequest(pendingReq, 'failed', '이 러너의 Antigravity 작업은 desk_reply 연결을 지원하지 않습니다. 러너를 업데이트하세요');
+        this.drainInner(sessionId);
+        return;
+      }
+      this.atTime(undefined, () => {
+        const inputEventId = this.sendQueued(next, 'later');
+        const run = () => this.dispatch(sessionId, next.body, next.skills, false, next.skill_snapshot, undefined, inputEventId);
+        if (pendingReq) this.remotes.asAgyRequest(run); else run();
+      });
     }));
   }
 
@@ -1244,14 +1272,20 @@ export class Hub extends DeskCore {
     if (this.connectorSwitchBlocked(q.session_id,q.connector_context)) throw new HttpError(409, this.connectorBroker!.switchBlockedMessage(q.session_id,q.connector_context ?? undefined));
     if (this.store.origins.stopping(q.session_id) || this.foreignRun(q.session_id,this.store.origins.queued(q.id))) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     if (scheduled?.repeat && this.seriesPending(scheduled)) throw new HttpError(409,'이미 대기 중인 회차가 있습니다');
+    const steer = this.busy.has(q.session_id) && this.runner.has(q.session_id);
+    const pendingReq = this.store.openRequests().find(r => r.queued_id === q.id);
+    if (pendingReq && this.store.getSession(q.session_id)?.engine === 'agy') {
+      if (!this.canAgyMcp(q.session_id)) throw new HttpError(409, '이 러너의 Antigravity 작업은 desk_reply 연결을 지원하지 않습니다. 러너를 업데이트하세요');
+      if (steer) throw new HttpError(409, 'Antigravity 작업은 실행 중인 턴에 문의를 끼워넣을 수 없습니다. 현재 턴이 끝난 뒤 자동으로 전달됩니다');
+    }
     if (scheduled && !scheduled.repeat) this.store.dropScheduledReply(taskId, queuedId);
     if (!scheduled && !this.store.dequeue(q.id)) throw new HttpError(404, '대기 중인 메시지가 없습니다. 이미 보냈을 수 있습니다');
-    const steer = this.busy.has(q.session_id) && this.runner.has(q.session_id);
     if (steer && this.store.getSession(q.session_id)?.engine === 'agy') this.remotes.requireAgySteering(q.session_id);
     if (steer && this.store.origins.run(q.session_id)?.peerId !== this.store.origins.queued(q.id)?.peerId) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
     this.store.origins.restore(q.id, () => {
       const inputEventId = this.sendQueued(q.async_question_id == null ? { ...q, async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0 } : q, steer ? 'now' : 'later');
-      this.connectorContext.run(q.connector_context, () => this.dispatch(q.session_id, q.body, q.skills, steer, q.skill_snapshot, undefined, inputEventId));
+      const run = () => this.connectorContext.run(q.connector_context, () => this.dispatch(q.session_id, q.body, q.skills, steer, q.skill_snapshot, undefined, inputEventId));
+      if (pendingReq) this.remotes.asAgyRequest(run); else run();
     });
     this.publishTask(taskId);
   }
@@ -1683,6 +1717,7 @@ export class Hub extends DeskCore {
       this.localModelCatalogs = structuredClone(m.capabilities.modelCatalogs ?? {});
       this.localModelLabel = m.host;
       this.localModelsSupported = m.capabilities.modelCatalogs !== undefined;
+      this.localAgyMcp = m.capabilities.agyMcp === true;
       this.remotes.pathsHello('local',m.capabilities.pathCompletion===true);
       this.remotes.profilesHello('local',m.capabilities.accountProfiles===true,m.capabilities.accountAutoSwitch===true,m.capabilities.accountPriority===true);
       this.remotes.localUsageHello(m.runnerId, m.capabilities.usage === true);

@@ -10,6 +10,7 @@ import { config } from '../config.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import { StderrTail, TurnQueue, clipResult, type StartEngine } from './engine.ts';
+import { agyMcpServers } from './managed-mcp.ts';
 import { latestOfFamily, catalogModel, catalogProblem } from '../../../shared/model-catalog.ts';
 import { runnerModelCatalogs } from './model-catalog.ts';
 import { AgyChildren } from './agy-children.ts';
@@ -82,7 +83,7 @@ function stopTree(proc: ChildProcess, signal: NodeJS.Signals) {
 }
 
 /** A message waiting for its turn. */
-interface Turn { text: string; order: number; inputEventId?: number; skills?: string[]; skillSnapshotHome?: string }
+interface Turn { text: string; order: number; requestInputId?: string; inputEventId?: number; skills?: string[]; skillSnapshotHome?: string }
 
 interface Pending { answer(allow: boolean): void; timer: NodeJS.Timeout }
 
@@ -130,6 +131,14 @@ export const startAgy: StartEngine = (opts) => {
   let modeChange = Promise.resolve();
   let first = true;
   let prompting = false;
+  let mcpBound = false;
+  let activeRequestInputId: string | undefined;
+  const markRequestStarted = () => {
+    const id = activeRequestInputId;
+    if (!id) return;
+    activeRequestInputId = undefined;
+    try { opts.onRequestStarted?.(id); } catch { /* receipt persistence failure must not orphan prompt */ }
+  };
   // The sequence changes for ordinary turns and stays the same for overlapping steering prompts.
   let turnSeq = 0;
   const messageTurns = new Map<string, number>();
@@ -152,6 +161,7 @@ export const startAgy: StartEngine = (opts) => {
     publishedLength = assistantText.length;
   };
   const tools = new Map<string, string>();
+  const turnTools = new Set<string>();
   const flushText = () => {
     clearTimeout(publishTimer);
     publishText(true);
@@ -170,6 +180,7 @@ export const startAgy: StartEngine = (opts) => {
   const turnEnded = (state: 'turn_done' | 'error' | 'interrupted', detail: Record<string, unknown>) => {
     if (!turns.active) return;
     prompting = false;
+    activeRequestInputId = undefined;
     steerActive = undefined;
     flushText();
     if(state !== 'turn_done') {
@@ -220,6 +231,7 @@ export const startAgy: StartEngine = (opts) => {
         if (messageId !== undefined && messageId !== u.messageId) flushText();
         messageId = u.messageId;
       }
+      if (typeof u.content.text === 'string' && u.content.text.trim()) markRequestStarted();
       assistantText += u.content.text;
       // Coalesce token deltas. For long answers grow snapshot sizes geometrically.
       if (opts.assistantStreaming && !publishTimer &&
@@ -234,10 +246,19 @@ export const startAgy: StartEngine = (opts) => {
     const key = u.toolCallId;
     let useId = tools.get(key);
     if (!useId) {
+      if (u.sessionUpdate === 'tool_call') {
+        turnTools.add(key);
+        markRequestStarted();
+      }
       useId = `agy:${readySession}:${key}`;
       tools.set(key,useId);
       const view = toolView(u.name ?? u.title ?? 'tool',u.rawInput ?? u.args);
       event({kind:'tool',toolUseId:useId,name:view.name,input:view.input});
+    } else if (u.sessionUpdate === 'tool_call') {
+      turnTools.add(key);
+      markRequestStarted();
+    } else if (turnTools.has(key)) {
+      markRequestStarted();
     }
     children.observe(u);
     activity.acpTool(u);
@@ -296,6 +317,9 @@ export const startAgy: StartEngine = (opts) => {
     const env = {...process.env};
     delete env.AGENT_DESK_AGY_URL;
     delete env.AGENT_DESK_AGY_TOKEN;
+    delete env.AGENT_DESK_SESSION_CREDENTIAL;
+    delete env.AGENT_DESK_RUNNER_MCP_AUTH;
+    delete env.AGENT_DESK_CONNECTOR_MCP_AUTH;
     const proc = spawn(AGY_BIN,['acp'],{cwd:opts.cwd,stdio:'pipe',env});
     child=proc;
     messageTurns.clear();
@@ -327,7 +351,12 @@ export const startAgy: StartEngine = (opts) => {
     try {
       const init = await rpc.call('initialize',{protocolVersion:1,clientCapabilities:{}});
       if (init?.protocolVersion!==1) throw new Error('호환되는 agy ACP v1이 필요합니다');
-      const params={cwd:opts.cwd,mcpServers:[]};
+      const caps = init.agentCapabilities;
+      // Prefer ACP v1 camelCase; fall back to snake_case only when mcpCapabilities is absent.
+      const httpMcp = (caps && typeof caps === 'object' && Object.hasOwn(caps, 'mcpCapabilities')
+        ? caps.mcpCapabilities?.http : caps?.mcp_capabilities?.http) === true;
+      if (mcpBound && (!httpMcp || !opts.mcp)) throw new Error('재시작한 agy가 HTTP MCP를 지원하지 않아 기존 세션을 이어갈 수 없습니다');
+      const params={cwd:opts.cwd,mcpServers:httpMcp ? agyMcpServers(opts.mcp, opts.connectorMcp) : []};
       const resumed=!!conversationId;
       let session: Json;
       if (forkPending) {
@@ -377,6 +406,7 @@ export const startAgy: StartEngine = (opts) => {
         if (rpc !== acp || closing) throw new Error('agy 연결이 종료되었습니다');
       } while(version!==modeVersion);
       readySession=conversationId!;
+      if (httpMcp && opts.mcp && !mcpBound) { mcpBound = true; opts.onMcpBound?.(); }
       event({kind:'status',state:reported?'model_changed':'started',detail:{model:model ?? nativeModelId,cwd:opts.cwd,resumed}});
       reported=true;
       return rpc;
@@ -425,6 +455,8 @@ export const startAgy: StartEngine = (opts) => {
       if (appliedMode !== mode) throw new Error(`승인 모드를 확인할 수 없어 입력을 실행하지 않았습니다. ${MODE_LABEL[mode]} 태그와 입력을 다시 보내세요.`);
       children.beforePrompt(readySession!);
       prompting = true;
+      turnTools.clear();
+      activeRequestInputId = turn.requestInputId;
       const session = readySession!;
       const prompt = (input: Turn) => proc.call('session/prompt', {
         sessionId: session, prompt: [{type:'text', text:turnText(input)}],
@@ -437,6 +469,9 @@ export const startAgy: StartEngine = (opts) => {
         flushText();
         const index = ++nextPrompt;
         const sent = prompt(input).then(result => {
+          if (input.requestInputId && result?.stopReason !== 'cancelled') {
+            try { opts.onRequestStarted?.(input.requestInputId); } catch { /* ignore receipt failure */ }
+          }
           if (!latestReply || index > latestReply.index) latestReply = {index, reason:result?.stopReason};
         }, error => {
           if (!current()) return;
@@ -454,18 +489,20 @@ export const startAgy: StartEngine = (opts) => {
       let result;
       try {
         result = await original;
+        if (current() && result?.stopReason !== 'cancelled') markRequestStarted();
       } finally {
         while (current() && outstanding.size) await Promise.all(outstanding);
       }
       const reason = latestReply?.reason ?? result?.stopReason;
       if (current()) turnEnded(reason==='cancelled'?'interrupted':'turn_done',{subtype:reason});
     } catch (err) {
+      activeRequestInputId = undefined;
       if (!current()) return;
       turnEnded('error', { message: `agy 요청 실패: ${err instanceof Error ? err.message : String(err)}` });
     }
   };
 
-  const send = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, _requestInputId?: string, inputEventId?: number) => {
+  const send = (text: string, skills?: string[], steer?: boolean, skillSnapshotHome?: string, requestInputId?: string, inputEventId?: number) => {
     if (closing) return;
     const order = ++inputOrder;
     const targetTurn = turns.active ? turnSeq : turnSeq + 1;
@@ -482,7 +519,7 @@ export const startAgy: StartEngine = (opts) => {
         if (!turns.active && !deferredSends.size) emit({type:'busy',sessionId,busy:false});
         return;
       }
-      const input = { text, order, skills, skillSnapshotHome, inputEventId };
+      const input = { text, order, requestInputId, skills, skillSnapshotHome, inputEventId };
       if (steer && steerActive && prompting) {
         let change;
         do {
@@ -501,7 +538,7 @@ export const startAgy: StartEngine = (opts) => {
       else turns.push(input);
     });
   };
-  send(opts.prompt, opts.skills, false, opts.skillSnapshotHome);
+  send(opts.prompt, opts.skills, false, opts.skillSnapshotHome, opts.requestInputId);
 
   const interrupt = async () => {
       deliveryVersion++;

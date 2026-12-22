@@ -30,7 +30,7 @@ const MAX_BATCH = 32;
 
 const INSTRUCTIONS = `Agent Desk에 한국어로 작성하세요. 사용자가 명시적으로 요청할 때만 붙거나 인계하세요.
 붙기: desk_attach로 요약하고 task_id 보관 → desk_post로 진행 공유 → desk_checkpoint로 단계 정리 → desk_finish. 사용자 질문은 desk_ask, 미응답이면 desk_wait_answer로 기다리세요.
-인계: desk_handoff 후 터미널 작업을 멈추고 종료를 안내하세요. 세션 ID는 Claude Code의 $CLAUDE_CODE_SESSION_ID, Codex의 $CODEX_THREAD_ID입니다.
+인계: desk_handoff 후 터미널 작업을 멈추고 종료를 안내하세요. 세션 ID는 Claude Code의 $CLAUDE_CODE_SESSION_ID, Codex의 $CODEX_THREAD_ID, Antigravity의 Conversation ID입니다.
 데스크 실행 세션은 agent-desk-runtime의 desk_request·desk_reply를 사용하세요. 자동 재개 시 결과를 받아 이어가고, 직접 조회 안내가 있으면 desk_wait_answer로 기다리세요.`;
 
 const str = (description: string) => ({ type: 'string', description });
@@ -105,7 +105,7 @@ const TOOLS = [
         to: str('묻는 대상: @프로젝트(그 프로젝트에서 데스크가 실행하는 최근 작업), @프로젝트#번호, 또는 task_id. desk_list_tasks로 찾을 수 있습니다'),
         question: str('질문 (마크다운). 대상은 이 대화를 모르니 필요한 맥락을 함께 씁니다'),
         task_id: str('묻는 쪽이 데스크에 붙은 작업이면 desk_attach가 준 task_id'),
-        session_id: str('묻는 쪽이 데스크가 실행한 작업이면 이 세션의 ID. Claude Code: $CLAUDE_CODE_SESSION_ID, Codex: $CODEX_THREAD_ID'),
+        session_id: str('묻는 쪽이 데스크가 실행한 작업이면 이 세션의 ID. Claude Code: $CLAUDE_CODE_SESSION_ID, Codex: $CODEX_THREAD_ID, Antigravity: Conversation ID'),
         timeout_sec: { type: 'number', description: `직접 기다릴 때만 지정할 초 (최대 ${MAX_WAIT_SEC}). 생략하면 비동기로 접수합니다.` },
       },
     },
@@ -115,7 +115,7 @@ const TOOLS = [
     description: '다른 작업의 문의에 답합니다. 백그라운드 조사도 끝난 뒤 해당 ID로 답하고 원래 작업을 계속하세요.',
     inputSchema: { type: 'object', required: ['question_id', 'answer', 'session_id'], properties: {
       question_id: str('받은 문의의 요청 ID'), answer: str('질문한 에이전트에게 보낼 답변'),
-      session_id: str('현재 대상 세션 ID. Claude Code: $CLAUDE_CODE_SESSION_ID, Codex: $CODEX_THREAD_ID'),
+      session_id: str('현재 대상 세션 ID. Claude Code: $CLAUDE_CODE_SESSION_ID, Codex: $CODEX_THREAD_ID, Antigravity: Conversation ID'),
     } },
   },
   {

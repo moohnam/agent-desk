@@ -23,6 +23,7 @@ export interface StartOptions {
   onQuotaRetry?(action:QuotaRetry):void;
   onUsageLimit?(until:number,estimated?:boolean,lateRetry?:QuotaRetry):void;
   onRequestStarted?(id:string):void;
+  onMcpBound?():void;
   connectorMcp?: {url:string;token:string};
   mcp?: RunnerMcp;
   mcpObserver?:import('./mcp-registration.ts').McpObserver;

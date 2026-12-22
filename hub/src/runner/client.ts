@@ -38,6 +38,7 @@ export interface RunnerPort {
   readonly skillSnapshotSupported?: boolean;
   readonly agySteeringSupported?: boolean;
   readonly agyForkSupported?: boolean;
+  readonly agyMcpSupported?: boolean;
   readonly connectorMcpSupported?: boolean;
   /** Sends a command; throws when not connected. */
   handle(cmd: HubToRunner): void;
@@ -71,6 +72,7 @@ export class RunnerClient implements RunnerPort {
   private supportsInstructions = false;
   private supportsAgySteering = false;
   private supportsAgyFork = false;
+  private supportsAgyMcp = false;
   private supportsConnectorMcp = false;
   private supportsIpv6Mcp = false;
   private supportsModelCatalogs = false;
@@ -106,6 +108,7 @@ export class RunnerClient implements RunnerPort {
   get connected() { return this.socket !== null && this.id !== null; }
   get agySteeringSupported() { return this.supportsAgySteering; }
   get agyForkSupported() { return this.supportsAgyFork; }
+  get agyMcpSupported() { return this.supportsAgyMcp; }
   get skillSnapshotSupported() { return this.supportsSkillSnapshot; }
 
   get connectorMcpSupported() {
@@ -146,6 +149,7 @@ export class RunnerClient implements RunnerPort {
     this.socket?.destroy();
     this.socket = null;
     this.id = null;
+    this.supportsAgyMcp = false;
     this.live.clear();
   }
 
@@ -191,6 +195,7 @@ export class RunnerClient implements RunnerPort {
           this.supportsSkillSnapshot = !!m.capabilities.skillSnapshot;
           this.supportsAgySteering = m.capabilities.agySteering === true;
           this.supportsAgyFork = m.capabilities.agyFork === true;
+          this.supportsAgyMcp = m.capabilities.agyMcp === true;
           this.supportsInstructions = !!m.capabilities.instructions;
           this.supportsConnectorMcp = !!m.capabilities.connectorMcp;
           this.supportsIpv6Mcp = m.capabilities.ipv6Mcp === true;
@@ -217,6 +222,7 @@ export class RunnerClient implements RunnerPort {
       if (this.connected) problem = 'disconnected';
       this.socket = null;
       this.id = null;
+      this.supportsAgyMcp = false;
       this.live.clear();
       if (this.connectionProblem !== problem) {
         this.connectionProblem = problem;
