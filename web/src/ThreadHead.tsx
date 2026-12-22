@@ -168,7 +168,9 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
               if (e.key === 'Enter') { e.preventDefault(); void saveTitle(); }
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelTitleEdit(); }
             }} />
-            : task ? <button ref={titleButton} className="thread-title-button" title="제목 바꾸기 (R)" aria-keyshortcuts="Shift+R" aria-label={`작업 제목 바꾸기: ${task.title}`} onClick={beginTitleEdit}>{task.title}</button>
+            : task ? <button ref={titleButton} className="thread-title-button" title="제목 바꾸기 (더블클릭 또는 Shift+R)" aria-keyshortcuts="Shift+R" aria-label={`작업 제목 바꾸기: ${task.title}`} onDoubleClick={beginTitleEdit}
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
+              onClick={event => { if (event.detail === 0) beginTitleEdit(); }}>{task.title}</button>
               : '스레드'}
         </h2>
         {task?.source === 'external' && <TerminalBadge />}
@@ -177,7 +179,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
         {task && destinations.length > 0 && <button className="icon-btn" aria-label="프로젝트로 이동" title="프로젝트로 이동"
           aria-expanded={!!move} onClick={() => { if (!moving.current) setMove(move ? undefined : { projectId: '' }); }}><FolderInput /></button>}
         {task && onPermissions && <button className="icon-btn" aria-label="Whitelist" aria-pressed={!!permissionOpen} onClick={onPermissions}><ShieldCheck /></button>}
-        {task && onCode && <button className="icon-btn code-view-toggle" aria-label="코드뷰" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
+        {task && onCode && <button className="icon-btn code-view-toggle" title="코드뷰 열기 / 닫기" aria-label="코드뷰" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
         {task && subagents && <button className="icon-btn" aria-label="서브 에이전트 창" aria-pressed={subagents.open}
           title={`서브 에이전트·백그라운드 창 열기 / 닫기 (b)${subagents.running ? ` · 실행 중 ${subagents.running}개` : ''}`} onClick={onSubagents}>
           <Bot />{subagents.running > 0 && <span>{subagents.running}</span>}</button>}

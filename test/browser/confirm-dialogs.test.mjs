@@ -39,7 +39,7 @@ for (const stalled of [false,true]) test(stalled ? 'stalled settings release the
           setTimeout(()=>{if(!res.destroyed)res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({disconnected:true}));},1500);
         });return;
       }
-      if(path.includes('connectors')||path.endsWith('/peer')){
+      if(path.includes('connectors')||path.endsWith('/peer')||path==='/api/workspaces/shared'){
         if(fail){fail=false;res.writeHead(500,{'content-type':'application/json'}).end(JSON.stringify({error:'시험 오류'}));return;}
         fail=true;body={disconnected:true};
       }
@@ -49,6 +49,8 @@ for (const stalled of [false,true]) test(stalled ? 'stalled settings release the
     else if(path==='/api/instructions')body={text:'원문',defaults:'기본',revision:'r',editable:true};
     else if(path==='/api/connectors')body=['slack','jira'].map(service=>({service,configured:true,status:'connected',scopes:[]}));
     else if(path==='/api/workspaces/example/ssh-peers')body=[{peerId:'peer',name:'시험 허브',ownerName:'시험',admin:false,revoked:false,fingerprint:'test'}];
+    else if(path==='/api/workspaces/shared/deliveries')body=[{id:'failed-input',status:500,path:'/compose',text:'복구할 실패 입력'}];
+    else if(path==='/api/workspaces')body=[{id:'shared',name:'공유 시험',url:'http://example.test',workspace_id:'shared',pending:0}];
     else if(path==='/api/settings')body={claude:{},codex:{},agy:{},pi:{}};
     res.setHeader('content-type','application/json');res.end(JSON.stringify(body));
   };
@@ -60,12 +62,12 @@ import {InstructionsDialog} from '${source}/InstructionsDialog.tsx';
 import {SettingsDialog} from '${source}/SettingsDialog.tsx';
 import {NoteEditor} from '${source}/Note.tsx';
 import {ConnectorsPanel} from '${source}/Connectors.tsx';
-import {SshPeers} from '${source}/Workspaces.tsx';
+import {SshPeers,WorkspaceConnections,WorkspaceDeliveries} from '${source}/Workspaces.tsx';
 import '${source}/styles.css';
 localStorage.setItem('agent-desk.editor-mode','emacs');
 ${stalled ? `const nativeTimeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>nativeTimeout(fn,ms===15000?500:ms,...args);` : ''}
 let show;
-function App(){const [kind,setKind]=useState('');show=setKind;const close=()=>setKind('');return <><h1>확인창 격리 검사</h1>{kind==='skills'?<SkillsDialog onClose={close}/>:kind==='templates'?<PromptTemplates onClose={close}/>:kind==='instructions'?<InstructionsDialog onClose={close}/>:kind==='settings'?<SettingsDialog local onClose={close} channels={[]} tasks={new Map()} onChanged={async()=>{}} updates={{targets:[],refreshLatest(){}}}/>:kind==='note'?<NoteEditor onClose={close} post={{id:1,taskId:'test',event:{payload:{text:'원문'}}}}/>:kind==='connectors'?<ConnectorsPanel local/>:kind==='peers'?<SshPeers workspaceId="example" onClose={close}/>:<p id="closed">닫힘</p>}</>}
+function App(){const [kind,setKind]=useState('');show=setKind;const close=()=>setKind('');return <><h1>확인창 격리 검사</h1>{kind==='skills'?<SkillsDialog onClose={close}/>:kind==='templates'?<PromptTemplates onClose={close}/>:kind==='instructions'?<InstructionsDialog onClose={close}/>:kind==='settings'?<SettingsDialog local onClose={close} channels={[]} tasks={new Map()} onChanged={async()=>{}} updates={{targets:[],refreshLatest(){}}}/>:kind==='note'?<NoteEditor onClose={close} post={{id:1,taskId:'test',event:{payload:{text:'원문'}}}}/>:kind==='connectors'?<ConnectorsPanel local/>:kind==='deliveries'?<WorkspaceDeliveries/>:kind==='connections'?<WorkspaceConnections onManagePeers={()=>{}}/>:kind==='peers'?<SshPeers workspaceId="example" onClose={close}/>:<p id="closed">닫힘</p>}</>}
 createRoot(document.getElementById('root')).render(<App/>);
 (${(stalled?exerciseTimeout:exercise).toString()})(kind=>show(kind));`;
   await writeFile(resolve(root,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="/main.jsx"></script>');
@@ -97,7 +99,7 @@ createRoot(document.getElementById('root')).render(<App/>);
     }
     await Promise.race([done,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('fixture timed out: '+stderr)),60000);})]);
     assert.equal(report.error,undefined,JSON.stringify(report));
-    assert.equal(report.passed.length,stalled?3:9,JSON.stringify(report));
+    assert.equal(report.passed.length,stalled?3:11,JSON.stringify(report));
     if(process.env.DESK_CONFIRM_NATIVE)assert.equal(report.native,true);
     console.log(JSON.stringify(report));
   }finally{
@@ -130,8 +132,23 @@ async function exercise(show) {
     await open('instructions');await edit('textarea');await close('기본 지침');await decision(false);check(q('textarea').value==='수정한 초안','기본 지침 유실');await close('기본 지침');await decision(true);await closed();passed.push('기본 지침 닫기');
     await open('settings');await click('코드 뷰');all('.settings-row').find(e=>e.querySelector('strong')?.textContent==='프롬프트 템플릿').click();await edit('[aria-label="템플릿 내용"]');await close('설정');await decision(false);check(q('[aria-label="템플릿 내용"]').value==='수정한 초안','설정 초안 유실');await close('설정');await decision(true);await closed();passed.push('설정 닫기');
     await open('note');await edit('[aria-label="메모 글 수정"]');await click('취소');await decision(false);check(q('textarea').value==='수정한 초안','메모 유실');await click('취소');await decision(true);await closed();passed.push('메모 취소');
-    for(const [kind,label] of [['connectors','연결 해제'],['peers','연결 권한 취소']]){
+    for(const [kind,label] of [['connectors','연결 해제'],['peers','연결 권한 취소'],['connections','연결 제거']]){
       await open(kind);await wait(()=>button(label));const before=await count();await click(label);await decision(false);check(await count()===before,kind+' 취소가 요청 전송');await click(label);await decision(true);await wait(()=>document.body.textContent.includes('시험 오류'));check(await count()===before+1,kind+' 중복 요청');await wait(()=>!button(label).disabled);await click(label);await decision(true);await wait(()=>!button(label).disabled);check(await count()===before+2,kind+' 재시도 횟수');passed.push(kind+' 확인/취소/실패 후 재시도');
+    }
+    await open('deliveries');await click('공유 시험 · 전달 내역 보기');await wait(()=>button('실패한 입력 복사'));
+    const clipboardDescriptor=Object.getOwnPropertyDescriptor(navigator,'clipboard'),originalCopy=document.execCommand;
+    const copies=[];
+    try {
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined});
+      document.execCommand=command=>{copies.push({command,text:document.activeElement?.value});return true;};
+      await click('실패한 입력 복사');
+      check(copies.length===1&&copies[0].command==='copy'&&copies[0].text==='복구할 실패 입력','실패한 입력의 HTTP 복사 대체 경로');
+      document.execCommand=()=>false;await click('실패한 입력 복사');
+      await wait(()=>document.body.textContent.includes('본문을 복사하지 못했습니다'));
+      passed.push('Clipboard API 없는 환경에서 실패 입력 복사와 실패 안내');
+    } finally {
+      document.execCommand=originalCopy;
+      if(clipboardDescriptor)Object.defineProperty(navigator,'clipboard',clipboardDescriptor);else delete navigator.clipboard;
     }
     await fetch('/report',{method:'POST',body:JSON.stringify({native:!!window.__TAURI__,ua:navigator.userAgent,passed})});
   }catch(e){await fetch('/report',{method:'POST',body:JSON.stringify({error:e.message+'\n'+e.stack,passed,text:document.body.textContent.slice(-1800)})});}

@@ -1,5 +1,6 @@
 import { Select } from './Select.tsx';
 import { requestWithTimeout } from './requestTimeout.ts';
+import { writeClipboardText } from './clipboard.ts';
 import { useConfirm } from './useConfirm.tsx';
 import { useSettingsPanel } from './settingsPanel.tsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -84,12 +85,14 @@ function Deliveries({workspaceId,onClose,inline=false}:{workspaceId:string;onClo
   const content=<div className="form">
     <p className="muted small">아직 전달하지 못했거나 처리에 실패한 최근 100건입니다. 연결이 복구되면 대기 입력을 순서대로 전달합니다.</p>
     {!items.length&&<p>미전달·실패한 요청이 없습니다.</p>}
-    {items.map(i=><div key={i.id} className="field-group"><strong>{i.status===null?'연결 대기':'처리 실패'}</strong><p className="small">{i.path.includes('/messages')?'메시지 전송':i.path==='/compose'?'새 지시':i.path.includes('/approvals/')?'승인·질문 답변':'작업 조작'} · {i.id.slice(0,8)}</p>{i.error&&<p className="error">{i.error}</p>}{i.text&&<button className="btn" onClick={()=>{void navigator.clipboard.writeText(i.text!).catch(()=>setError('본문을 복사하지 못했습니다'));}}>실패한 입력 복사</button>}</div>)}
+    {items.map(i=><div key={i.id} className="field-group"><strong>{i.status===null?'연결 대기':'처리 실패'}</strong><p className="small">{i.path.includes('/messages')?'메시지 전송':i.path==='/compose'?'새 지시':i.path.includes('/approvals/')?'승인·질문 답변':'작업 조작'} · {i.id.slice(0,8)}</p>{i.error&&<p className="error">{i.error}</p>}{i.text&&<button className="btn" onClick={async e=>{if(!await writeClipboardText(i.text!,e.currentTarget))setError('본문을 복사하지 못했습니다');}}>실패한 입력 복사</button>}</div>)}
     {error&&<p className="error">{error}</p>}
   </div>;
   return inline?content:<Modal title="공유 러너 전달 내역" onClose={onClose}>{content}</Modal>;
 }
 export function WorkspaceConnections({onManagePeers}: {onManagePeers:(id:string)=>void}) {
+  const { confirm, confirmation } = useConfirm();
+  const removing=useRef(false);
   const [links,setLinks]=useState<SharedWorkspaceView[]>([]);
   const [name,setName]=useState(''),[url,setUrl]=useState(''),[token,setToken]=useState(''),[edit,setEdit]=useState<string>();
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -141,13 +144,14 @@ export function WorkspaceConnections({onManagePeers}: {onManagePeers:(id:string)
     finally {setBusy(false);}
   };
   return <section className="form">
+    {confirmation}
     <h3>같은 작업을 여러 허브에서 공유</h3>
     <p className="small">공유 러너의 주소와 이 허브에 등록한 SSH 공개키를 연결합니다. 연결하면 기존 컬럼에 함께 표시되며, 다른 허브와 같은 대화·대기열·승인 상태를 보고 조작합니다. 상단에서 실행 위치를 필터링하고 설정의 러너 항목에서 전달 내역을 확인할 수 있습니다.</p>
     {links.map(l=><div key={l.id} className="field-group"><strong>{l.name}</strong> · 미전달 {l.pending}개
       <div className="row">
       <button className="btn" onClick={()=>{setEdit(l.id);setName(l.name);setUrl(l.url);setToken('');setSsh(true);setRequesting(!l.publicKey);setPublicKey(l.publicKey??defaultKey);setWorkspaceId(l.workspace_id);}}>연결 갱신</button>
       {l.publicKey&&<button className="btn" onClick={()=>onManagePeers(l.id)}>허브 승인 관리</button>}
-      <button className="btn" disabled={busy||!!l.pending} onClick={async()=>{if(busy)return;setBusy(true);try{await workspaceCall(`/${l.id}`,'DELETE');await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}}>연결 제거</button></div>
+      <button className="btn" disabled={busy||!!l.pending} onClick={async()=>{if(busy||removing.current)return;removing.current=true;setBusy(true);try{if(!await confirm(`${l.name} 공유 러너의 연결을 제거할까요?`))return;setError('');await workspaceCall(`/${l.id}`,'DELETE');await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{removing.current=false;setBusy(false);}}}>연결 제거</button></div>
     </div>)}
     {outgoing.map(item=><p className="small" role="status" key={item.id}>{item.name} ·
       {({pending:' 관리자 승인 대기',approved:' 승인됨 · SSH 연결 확인 중',rejected:' 연결 요청 거절',expired:' 요청 만료',connected:' SSH 연결 완료'})[item.status]}</p>)}
