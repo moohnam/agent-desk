@@ -1,0 +1,87 @@
+/** Server-assigned identities. No credentials or native model session IDs on the public timeline. */
+export type MemberRole = 'Owner' | 'Editor' | 'Viewer';
+export type CollaborationEngine = 'codex' | 'claude';
+export type RunState = 'queued' | 'confirm' | 'running' | 'stopping' | 'cancelled' | 'done' | 'failed';
+export interface LineReference { path: string; line: number; revision: string }
+export interface TurnInput {
+  key: string;
+  thread: string;
+  engine: CollaborationEngine;
+  text: string;
+  reference?: LineReference;
+  takeover?: number;
+}
+export interface SharedTurn {
+  takeover?:number;
+  seq: number;
+  project: string;
+  thread: string;
+  author: string;
+  engine: CollaborationEngine;
+  text: string;
+  write: boolean;
+  state: RunState;
+  reference?: LineReference;
+}
+export type InheritedRequest=Pick<SharedTurn,'seq'|'author'|'text'|'reference'>;
+
+// Only follow explicit handovers, never ordinary earlier turns or fork history.
+export function inheritedRequests(seq:number,lookup:(seq:number)=>SharedTurn|undefined){
+  const requests:InheritedRequest[]=[];
+  let next:number|undefined=seq;
+  while(next!==undefined){
+    const prior=lookup(next);
+    if(!prior||prior.seq!==next||(prior.takeover!==undefined&&prior.takeover>=next))
+      throw Error('인수할 요청 기록을 확인하세요');
+    const {author,text,reference}=prior;
+    requests.push({seq:next,author,text:writeRequested(text)?text.slice(6).trimStart():text,reference});
+    next=prior.takeover;
+  }
+  return requests.reverse();
+}
+
+export interface DirectoryPage {
+  items:{name:string;directory:boolean}[];
+  next:string|null;
+}
+export interface RecordEntry {
+  engine?:CollaborationEngine;
+  id: number;
+  thread: string;
+  seq: number;
+  author: string;
+  kind: 'question' | 'answer' | 'change' | 'stop' | 'failure';
+  text: string;
+  reference?: LineReference;
+}
+export interface SharedThread { id:string; title:string; parent:string|null }
+export interface ProjectMember { id:string; name:string; role:MemberRole }
+export interface MemberChange { id:number; actor:string; subject:string; action:string; at:number }
+export interface ProjectState {
+  id:string;
+  name:string;
+  me:string;
+  members:ProjectMember[];
+  audit:MemberChange[];
+  threads:SharedThread[];
+  turns:SharedTurn[];
+  entries:RecordEntry[];
+}
+
+// Only an explicit leading tag in the current user's submission can grant a write turn.
+// Never scan a model response, the context, quoted material or a draft.
+export function writeRequested(input:string) {
+  return /^#write(?:\s|$)/.test(input);
+}
+
+export interface CollaborationLink {
+  id:string;
+  address:string;
+  workspace:string;
+  fingerprint:string;
+  port:number;
+  connected:boolean;
+  admin:boolean;
+  projects:{id:string;name:string}[];
+  error?:string;
+}

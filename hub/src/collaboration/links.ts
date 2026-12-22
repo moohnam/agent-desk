@@ -1,0 +1,172 @@
+import {spawn,type ChildProcess} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
+import type {CollaborationLink} from '../../../shared/collaboration.ts';
+import {HttpError} from '../errors.ts';
+import {agentPublicKeys,publicKey} from '../ssh-signature.ts';
+import {personalClient} from './client.ts';
+import {personalModel} from './runner.ts';
+
+type Config=Pick<CollaborationLink,'id'|'address'|'port'|'workspace'>&{key:string};
+type Body=Record<string,unknown>;
+export function validateLink(address:unknown,port:unknown,workspace:unknown){
+  if(typeof address!=='string'||address.length>255||!/^([a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/.test(address))
+    throw new HttpError(400,'SSH 호스트나 사용자@호스트를 입력하세요');
+  if(typeof workspace!=='string'||!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(workspace))
+    throw new HttpError(400,'워크스페이스 서버 ID를 확인하세요');
+  if(typeof port!=='number'||!Number.isInteger(port)||port<1024||port>65535)
+    throw new HttpError(400,'서버 포트를 확인하세요');
+  return {address,port,workspace};
+}
+
+class Link {
+  readonly view:CollaborationLink;
+  private dir=mkdtempSync('/tmp/desk-ws-');
+  private socket=join(this.dir,'rpc');
+  private ssh?:ChildProcess;
+  private db:DatabaseSync;
+  private client:ReturnType<typeof personalClient>;
+  private pending?:Promise<void>;
+  private stopped=false;
+  private requests=0;
+  private lastCatalog=0;
+  private next=0;
+  constructor(root:string,config:Config){
+    const {id,address,port,workspace,key}=config;
+    const dir=join(root,id);
+    mkdirSync(join(dir,'model'),{recursive:true,mode:0o700});
+    this.db=new DatabaseSync(join(dir,'runner.sqlite'));
+    this.view={id,address,port,workspace,fingerprint:publicKey(key).fingerprint,admin:false,connected:false,projects:[]};
+    this.client=personalClient(this.db,key,workspace,{socketPath:this.socket},personalModel(join(dir,'model')));
+  }
+  private async tunnel(){
+    if(this.stopped)throw new HttpError(409,'연결이 종료됐습니다');
+    if(!this.ssh){
+      rmSync(this.socket,{force:true});
+      const child=spawn('/usr/bin/ssh',['-N','-T','-S','none','-o','StrictHostKeyChecking=yes','-o','BatchMode=yes',
+        '-o','ForwardAgent=no','-o','ExitOnForwardFailure=yes','-o','ConnectTimeout=6','-o','ServerAliveInterval=15',
+        '-o','ServerAliveCountMax=2','-L',this.socket+':127.0.0.1:'+this.view.port,'--',this.view.address],{stdio:'ignore'});
+      this.ssh=child;
+      const done=()=>{if(this.ssh===child){this.ssh=undefined;this.view.connected=false;}};
+      child.once('error',done);child.once('close',done);
+    }
+    for(let i=0;i<90&&this.ssh&&!this.stopped;i++){
+      if(existsSync(this.socket))return;
+      await delay(100);
+    }
+    throw new HttpError(502,'SSH 연결을 확인하세요. 등록된 호스트 키와 포트 전달 권한이 필요합니다.');
+  }
+  async refresh(){
+    if(this.pending)return this.pending;
+    this.pending=(async()=>{
+      await this.tunnel();
+      const result=await this.client.ui({action:'catalog'});
+      if(!Array.isArray(result?.projects))throw new HttpError(502,'워크스페이스 서버를 업데이트하세요');
+      this.view.projects=result.projects;
+      this.view.admin=result.admin===true;
+      this.view.connected=true;
+      delete this.view.error;
+      this.lastCatalog=Date.now();
+    })().catch(e=>{
+      this.next=Date.now()+10000;
+      this.view.connected=false;
+      this.view.projects=[];
+      this.view.admin=false;
+      this.view.error=e instanceof HttpError?e.message:'워크스페이스 서버와 SSH 인증을 확인하세요';
+      throw new HttpError(502,this.view.error);
+    }).finally(()=>{this.pending=undefined;});
+    return this.pending;
+  }
+  async tick(){
+    if(this.stopped||Date.now()<this.next)return;
+    try{
+      if(!this.view.connected||Date.now()-this.lastCatalog>15000)await this.refresh();
+      if(!this.stopped)await this.client.runner.poll();
+    }catch{this.view.connected=false;this.next=Date.now()+5000;}
+  }
+  async ui(input:Body){
+    this.requests++;
+    try{
+      if(!this.view.connected)await this.refresh();
+      if(input.action==='refresh'){await this.refresh();return this.view;}
+      const result=await this.client.ui(input);
+      if(input.action==='register')await this.refresh().catch(()=>{});
+      return result;
+    }finally{this.requests--;}
+  }
+  get busy(){return this.requests>0||this.client.runner.busy||!!this.pending;}
+  close(){
+    this.stopped=true;
+    this.ssh?.kill();
+    this.client.runner.abort();
+    rmSync(this.dir,{recursive:true,force:true});
+    const finish=()=>{
+      if(!this.busy)this.db.close();
+      else setTimeout(finish,250).unref();
+    };
+    finish();
+  }
+}
+
+export class CollaborationLinks {
+  private db:DatabaseSync;
+  private root:string;
+  private links=new Map<string,Link>();
+  private adding=new Set<Link>();
+  private timer:NodeJS.Timeout;
+  private closed=false;
+  constructor(db:DatabaseSync,root:string){
+    this.db=db;this.root=root;
+    db.exec(`CREATE TABLE IF NOT EXISTS collaboration_links(
+      id TEXT PRIMARY KEY,address TEXT NOT NULL UNIQUE,workspace TEXT NOT NULL UNIQUE,
+      port INTEGER NOT NULL,key TEXT NOT NULL,enabled INTEGER NOT NULL)`);
+    for(const row of db.prepare('SELECT * FROM collaboration_links WHERE enabled=1').all()){
+      const config=row as unknown as Config;
+      this.links.set(config.id,new Link(root,config));
+    }
+    this.timer=setInterval(()=>{for(const link of this.links.values())void link.tick();},1500);
+    this.timer.unref();
+  }
+  list(){return [...this.links.values()].map(link=>link.view);}
+  async add(b:Body){
+    const config=validateLink(b.address,b.port,b.workspace);
+    const key=(await agentPublicKeys()).find(k=>k.fingerprint===b.fingerprint)?.key;
+    if(!key)throw new HttpError(400,'이 기기의 ssh-agent에서 개인 키를 선택하세요');
+    const previous=this.db.prepare('SELECT * FROM collaboration_links WHERE workspace=? OR address=?').all(config.workspace,config.address);
+    if(previous.length&&(previous.length>1||previous[0].enabled||previous[0].workspace!==config.workspace||previous[0].key!==key))
+      throw new HttpError(409,'이미 등록된 서버입니다. 재연결에는 기존 서버 ID와 개인 키를 사용하세요');
+    const id=previous.length?String(previous[0].id):randomUUID();
+    const link=new Link(this.root,{...config,id,key});
+    this.adding.add(link);
+    try{
+      await link.refresh();
+      if(this.closed)throw new HttpError(409,'허브가 종료 중입니다');
+      try{
+        this.db.prepare(`INSERT INTO collaboration_links VALUES(?,?,?,?,?,1)
+          ON CONFLICT(id) DO UPDATE SET enabled=1,address=excluded.address,port=excluded.port WHERE enabled=0`)
+          .run(id,config.address,config.workspace,config.port,key);
+        if(this.links.has(id))throw Error();
+      }catch{throw new HttpError(409,'서버 주소 또는 ID가 이미 연결되어 있습니다');}
+      this.links.set(id,link);
+      return link.view;
+    }catch(e){if(!this.closed)link.close();throw e;}
+    finally{this.adding.delete(link);}
+  }
+  async dispatch(id:string,b:Body){
+    const link=this.links.get(id);
+    if(!link)throw new HttpError(404,'연결된 서버가 없습니다');
+    if(b.action==='disconnect'){
+      if(link.busy)throw new HttpError(409,'진행 중인 요청이 있습니다. 완료 후 다시 시도하세요.');
+      this.db.prepare('UPDATE collaboration_links SET enabled=0 WHERE id=?').run(id);
+      this.links.delete(id);link.close();return true;
+    }
+    return link.ui(b);
+  }
+  close(){
+    this.closed=true;clearInterval(this.timer);
+    for(const link of [...this.links.values(),...this.adding])link.close();
+  }
+}

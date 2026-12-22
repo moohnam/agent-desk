@@ -1,3 +1,5 @@
+import {SharedProjects} from './WorkspaceServer.tsx';
+import type {SharedTarget} from './collaborationLinks.ts';
 import { useThreadAutoScroll } from './booleanSetting.ts';
 import {Select} from './Select.tsx';
 import {THREAD_FILTERS,filterThreadPosts,nextThreadFilter,type ThreadFilter} from './threadFilter.ts';
@@ -23,7 +25,7 @@ import { ANSWER_COMPOSE } from './answerComposer.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
 import { compareEvents, splitId } from './federation.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Smartphone, SquarePen } from 'lucide-react';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api.ts';
 import { isAsk } from './AskCard.tsx';
@@ -195,6 +197,13 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceApproval, setWorkspaceApproval] = useState<string>();
   const [runnersOpen, setRunnersOpen] = useState(false);
+  const [collaborating,setCollaborating]=useState<SharedTarget|'manual'>();
+  useEffect(()=>{
+    if(!hub.local||detached)return;
+    const open=(e:Event)=>setCollaborating(previous=>previous??(e as CustomEvent<SharedTarget>).detail);
+    window.addEventListener('desk-open-collaboration',open);
+    return ()=>window.removeEventListener('desk-open-collaboration',open);
+  },[hub.local,detached]);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [phoneChannel, setPhoneChannel] = useState<string | null>(null);
@@ -2206,7 +2215,7 @@ export function App() {
       <div className={`workspace${detached && search == null && !(attachmentImage || referencesVisible || codeVisible || subagentsVisible) ? ' thread-only' : ''}${overlayReading?' document-overlay':''}`} ref={workspaceRef}>
         {!hub.removalsReady && <p className="empty" role="status">삭제 처리 상태를 확인하고 있습니다…</p>}
         {drawer && (
-          <ComposeDrawer projects={hub.projects} tasks={taskList} inputRef={composeRef}
+          <ComposeDrawer sharedProjects={hub.local?<SharedProjects active drawer/>:null} projects={hub.projects} tasks={taskList} inputRef={composeRef}
             noteAttachment={noteAttachment}
             onClearNoteAttachment={(attachment) => setNoteAttachment(current => current === attachment ? undefined : current)}
             onClose={() => setDrawer(false)}
@@ -2247,6 +2256,7 @@ export function App() {
           projectColor={projectColor(threadTaskView.project_id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
         <ColumnDeck inactive={!!attachmentImage || referencesVisible || codeVisible || subagentsVisible} phone={phone} elementRef={deckRef}>
           {deck.map((col, i) => (col.id === SEARCH || (floatThread && col.id === THREAD) ? null : renderColumn(col, i)))}
+          {!detached && hub.local && view==='project' && !locationFilter && <SharedProjects active/>}
           {!detached && !phone && editable && (
             <button className="add-col" title="컬럼 추가 (c)" onClick={() => setColumnDialog({})}>
               <Plus aria-label="컬럼 추가" /><kbd>c</kbd>
@@ -2349,8 +2359,11 @@ export function App() {
         onDecision={(request, action) => resolveQueueDecision(`workspace:${request.linkId}:${request.id}`,
           workspaceRequests.requests.some(item => item.linkId === request.linkId && item.id === request.id), action, true)}
         onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
-      {workspaceOpen && <WorkspaceDialog value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
+      {collaborating && hub.local && <Suspense fallback={null}><CollaborationDialog target={collaborating==='manual'?undefined:collaborating} onClose={()=>setCollaborating(undefined)}/></Suspense>}
+      {workspaceOpen && <WorkspaceDialog onCollaborate={hub.local && location.hostname==='127.0.0.1' ? ()=>{setWorkspaceOpen(false);setCollaborating('manual');} : undefined} value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
     </div></AttachmentImageContext></RequestGrantOpener></RequestTasks>
   );
 }
+
+const CollaborationDialog=lazy(async()=>({default:(await import('./Collaboration.tsx')).CollaborationDialog}));

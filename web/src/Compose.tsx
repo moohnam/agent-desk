@@ -599,8 +599,8 @@ function useFileUploadBlock() {
 }
 
 /** Left drawer for new work: `@project` continues its last task, `@name:/path` starts a project. */
-export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef, onClose, onSent, noteAttachment, onClearNoteAttachment }: {
-  projects: Project[]; tasks: TaskView[]; inputRef: RefObject<DeskInput | null>;
+export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: allTasks, inputRef, onClose, onSent, noteAttachment, onClearNoteAttachment }: {
+  sharedProjects?:import('react').ReactNode; projects: Project[]; tasks: TaskView[]; inputRef: RefObject<DeskInput | null>;
   onClose: () => void; onSent: (task: TaskView) => void;
   noteAttachment?: NoteContext[number]; onClearNoteAttachment?: (attachment: NoteContext[number]) => void;
 }) {
@@ -694,6 +694,7 @@ export function ComposeDrawer({ projects: allProjects, tasks: allTasks, inputRef
           <button type="button" className="icon-btn" title="메모 첨부 해제" aria-label="메모 첨부 해제" disabled={busy}
             onClick={() => onClearNoteAttachment?.(noteAttachment)}><X /></button>
         </div>}
+        {sharedProjects}
         <Preview ok={hint.ok} rows={hint.rows} />
         {error && <p className="error">{error}</p>}
         <div className="cmp-actions">

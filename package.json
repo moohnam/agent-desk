@@ -18,6 +18,7 @@
     "runner:remote": "node hub/src/runner/remote.ts",
     "runner:remote-migrate": "node hub/src/runner/remote-migration.ts",
     "runner:shared": "node hub/src/runner/shared.ts",
+    "workspace": "node hub/src/collaboration/cli.ts",
     "runner:local": "node hub/src/runner/local.ts",
     "runner:stop": "kill $(cat data/runner.pid)",
     "perf:bench": "node perf-bench/run.mjs",

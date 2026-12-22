@@ -1,0 +1,392 @@
+import type {RecordEntry} from "../../shared/collaboration.ts";
+import {test, type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setImmediate} from 'node:timers/promises';
+import {Collaboration} from '../../hub/src/collaboration/service.ts';
+import {claudeResult,PersonalRunner,prompt} from '../../hub/src/collaboration/runner.ts';
+import {Commands} from '../../hub/src/collaboration/commands.ts';
+
+const a={id:'a',device:'one'},b={id:'b',device:'two'};
+function fixture(t:TestContext){
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-test-')));
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  writeFileSync(join(dir,'src'),'one\ntwo');
+  const s=new Collaboration(db),p=s.create('demo',dir,a.id,'민지');
+  const thread=s.state(a,p).threads[0].id;
+  s.change(a,p,b.id,'준호','Editor');
+  const input={thread,text:'#write edit',engine:'codex' as const,key:'request'};
+  return {s,p,thread,input,dir,db};
+}
+
+test('shared thread FIFO, canonical retries, missing history and private sessions',t=>{
+  const {s,p,thread,input}=fixture(t);
+  const {revision}=s.file(a,p,'src');
+  const first=s.submit(a,p,{...input,reference:{path:'src',line:2,revision}});
+  assert.equal(s.submit(a,p,{...input,reference:{revision,line:2,path:'src'}}).seq,first.seq);
+  assert.throws(()=>s.submit(a,p,{...input,text:'other'}));
+  const second=s.submit(b,p,{...input,engine:'claude',text:'> #write'});
+  assert.equal(s.claim(b,p,thread,0,second.seq),null);
+  assert.equal(s.claim({...a,device:'other'},p,thread,0,first.seq),null);
+  const c=s.claim(a,p,thread,0,first.seq)!;
+  assert.deepEqual(c.entries,[]);
+  s.edit(a,first.seq,c.lease,'src',revision,'one\nthree');
+  assert.throws(()=>s.edit(a,first.seq,c.lease,'src',revision,'stale'));
+  const cursor=s.finish(a,first.seq,c.lease,'ok');
+  const d=s.claim(b,p,thread,0,second.seq)!;
+  assert.deepEqual(d.entries.map(e=>e.kind),['question','change','answer']);
+  assert.throws(()=>s.edit(b,second.seq,d.lease,'new','new','no'));
+  assert.throws(()=>s.active(b,second.seq,d.lease,true));
+  s.finish(b,second.seq,d.lease,'reply');
+  assert.deepEqual(s.state(a,p,thread,cursor).entries.map(e=>e.text),['> #write','reply']);
+  assert.ok(!JSON.stringify(s.state(b,p)).includes(c.lease));
+  const fork=s.fork(b,p,'fork',thread);
+  assert.deepEqual(s.state(a,p,fork).entries.map(e=>e.engine),['codex','codex','codex','claude','claude']);
+  assert.equal(s.state(a,p,s.fork(a,p,'again',fork)).entries[0].engine,'codex');
+});
+
+test('revocation fences late output, retains writes and holds writer until confirmed',t=>{
+  const {s,p,thread,input,db}=fixture(t);
+  const branch=s.fork(a,p,'another'),other=s.fork(a,p,'read');
+  const x=s.submit(b,p,input),y=s.submit(a,p,{...input,thread:branch});
+  s.submit(b,p,{...input,key:'later'});
+  const c=s.claim(b,p,thread,0,x.seq)!;
+  s.edit(b,x.seq,c.lease,'file','new','kept');
+  const z=s.submit(a,p,{...input,thread:other,key:'read',text:'inspect'});
+  assert.ok(s.claim(a,p,other,0,z.seq));
+  assert.equal(s.claim(a,p,branch,0,y.seq),null);
+  s.change(a,p,b.id,'',null);
+  assert.throws(()=>s.state(b,p));
+  assert.deepEqual(s.state(a,p).turns.map(r=>r.state),['stopping','cancelled']);
+  assert.throws(()=>s.finish(b,x.seq,c.lease,'late'));
+  assert.throws(()=>s.edit(b,x.seq,c.lease,'x','new','late'));
+  assert.throws(()=>s.stopped(a,x.seq,c.lease));
+  assert.equal(new Collaboration(db).claim(a,p,branch,0,y.seq),null);
+  s.stopped(b,x.seq,c.lease);
+  assert.ok(s.claim(a,p,branch,0,y.seq));
+  assert.equal(s.file(a,p,'file').text,'kept');
+  new Commands(db);
+  db.prepare('INSERT INTO containers VALUES(?,?)').run(y.seq,'orphan');
+  assert.equal(new Commands(db).busy(y.seq),true);
+});
+
+test('takeover, line changes, role transfer and path boundaries',t=>{
+  const {s,p,thread,input,dir}=fixture(t);
+  assert.throws(()=>s.create('x',dir,'c','c'));
+  symlinkSync('src',join(dir,'link'));
+  for(const path of ['link','../secret','.env','/absolute'])assert.throws(()=>s.file(a,p,path));
+  const x=s.submit(a,p,input),c=s.claim(a,p,thread,0,x.seq)!;
+  const ref={path:'src',line:2,revision:s.file(b,p,'src').revision};
+  const y=s.submit(b,p,{...input,takeover:x.seq,reference:ref});
+  assert.equal(s.claim(b,p,thread,0,y.seq),null);
+  s.stopped(a,x.seq,c.lease);
+  writeFileSync(join(dir,'src'),'a\nb');
+  assert.equal(s.claim(b,p,thread,0,y.seq),null);
+  assert.throws(()=>s.confirm(b,y.seq,ref));
+  s.confirm(b,y.seq,{...ref,revision:s.file(b,p,'src').revision});
+  assert.ok(s.claim(b,p,thread,0,y.seq));
+  s.change(a,p,b.id,'','Owner');
+  assert.throws(()=>s.change(a,p,b.id,'',null));
+  s.change(b,p,a.id,'','Viewer');
+  assert.throws(()=>s.submit(a,p,{...input,key:'new'}));
+  assert.equal(s.state(b,p).audit[0].action,'Viewer');
+});
+
+test('lost claim response reconciles without replay or orphan lock',async t=>{
+  const {s,p,thread,input,db}=fixture(t);
+  let calls=0;
+  const runner=new PersonalRunner(db,async r=>{
+    if(r.action==='pending')return s.state(a,p).turns.filter(t=>t.state!=='cancelled');
+    if(r.action==='claim'){
+      s.claim(a,p,thread,0,Number(r.seq),String(r.attempt));
+      throw Error('offline');
+    }
+    if(r.action==='stopped')return s.stopped(a,Number(r.seq),String(r.lease));
+    throw Error('unexpected');
+  },async()=>{calls++;throw Error('unexpected');});
+  await runner.poll();
+  const late=Promise.withResolvers<never[]>();
+  const other=new PersonalRunner(db,async()=>late.promise,async()=>{throw Error('unexpected');});
+  const poll=other.poll();
+  const x=s.submit(a,p,input);
+  await runner.poll();await setImmediate();
+  late.resolve([]);
+  await poll;
+  s.cancel(a,x.seq);
+  await runner.poll();
+  assert.equal(s.state(a,p).turns[0].state,'cancelled');
+  assert.equal(calls,0);
+});
+
+test('personal sessions consume only missing history, no calls on peer receipt',async t=>{
+  const {s,p,thread,input,db}=fixture(t);
+  const requests:{native?:string;input:string}[]=[];
+  const runner=new PersonalRunner(db,async r=>{
+    const seq=Number(r.seq),lease=String(r.lease);
+    switch(r.action){
+      case 'pending':return s.state(a,p).turns.filter(v=>v.author===a.id&&v.state==='queued');
+      case 'claim':return s.claim(a,p,thread,Number(r.after),seq,String(r.attempt));
+      case 'check':return s.active(a,seq,lease);
+      case 'finish':return s.finish(a,seq,lease,String(r.result));
+      default:throw Error('unexpected');
+    }
+  },async(_engine,native,input)=>{
+    requests.push({native,input});
+    return {native:'local',output:'my answer'};
+  });
+  s.submit(a,p,input);
+  await runner.poll();await setImmediate();
+  const peer=s.submit(b,p,{...input,engine:'claude',text:'review'});
+  const c=s.claim(b,p,thread,0,peer.seq)!;
+  s.finish(b,peer.seq,c.lease,'#write peer text');
+  await runner.poll();
+  assert.equal(requests.length,1);
+  s.submit(a,p,{...input,key:'next',text:'read'});
+  await runner.poll();await setImmediate();
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].native,'local');
+  const last=JSON.parse(requests[1].input.split('\n').at(-1)!);
+  assert.equal(last.currentRequest.write,false);
+  assert.deepEqual(last.publicHistory.map((e:{text:string})=>e.text),['review','#write peer text']);
+});
+
+test('command requests require a live write turn even with a valid lease',async t=>{
+  const {s,p,thread,input,db}=fixture(t);
+  const commands=new Commands(db);
+  const x=s.submit(a,p,{...input,text:'read'}),c=s.claim(a,p,thread,0,x.seq)!;
+  await assert.rejects(commands.run(s,a,x.seq,c.lease,'true'),{status:403});
+  s.cancel(a,x.seq);
+  await assert.rejects(commands.run(s,a,x.seq,c.lease,'true'),{status:409});
+});
+
+test('Linux command runs on a disposable copy only',{
+  skip:process.platform!=='linux'||!process.env.DESK_WORKSPACE_IMAGE||!process.getuid?.()
+},async t=>{
+  const {s,p,thread,input,db}=fixture(t);
+  const x=s.submit(a,p,input),c=s.claim(a,p,thread,0,x.seq)!;
+  const commands=new Commands(db);
+  const r=await commands.run(s,a,x.seq,c.lease,'cat src && echo changed > src');
+  assert.equal(r.code,0,r.output);
+  assert.equal(r.output,'one\ntwo');
+  assert.equal(s.file(a,p,'src').text,'one\ntwo');
+  assert.equal(commands.busy(x.seq),false);
+});
+
+test('unconfirmed cleanup never blocks unrelated polls or settles another process attempt',async t=>{
+  const {db,p,thread}=fixture(t);
+  const {HttpError}=await import('../../hub/src/errors.ts');
+  const actions:string[]=[];
+  const runner=new PersonalRunner(db,async r=>{
+    if(r.action==='pending')return ['stopping','running','queued','queued'].map((state,i)=>({
+      state,seq:i+1,thread:thread+i,project:p,engine:'codex'
+    }));
+    actions.push(String(r.action)+r.seq);
+    if(r.action==='claim')return null;
+    throw new HttpError(409,'cleanup');
+  },async()=>{throw Error('unexpected');});
+  db.exec("INSERT INTO attempts VALUES(1,'x',1),(2,'y',1),(3,'z',0)");
+  await runner.poll();await setImmediate();
+  assert.deepEqual(actions,['stopped1','finish2','claim4']);
+  assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=3').get()?.settled,0);
+});
+
+test('Claude accepts a result object and an event array, never a partial or failed answer',()=>{
+  const msg={type:'result',session_id:'thread',result:'answer',is_error:false};
+  const expected={native:'thread',output:'answer'};
+  assert.deepEqual(claudeResult(JSON.stringify(msg)),expected);
+  assert.deepEqual(claudeResult(JSON.stringify([{type:'system'},msg,{type:'rate_limit_event'}])),expected);
+  assert.throws(()=>claudeResult(JSON.stringify([{...msg,type:'assistant'}])));
+  assert.throws(()=>claudeResult(JSON.stringify([msg,{...msg,is_error:true}])));
+});
+
+test('restart before claim dispatch can retry a queued turn with the same proof',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  const x=s.submit(a,p,input);
+  const pending=()=>[x];
+  let proof='';
+  const first=new PersonalRunner(db,async r=>{
+    if(r.action==='pending')return pending();
+    proof=String(r.attempt);
+    // Simulate process death at the RPC boundary, before reaching the server.
+    return new Promise(()=>{});
+  },async()=>{throw Error('unexpected model call');});
+  await first.poll();
+  assert.ok(proof);
+  // Simulate a vanished process without signalling a live PID.
+  db.exec('UPDATE local_runs SET pid=2147483647');
+  let calls=0;
+  const restarted=new PersonalRunner(db,async r=>{
+    if(r.action==='pending')return pending();
+    if(r.action==='claim')return s.claim(a,p,thread,0,x.seq,String(r.attempt));
+    if(r.action==='check')return s.active(a,x.seq,String(r.lease));
+    if(r.action==='finish')return s.finish(a,x.seq,String(r.lease),String(r.result));
+    throw Error('unexpected');
+  },async()=>{calls++;return {native:'session',output:'done'};});
+  await restarted.poll();await setImmediate();
+  assert.equal(calls,1);
+  assert.equal(db.prepare('SELECT lease FROM attempts WHERE seq=?').get(x.seq)?.lease,proof);
+  assert.equal(s.state(a,p).turns[0].state,'done');
+});
+
+test('next turn waits for the previous session cursor even after the server commits',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  for(const key of ['first','second','third'])s.submit(a,p,{...input,key});
+  const gate=Promise.withResolvers<void>();
+  const sessions:(string|undefined)[]=[];
+  const runner=new PersonalRunner(db,async r=>{
+    const seq=Number(r.seq),lease=String(r.lease);
+    if(r.action==='pending')return s.state(a,p).turns.filter(t=>t.state==='queued');
+    if(r.action==='claim')return s.claim(a,p,thread,Number(r.after),seq,String(r.attempt));
+    if(r.action==='check')return s.active(a,seq,lease);
+    if(r.action==='finish'){
+      const cursor=s.finish(a,seq,lease,String(r.result));
+      if(seq===1)await gate.promise;
+      return cursor;
+    }
+    throw Error('unexpected');
+  },async(_,native)=>{sessions.push(native);return {native:'session'+sessions.length,output:'done'};});
+  await runner.poll();await setImmediate();
+  await runner.poll();await setImmediate();
+  assert.deepEqual(sessions,[undefined]);
+  gate.resolve();await setImmediate();
+  await runner.poll();await setImmediate();
+  await runner.poll();await setImmediate();
+  assert.deepEqual(sessions,[undefined,'session1','session2']);
+});
+
+test('another runner must not reconcile a live claim as failed',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  const x=s.submit(a,p,input);
+  const gate=Promise.withResolvers<void>();
+  const finishes:unknown[]=[];
+  const rpc=async(r:Record<string,unknown>)=>{
+    if(r.action==='pending')return s.state(a,p).turns;
+    if(r.action==='claim'){
+      const claim=s.claim(a,p,thread,0,x.seq,String(r.attempt));
+      await gate.promise;
+      return claim;
+    }
+    if(r.action==='check')return s.active(a,x.seq,String(r.lease));
+    if(r.action==='finish'){
+      finishes.push(r.failed);
+      return s.finish(a,x.seq,String(r.lease),String(r.result),!!r.failed);
+    }
+    throw Error('unexpected');
+  };
+  const model=async()=>({native:'native',output:'answer'});
+  const first=new PersonalRunner(db,rpc,model),second=new PersonalRunner(db,rpc,model);
+  await first.poll();await setImmediate();
+  await second.poll();await setImmediate();
+  assert.equal(s.state(a,p).turns[0].state,'running');
+  gate.resolve();await setImmediate();
+  assert.deepEqual(finishes,[undefined]);
+  assert.equal(s.state(a,p).turns[0].state,'done');
+});
+
+import {mkdirSync,existsSync} from 'node:fs';
+import {registerProject} from '../../hub/src/collaboration/registration.ts';
+import {validateLink} from '../../hub/src/collaboration/links.ts';
+
+test('서버 관리자의 홈 안에서만 서로 독립된 프로젝트를 등록한다',t=>{
+  const home=realpathSync(mkdtempSync(join(tmpdir(),'desk-home-')));
+  const db=new DatabaseSync(':memory:'),s=new Collaboration(db);
+  t.after(()=>{db.close();rmSync(home,{recursive:true,force:true});});
+  const config={home,admin:a.id,ownerName:'민지',data:join(home,'service','data')};
+  mkdirSync(config.data,{recursive:true});
+  mkdirSync(join(home,'existing'));
+  symlinkSync(tmpdir(),join(home,'alias'));
+  const add=(path:string,create=true,actor=a.id)=>registerProject(s,config,actor,{name:'공유',path,create});
+  assert.throws(()=>add('other',true,b.id),/관리자/);
+  assert.equal(existsSync(join(home,'other')),false);
+  for(const path of ['../escape','~/../bad','.ssh','/tmp','alias','service','service/data'])assert.throws(()=>add(path,false));
+  const p=add('~/existing',false);
+  assert.equal(s.projects(a)[0].id,p);
+  assert.throws(()=>add('existing/nested'),/겹칩니다/);
+  assert.throws(()=>add('existing',false),/겹칩니다/);
+  add('fresh');
+  assert.ok(existsSync(join(home,'fresh')));
+  assert.deepEqual(s.projects(b),[]);
+});
+
+test('공유 서버 연결은 SSH 주소와 서버 ID 및 포트를 구분한다',()=>{
+  const id='00000000-0000-4000-8000-000000000001';
+  assert.equal(validateLink('user@srv19',4450,id).workspace,id);
+  for(const host of ['-L','host x','a@b@c','srv19\n'])assert.throws(()=>validateLink(host,4450,id));
+  assert.throws(()=>validateLink('srv19',22,id));
+  assert.throws(()=>validateLink('srv19',4450,''));
+});
+
+import {spawnSync,execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+test('초기 등록 실패 시 관리자 키도 남기지 않고 실제 ~ 디렉터리를 구별한다',t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'desk-init-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const home=join(root,'home'),data=join(home,'data'),key=join(root,'key');
+  mkdirSync(join(home,'~','demo'),{recursive:true});
+  mkdirSync(join(home,'demo'));
+  execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',key]);
+  const init=(path:string)=>spawnSync(process.execPath,[...process.execArgv.filter(x=>x==='--experimental-strip-types'),
+    fileURLToPath(new URL('../../hub/src/collaboration/cli.ts',import.meta.url)),'init',data,'프로젝트',path,'관리자',key+'.pub'],
+    {env:{...process.env,HOME:home},encoding:'utf8'});
+  assert.notEqual(init(root).status,0);
+  assert.notEqual(init(data).status,0);
+  const db=new DatabaseSync(join(data,'workspace.sqlite'));
+  t.after(()=>db.close());
+  assert.equal(db.prepare('SELECT count(*) n FROM ssh_peer').get()?.n,0);
+  const path=join(home,'~','demo'),result=init(path);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(db.prepare('SELECT root FROM projects').get()?.root,path);
+});
+
+test('공유 파일 목록은 현재 폴더만 페이지로 읽고 접근 권한을 매번 확인한다',t=>{
+  const {s,p,dir}=fixture(t);
+  mkdirSync(join(dir,'nested'));
+  symlinkSync(tmpdir(),join(dir,'link'));
+  writeFileSync(join(dir,'.hidden'),'hidden');
+  for(let i=0;i<201;i++)writeFileSync(join(dir,'nested','파일 '+i),'');
+  assert.deepEqual(s.browse(b,p).items.map(x=>x.name),['nested','src']);
+  const first=s.browse(b,p,'nested');
+  const second=s.browse(b,p,'nested',first.next!);
+  const last=s.browse(b,p,'nested',second.next!);
+  assert.deepEqual([first.items.length,second.items.length,last.items.length,last.next],[100,100,1,null]);
+  assert.equal(new Set([...first.items,...second.items,...last.items].map(x=>x.name)).size,201);
+  for(const path of ['..','.hidden','link','link/sub','/tmp','nested/..'])assert.throws(()=>s.browse(a,p,path));
+  s.change(a,p,b.id,'',null);
+  assert.throws(()=>s.browse(b,p,'nested',second.next!));
+});
+
+test('인수는 중단한 요청만 이어받고 새 권한과 대기 순서를 지킨다',t=>{
+  const {s,p,thread,input,db}=fixture(t);
+  const first=s.submit(a,p,{...input,text:'#write 수정하고 테스트'});
+  const c=s.claim(a,p,thread,0,first.seq)!;
+  s.edit(a,first.seq,c.lease,'done','new','saved');
+  const queued=s.submit(a,p,{...input,key:'queue',text:'다른 요청'});
+  const next={...input,engine:'claude' as const,text:'검토도 해줘',takeover:first.seq};
+  const second=s.submit(b,p,next);
+  assert.equal(s.submit(b,p,next).seq,second.seq);
+  assert.equal(s.claim(b,p,thread,0,second.seq),null);
+  s.stopped(a,first.seq,c.lease);
+  assert.equal(s.claim(b,p,thread,0,second.seq),null);
+  const normal=s.claim(a,p,thread,0,queued.seq)!;
+  assert.equal(normal.inherited,undefined);
+  assert.doesNotMatch(prompt(normal),/inheritedRequests/);
+  s.finish(a,queued.seq,normal.lease,'완료');
+  const claim=new Collaboration(db).claim(b,p,thread,0,second.seq)!;
+  const data=JSON.parse(prompt(claim).split('\n').at(-1)!);
+  assert.deepEqual(data.inheritedRequests,[{seq:first.seq,author:a.id,text:'수정하고 테스트'}]);
+  assert.deepEqual(data.publicHistory.map((e:RecordEntry)=>e.kind),['change','stop','question','answer']);
+  assert.equal(data.currentRequest.text,next.text);
+  assert.equal(data.currentRequest.write,false);
+  assert.throws(()=>s.edit(b,second.seq,claim.lease,'blocked','new','no'),{status:403});
+  const third=s.submit(a,p,{...input,key:'again',takeover:second.seq,text:'#write 문서도 갱신'});
+  s.stopped(b,second.seq,claim.lease);
+  const chain=s.claim(a,p,thread,999,third.seq)!;
+  assert.deepEqual(chain.inherited?.map(r=>r.text),['수정하고 테스트','검토도 해줘']);
+  assert.equal(chain.turn.write,true);
+  s.edit(a,third.seq,chain.lease,'allowed','new','ok');
+});

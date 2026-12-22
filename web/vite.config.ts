@@ -30,7 +30,7 @@ const hubPort = configuredPort(process.env.PORT, deskPortDefaults(localDb, proce
 
 export default defineConfig({
   plugins: [react(),pdfAssetsPlugin()],
-  build: { rolldownOptions: { input: { app: 'index.html', mermaid: 'mermaid-renderer.html' } } },
+  build: { rolldownOptions: { input: { app: 'index.html', collaboration: 'collaboration.html', mermaid: 'mermaid-renderer.html' } } },
   server: {
     host: '127.0.0.1',
     port: 5173,
