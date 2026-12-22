@@ -1,7 +1,7 @@
 import { codeMask, normalizeTagInput } from './tag-syntax.ts';
 import { InputLimitError } from './input-limits.ts';
 
-const scheduleStart = /(?<!\S)(?:#later\s*\{|#repeat(?=\s|\{|$))/i;
+const scheduleStart = /(?<!\S)(?:#later\s*\{|#repeat(?=\s|\{|[(:]\+|$))/i;
 
 export const hasScheduledReply = (text: string) => scheduleStart.test(text) && scheduleStart.test(codeMask(text));
 export const scheduledReplyHint = '#later {시각}과 #repeat {간격}은 스레드 입력창에서 전송을 예약할 때 사용하세요';

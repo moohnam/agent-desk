@@ -41,9 +41,13 @@ const scheduledTime = new Intl.DateTimeFormat('ko-KR', {
   month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
 });
 
+function repeatCount(r:Repeat, at:string) {
+  return r.until ? 1 + Math.floor((Date.parse(r.until) - Date.parse(at)) / (durationMinutes(r.every) * 60000)) : r.count;
+}
+
 function repeatLabel(r:Repeat, at:string) {
   const unit=({m:'분',h:'시간',d:'일',w:'주'} as Record<string,string>)[r.every.slice(-1).toLowerCase()];
-  const total=r.until ? 1+Math.floor((Date.parse(r.until)-Date.parse(at))/(durationMinutes(r.every)*60000)) : r.count;
+  const total = repeatCount(r, at);
   return `${r.every.slice(1,-1)}${unit}마다 · ${r.until?scheduledTime.format(new Date(r.until))+'까지 · ':''}${total===undefined?'∞ 무기한':total+'회'}`;
 }
 
@@ -808,7 +812,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const skills = useSkills(splitId(task.id)[0]);
   const inventory = useModelCatalogs(splitId(task.id)[0]);
   const modelTags = catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:task.runner_id && splitId(task.runner_id)[1]}),skillNames(skills));
-  const schedule = parseScheduledReply(text);
+  const [previewRevision, refreshSchedule] = useState(0);
+  const schedule = useMemo(() => parseScheduledReply(text), [text, previewRevision]);
   const scheduled = schedule && 'at' in schedule ? schedule : undefined;
   const c = parseCompose(scheduled?.text ?? text, skillNames(skills), false,modelTags);
   const scheduleError = schedule && (answerTarget ? '질문에 답하는 동안에는 메시지를 예약할 수 없습니다'
@@ -871,7 +876,13 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     if (!ok || busy) return;
     shortcut.current.reset();
     const reservation = schedule && parseScheduledReply(text);
-    if (reservation && 'error' in reservation) { onError(reservation.error); return; }
+    if (reservation && "error" in reservation) { refreshSchedule(n => n + 1); onError(reservation.error); return; }
+    if (!scheduledAttempt.current && scheduled?.repeat && reservation?.repeat &&
+        repeatCount(scheduled.repeat, scheduled.at) !== repeatCount(reservation.repeat, reservation.at)) {
+      refreshSchedule(n => n + 1);
+      onError('남은 전송 횟수가 달라졌습니다. 새 일정을 확인하고 다시 예약해 주세요.');
+      return;
+    }
     const request = !reservation && fromShortcut && content && !branch && delivery !== 'now' ? shortcut.current.begin(task.id) : null;
     const unchanged = revision.current;
     const submittedDraft = getDraft(draftKey);

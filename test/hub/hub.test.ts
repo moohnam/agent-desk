@@ -2274,7 +2274,7 @@ test('repeat syntax is bounded, inclusive and ignored in Markdown code',()=>{
   for (const spec of ['+0m','+1h30m','+1s','+1h:0','+1h:~+30m','+1w:~2026-02-30','+1d:~2026-12-22','+999999w:999999']) {
     assert.ok('error' in (parseScheduledReply('#repeat {'+spec+'} x',now)??{}),spec);
   }
-  for (const text of ['#repeat x','#repeat {+1h}', '#repeat {+1d} #later {+1m} x'])
+  for (const text of ['#repeat x','#repeat(+1m) x','#repeat:+1m x','#repeat {+1h}', '#repeat {+1d} #later {+1m} x'])
     assert.ok('error' in (parseScheduledReply(text,now)??{}));
 });
 
@@ -2354,4 +2354,19 @@ test('repeat skips a slot missed just before hub restart',t=>{
   for (let i=0;i<15;i++) t.mock.timers.tick(100);
   assert.equal(hub.store.scheduledReplies(taskId).length,0);
   assert.deepEqual(hub.store.queued().map(q=>q.text),['next']);
+});
+
+for (const skew of [-1000,0,1]) test('repeat wake near last slot delivers only that slot, skew '+skew,t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,runner,taskId,sessionId,dir}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  hub.scheduleReply(taskId,'last',{at:'2026-12-22T10:01:00.000Z',repeat:{every:'+1m',until:'2026-12-22T10:02:00.000Z'}});
+  runner.say({type:'busy',sessionId,busy:false});
+  t.mock.timers.setTime(Date.now()+120000+skew);
+  t.mock.timers.tick(0);
+  const sends=()=>runner.sent.filter(c=>c.type==='send' && c.text==='last').length;
+  assert.equal(sends(),skew<0 ? 0 : 1);
+  t.mock.timers.tick(1000);
+  assert.equal(sends(),1);
+  assert.equal(hub.store.scheduledReplies(taskId).length,0);
 });

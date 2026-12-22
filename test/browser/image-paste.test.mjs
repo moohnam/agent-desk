@@ -677,3 +677,24 @@ test('repeat preview and submission preserve interval and count without an immed
    assert.deepEqual(f.errors,[]);
  } finally {await f.close();}
 });
+
+test('repeat asks for confirmation if fewer slots remain than previewed',{timeout:30000},async()=>{
+  const f=await fixture();
+  try {
+    await f.page.click('.cmp-head [aria-label="닫기"]');
+    await f.page.keyboard.press('r');
+    await f.page.waitForSelector('.reply-box textarea');
+    await f.page.focus('.reply-box textarea');
+    await f.page.evaluate(()=>Date.now=()=>Date.parse('2026-12-22T10:00:59.000Z'));
+    await f.page.keyboard.type('#repeat {+1m:~2026-12-22 10:03Z} inspect');
+    const preview=n=>f.page.waitForFunction(n=>document.querySelector('.reply-note')?.textContent.includes(n+'회'),{},n);
+    await preview(2);
+    await f.page.evaluate(()=>Date.now=()=>Date.parse('2026-12-22T10:01:01.000Z'));
+    await f.page.click('.reply-tools .primary');
+    await preview(1);
+    assert.equal(f.scheduled.length,0);
+    await f.page.click('.reply-tools .primary');
+    await wait(()=>f.scheduled.length===1);
+    assert.equal(f.scheduled[0].body.scheduled_at.at,'2026-12-22T10:02:01.000Z');
+  } finally {await f.close();}
+});

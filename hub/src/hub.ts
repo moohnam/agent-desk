@@ -904,13 +904,13 @@ export class Hub extends DeskCore {
   private releaseSeries(q:ScheduledReply, clock:number) {
     const rule=q.repeat!;
     const step=durationMinutes(rule.every)*60000;
-    // Fast-forward past downtime before considering the live timer's retry delay.
     const original = Date.parse(q.scheduled_at);
-    const due = original + Math.max(0, Math.ceil((this.scheduleStartedAt - original) / step)) * step;
-    const next = due > clock ? due : due + (Math.floor((clock - due) / step) + 1) * step;
-    // Keep the cadence anchored to the original schedule. A late wakeup must
-    // never replay missed intervals or enqueue another copy while one waits.
-    if (due <= clock && clock - due < 60000 && (!rule.until || due <= Date.parse(rule.until)) && !this.seriesPending(q)) {
+    const due = original + Math.floor((clock - original) / step) * step;
+    const next = due + step;
+    // Shared runners can sleep five seconds between exchanges even when online.
+    const grace = this.scheduledExchangeRunner ? 15000 : 5000;
+    if (due >= this.scheduleStartedAt && clock - due < grace &&
+        (!rule.until || due <= Date.parse(rule.until)) && !this.seriesPending(q)) {
       const id=randomUUID();
       this.store.origins.restore(q.id,()=>this.store.enqueue(this.queuedScheduledReply({...q,id,created_at:now()})));
       rule.pending=id;
