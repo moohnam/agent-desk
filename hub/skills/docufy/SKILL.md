@@ -1,6 +1,7 @@
 ---
 name: docufy
 description: "지금 컨텍스트를 요약해서 문서로 만들 때 사용하는 스킬"
+desk-delivery: auto
 ---
 
 # docufy

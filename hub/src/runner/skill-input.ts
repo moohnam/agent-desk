@@ -2,7 +2,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { SkillSnapshot, SkillTransfer } from '../../../shared/protocol.ts';
-import { skillDigest, validateSkillBundle } from '../shared-skill-sync.ts';
+import { skillBody, skillDelivery } from '../../../shared/skill-markdown.ts';
+import { skillReferences, skillDigest, validateSkillBundle } from '../shared-skill-sync.ts';
 import { SkillStore } from '../skills.ts';
 
 const MAX_FILES = 1000;
@@ -49,7 +50,7 @@ export function materializeSkillSnapshot(skillsHome: string, snapshot: SkillSnap
   try {
     for (const [name, files] of groups) {
       staged.create(name);
-      for (const file of files) staged.writeFile(name, file.path, file.content, file.executable);
+      for (const file of files) staged.writeFile(name, file.path, file.content, file.executable, undefined, 'snapshot');
     }
     if (skillDigest(diskFiles(stage)) !== snapshot.digest) throw new Error('스킬 스냅샷 준비에 실패했습니다');
     if (existsSync(home)) renameSync(home, join(base, `.damaged-${randomUUID()}`));
@@ -91,7 +92,60 @@ export function pruneSkillSnapshots(skillsHome: string, protectedHomes: Iterable
 /** Native skill items alone are not expanded by Codex's mid-turn steering path. */
 export function steeringSkillText(text: string, skills: string[] | undefined, skillsHome: string | undefined): string {
   if (!skillsHome || !skills?.length) return text;
-  const files = skills.map(name => `#${name}: ${JSON.stringify(join(skillsHome, 'skills', name, 'SKILL.md'))}`).join('\n');
-  const header = `[데스크 스킬] 이 메시지에는 먼저 다음 스킬 파일을 읽고 그 지침을 따르세요:\n${files}\n이번 입력의 하위 스킬 참조와 부속 파일은 ${JSON.stringify(join(skillsHome, 'skills'))} 아래에서 찾으세요. 세션 시작 때 등록한 스킬 루트보다 이번 입력의 루트가 우선합니다. 하위 스킬은 상위 지침의 사용 조건에 맞을 때만 읽으세요.\n\n`;
+  const header = `[데스크 스킬] 루트: ${JSON.stringify(join(skillsHome, 'skills'))}\n먼저 읽고 적용: ${skills.map(name => '#' + name).join(' ')}\n\n`;
   return text.startsWith(header) ? text : header + (text || '(추가 지시 없음)');
+}
+
+// Use the verified bytes from the queued request, never the current editable skill.
+export function prepareSkillInput(text: string, skills: string[] | undefined, home: string | undefined, snapshot: SkillSnapshot | undefined) {
+  const original = { text, skills };
+  if (!home || !snapshot || !skills?.length) return original;
+  const limit = 32 * 1024;
+  let budget = limit;
+  let needsRoot = false;
+  const parts = skills.map(name => {
+    const file = snapshot.files.find(f => f.name === name && f.path === 'SKILL.md');
+    const mode = file && skillDelivery(file.content);
+    const body = file && skillBody(file.content);
+    const bytes = body ? Buffer.byteLength(body) : 0;
+    const independent = file && !snapshot.files.some(f => f.name === name && f.path !== 'SKILL.md')
+      && !skillReferences(file.content).length;
+    if (body?.trim() && bytes <= budget && (mode === 'inline' || (mode === 'auto' && independent && bytes <= 2048))) {
+      budget -= bytes;
+      if (!independent) needsRoot = true;
+      return {name, body};
+    }
+    needsRoot = true;
+    return {name, body: undefined};
+  });
+  if (budget === limit) return original;
+  const offsets = snapshot.offsets;
+  if (Array.isArray(offsets) && offsets.length === parts.length &&
+      offsets.every((n,i) => Number.isSafeInteger(n) && n >= (offsets[i-1] ?? 0) && n <= text.length)) {
+    // Parse only the original input. Never reinterpret tags introduced by the expansion.
+    let out = '', at = 0;
+    for (const [i, part] of parts.entries()) {
+      const pos = offsets[i];
+      out += text.slice(at, pos);
+      if (out && !/\s$/.test(out)) out += ' ';
+      at = pos;
+      if (!part.body) {
+        out += '#' + part.name;
+        continue;
+      }
+      const body = part.body.trim();
+      const content = body.replace(/^# ([^\r\n]+)\r?\n/, (line,title) => title === part.name ? '' : line)
+        .replace(/(?:^|\n)주제: \$ARGUMENTS$/, '').trim() || body;
+      out += '"' + content + '"';
+    }
+    if (at < text.length && !/\s/.test(text[at])) out += ' ';
+    const files = parts.filter(p => !p.body).map(p => '#' + p.name);
+    const root = needsRoot ? `[데스크 스킬] 루트: ${JSON.stringify(join(home,'skills'))}\n`
+      + (files.length ? `먼저 읽고 적용: ${files.join(' ')}\n` : '') + '\n' : '';
+    return {text:root + out + text.slice(at), skills:undefined};
+  }
+  // Legacy queues have no positions. Keep dependent skills next to their snapshot root.
+  const root = needsRoot ? ' 루트: ' + JSON.stringify(join(home,'skills')) : '';
+  const directives = parts.map(p => p.body ? `#${p.name} (본문 포함)\n${p.body}` : `#${p.name} (파일을 읽고 적용)`);
+  return {text:`[데스크 스킬]${root}\n${directives.join('\n')}\n\n[사용자 입력]\n${text || '(추가 지시 없음)'}`, skills:undefined};
 }

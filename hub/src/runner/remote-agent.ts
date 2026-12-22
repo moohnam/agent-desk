@@ -47,7 +47,7 @@ export class RemoteAgent {
           for (const file of cmd.skillFiles) {
             SkillStore.validName(file.name);
             if (!names.has(file.name)) { skills.create(file.name); names.add(file.name); }
-            skills.writeFile(file.name, file.path, file.content, file.executable);
+            skills.writeFile(file.name, file.path, file.content, file.executable, undefined, 'snapshot');
           }
         }
         if (cmd.type === 'start' && cmd.cwd.startsWith('~/')) cmd = { ...cmd, cwd: join(homedir(), cmd.cwd.slice(2)) };

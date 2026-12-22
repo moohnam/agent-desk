@@ -1,6 +1,7 @@
 ---
 name: eli5
 description: "사용자가 /eli5 를 요청하거나 어떤 것이 어떻게 작동하는지 아주 쉬운 그림 설명을 요청할 때 사용"
+desk-delivery: auto
 ---
 
 # eli5

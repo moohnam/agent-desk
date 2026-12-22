@@ -1,3 +1,5 @@
+import { skillBody, skillDelivery, setSkillDelivery } from "../../shared/skill-markdown.ts";
+import { prepareSkillInput } from "../../hub/src/runner/skill-input.ts";
 import assert from 'node:assert/strict';
 import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,7 +73,7 @@ test('queued input retains its accepted skill and child files after source updat
     assert.match(readFileSync(join(home, 'skills', 'parent', 'SKILL.md'), 'utf8'), /version one/);
     assert.match(readFileSync(join(home, 'skills', 'child', 'scripts', 'run.sh'), 'utf8'), /echo one/);
     const prompt = steeringSkillText(command.text, command.skills, home);
-    assert.match(prompt, /이번 입력의 하위 스킬 참조/);
+    assert.match(prompt, /먼저 읽고 적용: #parent/);
     assert.ok(prompt.includes(join(home, 'skills')));
     writeFileSync(join(home, 'skills', 'child', 'scripts', 'run.sh'), 'tampered');
     materializeSkillSnapshot(skills.home, command.skillSnapshot!);
@@ -226,4 +228,91 @@ test('reconnected old daemon rejects pinned input without deleting an old live s
     await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test('skill delivery metadata, automatic selection, mixed order and byte limits',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'delivery-'));
+  t.after(()=>rmSync(dir,{force:true,recursive:true}));
+  const store=new SkillStore(dir);
+  const doc=(name:string,body:string)=>`---\r\nname: ${name}\r\ndescription: test\r\n---\r\n\r\n${body}`;
+  const a=doc('example','  indented\r\n---\r\nhello');
+  const inline=setSkillDelivery(a,'inline');
+  assert.equal(skillDelivery(a),'auto');
+  assert.equal(skillDelivery(inline),'inline');
+  assert.equal(setSkillDelivery(inline,'file'),setSkillDelivery(a,'file'));
+  assert.equal(skillBody(inline),'\r\n  indented\r\n---\r\nhello');
+  assert.throws(()=>store.createFromContent(inline.replace('inline','unknown')),/desk-delivery/);
+  store.createFromContent(a);
+  store.createFromContent(setSkillDelivery(doc('ref','not inline'),'file'));
+  store.createFromContent(doc('parent','see #example'));
+  store.createFromContent(doc('aux','has a script'));
+  store.writeFile('aux','scripts/init.sh','echo hi');
+  const prepare=(...names:string[])=>prepareSkillInput('user',names,dir,collectSkillBundle(store,names)!);
+  for(const name of ['ref','aux','parent'])assert.deepEqual(prepare(name),{text:'user',skills:[name]});
+  const mixed=prepare('ref','example','parent');
+  assert.equal(mixed.skills,undefined);
+  assert.match(mixed.text,/#ref .*파일을 읽고 적용[\s\S]*#example [\s\S]*indented[\s\S]*#parent [\s\S]*user$/);
+  assert.doesNotMatch(mixed.text,/not inline|see #example/);
+  const big=doc('example','가'.repeat(700));
+  store.writeFile('example','SKILL.md',big);
+  assert.equal(prepare('example').text,'user');
+  store.writeFile('example','SKILL.md',setSkillDelivery(big,'inline'));
+  assert.match(prepare('example').text,/가{700}/);
+  store.writeFile('example','SKILL.md',setSkillDelivery(doc('example','x'.repeat(32769)),'inline'));
+  assert.equal(prepare('example').text,'user');
+});
+
+test('delivery metadata ends at the first closing marker, never at a body rule',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'delivery-header-'));
+  t.after(()=>rmSync(dir,{force:true,recursive:true}));
+  const store=new SkillStore(dir);
+  const body='IMPORTANT\n---\nrest';
+  const md='---\nname: sample\ndescription: example\n--- # end\n'+body;
+  const file=setSkillDelivery(md,'file');
+  assert.equal(skillDelivery(file),'file');
+  assert.equal(skillBody(file),body);
+  store.createFromContent(file);
+  const bundle=collectSkillBundle(store,['sample'])!;
+  const home=materializeSkillSnapshot(dir,bundle);
+  assert.deepEqual(prepareSkillInput('user',['sample'],home,bundle),{text:'user',skills:['sample']});
+  for(const key of ['desk-delivery : file','"desk-delivery": file', "desk-delivery: 'file' # default"]) {
+    const input=file.replace('desk-delivery: file',key);
+    assert.equal(skillDelivery(input),'file');
+    const updated=setSkillDelivery(input,'inline');
+    assert.equal(skillDelivery(updated),'inline');
+    assert.equal(skillBody(updated),body);
+    assert.equal(updated.match(/desk-delivery/g)?.length,1);
+  }
+  assert.equal(skillDelivery(file.replace('--- # end','---extra')),undefined);
+  assert.equal(skillDelivery(file.replace('desk-delivery: file','desk-delivery: file\ndesk-delivery: auto')),undefined);
+});
+
+test('inline placement uses only parsed tags, in order, without loading or re-parsing user text',async()=>{
+  const {parseCompose}=await import('../../shared/compose.ts');
+  const files=['eli5','short'].map((name,i)=>({name,path:'SKILL.md',executable:false,
+    content:`---\nname: ${name}\ndescription: test\n---\n# ${name}\n\n${i?'second':'easy #auto'}\n\n주제: $ARGUMENTS\n`}));
+  const render=(input:string)=>{
+    const c=parseCompose(input,['eli5','short'],true,{},true);
+    return prepareSkillInput(c.body,c.skills,'/snapshot',{version:1,selected:c.skills,files,offsets:c.skillOffsets,digest:'test',hashes:{}}).text;
+  };
+  assert.equal(render('위 내용을 #eli5 해주세요!'),'위 내용을 "easy #auto" 해주세요!');
+  assert.equal(render('@web #codex #slack 에서 🔍 #ELI5 확인 #short'),'Slack 에서 🔍 "easy #auto" 확인 "second"');
+  assert.equal(render('#short #eli5'),'"second" "easy #auto"');
+  assert.equal(render('`#short` #eli5'),'\x60#short\x60 "easy #auto"');
+  assert.equal(render('#eli5 처음 #eli5'),'"easy #auto" 처음');
+});
+
+test('mixed skills retain positions and unresolved references stay bound to the original root',async()=>{
+  const {parseCompose}=await import('../../shared/compose.ts');
+  const render=(input:string,first:string)=>{
+    const c=parseCompose(input,['one','two'],false,{},true);
+    const files=['one','two'].map(name=>({name,path:'SKILL.md',executable:false,
+      content:`---\nname: ${name}\ndesk-delivery: ${name==='one'?'auto':'file'}\n---\n${first}`}));
+    const result=prepareSkillInput(c.body,c.skills,'/snap',{version:1,selected:c.skills,files,offsets:c.skillOffsets,digest:'test',hashes:{}});
+    return steeringSkillText(result.text,result.skills,'/snap');
+  };
+  const mixed=render('앞 #one 중간 #two 끝','요약');
+  assert.ok(mixed.endsWith('앞 "요약" 중간 #two 끝'));
+  assert.equal(mixed.split('/snap/skills').length,2);
+  assert.match(render('앞 #one 끝','참조 #missing'),/\/snap\/skills.*\n먼저 읽고 적용: #one/);
 });

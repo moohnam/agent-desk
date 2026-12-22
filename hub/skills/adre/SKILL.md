@@ -1,6 +1,7 @@
 ---
 name: adre
 description: "방금 진행한 내용을 적대적인 관점에서 리뷰가 필요할 때 사용합니다."
+desk-delivery: auto
 ---
 
 # adre

@@ -20,11 +20,11 @@ const json = (files: SkillTransfer[]) => JSON.stringify(sorted(files));
 export const skillDigest = (files: SkillTransfer[]) => hash(json(files));
 export const EMPTY_SKILL_BUNDLE: SkillBundle = { version: 1, selected: [], files: [], hashes: {}, digest: skillDigest([]) };
 
-function refs(markdown: string, known: Set<string>) {
+export function skillReferences(markdown: string, known?: Set<string>) {
   // Inline code often names a conditional child; transfer its files but activate only `selected`.
   const withoutCode = markdown.replace(/```[\s\S]*?```/g, '');
   return [...withoutCode.matchAll(/(?:^|[^\w#])#([a-z0-9][a-z0-9-]{0,63})(?![\w-])/gim)]
-    .map(m => m[1].toLowerCase()).filter(name => known.has(name) && !RESERVED_TAGS.includes(name));
+    .map(m => m[1].toLowerCase()).filter(name => (!known || known.has(name)) && !RESERVED_TAGS.includes(name));
 }
 
 /** Collect only tags selected by this input and their available child references. */
@@ -41,7 +41,7 @@ export function collectSkillBundle(skills: SkillStore, textOrNames: string | str
     const skill = skills.get(name);
     for (const file of skill.files) files.push({ name, ...skills.readFile(name, file.path) });
     const md = skills.readFile(name, 'SKILL.md').content;
-    for (const child of refs(md, known)) if (!seen.has(child)) stack.push(child);
+    for (const child of skillReferences(md, known)) if (!seen.has(child)) stack.push(child);
     if (files.length > MAX_FILES || Buffer.byteLength(json(files)) > MAX_BYTES)
       throw new HttpError(413, '전송할 데스크 스킬은 합계 4 MiB 이하여야 합니다');
   }
@@ -151,7 +151,7 @@ function installVersion(skills: SkillStore, peer: string, op: string, name: stri
   if (existsSync(stageHome)) rmSync(stageHome, { recursive: true, force: true });
   const stage = new SkillStore(stageHome);
   stage.create(name);
-  for (const file of files) stage.writeFile(name, file.path, file.content, file.executable);
+  for (const file of files) stage.writeFile(name, file.path, file.content, file.executable, undefined, 'snapshot');
   if (actualDigest(join(stageHome, 'skills', name), name) !== expected)
     throw new HttpError(409, `#${name} 스킬 준비 지문이 일치하지 않습니다`);
   renameSync(stageHome, home);

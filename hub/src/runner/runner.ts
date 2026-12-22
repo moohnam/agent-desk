@@ -18,7 +18,7 @@ import type { StartEngine } from './engine.ts';
 import { startPi } from './pi.ts';
 import { AgyModeError, startAgy } from './agy.ts';
 import { startCodex } from './codex.ts';
-import { materializeSkillSnapshot, pruneSkillSnapshots } from './skill-input.ts';
+import { prepareSkillInput, materializeSkillSnapshot, pruneSkillSnapshots } from './skill-input.ts';
 import type { RunnerMcp } from './managed-mcp.ts';
 import { checkUsageRequest, usageKey, type UsageReport, type UsageRequest } from '../../../shared/runner-usage.ts';
 import { readRunnerUsage, invalidateEngineUsage } from '../usage.ts';
@@ -693,9 +693,10 @@ export class Runner {
             entry.resumeCommand={...cmd,prompt:'',requestInputId:undefined,skills:undefined,skillFiles:undefined,skillSnapshot:undefined};
             entry.resumeMcp=mcp;
           }
+          const input = prepareSkillInput(cmd.prompt, cmd.skills, skillSnapshotHome, cmd.skillSnapshot);
           entry.adapter = start({
             ...(profileId && {claudeConfigDir:this.profiles.directory(profileId)}),
-            sessionId: cmd.sessionId, cwd: cmd.cwd, prompt: cmd.prompt, requestInputId: cmd.requestInputId,
+            sessionId: cmd.sessionId, cwd: cmd.cwd, prompt: input.text, requestInputId: cmd.requestInputId,
             quotaRetry, inheritedCommands:inherited,
             registerCommands:commands=>{
               entry.commands=commands;
@@ -729,7 +730,7 @@ export class Runner {
               if (changed) this.receipt(cmd.sessionId,id,'started');
             }, resume: cmd.resume, fork: inherited ? true : cmd.fork, permissionMode: cmd.permissionMode,
             mcpObserver:(this.mcpRegistrations??=new McpRegistrationStore(this.receiptStore())).session(),
-            connectorMcp: cmd.connectorMcp, instructions: cmd.instructions, assistantStreaming: cmd.assistantStreaming, model: cmd.model, effort: cmd.effort, skills: cmd.skills, skillsHome: cmd.skillsHome, skillSnapshotHome, subagents: cmd.subagents, subagentLinks: cmd.subagentLinks, mcp: mcp && cmd.requestCredential ? {...mcp,sessionCredential:cmd.requestCredential} : mcp,
+            connectorMcp: cmd.connectorMcp, instructions: cmd.instructions, assistantStreaming: cmd.assistantStreaming, model: cmd.model, effort: cmd.effort, skills: input.skills, skillsHome: cmd.skillsHome, skillSnapshotHome, subagents: cmd.subagents, subagentLinks: cmd.subagentLinks, mcp: mcp && cmd.requestCredential ? {...mcp,sessionCredential:cmd.requestCredential} : mcp,
             emit: (m) => {
               if(!this.track(entry,m))return;
               if(m.type==='event'||m.type==='subagent_event'){
@@ -775,7 +776,8 @@ export class Runner {
             this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:`모델 변경 실패로 입력을 실행하지 않았습니다: ${entry.modelError}. 모델·effort 태그를 다시 지정해 재시도하세요.`}}});
             return;
           }
-          entry.adapter.send(cmd.text, cmd.skills, cmd.steer, skillSnapshotHome,cmd.requestInputId,cmd.inputEventId);
+          const input = prepareSkillInput(cmd.text, cmd.skills, skillSnapshotHome, cmd.skillSnapshot);
+          entry.adapter.send(input.text, input.skills, cmd.steer, skillSnapshotHome,cmd.requestInputId,cmd.inputEventId);
         };
         if (entry.modelChange) {
           const token = Symbol(); entry.pendingSends.add(token); this.reportBusy(cmd.sessionId,entry);

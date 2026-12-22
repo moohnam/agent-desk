@@ -540,6 +540,14 @@ test('HTTP gateway sends a cross-source MCP request through authenticated worksp
     const sent = from.sent.filter(c=>(c as {requestInputId?:string}).requestInputId===ticketId);
     assert.equal(sent.length,1);
     assert.equal(from.store.listEvents(from.task.id).filter(e=>(e.payload as any).request_result===ticketId).length,1);
+    const command = sent[0] as {text?:string;prompt?:string};
+    const continuation = command.text ?? command.prompt!;
+    assert.ok(!continuation.includes('비동기 문의'));
+    const result = JSON.parse(continuation.split('\n').at(-1)!);
+    assert.equal(result.question_id,ticketId);
+    assert.equal(result.answer,reply.answer);
+    const original = await tool(8,'desk_read_message',result.desk_read_message,credential);
+    assert.equal(JSON.parse(original.body.result.content[0].text).text,'에이전트 문의 결과 · 비동기 문의\n\n비동기 회신');
     const offlineUrl = await listen(offlineServer); offlineListening = true;
     await links.attach({ name: 'offline', url: offlineUrl, token: offlineWorkspace.grant('gateway').token });
     await stop(offlineServer); offlineListening = false;

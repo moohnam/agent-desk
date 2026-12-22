@@ -979,3 +979,23 @@ test('remote replies wake successful polls, batch bursts and preserve journal or
   t.mock.timers.tick(1);
   await idle;
 });
+
+test('skill delivery uses the selected snapshot on remote start and follow-up',()=>{
+  const t=setup();
+  try {
+    const save=(mode:string,body:string)=>t.skills.writeFile('parent','SKILL.md',
+      `---\nname: parent\ndescription: fixture\ndesk-delivery: ${mode}\n---\n${body}`);
+    save('auto','initial instructions');
+    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex before #parent start`);
+    save('inline','follow #child if needed');
+    t.exchange();t.exchange();
+    assert.equal(t.starts[0].prompt,'before "initial instructions" start');
+    assert.equal(t.starts[0].skills,undefined);
+    t.hub.sendMessage(task.id,'#parent second');
+    save('file','replaced');
+    t.finish();t.exchange();t.exchange();
+    assert.match(t.sent[0],/follow #child if needed/);
+    assert.doesNotMatch(t.sent[0],/replaced|child fixture|desk-delivery:/);
+    assert.ok(t.sent[0].endsWith('second'));
+  } finally {t.cleanup();}
+});

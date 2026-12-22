@@ -21,7 +21,7 @@ export const ASK_USER = 'AskUserQuestion';
 export type Engine = EngineName;
 export interface SkillTransfer { name: string; path: string; content: string; executable: boolean }
 /** Files and selected tags captured when the user input was accepted. */
-export interface SkillSnapshot { version: 1; selected: string[]; files: SkillTransfer[]; hashes: Record<string, string>; digest: string }
+export interface SkillSnapshot { offsets?: number[]; version: 1; selected: string[]; files: SkillTransfer[]; hashes: Record<string, string>; digest: string }
 
 /**
  * Bumped when a message changes in a way the other side must know. The hub sends its version with
