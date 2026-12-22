@@ -40,7 +40,7 @@ const SECTIONS = [
 ] as const;
 type Section = typeof SECTIONS[number]['id'];
 const colorKeywords = [...Object.values(schemes),...Object.keys(groups),...Object.values(groups).flatMap(Object.values)].join(' ');
-const runnerGuidance: Record<RunnerConnectionProblem, string> = {
+export const runnerGuidance: Record<RunnerConnectionProblem, string> = {
   unreachable: '로컬 러너에 연결할 수 없습니다. 러너가 실행 중인지 확인하세요.',
   authentication: '로컬 러너의 연결 확인을 받지 못했습니다. 허브와 러너의 연결 토큰 설정 및 러너 로그를 확인하세요.',
   token: '허브가 로컬 러너의 연결 토큰을 읽지 못했습니다. 토큰 파일의 경로와 읽기 권한을 확인하세요.',

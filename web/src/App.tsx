@@ -25,14 +25,14 @@ import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
 import { ANSWER_COMPOSE } from './answerComposer.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
 import { compareEvents, splitId } from './federation.ts';
-import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Smartphone, SquarePen } from 'lucide-react';
+import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api.ts';
 import { isAsk } from './AskCard.tsx';
 import { AccessDialog, AccessRequests } from './AccessDialog.tsx';
 import { ModelDialog } from './ModelDialog.tsx';
-import { SettingsDialog } from './SettingsDialog.tsx';
+import { SettingsDialog, runnerGuidance } from './SettingsDialog.tsx';
 import { useUpdates } from './useUpdates.ts';
 import { UpdateSettingsButton } from './Updates.tsx';
 import { RunnersDialog } from './Runners.tsx';
@@ -431,7 +431,10 @@ export function App() {
     [searchApplied, hub.projects, hub.tasks]);
   const deckDefs = useMemo(() => {
     if (detached) return search == null ? [] : [{ id: SEARCH, title: '검색', filter: parsedSearch.filter }];
-    if (phone) return phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [PHONE_FEED];
+    if (phone) {
+      const base = phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [PHONE_FEED];
+      return search == null ? base : [...base, { id: SEARCH, title: '검색', filter: parsedSearch.filter }];
+    }
     if (search == null) return columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
     const k = columns.findIndex((c) => !c.channelId && isAllFilter(c.filter));
     const next = columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
@@ -1668,7 +1671,7 @@ export function App() {
   };
   const openSearch = () => {
     setAttachmentImage(null);
-    if (phone) { setToast('검색은 PC 화면에서 쓸 수 있습니다.'); return; }
+    if (phone) setDrawer(false);
     if (search == null) {
       searchReturn.current = {task: threadTask, after: threadAfter, post: selection[THREAD] ?? threadFocus, drawer, focus: document.activeElement instanceof HTMLElement ? document.activeElement : null};
       searchFileOpened.current = false;
@@ -2044,11 +2047,11 @@ export function App() {
           pageGeneration={col.def?.byTask ? f?.token : undefined}
           olderPage={col.def?.byTask ? f?.olderPage : undefined}
           empty={col.posts.length ? '' : col.id === SEARCH && !searching ? '검색어나 #project: 같은 필터를 입력하세요.' : hub.events.length === 0
-            ? 'i를 눌러 첫 작업을 시작하세요.' : f?.loading ? '불러오는 중…' : '조건에 맞는 글이 없습니다.'}
+            ? <>첫 작업을 시작하세요. <button className="btn" onClick={openDrawer}>새 작업</button> <kbd>i</kbd></> : f?.loading ? '불러오는 중…' : '조건에 맞는 글이 없습니다.'}
           head={col.id === SEARCH ? (
             <SearchHead value={search ?? ''} onChange={setSearch} inputRef={searchRef} projects={hub.projects}
               tasks={taskList} count={f?.total ? `${col.posts.length} / ${Math.max(f.total.posts, col.posts.length)}` : `${col.posts.length}${f?.more ? '+' : ''}`}
-              unknown={parsedSearch.unknown} onDone={searchResults} onClose={closeSearch} onSave={saveSearch} />
+              unknown={parsedSearch.unknown} onDone={searchResults} onClose={closeSearch} onSave={phone ? undefined : saveSearch} />
           ) : undefined}
           onError={setToast} act={columnActions} />
       );
@@ -2218,7 +2221,8 @@ export function App() {
             }}>
             {notifyState === 'on' ? <Bell /> : <BellOff />}</button>
           <ThemeToggle />
-          <button className="btn" title={`실행 위치 필터${locationFilter ? ' (필터 적용 중)' : ''}`} aria-label="실행 위치 필터"
+          <button className="btn" title="검색 (/)" aria-label="검색 열기" aria-expanded={search != null} onClick={openSearch}><Search /></button>
+          <button className="btn location-filter" aria-pressed={!!locationFilter} title={`실행 위치 필터${locationFilter ? ' (필터 적용 중)' : ''}`} aria-label="실행 위치 필터"
             aria-haspopup="dialog" aria-expanded={workspaceOpen} onClick={() => setWorkspaceOpen(true)}><Network /></button>
           {!workspaceId && <button className="btn" title="스킬 관리: #스킬이름으로 메시지에 적용" aria-label="스킬" aria-haspopup="dialog" onClick={() => setSkillsOpen(true)}><Puzzle /></button>}
           <UpdateSettingsButton available={newVersion} open={settingsOpen} onOpen={() => setSettingsOpen(true)} />
@@ -2227,8 +2231,9 @@ export function App() {
         </div>
       </header>}
 
+      {!hub.connected && <div className="runner-warn" role="alert">허브 연결이 끊겼습니다. 최신 상태를 확인할 수 없습니다. 네트워크와 허브 실행 상태를 확인해 주세요. 연결을 자동으로 다시 시도합니다.</div>}
       {hub.connected && hub.runnerConnected === false && (
-        <div className="runner-warn" role="alert">러너 연결이 끊겼습니다. 실행 중인 세션 상태를 확인할 수 없습니다.</div>
+        <div className="runner-warn" role="alert">{hub.runnerProblem ? runnerGuidance[hub.runnerProblem] : '러너 연결이 끊겼습니다. 실행 중인 세션 상태를 확인할 수 없습니다.'} <button className="link" onClick={() => setSettingsOpen(true)}>설정 열기</button></div>
       )}
 
       {!detached && <ApprovalQueue onError={setToast} items={queue} visibleCount={visibleQueue.length} tasks={hub.tasks} queueActive={queueActive} locationLabel={queueLocationLabel}

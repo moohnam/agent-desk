@@ -1058,3 +1058,7 @@ textarea.input { resize: none; }
 ::highlight(pin-match) {background-color:#f6d578;color:#241b08}
 ::highlight(pin-current) {background-color:#fd944e;color:#211308}
 .thread-references:has(button[aria-label="고정창 검색"]) > .reference-head {flex-wrap:wrap;gap:4px}
+
+.location-filter[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+
+@media (max-width: 760px) { .search-float { inset: 6px; width: auto !important; max-width: none; } .search-float .col-resize { display: none; } .topbar { flex-wrap: wrap; height: auto; min-height: 44px; padding-block: 4px; } .top-actions { flex-wrap: wrap; } .workspace > .compose { position: absolute; top: 0; } }

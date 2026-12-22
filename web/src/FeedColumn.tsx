@@ -61,7 +61,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
   col: DeckColumn; active: boolean; selected?: number; width: number; ctx: ColumnCtx; projects: Map<string, Project>;
   flash: number | null; expanded: Set<number>; tick: number; unseen: number; more: boolean; loading: boolean; total?: number;
   pageCursor?: string; pageGeneration?: object; olderPage?: ReadonlySet<string>;
-  renaming: boolean; empty: string; head?: ReactNode; onError: (msg: string) => void; act: RefObject<ColumnActions>;
+  renaming: boolean; empty: ReactNode; head?: ReactNode; onError: (msg: string) => void; act: RefObject<ColumnActions>;
 }) {
   const now = Date.now();
   const id = col.id;
