@@ -1,0 +1,62 @@
+import {randomUUID} from 'node:crypto';
+import {request} from 'node:http';
+import type {DatabaseSync} from 'node:sqlite';
+import {publicKey} from '../ssh-signature.ts';
+import {HttpError} from '../errors.ts';
+import {login} from './auth.ts';
+import {PersonalRunner,type RunModel} from './runner.ts';
+
+type Transport={port:number}|{socketPath:string};
+type Body=Record<string,unknown>;
+
+export function personalClient(db:DatabaseSync,key:string,workspace:string,transport:Transport,model:RunModel){
+  db.exec('CREATE TABLE IF NOT EXISTS identity(workspace TEXT,fingerprint TEXT,device TEXT)');
+  const fingerprint=publicKey(key).fingerprint;
+  if(!db.prepare('SELECT 1 FROM identity').get())
+    db.prepare('INSERT INTO identity VALUES(?,?,?)').run(workspace,fingerprint,randomUUID());
+  const identity=db.prepare('SELECT * FROM identity WHERE workspace=? AND fingerprint=?').get(workspace,fingerprint);
+  if(!identity)throw Error('개인 키와 작업공간별로 별도 디렉터리를 지정하세요');
+  const device=identity.device;
+  let session:{token:string;expires:number}|undefined,signing:Promise<any>|undefined;
+  const post=(body:Body,token?:string)=>new Promise<any>((resolve,reject)=>{
+    const req=request({...transport,host:'127.0.0.1',path:'/rpc',method:'POST',agent:false,
+      signal:AbortSignal.timeout(body.action==='command'?90000:15000),
+      headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})}},res=>{
+      const parts:Buffer[]=[];
+      let size=0;
+      res.on('error',reject);
+      res.on('data',(chunk:Buffer)=>{
+        size+=chunk.length;
+        if(size>64*1024*1024)res.destroy(Error('공유 기록 응답이 너무 큽니다'));
+        else parts.push(chunk);
+      });
+      res.on('end',()=>{
+        try{
+          const value=JSON.parse(Buffer.concat(parts).toString());
+          if(res.statusCode===401&&token===session?.token)session=undefined;
+          if(res.statusCode!==200)throw new HttpError(res.statusCode??502,value?.error??'서버 요청 실패');
+          resolve(value);
+        }catch(e){reject(e);}
+      });
+    });
+    req.on('error',reject);
+    req.end(JSON.stringify({...body,device}));
+  });
+  const call=async(body:Body)=>{
+    if(!session||Date.now()+30000>=session.expires){
+      signing??=login(post,key,workspace).finally(()=>{signing=undefined;});
+      session=await signing;
+    }
+    return post(body,session!.token);
+  };
+  const runner=new PersonalRunner(db,call,model);
+  const allowed=new Set(['catalog','register','projects','state','invite','role','fork','source','files','browse','submit','cancel','confirm']);
+  const ui=async(body:Body)=>{
+    if(body.action==='approve')return runner.decide(String(body.id),body.allow===true);
+    if(typeof body.action!=='string'||!allowed.has(body.action))throw new HttpError(403,'개인 러너 전용 요청입니다');
+    const data=await call(body);
+    if(body.action==='state')data.approvals=runner.approvals().filter(x=>x.project===body.project);
+    return data;
+  };
+  return {ui,runner,call};
+}

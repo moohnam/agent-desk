@@ -11,6 +11,19 @@ export function projectRoot(path:string) {
   return root;
 }
 const valid=(s:string)=>!!s&&!s.startsWith('.')&&!/[\x00-\x1f\\]/.test(s);
+// Only enumerate the current folder. Command snapshots still use the bounded recursive list.
+export function directoryPage(root:string,folder='',after=''){
+  if(typeof folder!=='string'||folder.length>1024||(folder&& !folder.split('/').every(valid))||
+    typeof after!=='string'||after.length>1024)throw new HttpError(400,'폴더 경로와 페이지를 확인하세요');
+  const dir=join(projectRoot(root),folder);
+  if(realpathSync(dir)!==dir)throw new HttpError(403,'링크 경로는 열 수 없습니다');
+  const items=readdirSync(dir,{withFileTypes:true})
+    .filter(item=>item.name>after&&valid(item.name)&&(item.isDirectory()||item.isFile()))
+    .map(item=>({name:item.name,directory:item.isDirectory()}))
+    .sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+  return {items:items.slice(0,100),next:items.length>100?items[99].name:null};
+}
+
 export function files(root:string){
   const result:string[]=[];
   function walk(prefix:string){

@@ -3,11 +3,13 @@ import type {RunState} from '../../../shared/collaboration.ts';
 import {HttpError} from '../errors.ts';
 
 export interface Row {
-  payload:string; seq:number; project:string; thread:string; author:string; device:string; engine:'codex'|'claude';
+  takeover:number|null; payload:string; seq:number; project:string; thread:string; author:string; device:string; engine:'codex'|'claude';
   text:string; writing:number; state:RunState; reference:string|null; epoch:number; lease:string|null;
 }
 
 export function atomic<T>(db:DatabaseSync, work:()=>T):T {
+  // CLI initialization commits the SSH identity and first project together.
+  if(db.isTransaction)return work();
   db.exec('BEGIN IMMEDIATE');
   try { const value=work(); db.exec('COMMIT'); return value; }
   catch(error){ db.exec('ROLLBACK'); throw error; }
@@ -34,6 +36,8 @@ export function installQueue(db:DatabaseSync) {
       seq INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, reference TEXT);
     CREATE INDEX IF NOT EXISTS thread_updates ON timeline(project,thread,id);
   `);
+  if(!db.prepare('PRAGMA table_info(turns)').all().some(c=>c.name==='takeover'))
+    db.exec('ALTER TABLE turns ADD COLUMN takeover INTEGER');
 }
 
 export function head(db:DatabaseSync,project:string,thread:string) {

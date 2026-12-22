@@ -1,7 +1,9 @@
+import {ThreadFrame,ThreadFeed,ThreadHeader} from './ThreadLayout.tsx';
+import {linksChanged,useLinks,linkRequest,type SharedTarget} from './collaborationLinks.ts';
 import {useEffect,useRef,useState} from 'react';
 import {Modal} from './Modal.tsx';
 import {Select} from './Select.tsx';
-import {writeRequested,type ProjectState,type LineReference,type RecordEntry,type RunState} from '../../shared/collaboration.ts';
+import {inheritedRequests,writeRequested,type ProjectState,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
 import './styles.css';
 import './collaboration.css';
 
@@ -46,14 +48,49 @@ function Members({state,act,close,error}:{error:string;state:State;act:Action;cl
   </Modal>;
 }
 
+function ProjectFiles({project,call,open,revision}:{project:string;call:Call;open:(path:string)=>void;revision:number}){
+  const [folder,setFolder]=useState('');
+  const [cursors,page]=useState<string[]>(['']);
+  const [reload,refresh]=useState(0);
+  const [data,setData]=useState<DirectoryPage>();
+  const [error,setError]=useState('');
+  const after=cursors.at(-1);
+  useEffect(()=>{
+    let live=true;
+    setError('');
+    void call('browse',{project,folder,after}).then(result=>{
+      if(live)setData(result);
+    }).catch(e=>{if(live){setData(undefined);setError(String(e));}});
+    return ()=>{live=false;};
+  },[call,project,folder,after,reload,revision]);
+  function navigate(path:string){
+    setData(undefined);setFolder(path);page(['']);
+  }
+  return <>
+    <h3>프로젝트 파일</h3>
+    {folder&&<button className="ws-item" onClick={()=>navigate(folder.split('/').slice(0,-1).join('/'))}>↑ 상위 폴더 · {folder}</button>}
+    {error?<p role="alert">{error}</p>:!data?<p>목록을 불러오는 중…</p>:!data.items.length?<p>{after?'이 페이지에 파일이 없습니다.':'빈 폴더입니다.'}</p>:null}
+    {data?.items.map(({name,directory})=>{
+      const path=folder?folder+'/'+name:name;
+      return <button className="ws-item" key={name} onClick={()=>directory?navigate(path):open(path)}>{name}{directory?'/':''}</button>;
+    })}
+    <div className="ws-row">
+      {after&&<button className="btn" onClick={()=>{setData(undefined);page(cursors.slice(0,-1));}}>이전 페이지</button>}
+      {data?.next&&<button className="btn" onClick={()=>{setData(undefined);page([...cursors,data.next!]);}}>다음 페이지</button>}
+      <button className="btn" onClick={()=>refresh(n=>n+1)}>파일 새로고침</button>
+    </div>
+  </>;
+}
+
 function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(dirty:boolean)=>void}){
   const [thread,setThread]=useState(''),[state,setState]=useState<State>();
   const [error,setError]=useState(''),[members,setMembers]=useState(false);
   const [draft,setDraft]=useState(''),[engine,setEngine]=useState('codex'),[busy,setBusy]=useState(false);
-  const [paths,setPaths]=useState<string[]>([]),[file,setFile]=useState<FileView>(),[reference,select]=useState<LineReference>();
+  const [file,setFile]=useState<FileView>(),[reference,select]=useState<LineReference>();
   useEffect(()=>{onDraft?.(!!draft||busy);},[draft,busy,onDraft]);
+  const [loadError,setLoadError]=useState('');
   const [takeover,setTakeover]=useState<number>();
-  const version=useRef(-1),request=useRef({key:'',payload:''}),fileLoad=useRef(0);
+  const request=useRef({key:'',payload:''}),fileLoad=useRef(0);
   useEffect(()=>{
     let live=true,loading=false;
     const entries:RecordEntry[]=[];
@@ -65,19 +102,15 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
         if(!live)return;
         if(!thread){setThread(next.threads[0].id);return;}
         entries.push(...next.entries);
+        setLoadError('');
         setState({...next,entries:entries.slice()});
-        if(version.current!==entries.length){
-          version.current=entries.length;
-          const files=await call('files',{project});
-          if(live)setPaths(files);
-        }
-      }catch(e){if(live){version.current=-1;fileLoad.current++;select(undefined);setError(String(e));setState(undefined);setFile(undefined);setPaths([]);}}
+      }catch(e){if(live){fileLoad.current++;select(undefined);setLoadError(String(e));setState(undefined);setFile(undefined);}}
       finally{loading=false;}
     }
     void refresh();const timer=setInterval(refresh,1500);
     return ()=>{live=false;clearInterval(timer);};
   },[thread,project,call]);
-  const go=(id:string)=>{version.current=-1;fileLoad.current++;setFile(undefined);setThread(id);setState(undefined);setTakeover(undefined);select(undefined);setDraft('');};
+  const go=(id:string)=>{fileLoad.current++;setFile(undefined);setThread(id);setState(undefined);setTakeover(undefined);select(undefined);setDraft('');};
   const act:Action=(action,args,then)=>{
     if(busy)return;
     setBusy(true);setError('');
@@ -89,9 +122,11 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
       if(seq===fileLoad.current){setFile({path,...data});select(undefined);}
     }).catch(e=>setError(String(e)));
   }
-  if(!state)return <p role="status">{error||'작업공간을 불러오는 중…'}</p>;
+  if(!state)return <p role="status">{loadError||'작업공간을 불러오는 중…'}</p>;
   const me=state.members.find(m=>m.id===state.me)!;
   const who=(id:string)=>state.members.find(m=>m.id===id)?.name??'이전 멤버';
+  const target=state.turns.find(t=>t.seq===takeover&&t.state==='running');
+  const canTakeOver=target&&me.role!=='Viewer';
   const send=()=>{
     const payload=JSON.stringify([thread,engine,draft,reference,takeover]);
     if(request.current.payload!==payload)request.current={payload,key:crypto.randomUUID()};
@@ -108,20 +143,18 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
         onClick={()=>{if(t.id!==thread&&(!draft||confirm('작성 중인 글을 버리고 이동할까요?')))go(t.id);}}>{t.parent?'↳ ':''}{t.title}</button>)}
       <div className="ws-row">{['새 스레드','포크'].map((label,i)=><button className="btn" key={label} disabled={!!draft||busy}
         onClick={()=>{const title=prompt('스레드 이름');if(title)act('fork',{title,parent:i?thread:undefined},go);}}>{label}</button>)}</div>
-      <h3>프로젝트 파일</h3>
-      {paths.map(path=><button className="ws-item" key={path} onClick={()=>open(path)}>{path}</button>)}
-      <button className="btn" onClick={()=>act('files',{},setPaths)}>파일 새로고침</button>
+      <ProjectFiles project={project} call={call} open={open} revision={state.entries.findLast(e=>e.kind==='change')?.id??0}/>
     </aside>
-    <section>
-      <div className="col-head"><h2>{state.threads.find(t=>t.id===thread)?.title}</h2></div>
-      <div className="ws-log">
+    <ThreadFrame focused={false}>
+      <ThreadHeader meta={<><span>실행 · 내 허브</span><span>{me.name} · {me.role}</span></>}><h2>{state.threads.find(t=>t.id===thread)?.title}</h2></ThreadHeader>
+      <ThreadFeed className="ws-log">
         {!state.entries.length&&<p className="muted">메시지를 보내면 본인의 러너에서 선택한 모델을 실행합니다.</p>}
         {state.entries.map(e=><article key={e.id}>
-          <b>{who(e.author)} · {state.turns.find(t=>t.seq===e.seq)?.engine} · #{e.seq}</b> <small>{{question:'요청',answer:'답변',change:'파일 변경',failure:'실패',stop:'중단'}[e.kind]}</small>
+          <b>{who(e.author)} · {e.engine??state.turns.find(t=>t.seq===e.seq)?.engine??'이전 기록'} · #{e.seq}</b> <small>{{question:'요청',answer:'답변',change:'파일 변경',failure:'실패',stop:'중단'}[e.kind]}</small>
           {e.reference&&<button className="btn" onClick={()=>open(e.reference!.path)}>{e.reference.path} · {e.reference.line}행</button>}
           <pre>{e.text}</pre>
         </article>)}
-      </div>
+      </ThreadFeed>
       <footer>
         {state.turns.filter(t=>['queued','running','confirm','stopping'].includes(t.state)).map(t=><div className="ws-row" key={t.seq}>
           <span>#{t.seq} {who(t.author)} · {t.engine} · {t.write?'쓰기':'읽기'} · {states[t.state]}</span>
@@ -134,15 +167,22 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
           {[true,false].map(allow=><button className="btn" key={String(allow)} onClick={()=>act('approve',{id:a.id,allow})}>{allow?'허용':'거절'}</button>)}</div>)}
         {error&&<div role="alert">{error}</div>}
         {reference&&<button className="btn" onClick={()=>select(undefined)}>{reference.path} · {reference.line}행 ×</button>}
-        {takeover&&<button className="btn danger" onClick={()=>setTakeover(undefined)}>#{takeover} 중단 후 인수 ×</button>}
+        {takeover&&<div>
+          <button className="btn danger" onClick={()=>setTakeover(undefined)}>#{takeover} 인수 취소 ×</button>
+          {canTakeOver?<><b> 남은 작업과 새 요청을 함께 수행합니다.</b>
+            {inheritedRequests(target.seq,seq=>state.turns.find(t=>t.seq===seq)).map(r=>
+              <pre key={r.seq}>#{r.seq} {who(r.author)} · {r.text}</pre>)}
+            <small>내 계정과 권한을 사용합니다. 수정하려면 새 요청 맨 앞에 #write를 붙이세요.</small>
+          </>:<p role="alert">{target?'Viewer는 작업을 인수할 수 없습니다.':'인수 대상이 종료되었습니다.'} 인수를 취소해 주세요.</p>}
+        </div>}
         <textarea className="input" aria-label="요청" disabled={busy} placeholder="읽기 전용 · 수정은 #write로 시작" value={draft} onChange={e=>setDraft(e.target.value)}/>
         <div className="ws-row"><Select className="input" aria-label="엔진" value={engine} onChange={e=>setEngine(e.target.value)}>
           <option value="codex">Codex</option><option value="claude">Claude</option></Select>
           <span>{writeRequested(draft)?'이번 요청만 쓰기':'읽기 전용'}</span>
-          <button className="btn primary" disabled={busy||!draft.trim()||(writeRequested(draft)&&me.role==='Viewer')} onClick={send}>{takeover?'중단하고 인수':'전송'}</button>
+          <button className="btn primary" disabled={busy||(takeover!==undefined&&!canTakeOver)||!draft.trim()||(writeRequested(draft)&&me.role==='Viewer')} onClick={send}>{takeover?'중단하고 인수':'전송'}</button>
         </div>
       </footer>
-    </section>
+    </ThreadFrame>
     <aside>
       <div className="ws-row"><b>{file?.path??'파일 보기'}</b>{file&&<button className="btn" onClick={()=>open(file.path)}>새로고침</button>}</div>
       {!file&&<p>파일을 열고 줄을 선택해 후속 요청에 첨부하세요.</p>}
@@ -154,25 +194,59 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
 }
 
 type Projects={id:string;name:string}[];
-export function Collaboration({call,initial,onDraft}:{call:Call;initial?:Projects;onDraft?:(dirty:boolean)=>void}){
-  const [projects,list]=useState(initial),[project,choose]=useState(initial?.[0]?.id??''),[error,setError]=useState('');
+export function Collaboration({call,initial,onDraft,target}:{call:Call;initial?:Projects;onDraft?:(dirty:boolean)=>void;target?:SharedTarget}){
+  const [projects,list]=useState(initial),[project,choose]=useState(target?.project??initial?.[0]?.id??''),[error,setError]=useState('');
   const [dirty,setDirty]=useState(false);
-  useEffect(()=>onDraft?.(dirty),[dirty,onDraft]);
+  const [adding,add]=useState(false),[creating,create]=useState(false);
+  // Register the parent dialog before opening the child so Escape closes only the child.
+  useEffect(()=>{if(target?.create)add(true);},[target?.create]);
+  const [name,setName]=useState(''),[path,setPath]=useState(''),[busy,setBusy]=useState(false);
+  useEffect(()=>onDraft?.(dirty||busy||!!name||!!path),[dirty,busy,name,path,onDraft]);
   useEffect(()=>{
-    if(initial)return;
     let live=true;
-    void call('projects').then(items=>{if(live){list(items);choose(items[0]?.id??'');}}).catch(e=>{if(live)setError(String(e));});
-    return ()=>{live=false;};
+    const load=()=>void call('projects').then((items:Projects)=>{
+      if(!live)return;
+      list(items);choose(old=>old||items[0]?.id||'');
+    }).catch(e=>{if(live)setError(String(e));});
+    if(!initial)load();
+    const interval=setInterval(load,15000);
+    return ()=>{live=false;clearInterval(interval);};
   },[call,initial]);
-  return <div className="ws-shell"><header className="ws-row"><strong>Agent Desk</strong> 공유 작업공간
+  return <div className="ws-shell"><header className="ws-row"><strong>Agent Desk</strong> {target?.link.address??'공유 작업공간'}
+    {target?.link.admin&&<button className="btn" disabled={dirty} onClick={()=>add(true)}>프로젝트 추가</button>}
+    {adding&&<Modal title="공유 프로젝트 추가" onClose={()=>{if(!busy)add(false);}}>
+      <form className="form" onSubmit={async e=>{
+        e.preventDefault();if(busy)return;
+        setBusy(true);setError('');
+        try{
+          const id=await call('register',{name,path,create:creating});
+          list(old=>[...(old??[]).filter(item=>item.id!==id),{id,name:name.trim()}]);choose(id);
+          setName('');setPath('');create(false);add(false);
+          linksChanged();
+        }catch(e){setError((e as Error).message);}
+        finally{setBusy(false);}
+      }}>
+        <p>{target?.link.address} · 서버 계정의 홈 아래에 등록합니다. 모델은 각 참여자의 개인 허브에서 실행합니다.</p>
+        <label className="field">프로젝트 이름<input className="input" required disabled={busy} value={name} onChange={e=>setName(e.target.value)}/></label>
+        <label className="field">서버 폴더<input className="input" required disabled={busy} placeholder="~/projects/demo" value={path} onChange={e=>setPath(e.target.value)}/></label>
+        <label><input type="checkbox" disabled={busy} checked={creating} onChange={e=>create(e.target.checked)}/> 빈 폴더 새로 만들기</label>
+        <p className="muted small">초대한 멤버에게 이 폴더의 파일이 공개됩니다. 공유할 소스만 있는 폴더를 선택하세요.</p>
+        {error&&<p role="alert">{error}</p>}
+        <button className="btn primary" disabled={busy||!name.trim()||!path.trim()}>프로젝트 등록</button>
+      </form>
+    </Modal>}
     {project&&<Select className="input" aria-label="프로젝트" value={project} onChange={e=>{if(!dirty||confirm('작성 중인 글이나 진행 중인 요청이 있습니다. 프로젝트를 바꿀까요?'))choose(e.target.value);}}>
       {projects?.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
   </header>{project?<Workspace key={project} project={project} call={call} onDraft={setDirty}/>:<p>{error||(projects?'초대받은 프로젝트가 없으면 오너에게 공개키 등록을 요청하세요.':'프로젝트를 불러오는 중…')}</p>}</div>;
 }
 
 // Keeps the capability out of the hub, URL history and persistent storage.
-export function CollaborationDialog({onClose}:{onClose:()=>void}){
-  const [session,setSession]=useState<{call:Call;initial:Projects}>();
+export function CollaborationDialog({onClose,target}:{onClose:()=>void;target?:SharedTarget}){
+  const links=useLinks(!target);
+  const [selected,select]=useState(target);
+  const [session,setSession]=useState<{call:Call;initial:Projects} | undefined>(()=>target?{
+    call:(action,args)=>linkRequest(target.link.id,{...args,action}),initial:target.link.projects
+  }:undefined);
   const [dirty,setDirty]=useState(false);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -192,7 +266,14 @@ export function CollaborationDialog({onClose}:{onClose:()=>void}){
     finally{setBusy(false);}
   }
   return <Modal title="공유 작업공간" wide onClose={()=>{if(!dirty||confirm('작성 중인 글이나 진행 중인 요청이 있습니다. 창을 닫을까요?'))onClose();}}>
-    {session?<Collaboration {...session} onDraft={setDirty}/>:<form className="form" onSubmit={e=>{e.preventDefault();if(!busy)void pair();}}>
+    {session?<Collaboration {...session} target={selected} onDraft={setDirty}/>:<form className="form" onSubmit={e=>{e.preventDefault();if(!busy)void pair();}}>
+      {links.map(link=><fieldset key={link.id} disabled={!link.connected} className="field">
+        <legend>{link.address} · {link.connected?'이 허브에서 실행':'연결 대기'}</legend>
+        {link.projects.map(project=><button type="button" className="btn" key={project.id} onClick={()=>{
+          select({link,project:project.id});
+          setSession({call:(action:string,args?:Record<string,unknown>)=>linkRequest(link.id,{...args,action}),initial:link.projects});
+        }}>{project.name}</button>)}
+      </fieldset>)}
       <label className="field"><span className="lbl">개인 러너 연결 주소</span>
         <input disabled={busy} ref={input} className="input" autoComplete="off" type="password" placeholder="http://127.0.0.1:4451/#…" required/>
       </label>

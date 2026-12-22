@@ -1,3 +1,4 @@
+import {CollaborationLinks} from './collaboration/links.ts';
 import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff, githubPrRender } from './github-cli.ts';
 import { pipeline } from 'node:stream/promises';
 import { messageReceipt } from './message-receipt.ts';
@@ -112,6 +113,7 @@ $('send').onclick = async () => {
 /** `uploadsDir`: where files sent from other devices (a phone) are saved. */
 export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { openTarget?: typeof openTarget; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
+  const collaboration=new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'));
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
   const updates = options.updates ?? new UpdateService();
   hub.defaultInstructions = () => instructions.read().text;
@@ -301,6 +303,16 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         throw new HttpError(404, '외부 연결 요청을 찾을 수 없습니다');
       }
       if ((parts[0] === 'api' || url.pathname === '/mcp') && !sameOrigin(req)) throw new HttpError(403, '다른 사이트에서 보낸 요청은 받지 않습니다');
+      if(parts[0]==='api'&&parts[1]==='collaboration'){
+        if(!local||!access.isLocal(req)||!localOrigin(req.headers.origin))throw new HttpError(403,'개인 허브에서만 사용할 수 있습니다');
+        res.setHeader('cache-control','no-store');
+        if(req.method==='GET'&&parts.length===2)return send(res,200,collaboration.list());
+        if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json'))throw new HttpError(405,'JSON 요청이 필요합니다');
+        const body=await readJson(req);
+        if(parts.length===2)return send(res,200,await collaboration.add(body));
+        if(parts.length===3)return send(res,200,await collaboration.dispatch(parts[2],body)??null);
+        throw new HttpError(404,'워크스페이스 서버를 찾을 수 없습니다');
+      }
       if (parts[0] === 'api' && parts[1] === 'github') {
         if (!local || !access.isLocal(req)) throw new HttpError(403, 'GitHub는 허브가 실행 중인 기기에서만 사용할 수 있습니다.');
         res.setHeader('cache-control','no-store');
@@ -840,6 +852,6 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       directTimer = setInterval(pollDirect, 100); directTimer.unref();
     }
   });
-  server.on('close', () => { updates.close(); closingConnectors = true; clearInterval(directTimer); directWorkspace?.connectorBroker?.close(); connectorAuthority.close(); connectors.close(); hub.channels.stop(); diagrams.close(); void diagramBrowser.close(); void previews.close(); void workspaces.close(); });
+  server.on('close', () => { collaboration.close(); updates.close(); closingConnectors = true; clearInterval(directTimer); directWorkspace?.connectorBroker?.close(); connectorAuthority.close(); connectors.close(); hub.channels.stop(); diagrams.close(); void diagramBrowser.close(); void previews.close(); void workspaces.close(); });
   return server;
 }

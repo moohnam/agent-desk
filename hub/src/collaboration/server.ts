@@ -3,6 +3,7 @@ import {readBody,sameOrigin} from '../body.ts';
 import {HttpError} from '../errors.ts';
 import type {WorkspaceAuth} from './auth.ts';
 import {Collaboration,field} from './service.ts';
+import {registerProject,type Registration} from './registration.ts';
 import {Commands} from './commands.ts';
 
 export function respond(res:ServerResponse,status:number,value:unknown) {
@@ -20,7 +21,7 @@ export function rpc(req:IncomingMessage,res:ServerResponse,handler:(body:any,tok
   })().catch(e=>respond(res,e instanceof HttpError?e.status:500,{error:e instanceof HttpError?e.message:'작업공간 요청을 처리하지 못했습니다'}));
 }
 
-export function workspaceServer(s:Collaboration,auth:WorkspaceAuth){
+export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?:Registration){
   const commands=new Commands(s.db);
   return createServer((req,res)=>rpc(req,res,async(b,token)=>{
     if(b.action==='challenge')return auth.ssh.challenge(b.fingerprint,b.workspace);
@@ -34,6 +35,8 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth){
       if(auth.identify(token).id!==a.id||s.member(p,a.id).role!=='Owner')throw new HttpError(403,'오너 권한이 필요합니다');
     };
     switch(b.action){
+      case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a)};
+      case 'register':return registerProject(s,registration,a.id,b);
       case 'projects':return s.projects(a);
       case 'state':return s.state(a,p,b.thread,b.after);
       case 'invite':{
@@ -53,6 +56,7 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth){
       }
       case 'fork':return s.fork(a,p,b.title,b.parent);
       case 'source':return s.file(a,p,b.path);
+      case 'browse':return s.browse(a,p,b.folder,b.after);
       case 'files':return s.list(a,p);
       case 'submit':{
         const result=s.submit(a,p,b.input);
@@ -61,7 +65,7 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth){
       case 'cancel':s.cancel(a,seq);commands.cancelStopped(s);return;
       case 'confirm':return s.confirm(a,seq,b.reference);
       case 'pending':return s.db.prepare(`SELECT seq,project,thread,engine,state FROM turns WHERE author=? AND device=?
-          AND state IN ('queued','running','stopping') ORDER BY seq`).all(a.id,a.device);
+          AND state IN ('queued','confirm','running','stopping') ORDER BY seq`).all(a.id,a.device);
       case 'claim':return s.claim(a,p,b.thread,b.after,b.seq,b.attempt);
       case 'check':s.active(a,seq,lease);return true;
       case 'edit':

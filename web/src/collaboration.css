@@ -27,3 +27,4 @@
 .dialog > .ws-shell > header strong {display:none;}
 
 .overlay:has(> .dialog > .ws-shell) {padding: 4dvh 16px;place-items:center;}
+.ws-grid > .thread-surface {width:100%;min-width:0;}

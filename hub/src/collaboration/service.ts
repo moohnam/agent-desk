@@ -2,9 +2,9 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { HttpError } from '../errors.ts';
 import { checkInputSize } from '../../../shared/input-limits.ts';
-import { writeRequested, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
+import { inheritedRequests, writeRequested, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
 import { atomic, head, installQueue, requireTurn, stop, type Row } from './queue.ts';
-import { readSource, saveSource, files, projectRoot } from './source.ts';
+import { directoryPage, readSource, saveSource, files, projectRoot } from './source.ts';
 
 export interface Actor { id:string; device:string }
 type Membership={ role:MemberRole; epoch:number };
@@ -16,7 +16,7 @@ function conflict(message:string):never {throw new HttpError(409,message);}
 function denied():never {throw new HttpError(403,'해당 작업의 권한이 없습니다');}
 function turn(row:Row):SharedTurn {
   const {seq,project,thread,author,engine,text,state}=row;
-  return {seq,project,thread,author,engine,text,state,write:!!row.writing,reference:row.reference?JSON.parse(row.reference):undefined};
+  return {seq,project,thread,author,engine,text,state,takeover:row.takeover??undefined,write:!!row.writing,reference:row.reference?JSON.parse(row.reference):undefined};
 }
 
 export class Collaboration {
@@ -95,7 +95,7 @@ export class Collaboration {
     });
   }
   private records(project:string,thread:string,after:number):RecordEntry[]{
-    return this.db.prepare('SELECT id,thread,seq,author,kind,text,reference FROM timeline WHERE project=? AND thread=? AND id>? ORDER BY id')
+    return this.db.prepare('SELECT l.id,l.thread,l.seq,l.author,l.kind,l.text,l.reference,t.engine FROM timeline l JOIN turns t ON t.seq=l.seq AND t.project=l.project WHERE l.project=? AND l.thread=? AND l.id>? ORDER BY l.id')
       .all(project,thread,after).map(r=>({...r,reference:r.reference?JSON.parse(String(r.reference)):undefined})) as RecordEntry[];
   }
   state(actor:Actor,project:string,thread?:string,after=0):ProjectState {
@@ -112,6 +112,10 @@ export class Collaboration {
   file(actor:Actor,project:string,path:string) {
     this.member(project,actor.id);
     return readSource(this.root(project),path);
+  }
+  browse(actor:Actor,project:string,folder?:string,after?:string){
+    this.member(project,actor.id);
+    return directoryPage(this.root(project),folder,after);
   }
   list(actor:Actor,project:string){
     this.member(project,actor.id);
@@ -145,9 +149,9 @@ export class Collaboration {
         stop(this.db,current.seq);
         this.audit(p,a.id,current.author,'takeover '+current.seq);
       }
-      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch)
-        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
-          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch) as unknown as Row;
+      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch,takeover)
+        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
+          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch,takeover??null) as unknown as Row;
       return turn(row);
     });
   }
@@ -178,10 +182,14 @@ export class Collaboration {
       }
       if(typeof attempt!=='string'||!/^[a-f0-9-]{36}$/.test(attempt)) denied();
       const lease=attempt;
+      const inherited=r.takeover==null?undefined:inheritedRequests(r.takeover,seq=>{
+        const prior=this.db.prepare("SELECT * FROM turns WHERE project=? AND thread=? AND seq=? AND state='cancelled'").get(p,thread,seq);
+        return prior?turn(prior as unknown as Row):undefined;
+      });
       const entries=this.records(p,thread,after);
       this.db.prepare("UPDATE turns SET state='running',lease=? WHERE seq=?").run(lease,r.seq);
       this.record(r,'question',r.text,ref);
-      return {turn:{...turn(r),state:'running' as const},lease,entries};
+      return {turn:{...turn(r),state:'running' as const},lease,entries,inherited};
     });
   }
   active(a:Actor,seq:number,lease:string,write=false){
