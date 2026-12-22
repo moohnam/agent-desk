@@ -54,7 +54,15 @@ export interface RecordEntry {
   text: string;
   reference?: LineReference;
 }
-export interface SharedThread { id:string; title:string; parent:string|null }
+export type ThreadVisibility = 'project'|'selected'|'private';
+export interface ThreadAccess {
+  creator:string;
+  visibility:ThreadVisibility;
+  users:string[];
+  version:number;
+  restrictedFork:boolean;
+}
+export interface SharedThread { id:string; title:string; parent:string|null; access?:ThreadAccess }
 export interface ProjectMember { id:string; name:string; role:MemberRole }
 export interface MemberChange { id:number; actor:string; subject:string; action:string; at:number }
 export interface ProjectState {
@@ -63,6 +71,7 @@ export interface ProjectState {
   me:string;
   members:ProjectMember[];
   audit:MemberChange[];
+  canSetThreadAccess?:boolean;
   threads:SharedThread[];
   turns:SharedTurn[];
   entries:RecordEntry[];

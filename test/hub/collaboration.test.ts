@@ -390,3 +390,59 @@ test('인수는 중단한 요청만 이어받고 새 권한과 대기 순서를 
   assert.equal(chain.turn.write,true);
   s.edit(a,third.seq,chain.lease,'allowed','new','ok');
 });
+
+test('스레드 공개 범위는 프로젝트 역할과 독립적이며 작성자만 변경한다',t=>{
+  const {s,p,input,thread,db}=fixture(t);
+  const c={id:'c',device:'three'};
+  s.change(a,p,c.id,'수진','Viewer');
+  const id=s.fork(b,p,'비공개',undefined,'private');
+  assert.ok(!JSON.stringify(s.state(a,p)).includes('비공개'));
+  assert.throws(()=>s.state(a,p,id));
+  assert.throws(()=>s.submit(a,p,{...input,thread:id}));
+  assert.throws(()=>s.fork(a,p,'복사',id));
+  assert.throws(()=>s.setAccess(a,p,id,'project',[],1));
+  assert.throws(()=>s.setAccess(b,p,id,'selected',['unknown'],1));
+  s.setAccess(b,p,id,'selected',[c.id],1);
+  assert.throws(()=>s.setAccess(b,p,id,'project',[],1));
+  assert.throws(()=>s.setAccess(c,p,id,'project',[],2));
+  assert.throws(()=>s.submit(c,p,{...input,thread:id}));
+  const q=s.submit(c,p,{...input,thread:id,text:'조회'});
+  assert.throws(()=>s.cancel(a,q.seq));
+  assert.equal(s.state(c,p,id).turns[0].text,'조회');
+  s.change(a,p,c.id,'',null);
+  s.change(a,p,c.id,'수진','Viewer');
+  assert.throws(()=>s.state(c,p,id));
+  s.setAccess(a,p,thread,'private',[],1);
+  assert.deepEqual(s.state(c,p).threads,[]);
+  assert.deepEqual(s.state(c,p).entries,[]);
+  assert.throws(()=>new Collaboration(db).state(a,p,id));
+});
+
+test('원본 공개 범위 회수는 모든 포크의 실행과 후속 조회에도 적용된다',t=>{
+  const {s,p,input,thread}=fixture(t);
+  const first=s.fork(b,p,'분기',thread),second=s.fork(b,p,'재분기',first);
+  const q=s.submit(b,p,{...input,thread:second});
+  const run=s.claim(b,p,second,0,q.seq)!;
+  s.submit(b,p,{...input,thread:first,key:'wait'});
+  s.setAccess(a,p,thread,'private',[],1);
+  assert.deepEqual(s.state(b,p).threads,[]);
+  assert.throws(()=>s.finish(b,q.seq,run.lease,'늦은 결과'));
+  assert.throws(()=>s.edit(b,q.seq,run.lease,'test','new','no'));
+  assert.throws(()=>s.state(b,p,second));
+  assert.equal(s.state(a,p,second).turns[0].state,'stopping');
+  assert.equal(s.state(a,p,first).turns[0].state,'cancelled');
+  s.stopped(b,q.seq,run.lease);
+  assert.equal(s.state(a,p,second).turns[0].state,'cancelled');
+});
+
+test('탈퇴한 작성자는 포크 권한 상속에서 제외하고 남은 독자는 유지한다',t=>{
+  const {s,p}=fixture(t);
+  const c={id:'c',device:'three'};
+  s.change(a,p,c.id,'수진','Editor');
+  const id=s.fork(b,p,'제한',undefined,'selected',[c.id]);
+  s.change(a,p,b.id,'',null);
+  const child=s.fork(c,p,'복사',id);
+  assert.throws(()=>s.state(a,p,child));
+  assert.throws(()=>s.setAccess(c,p,child,'project',[],1));
+  assert.equal(s.state(c,p,child).threads.find(t=>t.id===child)?.access?.visibility,'private');
+});

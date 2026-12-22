@@ -3,7 +3,7 @@ import {linksChanged,useLinks,linkRequest,type SharedTarget} from './collaborati
 import {useEffect,useRef,useState} from 'react';
 import {Modal} from './Modal.tsx';
 import {Select} from './Select.tsx';
-import {inheritedRequests,writeRequested,type ProjectState,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
+import {inheritedRequests,writeRequested,type ProjectState,type ThreadAccess,type ThreadVisibility,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
 import './styles.css';
 import './collaboration.css';
 
@@ -23,6 +23,49 @@ const states:Record<RunState,string>={running:'진행 중',queued:'대기',stopp
 type State=ProjectState & {approvals:{id:string;seq:number;proposal:unknown}[]};
 type FileView={path:string;text:string;revision:string};
 type Action=(name:string,args:Record<string,unknown>,then?:(result:any)=>void)=>void;
+
+const scopes={project:'프로젝트 전체',selected:'지정 멤버',private:'나만 보기'} as const;
+
+function ThreadAccessDialog({state,access,busy,error,close,save}:{
+  state:State;access?:ThreadAccess;busy:boolean;error:string;close:()=>void;
+  save:(visibility:ThreadVisibility,users:string[],title:string)=>void;
+}){
+  const [title,setTitle]=useState('');
+  const [visibility,setVisibility]=useState<ThreadVisibility>(access?.visibility??'project');
+  const [users,setUsers]=useState(access?.users??[]);
+  const creator=access?.creator??state.me;
+  const editable=creator===state.me&&!access?.restrictedFork;
+  const candidates=state.members.filter(m=>m.id!==creator);
+  const selected=visibility==='selected'?users.filter(id=>candidates.some(m=>m.id===id)):[];
+  const invalid=(!access&&!title.trim())||(visibility==='selected'&&!selected.length);
+  return <Modal title={access?'스레드 공개 범위':'새 스레드'} onClose={close}>
+    <form className="form ws-members" onSubmit={e=>{
+      e.preventDefault();
+      if(editable&&!busy&&!invalid)save(visibility,selected,title.trim());
+    }}>
+      {!access&&<label className="field">스레드 이름<input className="input" aria-label="스레드 이름" required disabled={busy} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
+      {access&&<p>작성자 · {state.members.find(m=>m.id===creator)?.name??'이전 멤버'}</p>}
+      {access?.restrictedFork?<p>원본 스레드의 공개 범위가 제한되어 있어 변경할 수 없습니다.</p>:
+        !editable&&<p>작성자만 공개 범위를 변경할 수 있습니다.</p>}
+      <div className="ws-row" role="radiogroup" aria-label="공개 범위">
+        {(['project','selected','private'] as const).map(scope=><label key={scope}>
+          <input type="radio" name="visibility" value={scope} checked={scope===visibility} disabled={!editable||busy} onChange={()=>setVisibility(scope)}/> {scopes[scope]}
+        </label>)}
+      </div>
+      {visibility==='selected'&&<>
+        <p>작성자와 선택한 멤버만 볼 수 있습니다.</p>
+        {candidates.map(m=><label key={m.id}>
+          <input type="checkbox" aria-label={m.name} disabled={!editable||busy} checked={users.includes(m.id)}
+            onChange={e=>setUsers(e.target.checked?[...users,m.id]:users.filter(id=>id!==m.id))}/> {m.name} · {m.role}
+        </label>)}
+        {!candidates.length&&<p>선택할 다른 멤버가 없습니다.</p>}
+      </>}
+      <p className="muted small">공개 범위는 스레드의 제목과 대화에 적용됩니다. 프로젝트 권한은 그대로 유지되며 공유 파일과 변경 내용은 프로젝트 멤버가 볼 수 있습니다.</p>
+      {error&&<p role="alert">{error}</p>}
+      {editable&&<button className="btn primary" disabled={busy||invalid}>{access?'저장':'만들기'}</button>}
+    </form>
+  </Modal>;
+}
 
 function Members({state,act,close,error}:{error:string;state:State;act:Action;close:()=>void}){
   const owner=state.members.some(m=>m.id===state.me&&m.role==='Owner');
@@ -88,29 +131,49 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
   const [draft,setDraft]=useState(''),[engine,setEngine]=useState('codex'),[busy,setBusy]=useState(false);
   const [file,setFile]=useState<FileView>(),[reference,select]=useState<LineReference>();
   useEffect(()=>{onDraft?.(!!draft||busy);},[draft,busy,onDraft]);
+  const [dialog,setDialog]=useState<'create'|'access'>();
+  const [revision,reload]=useState(0);
   const [loadError,setLoadError]=useState('');
   const [takeover,setTakeover]=useState<number>();
   const request=useRef({key:'',payload:''}),fileLoad=useRef(0);
   useEffect(()=>{
-    let live=true,loading=false;
+    let live=true,loading=false,checkMembership=false;
     const entries:RecordEntry[]=[];
     async function refresh(){
       if(loading)return;
       loading=true;
       try{
+        if(checkMembership){
+          const list:State=await call('state',{project,thread:'',after:0});
+          if(!live)return;
+          if(!list.threads.some(t=>t.id===thread)){go(list.threads[0]?.id??'');return;}
+          checkMembership=false;
+        }
         const next:State=await call('state',{project,thread,after:entries.at(-1)?.id??0});
         if(!live)return;
-        if(!thread){setThread(next.threads[0].id);return;}
+        if(!thread&&next.threads.length){go(next.threads[0].id);return;}
+        if(thread&&!next.threads.some(t=>t.id===thread)){go(next.threads[0]?.id??'');return;}
         entries.push(...next.entries);
         setLoadError('');
         setState({...next,entries:entries.slice()});
-      }catch(e){if(live){fileLoad.current++;select(undefined);setLoadError(String(e));setState(undefined);setFile(undefined);}}
+      }catch(e){
+        if(!live)return;
+        checkMembership=!!thread;
+        entries.length=0;
+        fileLoad.current++;
+        select(undefined);setFile(undefined);setDialog(undefined);
+        setLoadError(String(e));setState(undefined);
+      }
       finally{loading=false;}
     }
     void refresh();const timer=setInterval(refresh,1500);
     return ()=>{live=false;clearInterval(timer);};
-  },[thread,project,call]);
-  const go=(id:string)=>{fileLoad.current++;setFile(undefined);setThread(id);setState(undefined);setTakeover(undefined);select(undefined);setDraft('');};
+  },[thread,project,call,revision]);
+  const go=(id:string)=>{
+    fileLoad.current++;
+    setThread(id);setState(undefined);setLoadError('');setError('');setDialog(undefined);
+    setFile(undefined);setTakeover(undefined);select(undefined);setDraft('');
+  };
   const act:Action=(action,args,then)=>{
     if(busy)return;
     setBusy(true);setError('');
@@ -123,6 +186,8 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
     }).catch(e=>setError(String(e)));
   }
   if(!state)return <p role="status">{loadError||'작업공간을 불러오는 중…'}</p>;
+  const current=state.threads.find(t=>t.id===thread);
+  const access=current?.access;
   const me=state.members.find(m=>m.id===state.me)!;
   const who=(id:string)=>state.members.find(m=>m.id===id)?.name??'이전 멤버';
   const target=state.turns.find(t=>t.seq===takeover&&t.state==='running');
@@ -141,12 +206,19 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
       <h3>공유 스레드</h3>
       {state.threads.map(t=><button key={t.id} className="ws-item" aria-current={thread===t.id} disabled={busy}
         onClick={()=>{if(t.id!==thread&&(!draft||confirm('작성 중인 글을 버리고 이동할까요?')))go(t.id);}}>{t.parent?'↳ ':''}{t.title}</button>)}
-      <div className="ws-row">{['새 스레드','포크'].map((label,i)=><button className="btn" key={label} disabled={!!draft||busy}
-        onClick={()=>{const title=prompt('스레드 이름');if(title)act('fork',{title,parent:i?thread:undefined},go);}}>{label}</button>)}</div>
+      <div className="ws-row">{['새 스레드','포크'].map((label,i)=><button className="btn" key={label} disabled={!!draft||busy||(i===1&&!current)}
+        onClick={()=>{
+          if(!i&&state.canSetThreadAccess){setError('');setDialog('create');return;}
+          const title=prompt('스레드 이름');if(title)act('fork',{title,parent:i?thread:undefined},go);}}>{label}</button>)}</div>
       <ProjectFiles project={project} call={call} open={open} revision={state.entries.findLast(e=>e.kind==='change')?.id??0}/>
     </aside>
     <ThreadFrame focused={false}>
-      <ThreadHeader meta={<><span>실행 · 내 허브</span><span>{me.name} · {me.role}</span></>}><h2>{state.threads.find(t=>t.id===thread)?.title}</h2></ThreadHeader>
+      {!current?<ThreadFeed className="ws-log"><p>볼 수 있는 공유 스레드가 없습니다.</p>{error&&<p role="alert">{error}</p>}</ThreadFeed>:<>
+      <ThreadHeader meta={<><span>실행 · 내 허브</span><span>{me.name} · {me.role}</span></>}><h2>{current.title}</h2>
+        {access&&<button className="btn" title="스레드 공개 범위" disabled={busy} onClick={()=>{setError('');setDialog('access');}}>
+          {access.visibility==='selected'?'지정 멤버 '+access.users.length+'명':scopes[access.visibility]}
+        </button>}
+      </ThreadHeader>
       <ThreadFeed className="ws-log">
         {!state.entries.length&&<p className="muted">메시지를 보내면 본인의 러너에서 선택한 모델을 실행합니다.</p>}
         {state.entries.map(e=><article key={e.id}>
@@ -182,6 +254,7 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
           <button className="btn primary" disabled={busy||(takeover!==undefined&&!canTakeOver)||!draft.trim()||(writeRequested(draft)&&me.role==='Viewer')} onClick={send}>{takeover?'중단하고 인수':'전송'}</button>
         </div>
       </footer>
+      </>}
     </ThreadFrame>
     <aside>
       <div className="ws-row"><b>{file?.path??'파일 보기'}</b>{file&&<button className="btn" onClick={()=>open(file.path)}>새로고침</button>}</div>
@@ -189,6 +262,13 @@ function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(di
       {file?.text.split('\n').map((line,i)=><button key={i} className="ws-line" aria-pressed={reference?.line===i+1}
         onClick={()=>select({path:file.path,line:i+1,revision:file.revision})}><small>{i+1}</small>{line}</button>)}
     </aside>
+    {dialog&&(dialog==='create'||access)&&<ThreadAccessDialog key={dialog==='create'?'create':JSON.stringify(access)}
+      state={state} access={dialog==='access'?access:undefined} busy={busy} error={error}
+      close={()=>{if(!busy)setDialog(undefined);}}
+      save={(visibility,users,title)=>{
+        if(dialog==='create')act('createThread',{title,visibility,users},go);
+        else if(access)act('access',{thread,visibility,users,version:access.version},()=>{setDialog(undefined);reload(v=>v+1);});
+      }}/>}
     {members&&<Members error={error} state={state} act={act} close={()=>setMembers(false)}/>}
   </main>;
 }

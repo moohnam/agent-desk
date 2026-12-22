@@ -54,6 +54,12 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
         s.change(a,p,b.user,'',b.role);
         commands.cancelStopped(s);return;
       }
+      case 'access':
+        s.setAccess(a,p,b.thread,b.visibility,b.users,b.version);
+        commands.cancelStopped(s);return;
+      case 'createThread':
+        if(!b.visibility||!Array.isArray(b.users))throw new HttpError(400,'공개 범위를 선택하세요');
+        return s.fork(a,p,b.title,undefined,b.visibility,b.users);
       case 'fork':return s.fork(a,p,b.title,b.parent);
       case 'source':return s.file(a,p,b.path);
       case 'browse':return s.browse(a,p,b.folder,b.after);
