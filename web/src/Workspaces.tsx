@@ -50,7 +50,7 @@ export function useWorkspaceRequests(active: boolean) {
   return { requests, refresh };
 }
 
-export function WorkspaceDialog({value,onChange,onClose}:{value:string;onChange:(value:string)=>void;onClose:()=>void}) {
+export function WorkspaceDialog({value,onChange,onClose,onCollaborate}:{onCollaborate?:()=>void;value:string;onChange:(value:string)=>void;onClose:()=>void}) {
   const links=useSources();
   const [runners,setRunners]=useState<RemoteRunnerView[]>([]);
   useEffect(()=>{let alive=true;const refresh=()=>api.runners().then(v=>{if(alive)setRunners(v);},()=>{});void refresh();const t=setInterval(refresh,5000);return()=>{alive=false;clearInterval(t);};},[]);
@@ -63,6 +63,7 @@ export function WorkspaceDialog({value,onChange,onClose}:{value:string;onChange:
       {options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
     </Select>
     <span className="muted small">모든 뷰와 검색 결과에 바로 적용합니다. 작업을 실행할 대상은 바뀌지 않습니다.</span></label>
+    {onCollaborate&&<button className="btn" onClick={onCollaborate}>공유 작업공간 열기</button>}
   </div></Modal>;
 }
 export function WorkspaceDeliveries() {

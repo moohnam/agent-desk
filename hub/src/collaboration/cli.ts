@@ -83,6 +83,7 @@ if(mode!=='runner'){
   const runner=new PersonalRunner(db,call,personalModel(cwd));
   const secret=randomBytes(32).toString('hex');
   const allowed=new Set(['projects','state','invite','role','fork','source','files','submit','cancel','confirm']);
+  const deskOrigin='http://127.0.0.1:'+port(args[4],17641);
   const ui=createServer((req,res)=>{
     if(req.headers.host!=='127.0.0.1:'+listen)return res.writeHead(403).end();
     if(req.method==='GET'){
@@ -92,6 +93,16 @@ if(mode!=='runner'){
         'referrer-policy':'no-referrer','content-security-policy':"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'"});
       res.end(readFileSync(join(dist,file)));return;
     }
+    const desk=req.url==='/rpc'&&req.headers.origin===deskOrigin;
+    if(desk){
+      res.setHeader('Access-Control-Allow-Origin',deskOrigin);
+      res.setHeader('Vary','Origin');
+      if(req.method==='OPTIONS'){
+        res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type');
+        res.setHeader('Access-Control-Allow-Methods','POST');
+        return res.writeHead(204).end();
+      }
+    }
     rpc(req,res,async(body,token)=>{
       if(token!==secret)throw new HttpError(401,'개인 러너가 표시한 주소로 다시 접속하세요');
       if(body.action==='approve')return runner.decide(body.id,body.allow===true);
@@ -99,7 +110,7 @@ if(mode!=='runner'){
       const data=await call(body);
       if(body.action==='state')data.approvals=runner.approvals().filter(x=>x.project===body.project);
       return data;
-    });
+    },deskOrigin);
   });
   await call({action:'projects'});
   ui.listen(listen,'127.0.0.1',()=>{

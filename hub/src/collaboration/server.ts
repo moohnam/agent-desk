@@ -9,9 +9,9 @@ export function respond(res:ServerResponse,status:number,value:unknown) {
   res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(value));
 }
-export function rpc(req:IncomingMessage,res:ServerResponse,handler:(body:any,token:string)=>Promise<unknown>) {
+export function rpc(req:IncomingMessage,res:ServerResponse,handler:(body:any,token:string)=>Promise<unknown>,deskOrigin?:string) {
   void (async()=>{
-    if(req.method!=='POST'||req.url!=='/rpc'||!sameOrigin(req)||!req.headers['content-type']?.startsWith('application/json'))
+    if(req.method!=='POST'||req.url!=='/rpc'||(!sameOrigin(req)&&(!deskOrigin||req.headers.origin!==deskOrigin))||!req.headers['content-type']?.startsWith('application/json'))
       throw new HttpError(403,'잘못된 요청입니다');
     const input=await readBody(req);
     if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(400,'JSON 객체가 필요합니다');

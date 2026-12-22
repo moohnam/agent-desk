@@ -1,22 +1,22 @@
 import {useEffect,useRef,useState} from 'react';
-import {createRoot} from 'react-dom/client';
 import {Modal} from './Modal.tsx';
 import {Select} from './Select.tsx';
-import {initializeTheme} from './theme.ts';
 import {writeRequested,type ProjectState,type LineReference,type RecordEntry,type RunState} from '../../shared/collaboration.ts';
 import './styles.css';
 import './collaboration.css';
 
-initializeTheme();
-if(location.hash)sessionStorage.setItem('workspace-session',location.hash.slice(1));
-history.replaceState(null,'','/');
-async function call(action:string,args:Record<string,unknown>={}){
-  const r=await fetch('/rpc',{method:'POST',headers:{'content-type':'application/json',
-    authorization:'Bearer '+sessionStorage.getItem('workspace-session')},body:JSON.stringify({...args,action})});
-  const data=await r.json();
-  if(!r.ok)throw Error(data.error);
-  return data;
+export function connect(origin:string,secret:string){
+  return async (action:string,args:Record<string,unknown>={})=>{
+    const r=await fetch(origin+'/rpc',{method:'POST',redirect:'error',credentials:'omit',
+      referrerPolicy:'no-referrer',signal:AbortSignal.timeout(30000),
+      headers:{'content-type':'application/json',authorization:'Bearer '+secret},
+      body:JSON.stringify({...args,action})});
+    const data=await r.json();
+    if(!r.ok)throw Error(data.error);
+    return data;
+  };
 }
+type Call=ReturnType<typeof connect>;
 const states:Record<RunState,string>={running:'진행 중',queued:'대기',stopping:'종료 확인 중',confirm:'다시 확인',cancelled:'취소',done:'완료',failed:'실패'};
 type State=ProjectState & {approvals:{id:string;seq:number;proposal:unknown}[]};
 type FileView={path:string;text:string;revision:string};
@@ -46,11 +46,12 @@ function Members({state,act,close,error}:{error:string;state:State;act:Action;cl
   </Modal>;
 }
 
-function Workspace({project}:{project:string}){
+function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(dirty:boolean)=>void}){
   const [thread,setThread]=useState(''),[state,setState]=useState<State>();
   const [error,setError]=useState(''),[members,setMembers]=useState(false);
   const [draft,setDraft]=useState(''),[engine,setEngine]=useState('codex'),[busy,setBusy]=useState(false);
   const [paths,setPaths]=useState<string[]>([]),[file,setFile]=useState<FileView>(),[reference,select]=useState<LineReference>();
+  useEffect(()=>{onDraft?.(!!draft||busy);},[draft,busy,onDraft]);
   const [takeover,setTakeover]=useState<number>();
   const version=useRef(-1),request=useRef({key:'',payload:''}),fileLoad=useRef(0);
   useEffect(()=>{
@@ -75,7 +76,7 @@ function Workspace({project}:{project:string}){
     }
     void refresh();const timer=setInterval(refresh,1500);
     return ()=>{live=false;clearInterval(timer);};
-  },[thread,project]);
+  },[thread,project,call]);
   const go=(id:string)=>{version.current=-1;fileLoad.current++;setFile(undefined);setThread(id);setState(undefined);setTakeover(undefined);select(undefined);setDraft('');};
   const act:Action=(action,args,then)=>{
     if(busy)return;
@@ -152,12 +153,52 @@ function Workspace({project}:{project:string}){
   </main>;
 }
 
-function App(){
-  const [projects,list]=useState<{id:string;name:string}[]>([]),[project,choose]=useState(''),[error,setError]=useState('');
-  useEffect(()=>{void call('projects').then(items=>{list(items);choose(items[0]?.id??'');}).catch(e=>setError(String(e)));},[]);
+type Projects={id:string;name:string}[];
+export function Collaboration({call,initial,onDraft}:{call:Call;initial?:Projects;onDraft?:(dirty:boolean)=>void}){
+  const [projects,list]=useState(initial),[project,choose]=useState(initial?.[0]?.id??''),[error,setError]=useState('');
+  const [dirty,setDirty]=useState(false);
+  useEffect(()=>onDraft?.(dirty),[dirty,onDraft]);
+  useEffect(()=>{
+    if(initial)return;
+    let live=true;
+    void call('projects').then(items=>{if(live){list(items);choose(items[0]?.id??'');}}).catch(e=>{if(live)setError(String(e));});
+    return ()=>{live=false;};
+  },[call,initial]);
   return <div className="ws-shell"><header className="ws-row"><strong>Agent Desk</strong> 공유 작업공간
-    {project&&<Select className="input" aria-label="프로젝트" value={project} onChange={e=>choose(e.target.value)}>
-      {projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
-  </header>{project?<Workspace key={project} project={project}/>:<p>{error||'초대받은 프로젝트가 없으면 오너에게 공개키 등록을 요청하세요.'}</p>}</div>;
+    {project&&<Select className="input" aria-label="프로젝트" value={project} onChange={e=>{if(!dirty||confirm('작성 중인 글이나 진행 중인 요청이 있습니다. 프로젝트를 바꿀까요?'))choose(e.target.value);}}>
+      {projects?.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
+  </header>{project?<Workspace key={project} project={project} call={call} onDraft={setDirty}/>:<p>{error||(projects?'초대받은 프로젝트가 없으면 오너에게 공개키 등록을 요청하세요.':'프로젝트를 불러오는 중…')}</p>}</div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+
+// Keeps the capability out of the hub, URL history and persistent storage.
+export function CollaborationDialog({onClose}:{onClose:()=>void}){
+  const [session,setSession]=useState<{call:Call;initial:Projects}>();
+  const [dirty,setDirty]=useState(false);
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const input=useRef<HTMLInputElement>(null);
+  async function pair(){
+    const match=input.current?.value.trim().match(/^http:\/\/127\.0\.0\.1:(\d{4,5})\/#([a-f0-9]{64})$/);
+    if(!match||Number(match[1])<1024||Number(match[1])>65535||Number(match[1])===Number(location.port)){
+      setError('개인 러너가 출력한 로컬 주소 전체를 입력하세요.');return;
+    }
+    const rpc=connect('http://127.0.0.1:'+match[1],match[2]);
+    setBusy(true);setError('');
+    try{
+      const initial=await rpc('projects');
+      if(!Array.isArray(initial))throw Error();
+      setSession({call:rpc,initial});
+    }catch{setError('개인 러너의 실행 상태와 주소, 허용한 데스크 주소를 확인하세요.');}
+    finally{setBusy(false);}
+  }
+  return <Modal title="공유 작업공간" wide onClose={()=>{if(!dirty||confirm('작성 중인 글이나 진행 중인 요청이 있습니다. 창을 닫을까요?'))onClose();}}>
+    {session?<Collaboration {...session} onDraft={setDirty}/>:<form className="form" onSubmit={e=>{e.preventDefault();if(!busy)void pair();}}>
+      <label className="field"><span className="lbl">개인 러너 연결 주소</span>
+        <input disabled={busy} ref={input} className="input" autoComplete="off" type="password" placeholder="http://127.0.0.1:4451/#…" required/>
+      </label>
+      <p className="muted small">이 기기에서 실행한 개인 러너의 주소를 붙여 넣으세요. 주소는 이 창을 닫으면 잊어버립니다.</p>
+      {error&&<p role="alert">{error}</p>}
+      <button className="btn primary" disabled={busy}>{busy?'연결 중…':'연결'}</button>
+    </form>}
+  </Modal>;
+}

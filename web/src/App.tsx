@@ -23,7 +23,7 @@ import { ANSWER_COMPOSE } from './answerComposer.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
 import { compareEvents, splitId } from './federation.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Smartphone, SquarePen } from 'lucide-react';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api.ts';
 import { isAsk } from './AskCard.tsx';
@@ -195,6 +195,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceApproval, setWorkspaceApproval] = useState<string>();
   const [runnersOpen, setRunnersOpen] = useState(false);
+  const [collaborating,setCollaborating]=useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [phoneChannel, setPhoneChannel] = useState<string | null>(null);
@@ -2349,8 +2350,11 @@ export function App() {
         onDecision={(request, action) => resolveQueueDecision(`workspace:${request.linkId}:${request.id}`,
           workspaceRequests.requests.some(item => item.linkId === request.linkId && item.id === request.id), action, true)}
         onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
-      {workspaceOpen && <WorkspaceDialog value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
+      {collaborating && hub.local && <Suspense fallback={null}><CollaborationDialog onClose={()=>setCollaborating(false)}/></Suspense>}
+      {workspaceOpen && <WorkspaceDialog onCollaborate={hub.local && location.hostname==='127.0.0.1' ? ()=>{setWorkspaceOpen(false);setCollaborating(true);} : undefined} value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
     </div></AttachmentImageContext></RequestGrantOpener></RequestTasks>
   );
 }
+
+const CollaborationDialog=lazy(async()=>({default:(await import('./Collaboration.tsx')).CollaborationDialog}));

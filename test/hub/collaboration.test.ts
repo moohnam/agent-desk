@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
-import {PersonalRunner} from '../../hub/src/collaboration/runner.ts';
+import {claudeResult,PersonalRunner} from '../../hub/src/collaboration/runner.ts';
 import {Commands} from '../../hub/src/collaboration/commands.ts';
 
 const a={id:'a',device:'one'},b={id:'b',device:'two'};
@@ -185,4 +185,13 @@ test('unconfirmed cleanup never blocks unrelated polls or settles another proces
   await runner.poll();await setImmediate();
   assert.deepEqual(actions,['stopped1','finish2','claim4']);
   assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=3').get()?.settled,0);
+});
+
+test('Claude accepts a result object and an event array, never a partial or failed answer',()=>{
+  const msg={type:'result',session_id:'thread',result:'answer',is_error:false};
+  const expected={native:'thread',output:'answer'};
+  assert.deepEqual(claudeResult(JSON.stringify(msg)),expected);
+  assert.deepEqual(claudeResult(JSON.stringify([{type:'system'},msg,{type:'rate_limit_event'}])),expected);
+  assert.throws(()=>claudeResult(JSON.stringify([{...msg,type:'assistant'}])));
+  assert.throws(()=>claudeResult(JSON.stringify([msg,{...msg,is_error:true}])));
 });

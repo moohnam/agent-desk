@@ -13,6 +13,14 @@ type Proposal={action:'edit';path:string;revision:string;text:string}|{action:'c
 type Approval={id:string;seq:number;project:string;proposal:Proposal};
 export type RunModel=(engine:CollaborationEngine,native:string|undefined,input:string,signal:AbortSignal)=>Promise<Result>;
 
+export function claudeResult(output:string):Result {
+  const value=JSON.parse(output);
+  const msg=Array.isArray(value)?value.findLast(item=>item?.type==='result'):value;
+  if(!msg||msg.is_error||typeof msg.session_id!=='string'||!msg.session_id||
+    typeof msg.result!=='string'||!msg.result.trim())throw Error('Claude 결과를 확인할 수 없습니다');
+  return {native:msg.session_id,output:msg.result};
+}
+
 export function personalModel(cwd:string):RunModel {
   return (engine,native,input,signal)=>new Promise((resolve,reject)=>{
     const codex=engine==='codex';
@@ -48,9 +56,7 @@ export function personalModel(cwd:string):RunModel {
             if(msg.type==='item.completed'&&msg.item?.type==='agent_message')answer=msg.item.text;
           }
         }else{
-          const msg=JSON.parse(output);
-          if(msg.is_error)throw Error('Claude 오류');
-          id=msg.session_id;answer=msg.result;
+          return resolve(claudeResult(output));
         }
         if(!id||typeof answer!=='string'||!answer.trim())throw Error('모델 응답 없음');
         resolve({native:id,output:answer});
