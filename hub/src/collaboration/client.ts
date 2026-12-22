@@ -50,12 +50,15 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
     return post(body,session!.token);
   };
   const runner=new PersonalRunner(db,call,model);
-  const allowed=new Set(['catalog','register','projects','state','invite','role','fork','source','files','browse','submit','cancel','confirm']);
+  const allowed=new Set(['catalog','register','projects','state','invite','role','access','createThread','fork','source','files','browse','submit','cancel','confirm']);
   const ui=async(body:Body)=>{
     if(body.action==='approve')return runner.decide(String(body.id),body.allow===true);
     if(typeof body.action!=='string'||!allowed.has(body.action))throw new HttpError(403,'개인 러너 전용 요청입니다');
     const data=await call(body);
-    if(body.action==='state')data.approvals=runner.approvals().filter(x=>x.project===body.project);
+    if(body.action==='state'){
+      const active=new Set(data.turns.filter((t:{state:string})=>t.state==='running').map((t:{seq:number})=>t.seq));
+      data.approvals=runner.approvals().filter(x=>x.project===body.project&&active.has(x.seq));
+    }
     return data;
   };
   return {ui,runner,call};
