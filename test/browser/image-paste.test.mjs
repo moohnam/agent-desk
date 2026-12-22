@@ -657,3 +657,23 @@ test('a failed native read remains visible and blocked until removed',{timeout:3
     assert.equal(await f.page.$eval('.cmp-actions .primary',el=>el.disabled),false);assert.deepEqual(f.errors,[]);
   }finally{await f.close();}
 });
+
+test('repeat preview and submission preserve interval and count without an immediate send',{timeout:30000},async()=>{
+ const f=await fixture();try{
+   await f.page.click('.cmp-head [aria-label="닫기"]');
+   await f.page.keyboard.press('r');
+   const field='.reply-box textarea';
+   await f.page.waitForSelector(field);
+   await f.page.focus(field);
+   await f.page.keyboard.type('#repeat {+1h:5} inspect');
+   await f.page.waitForFunction(()=>document.querySelector('.reply-note')?.textContent.includes('1시간마다 · 5회'));
+   await f.page.click('.reply-tools .primary');
+   await wait(()=>f.scheduled.length===1);
+   const {text,scheduled_at}=f.scheduled[0].body;
+   assert.deepEqual(scheduled_at.repeat,{every:'+1h',count:5});
+   assert.ok(Math.abs(Date.parse(scheduled_at.at)-Date.now()-3600000)<5000);
+   assert.equal(text,'inspect');
+   assert.equal(f.sends.length,0);
+   assert.deepEqual(f.errors,[]);
+ } finally {await f.close();}
+});

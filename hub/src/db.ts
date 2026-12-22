@@ -158,7 +158,7 @@ export interface Queued {
   request_local_mentions?: import('../../shared/events.ts').LocalRequestMention[];
   connector_context?: import('./connector-broker.ts').ConnectorExecutionContext | null;
 }
-export type ScheduledReply = Pick<Queued, 'id' | 'task_id' | 'session_id' | 'text' | 'created_at' | 'request_local_mentions' | 'request_mentions' | 'async_question_watermark'> & { scheduled_at: string };
+export type ScheduledReply = Pick<Queued, 'id' | 'task_id' | 'session_id' | 'text' | 'created_at' | 'request_local_mentions' | 'request_mentions' | 'async_question_watermark'> & { scheduled_at: string; repeat?: import('../../shared/scheduled-reply.ts').Series & { pending?:string } };
 /**
  * A question one agent asks another task's agent through the desk. `approval_id`: the card the user
  * allows it with (none when the user named the target with @); `queued_id`: the waiting message it
@@ -351,6 +351,7 @@ export class Store {
       if (!columns.some(c => c.name === 'request_local_mentions_json')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN request_local_mentions_json TEXT`);
     }
     const scheduledColumns = this.db.prepare('PRAGMA table_info(scheduled_reply)').all() as {name:string}[];
+    if (!scheduledColumns.some(c => c.name === 'repeat_json')) this.db.exec('ALTER TABLE scheduled_reply ADD COLUMN repeat_json TEXT');
     if (!scheduledColumns.some(c => c.name === 'async_question_watermark')) this.db.exec('ALTER TABLE scheduled_reply ADD COLUMN async_question_watermark INTEGER');
     if (!scheduledColumns.some(c => c.name === 'request_mentions_json')) this.db.exec('ALTER TABLE scheduled_reply ADD COLUMN request_mentions_json TEXT');
     const channelCols = this.db.prepare('PRAGMA table_info(channel)').all() as { name: string }[];
@@ -1038,13 +1039,16 @@ export class Store {
 
   scheduleReply(q: ScheduledReply) {
     this.origins.remember(q.id);
-    this.db.prepare('INSERT INTO scheduled_reply (id, task_id, session_id, text, created_at, scheduled_at, request_local_mentions_json, request_mentions_json, async_question_watermark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(q.id, q.task_id, q.session_id, q.text, q.created_at, q.scheduled_at, q.request_local_mentions ? JSON.stringify(q.request_local_mentions) : null, q.request_mentions ? JSON.stringify(q.request_mentions) : null, q.async_question_watermark ?? null);
+    this.db.prepare('INSERT INTO scheduled_reply (id, task_id, session_id, text, created_at, scheduled_at, request_local_mentions_json, request_mentions_json, async_question_watermark, repeat_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(q.id, q.task_id, q.session_id, q.text, q.created_at, q.scheduled_at, q.request_local_mentions ? JSON.stringify(q.request_local_mentions) : null, q.request_mentions ? JSON.stringify(q.request_mentions) : null, q.async_question_watermark ?? null, q.repeat ? JSON.stringify(q.repeat) : null);
+  }
+  updateSeries(q:ScheduledReply) {
+    this.db.prepare('UPDATE scheduled_reply SET scheduled_at=?,repeat_json=? WHERE id=?').run(q.scheduled_at,JSON.stringify(q.repeat),q.id);
   }
   private readScheduledReply(row: unknown): ScheduledReply | undefined {
     if (!row) return undefined;
-    const {request_local_mentions_json, request_mentions_json, ...reply} = row as ScheduledReply & {request_local_mentions_json?: string | null; request_mentions_json?: string | null};
-    return {...reply, ...(request_local_mentions_json ? {request_local_mentions: JSON.parse(request_local_mentions_json)} : {}),
+    const {repeat_json, request_local_mentions_json, request_mentions_json, ...reply} = row as ScheduledReply & {repeat_json?:string|null;request_local_mentions_json?: string | null; request_mentions_json?: string | null};
+    return {...reply,...(repeat_json && {repeat:JSON.parse(repeat_json)}), ...(request_local_mentions_json ? {request_local_mentions: JSON.parse(request_local_mentions_json)} : {}),
       ...(request_mentions_json ? {request_mentions: JSON.parse(request_mentions_json)} : {})};
   }
   scheduledReplies(taskId: string): ScheduledReply[] {
@@ -1052,13 +1056,13 @@ export class Store {
   }
   nextScheduledReply(): ScheduledReply | undefined {
     return this.readScheduledReply(this.db.prepare(`SELECT r.* FROM scheduled_reply r JOIN session s ON s.id=r.session_id
-      WHERE NOT EXISTS (SELECT 1 FROM remote_runner p WHERE p.id=s.runner_id)
+      WHERE json_extract(r.repeat_json,'$.paused') IS NOT 1 AND NOT EXISTS (SELECT 1 FROM remote_runner p WHERE p.id=s.runner_id)
       ORDER BY r.scheduled_at, r.rowid LIMIT 1`).get());
   }
   dueScheduledReplies(at: string, runnerId?: string): ScheduledReply[] {
     const owner = runnerId ? 's.runner_id=?' : 'NOT EXISTS (SELECT 1 FROM remote_runner p WHERE p.id=s.runner_id)';
     return this.db.prepare(`SELECT r.* FROM scheduled_reply r JOIN session s ON s.id=r.session_id
-      WHERE r.scheduled_at <= ? AND ${owner} ORDER BY r.scheduled_at, r.rowid`).all(at, ...(runnerId ? [runnerId] : [])).map(row => this.readScheduledReply(row)!);
+      WHERE r.scheduled_at <= ? AND json_extract(r.repeat_json,'$.paused') IS NOT 1 AND ${owner} ORDER BY r.scheduled_at, r.rowid`).all(at, ...(runnerId ? [runnerId] : [])).map(row => this.readScheduledReply(row)!);
   }
   queuedScheduledSessions(runnerId: string): string[] {
     return (this.db.prepare(`SELECT DISTINCT q.session_id FROM queued q JOIN session s ON s.id=q.session_id

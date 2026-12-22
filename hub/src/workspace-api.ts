@@ -333,7 +333,8 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
           return reply(202, { ok: true });
         case 'PUT /tasks/:id/queue/:id': {
           const b = body;
-          hub.moveQueued(id, parts[4], Number(b.index));
+          if (typeof b.paused==='boolean') hub.pauseSeries(id,parts[4],b.paused);
+          else hub.moveQueued(id, parts[4], Number(b.index));
           return reply(200, { ok: true });
         }
         case 'POST /tasks/:id/handoff': {

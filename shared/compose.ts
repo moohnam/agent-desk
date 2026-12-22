@@ -137,7 +137,7 @@ export const wantedEngine = (c: { engine?: EngineName; model?: ModelName }): Eng
   c.engine ?? (c.model ? modelEngine(c.model) : undefined);
 
 /** Built-in tags; a skill cannot take one of these names. */
-export const RESERVED_TAGS = [...Object.keys(MODE_TAGS), ...ENGINES, ...MODEL_TAGS, ...EFFORT_TAGS, ...DELIVERY_TAGS, ...CONNECTOR_SCOPES];
+export const RESERVED_TAGS = [...Object.keys(MODE_TAGS), ...ENGINES, ...MODEL_TAGS, ...EFFORT_TAGS, ...DELIVERY_TAGS, 'repeat', ...CONNECTOR_SCOPES];
 
 const EFFORT_HELP: Record<Effort, string> = {
   low: 'effort 낮게', medium: 'effort 보통', high: 'effort 높게', xhigh: 'effort 매우 높게',
@@ -153,6 +153,7 @@ export const TAG_HELP: { tag: string; help: string }[] = [
   ...MODEL_TAGS.map((m) => ({ tag: m, help: `${MODEL_INFO[m].help} (작업에 유지)` })),
   ...EFFORT_TAGS.map((t) => ({ tag: t, help: `${EFFORT_HELP[t]} (작업에 유지)` })),
   { tag: 'later', help: '현재 턴이 끝난 뒤 전송 (기본) · 스레드 입력창에서 {+2m}으로 예약' },
+  { tag: 'repeat', help: '반복 예약 · {+1h} 무기한 · {+1h:5} 5회 · {+1h:~+8h} 8시간' },
   { tag: 'now', help: '실행 중인 턴에 바로 끼워넣기' },
   { tag: 'new', help: '같은 프로젝트에서 새 작업 시작 (이전 대화 없이)' },
   { tag: 'fork', help: '이 작업의 대화를 이어받은 새 작업으로 동시에 진행' },

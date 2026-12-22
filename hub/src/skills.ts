@@ -133,7 +133,7 @@ export class SkillStore {
   names(): string[] {
     try {
       return readdirSync(this.root, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && SKILL_NAME.test(d.name) && plainFile(join(this.root, d.name, 'SKILL.md')))
+        .filter((d) => d.isDirectory() && SKILL_NAME.test(d.name) && !RESERVED_TAGS.includes(d.name) && plainFile(join(this.root, d.name, 'SKILL.md')))
         .map((d) => d.name).sort();
     } catch { return []; }
   }

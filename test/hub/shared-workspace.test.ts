@@ -1268,3 +1268,36 @@ test('shared raw tool input uses nonpersistent delivery and owner receipts acros
   assert.equal(JSON.stringify(store.database.prepare('SELECT * FROM workspace_permission_direct').all()).includes('never-persist'),false);
  }finally{await stop(gateway);await links.close();store.database.close();await stop(authority);f.close();}
 });
+
+test('shared repeat keeps its pause and cadence across restart without replaying missed slots', t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-11-18T07:40:00Z')});
+  const f=fixture();
+  let restarted:SharedRuntime|undefined;
+  const resumed:StartOptions[]=[];
+  try {
+    const peer=f.runtime.workspace.grant('repeat');
+    const task=f.runtime.workspace.execute(peer.id,{id:randomUUID(),method:'POST',path:'/compose',
+      body:{text:`@scheduled:shared@worker:${f.project} #codex initial`}}).body;
+    f.runtime.exchange();f.finish('ready');
+    const operation={id:randomUUID(),method:'POST',path:`/tasks/${task.id}/scheduled-replies`,
+      body:{text:'check',scheduled_at:{at:new Date(Date.now()+60000).toISOString(),repeat:{every:'+1m',count:2}}}};
+    const receipt=f.runtime.workspace.execute(peer.id,operation);
+    assert.equal(receipt.status,202);
+    const pause=(paused:boolean)=>({id:randomUUID(),method:'PUT',path:`/tasks/${task.id}/queue/${receipt.body.queued_id}`,body:{paused}});
+    assert.equal(f.runtime.workspace.execute(peer.id,pause(true)).status,200);
+    f.runtime.close();
+    t.mock.timers.tick(90000);
+    restarted=new SharedRuntime(join(f.dir,'runner'),'shared@worker',{start:o=>{
+      resumed.push(o);
+      return {send:()=>{},close:()=>{},resolveApproval:()=>{},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{}};
+    }});
+    assert.equal(restarted.hub.store.scheduledReplies(task.id)[0].repeat?.paused,true);
+    assert.deepEqual(restarted.workspace.execute(peer.id,operation),receipt);
+    assert.equal(restarted.workspace.execute(peer.id,pause(false)).status,200);
+    t.mock.timers.tick(29999);restarted.exchange();
+    assert.equal(resumed.length,0);
+    t.mock.timers.tick(5000);restarted.exchange();
+    assert.deepEqual(resumed.map(o=>o.prompt),['check']);
+    assert.equal(restarted.hub.store.scheduledReplies(task.id)[0].repeat?.sent,1);
+  } finally {restarted?.close();f.close();}
+});

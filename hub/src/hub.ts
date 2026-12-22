@@ -21,7 +21,7 @@ import type { Approval, ChannelMessageInput, MessageReceipt, NoteContext, Settin
 import type { UserPayload } from '../../shared/events.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
 import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
-import { hasScheduledReply, scheduledReplyHint, scheduledReplyInstant, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { durationMinutes, parseRepeat, hasScheduledReply, scheduledReplyHint, scheduledReplyInstant, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { channelContext, channelPrompt } from './channel-context.ts';
 import { DeskCore, OWNER } from './core.ts';
 import { HttpError } from './errors.ts';
@@ -68,6 +68,7 @@ export function maskSecretAnswers(input: unknown, answers: Answers | undefined):
 type RequestGrantDecision = {minutes?:number; expiresAt?:number; actor?:string};
 
 export class Hub extends DeskCore {
+  private readonly scheduleStartedAt = Date.now();
   private scheduledReplyTimer?: NodeJS.Timeout;
   private approvalReplayDepth = 0;
   private scheduledReplyRetries = new Map<string, NodeJS.Timeout>();
@@ -854,7 +855,8 @@ export class Hub extends DeskCore {
       throw new HttpError(400, scheduledReplyPlainText);
     if (this.remotes.canQueue(session.id) && body.includes(config.uploadsDir + '/'))
       throw new HttpError(400, '첨부 파일은 허브 머신에 있습니다. 원격 머신에서 읽을 수 있는 경로를 입력하세요');
-    const q: ScheduledReply = { async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
+    const repeat = typeof scheduledAt==='object' ? parseRepeat((scheduledAt as {repeat:unknown}).repeat,instant) : undefined;
+    const q: ScheduledReply = { ...(repeat && {repeat:{...repeat,sent:0}}), async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
     this.store.scheduleReply(q);
     this.publishTask(taskId);
     this.armScheduledReplies();
@@ -885,6 +887,11 @@ export class Hub extends DeskCore {
     this.atomic(() => {
       for (const q of due) {
         if (!this.remotes.ready(q.session_id)) continue;
+        if (q.repeat) {
+          this.releaseSeries(q,Date.now());
+          tasks.set(q.session_id,q.task_id);
+          continue;
+        }
         if (!this.store.dropScheduledReply(q.task_id, q.id)) continue;
         this.store.origins.restore(q.id,()=>this.store.enqueue(this.queuedScheduledReply(q)));
         tasks.set(q.session_id, q.task_id);
@@ -892,6 +899,51 @@ export class Hub extends DeskCore {
       for (const taskId of new Set(tasks.values())) this.publishTask(taskId);
     });
     if (!runnerId) for (const id of tasks.keys()) this.drainScheduledReply(id);
+  }
+
+  private releaseSeries(q:ScheduledReply, clock:number) {
+    const rule=q.repeat!;
+    const step=durationMinutes(rule.every)*60000;
+    // Fast-forward past downtime before considering the live timer's retry delay.
+    const original = Date.parse(q.scheduled_at);
+    const due = original + Math.max(0, Math.ceil((this.scheduleStartedAt - original) / step)) * step;
+    const next = due > clock ? due : due + (Math.floor((clock - due) / step) + 1) * step;
+    // Keep the cadence anchored to the original schedule. A late wakeup must
+    // never replay missed intervals or enqueue another copy while one waits.
+    if (due <= clock && clock - due < 60000 && (!rule.until || due <= Date.parse(rule.until)) && !this.seriesPending(q)) {
+      const id=randomUUID();
+      this.store.origins.restore(q.id,()=>this.store.enqueue(this.queuedScheduledReply({...q,id,created_at:now()})));
+      rule.pending=id;
+      rule.sent++;
+    }
+    if ((rule.count && rule.sent>=rule.count) || (rule.until && next>Date.parse(rule.until)) || next>=253402300800000) {
+      this.store.dropScheduledReply(q.task_id,q.id);
+    } else {
+      q.scheduled_at=new Date(next).toISOString();
+      this.store.updateSeries(q);
+    }
+  }
+
+  private seriesPending(q:ScheduledReply) {
+    const pending=q.repeat?.pending;
+    return pending && this.store.queued({taskId:q.task_id}).some(item=>item.id===pending);
+  }
+
+  pauseSeries(taskId:string,id:string,paused:boolean) {
+    const q=this.store.scheduledReplies(taskId).find(item=>item.id===id);
+    if (!q?.repeat) throw new HttpError(404,'반복 예약이 없습니다');
+    if (!!q.repeat.paused===paused) return;
+    if (!paused) {
+      const at=Date.parse(q.scheduled_at), step=durationMinutes(q.repeat.every)*60000;
+      const next=at+Math.max(0,Math.floor((Date.now()-at)/step)+1)*step;
+      if (next>=253402300800000 || (q.repeat.until && next>Date.parse(q.repeat.until)))
+        throw new HttpError(409,'종료 시각이 지나 재개할 수 없습니다. 예약을 편집하거나 취소하세요');
+      q.scheduled_at=new Date(next).toISOString();
+    }
+    q.repeat.paused=paused;
+    this.store.updateSeries(q);
+    this.armScheduledReplies();
+    this.publishTask(taskId);
   }
 
   private releaseRemoteScheduledReplies(runnerId: string) {
@@ -907,7 +959,7 @@ export class Hub extends DeskCore {
     try { this.drain(sessionId); } catch (error) { console.error('예약 메시지 전송 실패', error); }
   }
 
-  private queuedScheduledReply({ scheduled_at: _, ...q }: ScheduledReply): Queued {
+  private queuedScheduledReply({ scheduled_at: _, repeat: _repeat, ...q }: ScheduledReply): Queued {
     return { ...q, async_question_watermark: q.async_question_watermark ?? 0, kind: 'scheduled', body: q.text, skills: [], mode: null, connector_context: null };
   }
 
@@ -1142,7 +1194,10 @@ export class Hub extends DeskCore {
   }
 
   cancelQueued(taskId: string, queuedId: string) {
-    if (this.store.dropScheduledReply(taskId, queuedId)) {
+    const removed=this.store.dropScheduledReply(taskId,queuedId);
+    if (removed) {
+      if (removed.repeat?.pending) this.store.dequeue(removed.repeat.pending);
+      this.armScheduledReplies();
       this.publishTask(taskId);
       return;
     }
@@ -1172,7 +1227,8 @@ export class Hub extends DeskCore {
       throw new HttpError(409, '백그라운드 조사 결과를 받는 중입니다. 메시지는 대기열에 보관됩니다');
     if (this.connectorSwitchBlocked(q.session_id,q.connector_context)) throw new HttpError(409, this.connectorBroker!.switchBlockedMessage(q.session_id,q.connector_context ?? undefined));
     if (this.store.origins.stopping(q.session_id) || this.foreignRun(q.session_id,this.store.origins.queued(q.id))) throw new HttpError(409, '다른 허브의 실행이 끝날 때까지 기다려 주세요');
-    if (scheduled) this.store.dropScheduledReply(taskId, queuedId);
+    if (scheduled?.repeat && this.seriesPending(scheduled)) throw new HttpError(409,'이미 대기 중인 회차가 있습니다');
+    if (scheduled && !scheduled.repeat) this.store.dropScheduledReply(taskId, queuedId);
     if (!scheduled && !this.store.dequeue(q.id)) throw new HttpError(404, '대기 중인 메시지가 없습니다. 이미 보냈을 수 있습니다');
     const steer = this.busy.has(q.session_id) && this.runner.has(q.session_id);
     if (steer && this.store.getSession(q.session_id)?.engine === 'agy') this.remotes.requireAgySteering(q.session_id);

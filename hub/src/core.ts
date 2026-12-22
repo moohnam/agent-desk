@@ -117,7 +117,10 @@ export class DeskCore {
           async_question_ids: q.session_id === session?.id ? reservedCandidates.filter(a => a.event_id <= q.async_question_watermark!).map(a => a.event_id) : [] }), ...(q.kind && q.kind !== 'scheduled' && { kind: q.kind }),
         ...(q.channel_context && { channel_entry_count: q.channel_context.entries.length }),
         ...(q.note_context && { note_context_count: q.note_context.length }),
-      })), ...this.store.scheduledReplies(task.id).map(({ id, text, created_at, scheduled_at }) => ({ id, text, created_at, scheduled_at }))],
+      })), ...this.store.scheduledReplies(task.id).map(({ id, text, created_at, scheduled_at, repeat }) => {
+        const {pending:_, ...series}=repeat ?? {};
+        return { id, text, created_at, scheduled_at, ...(repeat && {repeat:series as typeof repeat}) };
+      })],
       background: (session && this.background.get(session.id)) ?? [],
     };
   }
