@@ -1269,7 +1269,7 @@ test('shared raw tool input uses nonpersistent delivery and owner receipts acros
  }finally{await stop(gateway);await links.close();store.database.close();await stop(authority);f.close();}
 });
 
-test('shared repeat keeps its pause and cadence across restart without replaying missed slots', t => {
+for (const delay of [4999,15000,145000]) test('shared repeat keeps its pause and cadence across restart, delay '+delay, t => {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-11-18T07:40:00Z')});
   const f=fixture();
   let restarted:SharedRuntime|undefined;
@@ -1296,8 +1296,10 @@ test('shared repeat keeps its pause and cadence across restart without replaying
     assert.equal(restarted.workspace.execute(peer.id,pause(false)).status,200);
     t.mock.timers.tick(29999);restarted.exchange();
     assert.equal(resumed.length,0);
-    t.mock.timers.tick(5000);restarted.exchange();
+    t.mock.timers.tick(1+delay);restarted.exchange();
     assert.deepEqual(resumed.map(o=>o.prompt),['check']);
-    assert.equal(restarted.hub.store.scheduledReplies(task.id)[0].repeat?.sent,1);
+    const [series]=restarted.hub.store.scheduledReplies(task.id);
+    assert.equal(series.repeat?.sent,1);
+    assert.equal(series.scheduled_at,delay>=120000?'2026-11-18T07:45:00.000Z':'2026-11-18T07:43:00.000Z');
   } finally {restarted?.close();f.close();}
 });

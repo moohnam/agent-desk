@@ -905,18 +905,16 @@ export class Hub extends DeskCore {
     const rule=q.repeat!;
     const step=durationMinutes(rule.every)*60000;
     const original = Date.parse(q.scheduled_at);
-    const due = original + Math.floor((clock - original) / step) * step;
+    const until = rule.until ? Date.parse(rule.until) : Infinity;
+    const due = original + Math.floor((Math.min(clock, until) - original) / step) * step;
     const next = due + step;
-    // Shared runners can sleep five seconds between exchanges even when online.
-    const grace = this.scheduledExchangeRunner ? 15000 : 5000;
-    if (due >= this.scheduleStartedAt && clock - due < grace &&
-        (!rule.until || due <= Date.parse(rule.until)) && !this.seriesPending(q)) {
+    if (due >= this.scheduleStartedAt && !this.seriesPending(q)) {
       const id=randomUUID();
       this.store.origins.restore(q.id,()=>this.store.enqueue(this.queuedScheduledReply({...q,id,created_at:now()})));
       rule.pending=id;
       rule.sent++;
     }
-    if ((rule.count && rule.sent>=rule.count) || (rule.until && next>Date.parse(rule.until)) || next>=253402300800000) {
+    if ((rule.count && rule.sent>=rule.count) || next > until || next>=253402300800000) {
       this.store.dropScheduledReply(q.task_id,q.id);
     } else {
       q.scheduled_at=new Date(next).toISOString();

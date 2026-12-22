@@ -2308,7 +2308,7 @@ test('repeat waits one interval, queues once while busy, counts deliveries and a
   assert.equal(hub.store.queued().length,1);
 });
 
-test('repeat skips missed ticks, includes the deadline and cancels an indefinite series',t=>{
+test('repeat queues only the latest missed slot and skips the next while pending',t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
   const {hub,dir,taskId}=started();
   t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
@@ -2317,7 +2317,8 @@ test('repeat skips missed ticks, includes the deadline and cancels an indefinite
     assert.throws(()=>hub.scheduleReply(taskId,'bad',{at,repeat:{every}}),/형식/);
   hub.scheduleReply(taskId,'end',{at,repeat:{every:'+1m',until:'2026-12-22T10:05:00.000Z'}});
   t.mock.timers.setTime(Date.now()+245000);t.mock.timers.tick(1);
-  assert.equal(hub.store.queued().length,0);
+  assert.deepEqual(hub.store.queued().map(q=>q.text),['end']);
+  assert.equal(hub.store.scheduledReplies(taskId)[0].repeat?.sent,1);
   assert.equal(hub.store.scheduledReplies(taskId)[0].scheduled_at,'2026-12-22T10:05:00.000Z');
   t.mock.timers.tick(55000);
   assert.equal(hub.store.scheduledReplies(taskId).length,0);
@@ -2356,7 +2357,7 @@ test('repeat skips a slot missed just before hub restart',t=>{
   assert.deepEqual(hub.store.queued().map(q=>q.text),['next']);
 });
 
-for (const skew of [-1000,0,1]) test('repeat wake near last slot delivers only that slot, skew '+skew,t=>{
+for (const skew of [0,1,6000,59000,60000,180000]) test('repeat wake on or after last slot delivers only that slot, skew '+skew,t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
   const {hub,runner,taskId,sessionId,dir}=started();
   t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
@@ -2365,8 +2366,24 @@ for (const skew of [-1000,0,1]) test('repeat wake near last slot delivers only t
   t.mock.timers.setTime(Date.now()+120000+skew);
   t.mock.timers.tick(0);
   const sends=()=>runner.sent.filter(c=>c.type==='send' && c.text==='last').length;
-  assert.equal(sends(),skew<0 ? 0 : 1);
+  assert.equal(sends(),1);
   t.mock.timers.tick(1000);
   assert.equal(sends(),1);
+  assert.equal(hub.store.scheduledReplies(taskId).length,0);
+});
+
+test('repeat late delivery keeps the next slot even if only one second away',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:new Date('2026-12-22T10:00:00Z')});
+  const {hub,runner,taskId,sessionId,dir}=started();
+  t.after(()=>{hub.dispose();hub.store.database.close();rmSync(dir,{recursive:true})});
+  hub.scheduleReply(taskId,'check',{at:'2026-12-22T10:01:00.000Z',repeat:{every:'+1m',count:2}});
+  runner.say({type:'busy',sessionId,busy:false});
+  t.mock.timers.setTime(Date.now()+119000);
+  t.mock.timers.tick(0);
+  assert.equal(runner.last('send')?.text,'check');
+  assert.equal(hub.store.scheduledReplies(taskId)[0].scheduled_at,'2026-12-22T10:02:00.000Z');
+  runner.say({type:'busy',sessionId,busy:false});
+  t.mock.timers.tick(1000);
+  assert.equal(runner.sent.filter(c=>c.type==='send' && c.text==='check').length,2);
   assert.equal(hub.store.scheduledReplies(taskId).length,0);
 });
