@@ -4,6 +4,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname,sep} from 'node:path';
 import puppeteer from 'puppeteer-core';
+import {taskColor} from '../../web/src/task-colors.ts';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 test('task colors stay consistent across feed, thread, reload and both themes', {timeout:45000}, async()=>{
@@ -37,12 +38,17 @@ test('task colors stay consistent across feed, thread, reload and both themes', 
     })));
     const initial=await read();
     assert.ok(initial.length>=2);
-    assert.equal(new Set(initial.map(x=>x.slot)).size,new Set(initial.map(x=>x.label)).size);
+
     for(const row of initial){assert.match(row.slot,/^var\(--task-\d+\)$/);assert.notEqual(row.dot,'rgba(0, 0, 0, 0)');assert.notEqual(row.number,'none');assert.equal(row.stripe,row.dot);}
-    const saved=await page.evaluate(()=>localStorage.getItem('agent-desk.task-colors.v1'));
-    assert.ok(JSON.parse(saved).length>=10);
-    const stored=new Map(JSON.parse(saved));
-    const checkSlots=rows=>{for(const row of rows){const seq=Number(row.label.match(/#(\d+)$/)[1]);assert.equal(row.slot,`var(--task-${stored.get(`t${seq-1}`)+1})`);}};
+    assert.equal(await page.evaluate(()=>localStorage.getItem('agent-desk.task-colors.v1')),null);
+    const checkSlots=rows=>{for(const row of rows){const seq=Number(row.label.match(/#(\d+)$/)[1]);assert.equal(row.slot,taskColor(`t${seq-1}`));}};
+    await page.evaluate(()=>localStorage.setItem('agent-desk.task-colors.v1',JSON.stringify([['t9',29],['t8',29]])));
+    const context=await browser.createBrowserContext();
+    const peer=await context.newPage();
+    await peer.goto(origin,{waitUntil:'domcontentloaded'});
+    await peer.waitForSelector('.group .ctx .pdot');
+    checkSlots(await peer.$$eval('.group',groups=>groups.filter(g=>g.querySelector('.pname')).map(g=>({label:g.querySelector('.pname').textContent,slot:g.style.getPropertyValue('--pc')}))));
+    await context.close();
     checkSlots(initial);
     await page.click('[aria-label="다크 모드로 전환"]');
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
@@ -51,7 +57,7 @@ test('task colors stay consistent across feed, thread, reload and both themes', 
     assert.notEqual(dark[0].dot,initial[0].dot);
     await page.reload({waitUntil:'domcontentloaded'});
     await page.waitForSelector('.group .ctx .pdot');
-    assert.equal(await page.evaluate(()=>localStorage.getItem('agent-desk.task-colors.v1')),saved);
+
     checkSlots(await read());
     const chosen=(await read())[0];
     await page.click('.group .ctx');

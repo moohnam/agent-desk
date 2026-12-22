@@ -57,7 +57,7 @@ import { flushDrafts, getDraft, setSharedDraft, pruneDrafts, useDraftTasks } fro
 import { keepTaskDraft } from './draftRetention.ts';
 import { DEFAULT_WIDTH, SAVE_DELAY, useColumnWidths, useColumns } from './columns.ts';
 import { buildPosts, placeThread } from './posts.ts';
-import { taskColor, assignTaskColors } from './task-colors.ts';
+import { taskColor } from './task-colors.ts';
 import type { Approval, Channel, ColumnDef, HubEvent, PlacedPost, Post, TaskStatus, TaskView } from './types.ts';
 import { useColumnFeeds, useHub, useTaskEvents } from './useHub.ts';
 import { SearchHead } from './Search.tsx';
@@ -490,8 +490,6 @@ export function App() {
     lastDeck.current = new Map(cols.map((c) => [c.id, c]));
     return cols;
   }, [deckDefs, columnPosts, hub.tasks, threadTask, visibleThreadPosts, threadAfter, layoutFeed]);
-
-  useMemo(() => assignTaskColors(deck.map(col => col.posts.map(post => post.taskId))), [deck]);
 
   // Feed columns follow new posts only while scrolled to the top; further down, the reading
   // position stays put and a "새 글 N개" button counts the posts that arrived above it.
