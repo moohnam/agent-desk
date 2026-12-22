@@ -29,7 +29,7 @@ import { closeRequestBroker } from './request-broker.ts';
 import type { SkillStore } from './skills.ts';
 import { collectSkillBundle, collectSkillVersion, EMPTY_SKILL_BUNDLE, type SkillBundle } from './shared-skill-sync.ts';
 import { parseComposeTarget, mentionsIn, RESERVED_TAGS } from '../../shared/compose.ts';
-import { hasScheduledReply, scheduledReplyHint, scheduledReplyInstant } from '../../shared/scheduled-reply.ts';
+import { hasScheduledReply, scheduledReplyHint, resolveSchedule } from '../../shared/scheduled-reply.ts';
 
 type Link = { id:string; name:string; url:string; workspace_id:string; token:string; publicKey?:string };
 const usageAccessDenied = (reply?: { status: number; body: any }) => reply?.status === 401 || reply?.status === 403
@@ -801,9 +801,9 @@ export class WorkspaceLinks {
         ? {...op, body: {...op.body, __desk_instructions: this.instructions?.()}} : {...op, body: {...op.body}};
       if (op.method === 'POST' && /^\/tasks\/[^/]+\/scheduled-replies$/.test(path)) {
         const acceptedAt = Date.now();
-        const instant = scheduledReplyInstant(op.body.scheduled_at);
-        if (!Number.isFinite(instant)) throw new HttpError(400,'예약 시각 형식이 잘못되었습니다');
-        if (instant <= acceptedAt) throw new HttpError(400,'예약 시각이 지났습니다. 새로운 시각으로 예약해 주세요');
+        const resolved = resolveSchedule(op.body.scheduled_at,acceptedAt);
+        if (!resolved||!Number.isFinite(resolved.instant)) throw new HttpError(400,'예약 시각 형식이 잘못되었습니다');
+        if (!resolved.immediate && resolved.instant <= acceptedAt) throw new HttpError(400,'예약 시각이 지났습니다. 새로운 시각으로 예약해 주세요');
         preparedOp.body.__desk_schedule_accepted_at = acceptedAt;
       }
       this.db.exec('SAVEPOINT connector_enqueue');
