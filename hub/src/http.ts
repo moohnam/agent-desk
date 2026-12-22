@@ -31,7 +31,7 @@ import { handleMcp, readMcpBody } from './mcp.ts';
 import { linkTarget, localOrigin, openTarget } from './open.ts';
 import { readImageUpload, saveUpload, saveImageUpload } from './uploads.ts';
 import { readEngineUsage, readUsage } from './usage.ts';
-import { remoteLocation } from '../../shared/remote.ts';
+import { remoteLocation, sshAddressKey, type RemoteRunnerView } from '../../shared/remote.ts';
 import { isNoteInput, workspaceApi, workspaceRoute } from './workspace-api.ts';
 import { WorkspaceLinks } from './workspace-links.ts';
 import { handleBrokerMcp } from './request-broker.ts';
@@ -119,6 +119,33 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   hub.defaultInstructions = () => instructions.read().text;
   workspaces.instructions = hub.defaultInstructions;
   const localAuthorityId = options.localAuthorityId;
+  const addingServers = new Set<string>();
+  function checkServerConflict(key: string) {
+    if (addingServers.has(key) || collaboration.list().some(server => sshAddressKey(server.address) === key))
+      throw new HttpError(409, '이 주소는 공유 서버로 등록했거나 등록 중입니다');
+  }
+  async function addServer(body: Record<string, unknown>) {
+    if (typeof body.address !== 'string') throw new HttpError(400, 'SSH 주소를 입력하세요');
+    const key = sshAddressKey(body.address);
+    if (body.action === 'joinRequest' && collaboration.list().some(link => link.workspace === body.workspace))
+      return collaboration.join(body);
+    checkServerConflict(key);
+    addingServers.add(key);
+    try {
+      const conflict = new HttpError(409, '이 주소는 원격 러너로 등록했거나 등록 중입니다');
+      let runners: RemoteRunnerView[];
+      if (localAuthorityId) {
+        // A proxied registration can still be queued after the HTTP request returns 202.
+        if (workspaces.pendingRunner(localAuthorityId, key)) throw conflict;
+        const reply = await workspaces.read(localAuthorityId, '/runners').catch(() => undefined);
+        if (reply?.status !== 200 || !Array.isArray(reply.body))
+          throw new HttpError(503, '원격 러너 목록을 확인할 수 없습니다');
+        runners = reply.body;
+      } else runners = hub.remotes.list();
+      if (runners.some(runner => sshAddressKey(runner.address) === key)) throw conflict;
+      return body.action === 'joinRequest' ? await collaboration.join(body) : await collaboration.add(body);
+    } finally { addingServers.delete(key); }
+  }
   const connectors = options.connectors ?? new Connectors({ directory: join(dirname(uploadsDir), 'connectors'),
     slackClientFile: config.connectors.slackClientFile });
   const connectorAuthority = new ConnectorAuthority(workspaces.database, connectors);
@@ -309,7 +336,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if(req.method==='GET'&&parts.length===2)return send(res,200,collaboration.list());
         if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json'))throw new HttpError(405,'JSON 요청이 필요합니다');
         const body=await readJson(req);
-        if(parts.length===2)return send(res,200,await collaboration.add(body));
+        if(parts.length===2)return send(res,200,await addServer(body));
         if(parts.length===3)return send(res,200,await collaboration.dispatch(parts[2],body)??null);
         throw new HttpError(404,'워크스페이스 서버를 찾을 수 없습니다');
       }
@@ -637,11 +664,13 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       if (workspaceRoute(req.method ?? '', workspaceUrl.pathname)) {
         if (!local && (route === 'POST /runners' || route === 'POST /runners/:id/token'))
           throw new HttpError(403, '러너 관리는 허브 머신에서만 할 수 있습니다');
+        const registration = route === 'POST /runners' ? await readJson(req) : undefined;
+        if (typeof registration?.address === 'string') checkServerConflict(sshAddressKey(registration.address));
         if (localAuthorityId) {
           let owner:string|undefined;
           const kind=parts[1]==='projects'?'project':parts[1]==='tasks'?'task':parts[1]==='approvals'?'approval':parts[1]==='questions'?'question':undefined;
           if(kind&&id)owner=workspaces.legacyOwner(kind,id);
-          let body:Record<string,any>|undefined;
+          let body:Record<string,any>|undefined = registration;
           if(req.method!=='GET'&&req.method!=='HEAD'&&['/projects','/tasks','/compose'].includes(workspaceUrl.pathname)){
             body=await readJson(req);
             if(workspaceUrl.pathname==='/tasks'&&typeof body.project_id==='string')owner=workspaces.legacyOwner('project',body.project_id)??owner;
@@ -659,7 +688,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           }
           return await workspaces.proxy(owner??localAuthorityId,workspaceUrl.pathname+url.search,req,res,undefined,body);
         }
-        const body = req.method === 'GET' ? {} : await readJson(req,route === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined);
+        const body = req.method === 'GET' ? {} : registration ?? await readJson(req,route === 'PUT /prompt-templates' ? MAX_PROMPT_TEMPLATES_BODY : undefined);
         const directApi = () => workspaceApi(hub,req.method!,workspaceUrl,body,undefined,clientPrincipal);
         const perform = () => {
           if (!directWorkspace || !directPeer) return directApi();

@@ -1,3 +1,5 @@
+import * as projectAddress from '../../web/src/projectAddress.ts';
+import * as collaborationLinks from '../../web/src/collaborationLinks.ts';
 import * as markdownEdit from '../../web/src/markdownEdit.ts';
 import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
@@ -44,6 +46,8 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
     if (name === './AccountProfiles.tsx' && !(name in imports)) return {TaskAccountProfile:'TaskAccountProfile'};
     if (name === './ThreadUsage.tsx' && !(name in imports)) return { ThreadUsage: 'ThreadUsage' };
     if (name === './Select.tsx') return {Select:'select'};
+    if (name === './projectAddress.ts') return projectAddress;
+    if (name === './collaborationLinks.ts') return collaborationLinks;
     if (name === './keys.ts') return keys;
     if (name === './markdownEdit.ts') return markdownEdit;
     if (name === '../../shared/remote.ts') return remote;

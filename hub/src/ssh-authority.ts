@@ -6,6 +6,10 @@ export interface HubIdentity { peerId:string; ownerId:string; ownerName:string; 
 export interface SshPeer extends HubIdentity { name:string; publicKey:string; admin:boolean; revoked:boolean }
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const text=(v:unknown)=>{if(typeof v!=='string'||!v.trim()||v.length>100||/[\x00-\x1f]/.test(v))throw new HttpError(400,'이름은 1~100자여야 합니다');return v.trim();};
+export class SshKeyAlreadyRegistered extends HttpError {
+  constructor(){super(409,'이미 등록한 공개키입니다');}
+}
+
 export class SshAuthority {
   private db:DatabaseSync; readonly workspaceId:string;
   constructor(db:DatabaseSync,workspaceId:string){
@@ -32,7 +36,7 @@ export class SshAuthority {
     try{
       authorize?.();
       if(adminPeer)this.assertAdmin(adminPeer);else if(this.enabled)throw new HttpError(409,'첫 관리자 등록은 이미 완료됐습니다');
-      if(this.db.prepare('SELECT 1 FROM ssh_peer WHERE fingerprint=?').get(key.fingerprint))throw new HttpError(409,'이미 등록한 공개키입니다');
+      if(this.db.prepare('SELECT 1 FROM ssh_peer WHERE fingerprint=?').get(key.fingerprint))throw new SshKeyAlreadyRegistered();
       if(existingPeer && (adminPeer || !this.db.prepare('SELECT 1 FROM workspace_peer WHERE id=? AND revoked=0').get(existingPeer)))throw new HttpError(409,'기존 허브를 최초 관리자로 전환할 수 없습니다');
       const peer=existingPeer ?? randomUUID();
       if(!existingPeer)this.db.prepare('INSERT INTO workspace_peer(id,name,token_hash) VALUES (?,?,?)').run(peer,name,hash(randomBytes(32).toString('hex')));

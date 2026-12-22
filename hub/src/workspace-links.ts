@@ -1,3 +1,4 @@
+import { sshAddressKey } from '../../shared/remote.ts';
 import { InputLimitError } from '../../shared/input-limits.ts';
 import { signRequest, toolFields } from './request-proof.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
@@ -551,6 +552,13 @@ export class WorkspaceLinks {
     this.usageCache.delete(id);
     this.connectorAuthority?.revokeWorkspace(link.workspace_id);
     for(const [controller,link] of this.requests)if(link===id)controller.abort();
+  }
+  pendingRunner(id: string, key: string) {
+    const rows = this.db.prepare(`SELECT json_extract(payload,'$.body.address') AS address, json_extract(payload,'$.path') AS path
+      FROM workspace_delivery
+      WHERE link_id=? AND status IS NULL AND json_extract(payload,'$.method')='POST'`).all(id);
+    return rows.some(row => typeof row.address === 'string' && sshAddressKey(row.address) === key
+      && workspaceRoute('POST', String(row.path)) === 'POST /runners');
   }
   deliveries(id:string) {
     this.link(id);

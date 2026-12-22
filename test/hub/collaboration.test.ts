@@ -288,7 +288,7 @@ test('another runner must not reconcile a live claim as failed',async t=>{
 });
 
 import {mkdirSync,existsSync} from 'node:fs';
-import {registerProject} from '../../hub/src/collaboration/registration.ts';
+import {registerProject,startProject} from '../../hub/src/collaboration/registration.ts';
 import {validateLink} from '../../hub/src/collaboration/links.ts';
 
 test('서버 관리자의 홈 안에서만 서로 독립된 프로젝트를 등록한다',t=>{
@@ -310,6 +310,50 @@ test('서버 관리자의 홈 안에서만 서로 독립된 프로젝트를 등�
   add('fresh');
   assert.ok(existsSync(join(home,'fresh')));
   assert.deepEqual(s.projects(b),[]);
+});
+
+test('경로로 시작하면 등록과 첫 요청을 함께 확정하고 같은 기기의 재시도만 재사용한다',t=>{
+  const home=realpathSync(mkdtempSync(join(tmpdir(),'desk-start-')));
+  const db=new DatabaseSync(':memory:'),s=new Collaboration(db);
+  t.after(()=>{db.close();rmSync(home,{recursive:true,force:true});});
+  const config={home,admin:a.id,ownerName:'민지',data:join(home,'data')};
+  mkdirSync(config.data);
+  mkdirSync(join(home,'dev','demo'),{recursive:true});
+  const input={key:'first',engine:'claude' as const,text:'#auto 점검',path:'~/dev/demo'};
+  const start=(actor=a,overrides:Partial<typeof input>={})=>startProject(s,config,actor,{...input,...overrides});
+  assert.throws(()=>start(b),{status:403});
+  for(const path of ['~/data','~/missing','~/../demo'])assert.throws(()=>start(a,{path}));
+  assert.equal(existsSync(join(home,'missing')),false);
+  assert.throws(()=>start(a,{text:' '}));
+  assert.deepEqual(s.projects(a),[]);
+  assert.equal(db.prepare('SELECT count(*) n FROM threads').get()?.n,0);
+
+  const first=start(),{id,name,thread}=first;
+  assert.equal(name,'demo');
+  assert.deepEqual(start(),first);
+  assert.throws(()=>start(a,{text:'수정'}),{status:409});
+  assert.throws(()=>start({...a,device:'other'}),{status:409});
+  const state=s.state(a,id,thread);
+  assert.equal(state.threads.length,1);
+  assert.equal(state.turns.length,1);
+  const [turn]=state.turns;
+  assert.equal(turn.engine,'claude');
+  assert.equal(turn.text,input.text);
+  assert.equal(turn.write,false);
+  assert.equal(s.claim({...a,device:'other'},id,thread,0,turn.seq),null);
+  assert.ok(s.claim(a,id,thread,0,turn.seq));
+
+  assert.throws(()=>start(b),{status:403});
+  s.change(a,id,b.id,'준호','Viewer');
+  assert.throws(()=>start(b,{text:'#write 수정'}),{status:403});
+  assert.equal(s.state(a,id).threads.length,1);
+  const next=start(b);
+  assert.equal(next.id,id);
+  assert.notEqual(next.thread,thread);
+  assert.deepEqual(start(b),next);
+  assert.equal(s.state(a,id).threads.length,2);
+  s.change(a,id,b.id,'',null);
+  assert.throws(()=>start(b),{status:403});
 });
 
 test('공유 서버 연결은 SSH 주소와 서버 ID 및 포트를 구분한다',()=>{

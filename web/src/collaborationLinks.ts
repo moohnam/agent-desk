@@ -30,7 +30,40 @@ export function useLinks(active:boolean){
   },[active]);
   return active?links:[];
 }
-export type SharedTarget={link:CollaborationLink;project?:string;create?:boolean};
+export type SharedTarget={link:CollaborationLink;project?:string;thread?:string};
 export function openShared(target:SharedTarget){
   window.dispatchEvent(new CustomEvent('desk-open-collaboration',{detail:target}));
+}
+
+const uuid=/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+export const invitationPrefix='#shared/';
+export type Invitation={workspace:string;project:string;port:number;token:string};
+
+export function parseInvitation(hash:string):Invitation {
+  const [workspace,project,port,token,...extra]=hash.slice(invitationPrefix.length).split('/');
+  if(!hash.startsWith(invitationPrefix)||extra.length||!uuid.test(workspace)||!uuid.test(project)||
+    !/^\d{4,5}$/.test(port)||Number(port)<1024||Number(port)>65535||!/^[-\w]{43}$/.test(token))
+    throw Error('공유 프로젝트 초대 링크를 확인하세요.');
+  return {workspace,project,port:Number(port),token};
+}
+
+export function sharedInvitationUrl({workspace,project,port,token}:Invitation,origin=location.origin){
+  const url=new URL('/',origin);
+  if(!['127.0.0.1','localhost','[::1]'].includes(url.hostname)||!['http:','https:'].includes(url.protocol))
+    throw Error('로컬 Agent Desk에서 초대 링크를 복사하세요.');
+  const hash=invitationPrefix+[workspace,project,port,token].join('/');
+  parseInvitation(hash);
+  return url.origin+'/'+hash;
+}
+
+export async function connectInvitation({workspace,project,port}:Invitation,address:string,fingerprint:string):Promise<SharedTarget>{
+  const links=await linkRequest<CollaborationLink[]>();
+  const saved=links.find(l=>l.workspace===workspace);
+  if(saved&&(saved.address!==address||saved.fingerprint!==fingerprint||saved.port!==port))
+    throw Error('등록된 서버의 주소, 포트, SSH 키를 확인하세요.');
+  const link=saved?await linkRequest<CollaborationLink>(saved.id,{action:'refresh'})
+    :await linkRequest<CollaborationLink>('',{workspace,address,port,fingerprint});
+  if(!link.connected||link.workspace!==workspace||!link.projects.some(p=>p.id===project))
+    throw Error('프로젝트에 참여할 수 없습니다. 오너의 승인 여부를 확인하세요.');
+  return {link,project};
 }

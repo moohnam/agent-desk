@@ -40,3 +40,9 @@ export interface RemoteReply {
   usageRequests?: import('./runner-usage.ts').UsageRequest[];
   commands: Sequenced<import('./protocol.ts').HubToRunner>[];
 }
+
+/** SSH host aliases are case insensitive. Preserve the optional login name. */
+export function sshAddressKey(address:string) {
+  const start=address.indexOf('@')+1;
+  return address.slice(0,start)+address.slice(start).toLowerCase();
+}

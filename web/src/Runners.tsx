@@ -1,13 +1,13 @@
-import {AddServer,ServerRole} from './WorkspaceServer.tsx';
-import {useLinks} from './collaborationLinks.ts';
+import {AddServer,ServerRole,type OpenProject} from './WorkspaceServer.tsx';
+import {openShared,useLinks} from './collaborationLinks.ts';
 import {AccountProfiles} from './AccountProfiles.tsx';
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
 import { SettingsEditor, useSettingsPanel } from './settingsPanel.tsx';
-import type { RemoteRunnerView } from '../../shared/remote.ts';
+import { sshAddressKey, type RemoteRunnerView } from '../../shared/remote.ts';
 import { WorkspaceConnections } from './Workspaces.tsx';
 
-export function RunnersDialog({ onClose, onManagePeers, accountsOnly=false }: { accountsOnly?: boolean; onClose: () => void; onManagePeers: (id:string) => void }) {
+export function RunnersDialog({ onClose, onManagePeers, onOpenProject, accountsOnly=false }: { accountsOnly?: boolean; onOpenProject?: OpenProject; onClose: () => void; onManagePeers: (id:string) => void }) {
   const [runners,setRunners]=useState<RemoteRunnerView[]>([]);
   const [address,setAddress]=useState('');
   const [receipt,setReceipt]=useState<{runner:RemoteRunnerView;token:string}|null>(null);
@@ -16,7 +16,7 @@ export function RunnersDialog({ onClose, onManagePeers, accountsOnly=false }: { 
   const panel=useSettingsPanel(!!address.trim()||!!receipt,busy);
   const links=useLinks(panel.active&&!accountsOnly);
   const [addingServer,setAddingServer]=useState(false);
-  const [addingRunner,setAddingRunner]=useState(true);
+  const taken=!!address.trim()&&[...runners,...links].some(item=>sshAddressKey(item.address)===sshAddressKey(address.trim()));
   useEffect(()=>{
     if(!panel.active)return;
     let active=true;
@@ -40,24 +40,24 @@ export function RunnersDialog({ onClose, onManagePeers, accountsOnly=false }: { 
         <button className="btn" disabled={busy||!!receipt} onClick={async()=>{if(busy)return;setBusy(true);try{setReceipt(await api.rotateRunner(r.id));}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}}>연결 토큰 재발급</button>
         {!panel.embedded && <AccountProfiles runner={r.id} />}
         <div className="muted small">{r.last_seen?`마지막 연결 ${new Date(r.last_seen).toLocaleString()}`:'러너 머신에서 실행 상태와 로그를 확인하세요. 인증 오류가 있으면 허브 주소와 연결 토큰 설정을 확인하세요.'}</div>
-        {links.filter(l=>l.address===r.address).map(link=><ServerRole key={link.id} link={link}/>)}
-        {!links.some(l=>l.address===r.address)&&<button className="btn" onClick={()=>{setAddress(r.address);setAddingServer(true);setAddingRunner(false);}}>워크스페이스 서버 연결</button>}
+        {links.some(l=>sshAddressKey(l.address)===sshAddressKey(r.address))&&
+          <p role="alert">한 주소에 두 역할이 등록되어 있습니다. 중복된 연결을 해제한 뒤 사용하세요.</p>}
       </div>)}
-      {links.filter(l=>!runners.some(r=>r.address===l.address)).map(link=><div key={link.id} className="field-group">
-        <strong>{link.address}</strong><ServerRole link={link}/>
-        <button className="btn" onClick={()=>{setAddress(link.address);setAddingRunner(true);setAddingServer(false);}}>원격 러너 추가</button>
+      {links.map(link=><div key={link.id} className="field-group">
+        <strong>{link.address}</strong><ServerRole link={link} onOpenProject={onOpenProject??((link,project)=>{onClose();openShared({link,project});})}/>
       </div>)}
       <form className="form" onSubmit={async e=>{
-        e.preventDefault();if(!addingRunner||busy)return;setBusy(true);setError('');
-        try{const r=await api.registerRunner(address.trim());setReceipt(r);if(!addingServer)setAddress('');setRunners(await api.runners());}
+        e.preventDefault();if(addingServer||busy||taken||receipt)return;setBusy(true);setError('');
+        try{const r=await api.registerRunner(address.trim());setReceipt(r);setAddress('');setRunners(await api.runners());}
         catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
       }}>
         <label>호스트 또는 SSH 별칭<input className="input" placeholder="ws20 또는 moohnam@ws20" value={address} onChange={e=>setAddress(e.target.value)} required /></label>
-        <div><label><input type="checkbox" checked={addingRunner} onChange={e=>setAddingRunner(e.target.checked)}/> 원격 러너</label>{' '}
-          <label><input type="checkbox" checked={addingServer} onChange={e=>setAddingServer(e.target.checked)}/> 워크스페이스 서버</label></div>
-        {addingRunner&&<button className="btn" disabled={busy||!!receipt||!address.trim()||runners.some(r=>r.address===address.trim())}>러너 등록</button>}
+        <div><label><input type="radio" name="runner-role" checked={!addingServer} onChange={()=>setAddingServer(false)}/> 원격 러너</label>{' '}
+          <label><input type="radio" name="runner-role" checked={addingServer} onChange={()=>setAddingServer(true)}/> 워크스페이스 서버</label></div>
+        {taken&&<p role="alert">이미 등록된 주소입니다. 주소마다 한 역할만 등록할 수 있습니다.</p>}
+        {!addingServer&&<button className="btn" disabled={busy||!!receipt||!address.trim()||taken}>러너 등록</button>}
       </form>
-      {addingServer&&<AddServer address={address} clear={()=>{setAddingServer(false);if(!addingRunner||receipt)setAddress('');}}/>}
+      {addingServer&&!taken&&<AddServer address={address} clear={()=>{setAddingServer(false);setAddress('');}}/>}
       {receipt&&<section className="field-group">
         <strong>연결 토큰 — 이 창에서 한 번만 표시합니다</strong>
         <input className="input" type="password" readOnly value={receipt.token} aria-label="원격 러너 연결 토큰" />

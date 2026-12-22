@@ -9,6 +9,8 @@ import {createServer as http} from 'node:http';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 import {join} from 'node:path';
 import puppeteer from 'puppeteer-core';
+import {publicKey} from '../../hub/src/ssh-signature.ts';
+import {requestMembership} from '../../hub/src/collaboration/client.ts';
 import {WorkspaceAuth} from '../../hub/src/collaboration/auth.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {workspaceServer} from '../../hub/src/collaboration/server.ts';
@@ -43,7 +45,7 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   const data=interactionData(24,'short');
   let leaked=false;
   let managed=false,failBrowse=false;
-  const link={id:'test',address:'test-server',connected:true,admin:true,projects:[{id:project,name:'테스트'}]};
+  const link={id:'test',workspace:auth.ssh.workspaceId,port,address:'test-server',connected:true,admin:true,projects:[{id:project,name:'테스트'}]};
   const desk=http(async(req,res)=>{
     if(req.headers.authorization||req.url==='/rpc')leaked=true;
     const url=new URL(req.url,'http://127.0.0.1');
@@ -78,6 +80,10 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
     console.log(JSON.stringify({type:'thread.started',thread_id:'test-session'}));
     console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}));
   `,{mode:0o700});
+  writeFileSync(join(root,'claude'),`#!${process.execPath}
+    require('node:fs').readFileSync(0,'utf8');
+    console.log(JSON.stringify({session_id:'shared-demo',result:'완료'}));
+  `,{mode:0o700});
   child=spawn(process.execPath,[join(import.meta.dirname,'../../hub/src/collaboration/cli.ts'),'runner',
     join(root,'local'),auth.ssh.workspaceId,key+'.pub',port,ui,deskPort],{env,stdio:['ignore','pipe','inherit']});
   const url=await Promise.race([once(child.stdout,'data').then(([b])=>String(b).trim().split(' ').at(-1)),
@@ -91,11 +97,11 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   await page.click('[aria-label="실행 위치 필터"]');
   await page.waitForFunction(()=>document.body.innerText.includes('공유 작업공간 열기'));
   await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='공유 작업공간 열기').click());
-  const field='.dialog input[type=password]';
+  const field='.ws-pair input[type=password]';
   await page.waitForSelector(field,{visible:true});
   await page.type(field,url.replace(':'+ui+'/',':'+deskPort+'/'));
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.dialog [role=alert]');
+  await page.waitForSelector('.ws-pair [role=alert]');
   assert.equal(leaked,false);
   await page.$eval(field,el=>el.value='');
   await page.type(field,url);
@@ -120,12 +126,22 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   failBrowse=true;
   await page.goto('http://127.0.0.1:'+deskPort);
   await page.waitForSelector('[aria-label="실행 위치 필터"]',{visible:true});
-  await page.evaluate(link=>window.dispatchEvent(new CustomEvent('desk-open-collaboration',{detail:{link,create:true}})),link);
-  const form='[aria-label="공유 프로젝트 추가"][aria-modal=true]';
+  const openDrawer=async()=>{
+    if(!await page.$('aside.compose'))await page.click('button[aria-label="새 작업"]');
+    await page.waitForSelector('aside.compose details summary');
+    await page.evaluate(()=>Array.from(document.querySelectorAll('aside.compose summary')).find(el=>el.textContent.includes('공유 프로젝트')).parentElement.open=true);
+  };
+  const add=async()=>page.evaluate(()=>Array.from(document.querySelectorAll('aside.compose button')).find(el=>el.textContent.includes('프로젝트 추가')).click());
+  await openDrawer();
+  await add();
+  const form='aside.compose form:has(input[placeholder="~/projects/demo"])';
   await page.waitForSelector(form,{visible:true});
-  await page.keyboard.press('Escape');
+  assert.equal(await page.$('[aria-modal=true]'),null);
+  await page.click(form+' button[type=button]');
   await page.waitForSelector(form,{hidden:true});
-  await page.waitForSelector('[aria-label="공유 작업공간"][aria-modal=true]',{visible:true});
+  await page.evaluate(()=>Array.from(document.querySelectorAll('aside.compose button')).find(el=>el.textContent==='테스트').click());
+  await page.waitForSelector('.deck-space .ws-grid .thread',{visible:true});
+  assert.equal(await page.$('[aria-modal=true]'),null);
   const click=async label=>{
     await page.waitForFunction(text=>Array.from(document.querySelectorAll('.ws-grid button')).some(b=>b.textContent===text),{timeout:5000},label);
     await page.evaluate(text=>Array.from(document.querySelectorAll('.ws-grid button')).find(b=>b.textContent===text).click(),label);
@@ -166,7 +182,7 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
 
   const viewer={id:'viewer',device:'third'};
   s.change(peer,project,viewer.id,'참관인','Viewer');
-  const create='[aria-label="새 스레드"][aria-modal=true]';
+  const create='section[aria-label="새 스레드"]';
   const access='[aria-label="스레드 공개 범위"][aria-modal=true]';
   const scope='button[title="스레드 공개 범위"]';
   const submitDialog=async(selector,label)=>{
@@ -178,8 +194,26 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   await page.waitForSelector(create,{visible:true});
   await page.type(create+' input[aria-label="스레드 이름"]','공개 범위 테스트');
   await page.click(create+' input[value=private]');
+  await page.type('footer textarea','보존할 초안');
+  const changes=[];
+  const watch=req=>{
+    if(req.url().endsWith('/api/collaboration/test')&&req.postData()){
+      const action=JSON.parse(req.postData()).action;
+      if(['createThread','access'].includes(action))changes.push(action);
+    }
+  };
+  page.on('request',watch);
+  const cancelled=new Promise(resolve=>page.once('dialog',async d=>{await d.dismiss();resolve();}));
+  await page.click(create+' .primary');
+  await cancelled;
+  assert.equal(await page.$eval('footer textarea',el=>el.value),'보존할 초안');
+  assert.ok(await page.$(create));
+  page.once('dialog',d=>d.accept());
   await submitDialog(create,'만들기');
   await waitScope('나만 보기');
+  page.off('request',watch);
+  assert.deepEqual(changes,['createThread']);
+  assert.equal(s.state(peer,project).threads.some(t=>t.id===thread),true);
   const seesThread=actor=>s.state(actor,project).threads.some(t=>t.title==='공개 범위 테스트');
   assert.equal(seesThread(peer),false);
 
@@ -226,8 +260,9 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   assert.equal(await page.$eval('.ws-grid footer textarea',el=>el.value),'');
   assert.equal(await page.$eval('.ws-grid aside',el=>el.innerText.includes('동료의 스레드')),false);
 
-  await page.waitForSelector('.ws-shell > header button.btn:enabled');
-  await page.click('.ws-shell > header button.btn');
+  await page.click('[data-close-shared]');
+  await openDrawer();
+  await add();
   await page.waitForSelector(form,{visible:true});
   const fields=await page.$$(form+' input.input');
   await fields[0].type('새 프로젝트');
@@ -235,8 +270,80 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   await page.click(form+' input[type=checkbox]');
   await page.click(form+' .primary');
   await page.waitForSelector(form,{hidden:true,timeout:5000});
-  await page.click('.ws-shell > header button.btn');
+  await page.waitForSelector('.ws-grid');
+  await page.click('[data-close-shared]');
+  await openDrawer();
+  await add();
   await page.waitForSelector(form,{visible:true});
   assert.equal(await page.$eval(form+' input[type=checkbox]',el=>el.checked),false);
   assert.ok(s.projects({id:owner,device:'test'}).some(p=>p.name==='새 프로젝트'));
+
+  await page.click(form+' button[type=button]');
+  mkdirSync(join(root,'quick'));
+  await page.type('aside.compose textarea','test-server:~/quick #claude #auto **작업 시작**');
+  await page.waitForSelector('.cmp-actions .primary:enabled',{timeout:5000});
+  await page.click('.cmp-actions .primary');
+  await page.waitForSelector('.ws-grid .thread-content .post.user .md strong',{timeout:8000});
+  assert.equal(await page.$eval('.ws-grid .post.user strong',el=>el.textContent),'작업 시작');
+  assert.equal(await page.$('[aria-modal=true]'),null);
+  assert.equal(await page.$eval('footer select[aria-label="엔진"]',el=>el.value),'claude');
+  await click('멤버 및 권한');
+  await page.waitForSelector('[aria-modal=true]');
+  await page.evaluate(()=>Array.from(document.querySelectorAll('[aria-modal=true] button')).find(el=>el.textContent==='초대 링크 만들기').click());
+  const invite=await page.waitForSelector('input[aria-label="초대 링크"]',{timeout:5000});
+  assert.ok(await invite.evaluate(el=>el.value.includes('/#shared/')));
+  // The applicant has a separate local Desk and key. Only the transport is replaced by loopback.
+  const guestKey=join(root,'guest');
+  execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',guestKey],{env});
+  execFileSync('ssh-add',['-q',guestKey],{env});
+  const guest=publicKey(readFileSync(guestKey+'.pub','utf8'));
+  const prev=process.env.SSH_AUTH_SOCK;
+  process.env.SSH_AUTH_SOCK=env.SSH_AUTH_SOCK;
+  t.after(()=>{if(prev===undefined)delete process.env.SSH_AUTH_SOCK;else process.env.SSH_AUTH_SOCK=prev;});
+  const applicant=await browser.newPage();
+  let applications=0;
+  await applicant.setRequestInterception(true);
+  applicant.on('request',async req=>{
+    const path=new URL(req.url()).pathname;
+    const json=value=>req.respond({contentType:'application/json',body:JSON.stringify(value)});
+    if(path==='/api/workspaces/ssh-keys')return json([{fingerprint:guest.fingerprint,comment:'신청용'}]);
+    if(path!=='/api/collaboration')return req.continue();
+    if(req.method()==='GET')return json([]);
+    applications++;
+    const args=JSON.parse(req.postData());
+    assert.equal(args.address,'test-server');
+    assert.equal(args.fingerprint,guest.fingerprint);
+    assert.equal(args.action,'joinRequest');
+    return json(await requestMembership({port:Number(port)},args.workspace,guest.key,args.token,args.name,args.project));
+  });
+  await applicant.goto(await invite.evaluate(el=>el.value));
+  const joinDialog='[aria-label="공유 프로젝트 초대"]';
+  await applicant.waitForSelector(joinDialog+' input[placeholder]:enabled',{timeout:5000});
+  assert.equal(applications,0);
+  assert.equal(new URL(applicant.url()).hash,'');
+  await applicant.type(joinDialog+' input[placeholder]','test-server');
+  await applicant.type(joinDialog+' input:not([placeholder])','철수');
+  await applicant.click(joinDialog+' .primary');
+  await applicant.waitForFunction(()=>document.body.innerText.includes('참여를 신청했습니다'),{timeout:5000});
+  assert.equal(applications,1);
+  assert.equal(auth.ssh.peers().some(p=>p.fingerprint===guest.fingerprint),false);
+  await page.bringToFront();
+  await page.waitForFunction(()=>document.querySelector('[aria-modal=true]')?.innerText.includes('철수'),{timeout:10000});
+  await page.evaluate(()=>Array.from(document.querySelectorAll('[aria-modal=true] button')).find(el=>el.textContent==='Viewer로 승인').click());
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll('.ws-members .ws-row')).some(el=>el.innerText.includes('철수')&&el.innerText.includes('Viewer')),{timeout:6000});
+  const guestId=auth.ssh.peers().find(p=>p.fingerprint===guest.fingerprint).peerId;
+  const quick=s.projects({id:owner,device:'test'}).find(item=>item.name==='quick');
+  assert.equal(s.member(quick.id,guestId).role,'Viewer');
+  assert.throws(()=>s.member(project,guestId));
+  await applicant.close();
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[aria-modal=true]',{hidden:true});
+  assert.ok(await page.$('.ws-grid'));
+  await page.type('.ws-grid footer textarea','남겨둘 초안');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.click('[data-close-shared]');
+  assert.equal(await page.$eval('.ws-grid footer textarea',el=>el.value),'남겨둘 초안');
+  page.once('dialog',dialog=>dialog.accept());
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.ws-shell',{hidden:true});
 });

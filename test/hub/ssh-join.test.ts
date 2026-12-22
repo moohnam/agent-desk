@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {once} from 'node:events';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,readFileSync,realpathSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {WorkspaceAuth} from '../../hub/src/collaboration/auth.ts';
+import {personalClient,requestMembership} from '../../hub/src/collaboration/client.ts';
+import {workspaceServer} from '../../hub/src/collaboration/server.ts';
+import {Collaboration} from '../../hub/src/collaboration/service.ts';
+import {publicKey} from '../../hub/src/ssh-signature.ts';
+
+test('a new SSH key signs a project application and authenticates only after owner approval',async t=>{
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-join-')));
+  const previous=process.env.SSH_AUTH_SOCK;
+  const db=new DatabaseSync(':memory:'),ownerDb=new DatabaseSync(':memory:'),guestDb=new DatabaseSync(':memory:');
+  const service=new Collaboration(db),auth=new WorkspaceAuth(db),server=workspaceServer(service,auth);
+  let pid:number|undefined;
+  t.after(()=>{
+    server.closeAllConnections();server.close();
+    for(const store of [db,ownerDb,guestDb])store.close();
+    if(previous===undefined)delete process.env.SSH_AUTH_SOCK;else process.env.SSH_AUTH_SOCK=previous;
+    if(pid)process.kill(pid,'SIGTERM');
+    rmSync(dir,{recursive:true,force:true});
+  });
+  const socket=join(dir,'agent');
+  const out=execFileSync('/usr/bin/ssh-agent',['-s','-a',socket],{encoding:'utf8'});
+  pid=Number(out.match(/SSH_AGENT_PID=(\d+)/)![1]);
+  process.env.SSH_AUTH_SOCK=socket;
+  const [owner,guest]=['owner','guest'].map(name=>{
+    const file=join(dir,name);
+    execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-f',file]);
+    execFileSync('/usr/bin/ssh-add',[file],{stdio:'ignore'});
+    return publicKey(readFileSync(file+'.pub','utf8')).key;
+  });
+  const admin=await auth.ssh.register({name:'owner',ownerName:'owner',publicKey:owner});
+  const project=service.create('demo',dir,admin.peerId,'owner');
+  const workspace=auth.ssh.workspaceId;
+  const transport={socketPath:join(dir,'rpc')};
+  server.listen(transport.socketPath);
+  await once(server,'listening');
+  const model=()=>{throw Error('unexpected model call');};
+  const a=personalClient(ownerDb,owner,workspace,transport,model);
+  const b=personalClient(guestDb,guest,workspace,transport,model);
+  const {token}=await a.ui({action:'createInvite',project});
+  const apply=(p:string=project)=>requestMembership(transport,workspace,guest,token,'guest',p);
+  await assert.rejects(apply('other'),/초대/);
+  assert.deepEqual(await apply(),{status:'pending'});
+  await assert.rejects(b.ui({action:'catalog'}));
+  const requests=await a.ui({action:'listRequests',project});
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].fingerprint,publicKey(guest).fingerprint);
+  await a.ui({action:'decideRequest',project,id:requests[0].id,role:'Viewer'});
+  assert.deepEqual(await apply(),{status:'member'});
+  assert.equal((await b.ui({action:'catalog'})).projects[0].id,project);
+
+  const user=auth.ssh.peers().find(p=>p.fingerprint===publicKey(guest).fingerprint)!.peerId;
+  await a.ui({action:'role',project,user,role:null});
+  assert.deepEqual(await apply(),{status:'pending'});
+  const [pending]=await a.ui({action:'listRequests',project});
+  await a.ui({action:'invite',project,name:'guest',key:guest,role:'Viewer'});
+  assert.deepEqual(await a.ui({action:'listRequests',project}),[]);
+  await assert.rejects(a.ui({action:'decideRequest',project,id:pending.id,role:'Editor'}),/이미 처리/);
+  assert.equal(service.member(project,user).role,'Viewer');
+});
