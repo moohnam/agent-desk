@@ -3,9 +3,9 @@ import { imeKey } from './keys.ts';
 import { ArrowDown, Ellipsis } from 'lucide-react';
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { PostView } from './PostView.tsx';
-import { projectColor } from './projects.ts';
+import { taskColor } from './task-colors.ts';
 import type { Approval, ColumnDef, PlacedPost, Post, Project, Question, TaskView } from './types.ts';
-import { taskHue, visibleFeedGroups, filterLabel } from './layout.ts';
+import { visibleFeedGroups, filterLabel } from './layout.ts';
 import { StatusBadge, TerminalBadge } from './badges.tsx';
 import { ResizeHandle } from './handles.tsx';
 
@@ -178,7 +178,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
               : post.kind === 'question' && ctx.questions.has(post.event.payload.questionId)));
           return (
             <div key={key} className={`group${pending ? ' has-approval' : ''}`}
-              style={task ? { '--pc': projectColor(task.project_id), '--th': taskHue(task.seq) } as CSSProperties : undefined}>
+              style={task ? { '--pc': taskColor(task.id) } as CSSProperties : undefined}>
               {task && <GroupContext task={task} now={now} onOpen={() => act.current.openThread(task.id, id)} />}
               {group.map(({ post: p, up, down }) => (
                 <PostView key={p.id} post={p} task={ctx.tasks.get(p.taskId)} model={ctx.models.get(p.taskId)} up={up} down={down}
@@ -211,7 +211,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
 export function GroupContext({ task, now, onOpen }: { task: TaskView; now: number; onOpen: () => void }) {
   return (
     <div className="ctx" title="스레드 열기 (Enter)" onClick={onOpen}>
-      <span className="pdot" style={{ background: projectColor(task.project_id) }} />
+      <span className="pdot" style={{ background: taskColor(task.id) }} />
       <span className="pname">{task.project_name}<span className="seq">#{task.seq}</span></span>
       <span className="ttl">› {task.title}</span>
       {task.source === 'external' && <TerminalBadge />}

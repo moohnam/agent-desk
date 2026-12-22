@@ -1,3 +1,4 @@
+import { taskColor } from './task-colors.ts';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RequestGrantList } from './RequestGrants.tsx';
@@ -5,7 +6,7 @@ import { X } from 'lucide-react';
 import { ENGINE_SHORT, engineOf } from '../../shared/compose.ts';
 import { api } from './api.ts';
 import { backgroundCount, relTime, statusLabel } from './format.ts';
-import { modelShort, projectColor } from './projects.ts';
+import { modelShort } from './projects.ts';
 import { useSettingsPanel } from './settingsPanel.tsx';
 import type { TaskView } from './types.ts';
 
@@ -38,7 +39,7 @@ export function SessionsPanel({ tasks, onOpen }: {
     <li key={t.id} className="session-row">
       <span className={`av mini ${t.engine ?? 'claude'}`}>{ENGINE_SHORT[engineOf(t.engine)]}</span>
       <button className="link where" title={`${t.title} · 스레드 열기`} onClick={() => onOpen(t.id)}>
-        <span className="pdot" style={{ background: projectColor(t.project_id) }} />
+        <span className="pdot" style={{ background: taskColor(t.id) }} />
         <b>{t.project_name}#{t.seq}</b><span className="ttl">{t.title}</span>
       </button>
       {confirm === t.id ? (

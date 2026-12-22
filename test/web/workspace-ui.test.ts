@@ -1,6 +1,7 @@
 import * as markdownEdit from '../../web/src/markdownEdit.ts';
 import * as notifyTasks from '../../web/src/notifyTasks.ts';
 import * as threadUsage from '../../web/src/threadUsage.ts';
+import * as taskColors from '../../web/src/task-colors.ts';
 import * as layout from '../../web/src/layout.ts';
 import { createModelLookup } from '../../web/src/feedDerivations.ts';
 import assert from 'node:assert/strict';
@@ -302,6 +303,7 @@ function threadTitleHarness() {
   const layout = load('ThreadLayout.tsx', { 'react/jsx-runtime': runtime });
   const module = load('ThreadHead.tsx', {
     './ThreadLayout.tsx': layout,
+    './task-colors.ts': taskColors,
     react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react': {},
     '../../shared/compose.ts': compose,
     './projects.ts': { modelShort: (s: string) => s, projectColor: () => '#123456' },

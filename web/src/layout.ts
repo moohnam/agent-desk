@@ -35,10 +35,6 @@ export function newestPerTask(newestFirst: Post[]): PlacedPost[] {
   return newestFirst.filter((p) => !seen.has(p.taskId) && seen.add(p.taskId)).map((post) => ({ post, up: false, down: false }));
 }
 
-/** Hue offset that tells a project's tasks apart: #1 keeps the project color, later ones turn around it. */
-export const TASK_HUES = [0, 45, -45, 90, -90, 135, -135];
-export const taskHue = (seq: number | undefined) => TASK_HUES[((seq ?? 1) - 1) % TASK_HUES.length];
-
 export function groupsOf(placed: PlacedPost[]): PlacedPost[][] {
   const out: PlacedPost[][] = [];
   for (const p of placed) {

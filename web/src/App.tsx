@@ -57,7 +57,7 @@ import { flushDrafts, getDraft, setSharedDraft, pruneDrafts, useDraftTasks } fro
 import { keepTaskDraft } from './draftRetention.ts';
 import { DEFAULT_WIDTH, SAVE_DELAY, useColumnWidths, useColumns } from './columns.ts';
 import { buildPosts, placeThread } from './posts.ts';
-import { projectColor } from './projects.ts';
+import { taskColor } from './task-colors.ts';
 import type { Approval, Channel, ColumnDef, HubEvent, PlacedPost, Post, TaskStatus, TaskView } from './types.ts';
 import { useColumnFeeds, useHub, useTaskEvents } from './useHub.ts';
 import { SearchHead } from './Search.tsx';
@@ -2032,7 +2032,7 @@ export function App() {
     }
     return (
       <ThreadFrame key={col.id} data-col={col.id} data-task={threadTask} className={`thread${permissionContext?.taskId===threadTask?' permission-open':''}`}
-        focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && projectColor(threadTaskView.project_id)}
+        focused={i === activeIdx} width={widthOf(col.id)} accent={threadTaskView && taskColor(threadTaskView.id)}
         onMouseDown={() => { press(); setActive(i); setQueueActive(false); }}>
         <ThreadHead filter={
           <div className="thread-filter" role="group" aria-label="스레드 내용 필터">
@@ -2253,7 +2253,7 @@ export function App() {
             }:undefined} />
         </CodePanelBoundary>}
         {subagentsVisible && threadTaskView && <SubagentPanel key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}
-          projectColor={projectColor(threadTaskView.project_id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
+          projectColor={taskColor(threadTaskView.id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
         <ColumnDeck inactive={!!attachmentImage || referencesVisible || codeVisible || subagentsVisible} phone={phone} elementRef={deckRef}>
           {deck.map((col, i) => (col.id === SEARCH || (floatThread && col.id === THREAD) ? null : renderColumn(col, i)))}
           {!detached && hub.local && view==='project' && !locationFilter && <SharedProjects active/>}

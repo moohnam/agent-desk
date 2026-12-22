@@ -1,3 +1,4 @@
+import { taskColor } from './task-colors.ts';
 import { KIND_LABEL, STATUS_LABEL } from './format.ts';
 import { projectColor, rankProjects } from './projects.ts';
 import type { ColumnFilter, PostKind, Project, TaskStatus, TaskView } from './types.ts';
@@ -124,7 +125,7 @@ export function suggestSearch(text: string, caret: number, projects: Project[], 
     items = tasks.filter((t) => `${t.project_name}#${t.seq}`.toLowerCase().includes(q) || t.title.toLowerCase().includes(q))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, MAX)
       .map((t) => ({ key: t.id, insert: head + quote(`${t.project_name}#${t.seq}`), label: `${t.project_name}#${t.seq}`,
-        color: projectColor(t.project_id), desc: `› ${t.title}` }));
+        color: taskColor(t.id), desc: `› ${t.title}` }));
   } else if (key === 'status') {
     items = STATUSES.filter((s) => s.startsWith(q) || STATUS_LABEL[s].includes(q))
       .map((s) => ({ key: s, insert: head + s, label: s, desc: STATUS_LABEL[s] }));

@@ -1,3 +1,4 @@
+import { taskColor } from './task-colors.ts';
 import { Select } from './Select.tsx';
 import { imeKey } from './keys.ts';
 import { X } from 'lucide-react';
@@ -129,7 +130,7 @@ function TaskPicker({ tasks, value, onChange }: { tasks: TaskView[]; value: stri
   const byId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const sorted = useMemo(() => [...tasks].sort((a, b) => b.updated_at.localeCompare(a.updated_at)), [tasks]);
   const item = (t: TaskView): PickItem => (
-    { id: t.id, label: t.title, desc: `${t.project_name}#${t.seq} · ${STATUS_LABEL[t.status]}`, title: t.project_name, color: projectColor(t.project_id) });
+    { id: t.id, label: t.title, desc: `${t.project_name}#${t.seq} · ${STATUS_LABEL[t.status]}`, title: t.project_name, color: taskColor(t.id) });
   return (
     <Picker value={value} onChange={onChange} total={tasks.length} noun="작업" empty={['맞는 작업이 없습니다.', '아직 작업이 없습니다.']}
       find={(q) => {

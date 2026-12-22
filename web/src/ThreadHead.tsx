@@ -1,3 +1,4 @@
+import { taskColor } from './task-colors.ts';
 import { Select } from './Select.tsx';
 import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
@@ -5,7 +6,7 @@ import { ThreadUsage } from './ThreadUsage.tsx';
 import { Bot, ShieldCheck, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, modelMatches, effortNote, engineOf, modelTagsOf } from '../../shared/compose.ts';
-import { modelShort, projectColor } from './projects.ts';
+import { modelShort } from './projects.ts';
 import type { HubEvent, Project, TaskView } from './types.ts';
 import { DraftBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { api } from './api.ts';
@@ -156,7 +157,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
           </>}
       </>}>
         <button className="back" title="스레드 닫기 (q)" aria-label="스레드 닫기" onClick={onClose}><ArrowLeft /></button>
-        {task && <span className="thread-chip" style={{ '--pc': projectColor(task.project_id) } as CSSProperties}
+        {task && <span className="thread-chip" style={{ '--pc': taskColor(task.id) } as CSSProperties}
           title={task.source === 'external' ? workdir : `@${task.project_name}#${task.seq}로 이 작업에 보낼 수 있습니다`}>{task.project_name}#{task.seq}</span>}
         <h2>
           {editing ? <input className="thread-title-input" aria-label="작업 제목" autoFocus disabled={editing.saving}
