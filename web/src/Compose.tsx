@@ -625,6 +625,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   useDraftSync<string>('drawer', (v) => editText(v ?? ''));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showMissingInput, setShowMissingInput] = useState(false);
   let selectedSource='';
   try{selectedSource=composeSource(text,allProjects,target==='auto'?undefined:target);}catch{/* submit explains ambiguity */}
   const skills = useSkills(selectedSource);
@@ -633,10 +634,12 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   const hint = useMemo(() => interpretNew(withImages(text,images.images), projects, tasks, skills, settings, inventory.runners, noteAttachment),
     [text, images.images, projects, tasks, skills, settings, inventory.runners, noteAttachment]);
   const recent = useMemo(() => rankProjects(projects, tasks)[0]?.project.name, [projects, tasks]);
+  useEffect(() => { if (hint.ok) setShowMissingInput(false); }, [hint.ok]);
 
   const submit = async () => {
     const attached = draftImages('drawer');
-    if (!hint.ok || busy || fileUploads.blocked() || attached.some(image => image.status !== 'ready')) return;
+    if (busy || fileUploads.blocked() || attached.some(image => image.status !== 'ready')) return;
+    if (!hint.ok) { setShowMissingInput(true); return; }
     if (attached.length && (selectedSource || hint.noteOnly || hint.createsNote)) { setError('첨부 이미지는 이 허브의 에이전트 작업에만 보낼 수 있습니다'); return; }
     const unchanged = revision.current;
     const submittedDraft = getDraft('drawer');
@@ -696,6 +699,9 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
         </div>}
         {sharedProjects}
         <Preview ok={hint.ok} rows={hint.rows} />
+        {showMissingInput && !hint.ok && <p className="error" role="alert">
+          {hint.rows.filter(row => row.tone === 'bad').map(row => `${row.label}: ${row.value}`).join(' · ')}
+        </p>}
         {error && <p className="error">{error}</p>}
         <div className="cmp-actions">
           <ImageAttachments draft="drawer" images={images.images} disabled={busy} onEdit={() => { revision.current++; }} />

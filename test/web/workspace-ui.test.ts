@@ -362,9 +362,23 @@ test('thread moves list only the current workspace, preserve the displayed cwd a
   x.h.unmount();
 });
 
+test('thread title ignores pointer clicks and edits on double-click or keyboard activation', () => {
+  const x = threadTitleHarness(), task = x.task('one');
+  x.titleButton(x.render(task)).props.onClick({ detail: 1 });
+  assert.equal(x.input(x.render(task)), undefined);
+  x.titleButton(x.render(task)).props.onClick({ detail: 2 });
+  assert.equal(x.input(x.render(task)), undefined);
+  x.titleButton(x.render(task)).props.onDoubleClick();
+  assert.ok(x.input(x.render(task)));
+  x.input(x.render(task)).props.onKeyDown(x.key('Escape'));
+  // Native button activation from Enter/Space, assistive technology and .click() has detail zero.
+  x.titleButton(x.render(task)).props.onClick({ detail: 0 });
+  assert.ok(x.input(x.render(task)));
+});
+
 test('thread title Enter and blur save once; Escape, IME Enter and empty input do not save', async () => {
   const x = threadTitleHarness(), task = x.task('one');
-  x.titleButton(x.render(task)).props.onClick();
+  x.titleButton(x.render(task)).props.onClick({ detail: 0 });
   let input = x.input(x.render(task));
   input.props.onChange({ target: { value: '  새 제목  ' } });
   input = x.input(x.render(task));
@@ -378,7 +392,7 @@ test('thread title Enter and blur save once; Escape, IME Enter and empty input d
   assert.equal(x.input(x.render({ ...task, title: '새 제목' })), undefined);
   assert.deepEqual(x.renamed, [{ id: 'one', title: '새 제목', revision: 1 }]);
 
-  x.titleButton(x.render(task)).props.onClick();
+  x.titleButton(x.render(task)).props.onClick({ detail: 0 });
   input = x.input(x.render(task));
   input.props.onChange({ target: { value: '취소' } });
   input = x.input(x.render(task));
@@ -387,7 +401,7 @@ test('thread title Enter and blur save once; Escape, IME Enter and empty input d
   assert.equal(x.requests.length, 1, 'Escape suppresses the following blur');
   assert.equal(x.input(x.render(task)), undefined);
 
-  x.titleButton(x.render(task)).props.onClick();
+  x.titleButton(x.render(task)).props.onClick({ detail: 0 });
   input = x.input(x.render(task));
   input.props.onChange({ target: { value: '  ' } });
   x.input(x.render(task)).props.onBlur();
@@ -397,7 +411,7 @@ test('thread title Enter and blur save once; Escape, IME Enter and empty input d
 
 test('thread title failures stay editable, durable pending closes, and old completions preserve the next task draft', async () => {
   const x = threadTitleHarness(), first = x.task('first'), next = x.task('next');
-  x.titleButton(x.render(first)).props.onClick();
+  x.titleButton(x.render(first)).props.onClick({ detail: 0 });
   x.input(x.render(first)).props.onChange({ target: { value: '실패 제목' } });
   x.input(x.render(first)).props.onKeyDown(x.key('Enter'));
   x.requests[0].reject(new Error('저장 실패'));
@@ -410,10 +424,10 @@ test('thread title failures stay editable, durable pending closes, and old compl
   assert.equal(x.input(x.render(first)), undefined);
   assert.deepEqual(x.notices, ['전달 대기']);
 
-  x.titleButton(x.render(first)).props.onClick();
+  x.titleButton(x.render(first)).props.onClick({ detail: 0 });
   x.input(x.render(first)).props.onChange({ target: { value: '첫 작업 제목' } });
   x.input(x.render(first)).props.onKeyDown(x.key('Enter'));
-  x.titleButton(x.render(next)).props.onClick();
+  x.titleButton(x.render(next)).props.onClick({ detail: 0 });
   x.input(x.render(next)).props.onChange({ target: { value: '다음 작업 초안' } });
   x.requests[2].resolve({ ...first, title: '첫 작업 제목' });
   await settleTitle();
@@ -423,11 +437,11 @@ test('thread title failures stay editable, durable pending closes, and old compl
 
 test('late title responses from an earlier edit or unmounted head do not reverse a newer title', async () => {
   const x = threadTitleHarness(), first = x.task('first'), other = x.task('other');
-  x.titleButton(x.render(first)).props.onClick();
+  x.titleButton(x.render(first)).props.onClick({ detail: 0 });
   x.input(x.render(first)).props.onChange({ target: { value: '오래된 제목' } });
   x.input(x.render(first)).props.onKeyDown(x.key('Enter'));
   x.render(other);
-  x.titleButton(x.render(first)).props.onClick();
+  x.titleButton(x.render(first)).props.onClick({ detail: 0 });
   x.input(x.render(first)).props.onChange({ target: { value: '최신 제목' } });
   x.input(x.render(first)).props.onKeyDown(x.key('Enter'));
   x.requests[1].resolve({ ...first, title: '최신 제목', title_revision: 2 });
@@ -436,7 +450,7 @@ test('late title responses from an earlier edit or unmounted head do not reverse
   await settleTitle();
   assert.deepEqual(x.renamed, [{ id: 'first', title: '최신 제목', revision: 2 }]);
 
-  x.titleButton(x.render(first)).props.onClick();
+  x.titleButton(x.render(first)).props.onClick({ detail: 0 });
   x.input(x.render(first)).props.onChange({ target: { value: '언마운트 뒤 응답' } });
   x.input(x.render(first)).props.onKeyDown(x.key('Enter'));
   x.h.unmount();
