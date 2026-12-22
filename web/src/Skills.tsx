@@ -29,6 +29,7 @@ function DeleteButton({ label, onDelete }: { label: string; onDelete: () => void
 const NEW_SKILL_TEMPLATE = `---
 name: ""
 description: ""
+desk-delivery: auto
 ---
 
 # 스킬 제목

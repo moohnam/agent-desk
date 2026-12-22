@@ -54,3 +54,7 @@ test('editor validates delivery after resolving equivalent skill paths',()=>fixt
     assert.equal(skills.readFile('example','SKILL.md').content,original);
   }
 }));
+
+test('new skills declare automatic delivery in the default template',()=>fixture(skills=>{
+  assert.match(skills.readFile('example','SKILL.md').content,/^desk-delivery: auto$/m);
+}));

@@ -1,6 +1,7 @@
 ---
 name: remote-runner
 description: "SSH로 원격 머신을 확인하고 Agent Desk 러너를 설치·상시 기동해 허브에 연결한 뒤 검증합니다. 원격 러너 설치·연결·복구 요청에 사용합니다. 이미 연결된 러너에 분석 작업만 보내는 요청에는 사용하지 않습니다."
+desk-delivery: auto
 ---
 
 # 원격 러너 설치와 연결

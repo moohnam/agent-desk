@@ -128,7 +128,12 @@ function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onC
         const p=await page(),name=creating?'created':'example';
         const document=text=>doc(text).replace('name: example',`name: ${name}`);
         const draft=document('my pending edit');
-        if(creating)await click(p,'새 스킬');
+        if(creating){
+          await click(p,'새 스킬');
+          await p.waitForFunction(()=>document.querySelector('textarea')?.value.includes('name: ""'));
+          assert.match(await p.$eval('textarea',e=>e.value),/^desk-delivery: auto$/m);
+          assert.equal(await p.$eval('select[aria-label="스킬 전달 방식"]',e=>e.value),'auto');
+        }
         await edit(p,draft);
         if(creating){
           state.hold=true;await click(p,'저장');await expired(p);

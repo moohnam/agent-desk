@@ -50,7 +50,7 @@ const within = (dir: string, p: string) => p === dir || p.startsWith(dir + sep);
 
 function template(name: string, description: string) {
   const desc = description.trim().replace(/\s+/g, ' ') || `${name} 스킬`;
-  return `---\nname: ${name}\ndescription: ${JSON.stringify(desc)}\n---\n\n# ${name}\n\n이 스킬을 쓸 때 따를 절차를 적습니다.\n\n## 절차\n\n1. \n\n## 스크립트\n\n필요하면 scripts/ 아래에 두고, 이 파일 기준 상대 경로로 안내합니다.\n`;
+  return `---\nname: ${name}\ndescription: ${JSON.stringify(desc)}\ndesk-delivery: auto\n---\n\n# ${name}\n\n이 스킬을 쓸 때 따를 절차를 적습니다.\n\n## 절차\n\n1. \n\n## 스크립트\n\n필요하면 scripts/ 아래에 두고, 이 파일 기준 상대 경로로 안내합니다.\n`;
 }
 
 export class SkillStore {
