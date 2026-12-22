@@ -1,4 +1,35 @@
 :root {
+  /* 작업 고유 색상: 슬롯은 유지하고 테마별 명도만 조정합니다. */
+  --task-1: oklch(0.48 0.13 15);
+  --task-2: oklch(0.48 0.13 51);
+  --task-3: oklch(0.48 0.13 87);
+  --task-4: oklch(0.48 0.13 123);
+  --task-5: oklch(0.48 0.13 159);
+  --task-6: oklch(0.48 0.13 195);
+  --task-7: oklch(0.48 0.13 231);
+  --task-8: oklch(0.48 0.13 267);
+  --task-9: oklch(0.48 0.13 303);
+  --task-10: oklch(0.48 0.13 339);
+  --task-11: oklch(0.60 0.13 15);
+  --task-12: oklch(0.60 0.13 51);
+  --task-13: oklch(0.60 0.13 87);
+  --task-14: oklch(0.60 0.13 123);
+  --task-15: oklch(0.60 0.13 159);
+  --task-16: oklch(0.60 0.13 195);
+  --task-17: oklch(0.60 0.13 231);
+  --task-18: oklch(0.60 0.13 267);
+  --task-19: oklch(0.60 0.13 303);
+  --task-20: oklch(0.60 0.13 339);
+  --task-21: oklch(0.72 0.13 15);
+  --task-22: oklch(0.72 0.13 51);
+  --task-23: oklch(0.72 0.13 87);
+  --task-24: oklch(0.72 0.13 123);
+  --task-25: oklch(0.72 0.13 159);
+  --task-26: oklch(0.72 0.13 195);
+  --task-27: oklch(0.72 0.13 231);
+  --task-28: oklch(0.72 0.13 267);
+  --task-29: oklch(0.72 0.13 303);
+  --task-30: oklch(0.72 0.13 339);
   --md-bold: #c66a00; --md-italic: #718c00;
   --bg: #eef0f3; --col: #ffffff; --col-head: #fbfbfc; --hover: #f5f6f8; --sel: #eef2ff;
   --border: #e2e5ea; --line: #d4d8df; --text: #15171c; --muted: #6b7280; --faint: #9aa1ad;
@@ -14,6 +45,37 @@
   color-scheme: light;
 }
 :root[data-theme="dark"] {
+  /* 작업 고유 색상: 슬롯은 유지하고 테마별 명도만 조정합니다. */
+  --task-1: oklch(0.62 0.13 15);
+  --task-2: oklch(0.62 0.13 51);
+  --task-3: oklch(0.62 0.13 87);
+  --task-4: oklch(0.62 0.13 123);
+  --task-5: oklch(0.62 0.13 159);
+  --task-6: oklch(0.62 0.13 195);
+  --task-7: oklch(0.62 0.13 231);
+  --task-8: oklch(0.62 0.13 267);
+  --task-9: oklch(0.62 0.13 303);
+  --task-10: oklch(0.62 0.13 339);
+  --task-11: oklch(0.74 0.13 15);
+  --task-12: oklch(0.74 0.13 51);
+  --task-13: oklch(0.74 0.13 87);
+  --task-14: oklch(0.74 0.13 123);
+  --task-15: oklch(0.74 0.13 159);
+  --task-16: oklch(0.74 0.13 195);
+  --task-17: oklch(0.74 0.13 231);
+  --task-18: oklch(0.74 0.13 267);
+  --task-19: oklch(0.74 0.13 303);
+  --task-20: oklch(0.74 0.13 339);
+  --task-21: oklch(0.86 0.13 15);
+  --task-22: oklch(0.86 0.13 51);
+  --task-23: oklch(0.86 0.13 87);
+  --task-24: oklch(0.86 0.13 123);
+  --task-25: oklch(0.86 0.13 159);
+  --task-26: oklch(0.86 0.13 195);
+  --task-27: oklch(0.86 0.13 231);
+  --task-28: oklch(0.86 0.13 267);
+  --task-29: oklch(0.86 0.13 303);
+  --task-30: oklch(0.86 0.13 339);
   --md-bold: #a5b4fc; --md-italic: #5eead4;
   --bg: #181724; --col: #1F1D2E; --col-head: #232034; --hover: #26233A; --sel: #2F2C40;
   --border: #312F42; --line: #3F3C51; --text: #E0DEF4; --muted: #908CAA; --faint: #797691;
@@ -262,7 +324,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .group { position: relative; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
 /* The color bar sits above the posts: a hovered or selected post's background would paint over a shadow. */
 .group::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 6px; pointer-events: none; z-index: 3;
-  background: linear-gradient(90deg, var(--pc, transparent) 3px, var(--tc, transparent) 3px); }
+  background: var(--tc, var(--pc, transparent)); }
 .ctx { display: flex; align-items: center; gap: 6px; padding: 9px 15px 0; font-size: 12px; color: var(--muted); min-width: 0; cursor: pointer; }
 .ctx:hover .ttl { color: var(--text); }
 .pdot { width: 8px; height: 8px; border-radius: 2px; flex: none; display: inline-block; }
@@ -753,7 +815,7 @@ textarea.input { resize: none; }
 .chip.draft { color: var(--accent); }
 
 /* Tasks of one project: the project color, then a stripe turned by the task's hue (#1 keeps it). */
-.group { --tc: oklch(from var(--pc, transparent) l c calc(h + var(--th, 0))); }
+.group { --tc: var(--pc, transparent); }
 .group .ctx .seq { margin-left: 4px; padding: 0 5px; border-radius: 4px; color: var(--text);
   background: color-mix(in srgb, var(--tc) 28%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc) 60%, transparent); }
 

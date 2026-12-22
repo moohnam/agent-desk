@@ -7,7 +7,7 @@ import { askSummary, isAsk } from './AskCard.tsx';
 import { relTime, toolSummary } from './format.ts';
 import {RequestDirection} from './RequestGrants.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
-import { projectColor } from './projects.ts';
+import { taskColor } from './task-colors.ts';
 import type { Approval, Question, TaskView } from './types.ts';
 
 /** Something an agent is blocked on: a tool approval, or a question answered in its thread. */
@@ -112,7 +112,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
           ? <span className="av mini"><KeyRound size={13} aria-hidden="true" /></span>
           : <span className={`av mini ${engine}`}>{ENGINE_SHORT[engineOf(engine)]}</span>)}
         <span className="where" title={title}>
-          {detailed && item.kind !== 'workspace' && <><span className="pdot" style={{ background: projectColor(task?.project_id ?? '') }} /><b>{task?.project_name ?? '?'}</b><span className="ttl">› {title}</span></>}
+          {detailed && item.kind !== 'workspace' && <><span className="pdot" style={{ background: task ? taskColor(task.id) : 'var(--muted)' }} /><b>{task?.project_name ?? '?'}</b><span className="ttl">› {title}</span></>}
           {(!detailed || item.kind === 'workspace') && <b>{title}</b>}
           {!detailed && <span id={summaryId} className="queue-summary" title={summary}>{summary}</span>}
         </span>
