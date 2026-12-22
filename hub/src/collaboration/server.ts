@@ -1,0 +1,80 @@
+import {createServer,type IncomingMessage, type ServerResponse} from 'node:http';
+import {readBody,sameOrigin} from '../body.ts';
+import {HttpError} from '../errors.ts';
+import type {WorkspaceAuth} from './auth.ts';
+import {Collaboration,field} from './service.ts';
+import {Commands} from './commands.ts';
+
+export function respond(res:ServerResponse,status:number,value:unknown) {
+  res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'});
+  res.end(JSON.stringify(value));
+}
+export function rpc(req:IncomingMessage,res:ServerResponse,handler:(body:any,token:string)=>Promise<unknown>) {
+  void (async()=>{
+    if(req.method!=='POST'||req.url!=='/rpc'||!sameOrigin(req)||!req.headers['content-type']?.startsWith('application/json'))
+      throw new HttpError(403,'잘못된 요청입니다');
+    const input=await readBody(req);
+    if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(400,'JSON 객체가 필요합니다');
+    const result=await handler(input,req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]??'');
+    respond(res,200,result??null);
+  })().catch(e=>respond(res,e instanceof HttpError?e.status:500,{error:e instanceof HttpError?e.message:'작업공간 요청을 처리하지 못했습니다'}));
+}
+
+export function workspaceServer(s:Collaboration,auth:WorkspaceAuth){
+  const commands=new Commands(s.db);
+  return createServer((req,res)=>rpc(req,res,async(b,token)=>{
+    if(b.action==='challenge')return auth.ssh.challenge(b.fingerprint,b.workspace);
+    if(b.action==='authenticate'){
+      const {token,expires,workspaceId,peer}=await auth.ssh.authenticateChallenge(b.id,b.signature);
+      return {token,expires,workspaceId,id:peer.peerId};
+    }
+    const a={...auth.identify(token),device:field(b.device)};
+    const {project:p,seq,lease}=b;
+    const owner=()=>{
+      if(auth.identify(token).id!==a.id||s.member(p,a.id).role!=='Owner')throw new HttpError(403,'오너 권한이 필요합니다');
+    };
+    switch(b.action){
+      case 'projects':return s.projects(a);
+      case 'state':return s.state(a,p,b.thread,b.after);
+      case 'invite':{
+        owner();
+        if(b.role!=='Viewer'&&b.role!=='Editor')throw new HttpError(400,'역할을 선택하세요');
+        const name=field(b.name);
+        const id=await auth.enroll(name,b.key,owner);
+        owner();
+        if(s.db.prepare('SELECT 1 FROM members WHERE project=? AND user=? AND role IS NOT NULL').get(p,id))throw new HttpError(409,'이미 참여 중인 키입니다');
+        return s.change(a,p,id,name,b.role);
+      }
+      case 'role':{
+        owner();
+        s.member(p,b.user);
+        s.change(a,p,b.user,'',b.role);
+        commands.cancelStopped(s);return;
+      }
+      case 'fork':return s.fork(a,p,b.title,b.parent);
+      case 'source':return s.file(a,p,b.path);
+      case 'files':return s.list(a,p);
+      case 'submit':{
+        const result=s.submit(a,p,b.input);
+        commands.cancelStopped(s);return result;
+      }
+      case 'cancel':s.cancel(a,seq);commands.cancelStopped(s);return;
+      case 'confirm':return s.confirm(a,seq,b.reference);
+      case 'pending':return s.db.prepare(`SELECT seq,project,thread,engine,state FROM turns WHERE author=? AND device=?
+          AND state IN ('queued','running','stopping') ORDER BY seq`).all(a.id,a.device);
+      case 'claim':return s.claim(a,p,b.thread,b.after,b.seq,b.attempt);
+      case 'check':s.active(a,seq,lease);return true;
+      case 'edit':
+        if(commands.busy(seq))throw new HttpError(409,'명령 실행 중입니다');
+        return s.edit(a,seq,lease,b.path,b.revision,b.text);
+      case 'command':return commands.run(s,a,seq,lease,b.command);
+      case 'finish':
+      case 'stopped':{
+        if(commands.busy(seq))throw new HttpError(409,'명령 종료를 확인 중입니다');
+        if(b.action==='stopped')return s.stopped(a,seq,lease);
+        return s.finish(a,seq,lease,b.result,b.failed===true);
+      }
+      default:throw new HttpError(404,'지원하지 않는 요청입니다');
+    }
+  }));
+}

@@ -1,0 +1,61 @@
+import {randomUUID,createHash} from 'node:crypto';
+import {readdirSync,realpathSync,statSync,lstatSync,openSync,readFileSync,constants,closeSync,fstatSync,writeFileSync,renameSync,unlinkSync} from 'node:fs';
+import {join,dirname,resolve} from 'node:path';
+import {HttpError} from '../errors.ts';
+
+const limit=256*1024;
+export function projectRoot(path:string) {
+  const root=realpathSync(path);
+  if(root==='/'||!statSync(root).isDirectory()||root!==resolve(path)||/[:,\n]/.test(root))
+    throw new HttpError(400,'전용 프로젝트 디렉터리를 지정하세요');
+  return root;
+}
+const valid=(s:string)=>!!s&&!s.startsWith('.')&&!/[\x00-\x1f\\]/.test(s);
+export function files(root:string){
+  const result:string[]=[];
+  function walk(prefix:string){
+    for(const item of readdirSync(join(root,prefix),{withFileTypes:true})){
+      if(!valid(item.name))continue;
+      const path=join(prefix,item.name);
+      if(item.isDirectory())walk(path);
+      if(item.isFile())result.push(path);
+      if(result.length>10000)throw new HttpError(413,'파일이 너무 많습니다');
+    }
+  }
+  projectRoot(root);
+  walk('');return result.sort();
+}
+// Only this service can mutate the host tree. Commands get a disposable copy.
+function target(root:string,path:string) {
+  if(typeof path!=='string'||!path.split('/').every(valid)||path.length>1024)throw new HttpError(400,'올바른 상대 경로가 필요합니다');
+  const dest=join(root,path);
+  if(realpathSync(dirname(dest))!==dirname(dest))throw new HttpError(403,'링크 경로는 열 수 없습니다');
+  return dest;
+}
+export function readSource(root:string,path:string) {
+  const dest=target(root,path);
+  if(!lstatSync(dest,{throwIfNoEntry:false}))return {text:'',revision:'new',mode:0o600};
+  const fd=openSync(dest,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try {
+    const st=fstatSync(fd);
+    if(!st.isFile()||st.nlink!==1||st.size>limit)throw new HttpError(400,'256 KiB 이하의 일반 텍스트 파일만 지원합니다');
+    const data=readFileSync(fd),text=data.toString('utf8');
+    if(text.includes('\0')||!data.equals(Buffer.from(text)))throw new HttpError(400,'UTF-8 텍스트가 아닙니다');
+    return {text,revision:createHash('sha256').update(data).digest('hex'),mode:st.mode&0o777};
+  }finally{closeSync(fd);}
+}
+export function saveSource(root:string,path:string,revision:string,text:string){
+  if(typeof text!=='string'||Buffer.byteLength(text)>limit||text.includes('\0')||Buffer.from(text).toString()!==text)
+    throw new HttpError(400,'256 KiB 이하의 UTF-8 텍스트가 필요합니다');
+  const source=readSource(root,path);
+  if(revision!==source.revision)throw new HttpError(409,'파일이 변경되었습니다. 다시 읽어 주세요');
+  const dest=target(root,path),temp=join(dirname(dest),'.edit-'+randomUUID());
+  const old=source.text.split('\n'),next=text.split('\n');
+  let first=0,end=0;
+  while(first<Math.min(old.length,next.length)&&old[first]===next[first])first++;
+  while(end<Math.min(old.length,next.length)-first&&old[old.length-end-1]===next[next.length-end-1])end++;
+  const diff=[`@@ ${path}:${first+1} @@`,...old.slice(first,old.length-end).map(s=>'-'+s),...next.slice(first,next.length-end).map(s=>'+'+s)].join('\n');
+  writeFileSync(temp,text,{flag:'wx',mode:source.mode});
+  try{renameSync(temp,dest);}catch(e){unlinkSync(temp);throw e;}
+  return {diff,reference:{path,line:Math.min(first+1,next.length),revision:createHash('sha256').update(text).digest('hex')}};
+}
