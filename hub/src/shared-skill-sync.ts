@@ -20,11 +20,11 @@ const json = (files: SkillTransfer[]) => JSON.stringify(sorted(files));
 export const skillDigest = (files: SkillTransfer[]) => hash(json(files));
 export const EMPTY_SKILL_BUNDLE: SkillBundle = { version: 1, selected: [], files: [], hashes: {}, digest: skillDigest([]) };
 
-export function skillReferences(markdown: string, known: Set<string>) {
+export function skillReferences(markdown: string, known?: Set<string>) {
   // Inline code often names a conditional child; transfer its files but activate only `selected`.
   const withoutCode = markdown.replace(/```[\s\S]*?```/g, '');
   return [...withoutCode.matchAll(/(?:^|[^\w#])#([a-z0-9][a-z0-9-]{0,63})(?![\w-])/gim)]
-    .map(m => m[1].toLowerCase()).filter(name => known.has(name) && !RESERVED_TAGS.includes(name));
+    .map(m => m[1].toLowerCase()).filter(name => (!known || known.has(name)) && !RESERVED_TAGS.includes(name));
 }
 
 /** Collect only tags selected by this input and their available child references. */

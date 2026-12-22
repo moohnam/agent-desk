@@ -92,8 +92,7 @@ export function pruneSkillSnapshots(skillsHome: string, protectedHomes: Iterable
 /** Native skill items alone are not expanded by Codex's mid-turn steering path. */
 export function steeringSkillText(text: string, skills: string[] | undefined, skillsHome: string | undefined): string {
   if (!skillsHome || !skills?.length) return text;
-  const files = skills.map(name => `#${name}: ${JSON.stringify(join(skillsHome, 'skills', name, 'SKILL.md'))}`).join('\n');
-  const header = `[데스크 스킬] 이 메시지에는 먼저 다음 스킬 파일을 읽고 그 지침을 따르세요:\n${files}\n이번 입력의 하위 스킬 참조와 부속 파일은 ${JSON.stringify(join(skillsHome, 'skills'))} 아래에서 찾으세요. 세션 시작 때 등록한 스킬 루트보다 이번 입력의 루트가 우선합니다. 하위 스킬은 상위 지침의 사용 조건에 맞을 때만 읽으세요.\n\n`;
+  const header = `[데스크 스킬] 루트: ${JSON.stringify(join(skillsHome, 'skills'))}\n먼저 읽고 적용: ${skills.map(name => '#' + name).join(' ')}\n\n`;
   return text.startsWith(header) ? text : header + (text || '(추가 지시 없음)');
 }
 
@@ -103,22 +102,50 @@ export function prepareSkillInput(text: string, skills: string[] | undefined, ho
   if (!home || !snapshot || !skills?.length) return original;
   const limit = 32 * 1024;
   let budget = limit;
-  const names = new Set(snapshot.files.map(f => f.name));
+  let needsRoot = false;
   const parts = skills.map(name => {
-    const path = join(home, 'skills', name, 'SKILL.md');
     const file = snapshot.files.find(f => f.name === name && f.path === 'SKILL.md');
     const mode = file && skillDelivery(file.content);
     const body = file && skillBody(file.content);
     const bytes = body ? Buffer.byteLength(body) : 0;
-    const simple = bytes <= 2048 && !snapshot.files.some(f => f.name === name && f.path !== 'SKILL.md')
-      && file && !skillReferences(file.content, names).length;
-    if (body?.trim() && bytes <= budget && (mode === 'inline' || (mode === 'auto' && simple))) {
+    const independent = file && !snapshot.files.some(f => f.name === name && f.path !== 'SKILL.md')
+      && !skillReferences(file.content).length;
+    if (body?.trim() && bytes <= budget && (mode === 'inline' || (mode === 'auto' && independent && bytes <= 2048))) {
       budget -= bytes;
-      return `#${name} (본문 포함, 기준 파일 ${JSON.stringify(path)})\n${body}`;
+      if (!independent) needsRoot = true;
+      return {name, body};
     }
-    return `#${name} (파일을 읽고 적용): ${JSON.stringify(path)}`;
+    needsRoot = true;
+    return {name, body: undefined};
   });
   if (budget === limit) return original;
-  const header = `[데스크 스킬] 다음 지침을 순서대로 적용하세요. 본문이 포함된 파일은 다시 읽지 마세요. 하위 스킬과 부속 파일은 필요한 경우에만 이번 입력의 ${JSON.stringify(join(home, 'skills'))} 아래에서 찾으세요. 기본 등록본보다 이 버전이 우선합니다.\n\n`;
-  return { text: header + parts.join('\n\n') + '\n\n[사용자 입력]\n' + (text || '(추가 지시 없음)'), skills: undefined };
+  const offsets = snapshot.offsets;
+  if (Array.isArray(offsets) && offsets.length === parts.length &&
+      offsets.every((n,i) => Number.isSafeInteger(n) && n >= (offsets[i-1] ?? 0) && n <= text.length)) {
+    // Parse only the original input. Never reinterpret tags introduced by the expansion.
+    let out = '', at = 0;
+    for (const [i, part] of parts.entries()) {
+      const pos = offsets[i];
+      out += text.slice(at, pos);
+      if (out && !/\s$/.test(out)) out += ' ';
+      at = pos;
+      if (!part.body) {
+        out += '#' + part.name;
+        continue;
+      }
+      const body = part.body.trim();
+      const content = body.replace(/^# ([^\r\n]+)\r?\n/, (line,title) => title === part.name ? '' : line)
+        .replace(/(?:^|\n)주제: \$ARGUMENTS$/, '').trim() || body;
+      out += '"' + content + '"';
+    }
+    if (at < text.length && !/\s/.test(text[at])) out += ' ';
+    const files = parts.filter(p => !p.body).map(p => '#' + p.name);
+    const root = needsRoot ? `[데스크 스킬] 루트: ${JSON.stringify(join(home,'skills'))}\n`
+      + (files.length ? `먼저 읽고 적용: ${files.join(' ')}\n` : '') + '\n' : '';
+    return {text:root + out + text.slice(at), skills:undefined};
+  }
+  // Legacy queues have no positions. Keep dependent skills next to their snapshot root.
+  const root = needsRoot ? ' 루트: ' + JSON.stringify(join(home,'skills')) : '';
+  const directives = parts.map(p => p.body ? `#${p.name} (본문 포함)\n${p.body}` : `#${p.name} (파일을 읽고 적용)`);
+  return {text:`[데스크 스킬]${root}\n${directives.join('\n')}\n\n[사용자 입력]\n${text || '(추가 지시 없음)'}`, skills:undefined};
 }

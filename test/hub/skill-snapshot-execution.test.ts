@@ -73,7 +73,7 @@ test('queued input retains its accepted skill and child files after source updat
     assert.match(readFileSync(join(home, 'skills', 'parent', 'SKILL.md'), 'utf8'), /version one/);
     assert.match(readFileSync(join(home, 'skills', 'child', 'scripts', 'run.sh'), 'utf8'), /echo one/);
     const prompt = steeringSkillText(command.text, command.skills, home);
-    assert.match(prompt, /이번 입력의 하위 스킬 참조/);
+    assert.match(prompt, /먼저 읽고 적용: #parent/);
     assert.ok(prompt.includes(join(home, 'skills')));
     writeFileSync(join(home, 'skills', 'child', 'scripts', 'run.sh'), 'tampered');
     materializeSkillSnapshot(skills.home, command.skillSnapshot!);
@@ -251,7 +251,7 @@ test('skill delivery metadata, automatic selection, mixed order and byte limits'
   for(const name of ['ref','aux','parent'])assert.deepEqual(prepare(name),{text:'user',skills:[name]});
   const mixed=prepare('ref','example','parent');
   assert.equal(mixed.skills,undefined);
-  assert.match(mixed.text,/#ref .*SKILL.md[\s\S]*#example [\s\S]*indented[\s\S]*#parent [\s\S]*user$/);
+  assert.match(mixed.text,/#ref .*파일을 읽고 적용[\s\S]*#example [\s\S]*indented[\s\S]*#parent [\s\S]*user$/);
   assert.doesNotMatch(mixed.text,/not inline|see #example/);
   const big=doc('example','가'.repeat(700));
   store.writeFile('example','SKILL.md',big);
@@ -285,4 +285,34 @@ test('delivery metadata ends at the first closing marker, never at a body rule',
   }
   assert.equal(skillDelivery(file.replace('--- # end','---extra')),undefined);
   assert.equal(skillDelivery(file.replace('desk-delivery: file','desk-delivery: file\ndesk-delivery: auto')),undefined);
+});
+
+test('inline placement uses only parsed tags, in order, without loading or re-parsing user text',async()=>{
+  const {parseCompose}=await import('../../shared/compose.ts');
+  const files=['eli5','short'].map((name,i)=>({name,path:'SKILL.md',executable:false,
+    content:`---\nname: ${name}\ndescription: test\n---\n# ${name}\n\n${i?'second':'easy #auto'}\n\n주제: $ARGUMENTS\n`}));
+  const render=(input:string)=>{
+    const c=parseCompose(input,['eli5','short'],true,{},true);
+    return prepareSkillInput(c.body,c.skills,'/snapshot',{version:1,selected:c.skills,files,offsets:c.skillOffsets,digest:'test',hashes:{}}).text;
+  };
+  assert.equal(render('위 내용을 #eli5 해주세요!'),'위 내용을 "easy #auto" 해주세요!');
+  assert.equal(render('@web #codex #slack 에서 🔍 #ELI5 확인 #short'),'Slack 에서 🔍 "easy #auto" 확인 "second"');
+  assert.equal(render('#short #eli5'),'"second" "easy #auto"');
+  assert.equal(render('`#short` #eli5'),'\x60#short\x60 "easy #auto"');
+  assert.equal(render('#eli5 처음 #eli5'),'"easy #auto" 처음');
+});
+
+test('mixed skills retain positions and unresolved references stay bound to the original root',async()=>{
+  const {parseCompose}=await import('../../shared/compose.ts');
+  const render=(input:string,first:string)=>{
+    const c=parseCompose(input,['one','two'],false,{},true);
+    const files=['one','two'].map(name=>({name,path:'SKILL.md',executable:false,
+      content:`---\nname: ${name}\ndesk-delivery: ${name==='one'?'auto':'file'}\n---\n${first}`}));
+    const result=prepareSkillInput(c.body,c.skills,'/snap',{version:1,selected:c.skills,files,offsets:c.skillOffsets,digest:'test',hashes:{}});
+    return steeringSkillText(result.text,result.skills,'/snap');
+  };
+  const mixed=render('앞 #one 중간 #two 끝','요약');
+  assert.ok(mixed.endsWith('앞 "요약" 중간 #two 끝'));
+  assert.equal(mixed.split('/snap/skills').length,2);
+  assert.match(render('앞 #one 끝','참조 #missing'),/\/snap\/skills.*\n먼저 읽고 적용: #one/);
 });

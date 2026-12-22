@@ -1532,6 +1532,14 @@ test('a signed agent result waits for background work, resumes once, and never g
   await new Promise(resolve=>setImmediate(resolve));
   const followups=runner.sent.filter(c=>c.type==='send' && c.requestInputId===first.id);
   assert.equal(followups.length,1);
+  const sent = followups[0];
+  assert.ok(sent.type==='send');
+  const result = JSON.parse(sent.text.split('\n').at(-1)!);
+  assert.equal(result.question_id,first.id);
+  assert.equal(result.answer,'문의 결과 #slack @web#1');
+  assert.ok(!sent.text.includes('질문 1'));
+  const {readMessage} = await import('../../hub/src/conversation-tools.ts');
+  assert.equal(readMessage(hub.store,result.desk_read_message).text,'에이전트 문의 결과 · 질문 1\n\n문의 결과 #slack @web#1');
   assert.equal(hub.store.listEvents(origin.id).filter(e=>(e.payload as any).request_result===first.id).length,1);
   const second=ask('질문 2');
   assert.equal(second.status,'approval');

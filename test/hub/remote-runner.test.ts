@@ -986,10 +986,10 @@ test('skill delivery uses the selected snapshot on remote start and follow-up',(
     const save=(mode:string,body:string)=>t.skills.writeFile('parent','SKILL.md',
       `---\nname: parent\ndescription: fixture\ndesk-delivery: ${mode}\n---\n${body}`);
     save('auto','initial instructions');
-    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex #parent start`);
+    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex before #parent start`);
     save('inline','follow #child if needed');
     t.exchange();t.exchange();
-    assert.match(t.starts[0].prompt,/initial instructions/);
+    assert.equal(t.starts[0].prompt,'before "initial instructions" start');
     assert.equal(t.starts[0].skills,undefined);
     t.hub.sendMessage(task.id,'#parent second');
     save('file','replaced');

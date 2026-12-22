@@ -176,6 +176,8 @@ export interface Composed {
   delivery?: Delivery;
   /** Skills named by #tags, in order of appearance, without duplicates. */
   skills: string[];
+  /** UTF-16 insertion points in body, one per distinct skill (hub only). */
+  skillOffsets?: number[];
   /** The text with the mention and recognised tags removed; what the agent receives. */
   body: string;
 }
@@ -223,14 +225,14 @@ export function mentionsIn(text: string): { name: string; no?: number }[] {
  * compose box's text, whose leading mention (only #tags before it) says where it goes and is taken
  * out; elsewhere, and in replies, mentions stay in the text the agent gets.
  */
-export function parseCompose(text: string, skills: Iterable<string> = [], route = true, modelTags: Readonly<Record<string, ModelName>> = {}): Composed {
-  try { checkInputSize(text); return parseComposeChecked(text,skills,route,modelTags); }
+export function parseCompose(text: string, skills: Iterable<string> = [], route = true, modelTags: Readonly<Record<string, ModelName>> = {}, captureOffsets = false): Composed {
+  try { checkInputSize(text); return parseComposeChecked(text,skills,route,modelTags,captureOffsets); }
   catch (error) {
     if (!(error instanceof InputLimitError)) throw error;
     return {body:text,skills:[],problem:error.message};
   }
 }
-function parseComposeChecked(text: string, skills: Iterable<string>, route: boolean, modelTags: Readonly<Record<string, ModelName>>): Composed {
+function parseComposeChecked(text: string, skills: Iterable<string>, route: boolean, modelTags: Readonly<Record<string, ModelName>>, captureOffsets: boolean): Composed {
   text = normalizeTagInput(text);
   const known = new Set([...skills].filter(name => !(CONNECTOR_SCOPES as readonly string[]).includes(name)));
   const target = route ? parseComposeTarget(text) : { text };
@@ -243,7 +245,9 @@ function parseComposeChecked(text: string, skills: Iterable<string>, route: bool
   const used: string[] = [];
   const originalMask=maskControlTags(text);
   const literalMask=route ? splitComposeTarget(text,originalMask).text : originalMask;
-  body = body.replace(TAG, (all, pre: string, tag: string, offset: number) => {
+  const offsets: number[] = [];
+  let removed = 0;
+  const replace = (all: string, pre: string, tag: string, offset: number) => {
     if(literalMask[offset+pre.length]!=='#')return all;
     const t = tag.toLowerCase();
     if ((ENGINES as string[]).includes(t)) { engine = t as EngineName; return pre; }
@@ -253,10 +257,26 @@ function parseComposeChecked(text: string, skills: Iterable<string>, route: bool
     if ((DELIVERY_TAGS as string[]).includes(t)) { delivery = t as Delivery; return pre; }
     if ((CONNECTOR_SCOPES as readonly string[]).includes(t)) return pre + ({slack:'Slack',jira:'Jira',confluence:'Confluence'} as Record<string,string>)[t];
     if (!known.has(t) && modelTags[t]) { model = modelTags[t]; return pre; }
-    if (known.has(t)) { if (!used.includes(t)) used.push(t); return pre; }
+    if (known.has(t)) {
+      if (!used.includes(t)) {
+        used.push(t);
+        if (captureOffsets) offsets.push(offset + pre.length - removed);
+      }
+      return pre;
+    }
     return all;
+  };
+  body = body.replace(TAG, (all, pre, tag, at) => {
+    const replacement = replace(all, pre, tag, at);
+    removed += all.length - replacement.length;
+    return replacement;
   });
-  return { mention: target.mention, mode, engine, model, effort, delivery, skills: used, body: body.trim() };
+  const result: Composed = { mention: target.mention, mode, engine, model, effort, delivery, skills: used, body: body.trim() };
+  if (offsets.length) {
+    const leading = body.length - body.trimStart().length;
+    result.skillOffsets = offsets.map(n => Math.max(0, Math.min(n - leading, result.body.length)));
+  }
+  return result;
 }
 
 /** Runtime IDs can carry provider suffixes; do not interpolate a catalog ID into a regex. */

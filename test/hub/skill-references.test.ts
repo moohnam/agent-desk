@@ -100,8 +100,9 @@ await new Promise((done, fail) => {
     const text = steer.params.input.find((item: any) => item.type === 'text').text;
     if (skills.length) {
       assert.equal(text.split('[데스크 스킬]').length - 1, 1);
-      assert.ok(text.includes('먼저 다음 스킬 파일을 읽고 그 지침을 따르세요'));
-      for (const skill of skills) assert.ok(text.includes(`#${skill.name}: ${JSON.stringify(skill.path)}`));
+      assert.ok(text.includes('먼저 읽고 적용:'));
+      assert.ok(text.includes(JSON.stringify(join(home,'skills'))));
+      for (const skill of skills) assert.ok(text.includes(`#${skill.name}`));
       assert.ok(text.endsWith(parsed.body || '(추가 지시 없음)'));
     } else assert.equal(text, parsed.body);
     const starts = requests.filter((r) => r.method === 'turn/start');

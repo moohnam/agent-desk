@@ -28,15 +28,10 @@ const DEFAULT_WAIT_SEC = 300;
 /** Most requests one JSON-RPC batch may carry. */
 const MAX_BATCH = 32;
 
-const INSTRUCTIONS = `Agent Desk: 사용자가 여러 에이전트 작업을 한 화면에서 보는 데스크입니다.
-데스크에 붙거나 넘기는 일은 사용자가 "데스크에 붙어", "데스크에 올려", /desk 처럼 명시적으로 요청할 때만 하세요. 요청 없이 먼저 붙지 마세요.
-1. desk_attach로 지금까지 한 일과 현재 하려는 일을 요약해 붙고, 받은 task_id를 기억합니다.
-2. 의미 있는 진행이 있을 때 desk_post로 짧게 알리고, 큰 단계가 끝나면 desk_checkpoint로 정리합니다.
-3. 사용자 판단이 필요하면 desk_ask로 묻고 답을 기다립니다. "아직 답 없음"이 오면 desk_wait_answer를 다시 호출합니다.
-4. 작업을 마치면 desk_finish를 호출합니다.
-사용자가 이 세션을 데스크로 "넘겨", "옮겨", "가져가"라고 하면 desk_handoff를 씁니다. 세션 ID는 Claude Code면 \`echo $CLAUDE_CODE_SESSION_ID\`, Codex면 \`echo $CODEX_THREAD_ID\`로 얻습니다(비어 있으면 생략). 넘긴 뒤에는 이 터미널 세션을 더 진행하지 말고 종료하라고 사용자에게 알립니다.
-다른 프로젝트나 작업의 에이전트에게 알아볼 것이 있으면 desk_request로 물을 수 있습니다. 사용자가 그 대상을 @로 언급했으면 바로 전달되고, 아니면 사용자 승인을 거칩니다. 묻는 쪽은 데스크에 붙은 작업이면 task_id를, 데스크가 실행한 작업이면 session_id에 세션 ID(위와 같은 환경 변수)를 넘깁니다. 데스크가 실행한 세션은 agent-desk-runtime의 desk_request와 desk_reply를 사용합니다. 자동 재개가 등록되면 답변을 받은 턴에서 기존 작업을 이어가세요. 직접 조회 안내가 나오면 desk_wait_answer로 답을 받을 때까지 기다려 후속 작업을 진행하세요. 받은 문의에는 desk_reply로 요청 ID를 지정해 답합니다.
-데스크에 쓰는 글은 한국어로 씁니다.`;
+const INSTRUCTIONS = `Agent Desk에 한국어로 작성하세요. 사용자가 명시적으로 요청할 때만 붙거나 인계하세요.
+붙기: desk_attach로 요약하고 task_id 보관 → desk_post로 진행 공유 → desk_checkpoint로 단계 정리 → desk_finish. 사용자 질문은 desk_ask, 미응답이면 desk_wait_answer로 기다리세요.
+인계: desk_handoff 후 터미널 작업을 멈추고 종료를 안내하세요. 세션 ID는 Claude Code의 $CLAUDE_CODE_SESSION_ID, Codex의 $CODEX_THREAD_ID입니다.
+데스크 실행 세션은 agent-desk-runtime의 desk_request·desk_reply를 사용하세요. 자동 재개 시 결과를 받아 이어가고, 직접 조회 안내가 있으면 desk_wait_answer로 기다리세요.`;
 
 const str = (description: string) => ({ type: 'string', description });
 
@@ -103,7 +98,7 @@ const TOOLS = [
   },
   {
     name: 'desk_request',
-    description: '다른 작업의 에이전트에게 질문합니다. 승인된 질문은 연결된 지원 엔진의 실행 중인 턴에 즉시 전달됩니다. 기본적으로 즉시 question_id와 재개 방법을 돌려줍니다. 사용자가 대상을 @로 언급하지 않았으면 먼저 승인받습니다.',
+    description: '다른 작업에 질문합니다. 사용자 @지정이나 전송 허용이 없으면 승인 후 전달합니다. 기본 반환값은 question_id와 재개 방법입니다.',
     inputSchema: {
       type: 'object', required: ['to', 'question'],
       properties: {
@@ -117,7 +112,7 @@ const TOOLS = [
   },
   {
     name: 'desk_reply',
-    description: '다른 작업에서 받은 질문에 요청 ID별로 답합니다. 현재 대상 세션의 ID를 함께 보내야 합니다. 실행 중인 원래 작업은 계속할 수 있습니다.',
+    description: '다른 작업의 문의에 답합니다. 백그라운드 조사도 끝난 뒤 해당 ID로 답하고 원래 작업을 계속하세요.',
     inputSchema: { type: 'object', required: ['question_id', 'answer', 'session_id'], properties: {
       question_id: str('받은 문의의 요청 ID'), answer: str('질문한 에이전트에게 보낼 답변'),
       session_id: str('현재 대상 세션 ID. Claude Code: $CLAUDE_CODE_SESSION_ID, Codex: $CODEX_THREAD_ID'),
