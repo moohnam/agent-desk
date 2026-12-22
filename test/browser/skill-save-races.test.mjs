@@ -71,6 +71,18 @@ function App(){const [open,setOpen]=useState(true);return open?<SkillsDialog onC
   try{
     await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});origin=`http://127.0.0.1:${server.address().port}`;
     browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+    await t.test('skill delivery selector persists metadata without changing the body',()=>withCase(async({page,state})=>{
+      const p=await page(), selector='select[aria-label="스킬 전달 방식"]';
+      assert.equal(await p.$eval(selector,e=>e.value),'auto');
+      await p.click('button[aria-label="스킬 전달 방식"]');
+      await p.click('[role="option"][data-value="inline"]');
+      await click(p,'저장');
+      await p.waitForFunction(()=>document.body.textContent.includes('저장했습니다'));
+      assert.equal(state.skills.readFile('example','SKILL.md').content,doc('original').replace('description: test','description: test\ndesk-delivery: inline'));
+      await p.reload();
+      await p.waitForSelector(selector+':enabled');
+      assert.equal(await p.$eval(selector,e=>e.value),'inline');
+    }));
     await t.test('two timed-out drafts survive reload independently',()=>withCase(async({page,state})=>{
       const a=await page(),b=await page();state.hold=true;
       await edit(a,doc('draft A'));await click(a,'저장');await expired(a);await flush(a);

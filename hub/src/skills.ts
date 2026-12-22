@@ -26,7 +26,7 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_FILES = 200;
 
 /** Reads `key: value` pairs from a leading `---` block. Values may be quoted; no nesting. */
-import { frontmatter } from '../../shared/skill-markdown.ts';
+import { frontmatter, skillDelivery } from '../../shared/skill-markdown.ts';
 export { frontmatter } from '../../shared/skill-markdown.ts';
 
 /** Content and filesystem generation detect edits, replacement and same-content rewrites. */
@@ -166,6 +166,7 @@ export class SkillStore {
     if (Buffer.byteLength(content) > MAX_FILE_BYTES) throw new HttpError(413, '파일은 1MB 이하여야 합니다');
     const fm = frontmatter(content);
     if (!fm.name || !fm.description?.trim()) throw new HttpError(400, '맨 앞 --- 블록에 name과 description을 입력하세요');
+    if (!skillDelivery(content)) throw new HttpError(400, 'desk-delivery에는 auto, inline, file 중 하나만 지정하세요');
     const base = this.dir(fm.name);
     try { mkdirSync(base); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new HttpError(409, `이미 있는 스킬입니다: ${fm.name}`); throw error; }
@@ -191,7 +192,7 @@ export class SkillStore {
   }
 
   /** Scripts (under scripts/ or starting with #!) are made executable. */
-  writeFile(name: string, path: string, content: string, executable?: boolean, expectedRevision?: unknown): Skill & {file_revision: string} {
+  writeFile(name: string, path: string, content: string, executable?: boolean, expectedRevision?: unknown, source: 'editor' | 'snapshot' = 'editor'): Skill & {file_revision: string} {
     const { base, full, rel } = this.filePath(name, path);
     if (!existsSync(base)) throw new HttpError(404, `스킬이 없습니다: ${name}`);
     if (typeof content !== 'string') throw new HttpError(400, 'content는 문자열이어야 합니다');
@@ -200,6 +201,8 @@ export class SkillStore {
       const fm = frontmatter(content);
       if (!fm.name || !fm.description) throw new HttpError(400, 'SKILL.md 맨 앞 --- 블록에 name과 description이 있어야 합니다');
       if (fm.name !== name) throw new HttpError(400, `SKILL.md의 name은 디렉터리 이름(${name})과 같아야 합니다`);
+      if (source === 'editor' && !skillDelivery(content))
+        throw new HttpError(400, '스킬의 메타데이터 구분선과 desk-delivery 값(auto, inline, file)을 확인하세요');
     }
     expectRevision(full, expectedRevision);
     mkdirSync(dirname(full), { recursive: true });

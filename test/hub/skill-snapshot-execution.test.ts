@@ -1,3 +1,5 @@
+import { skillBody, skillDelivery, setSkillDelivery } from "../../shared/skill-markdown.ts";
+import { prepareSkillInput } from "../../hub/src/runner/skill-input.ts";
 import assert from 'node:assert/strict';
 import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -226,4 +228,61 @@ test('reconnected old daemon rejects pinned input without deleting an old live s
     await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test('skill delivery metadata, automatic selection, mixed order and byte limits',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'delivery-'));
+  t.after(()=>rmSync(dir,{force:true,recursive:true}));
+  const store=new SkillStore(dir);
+  const doc=(name:string,body:string)=>`---\r\nname: ${name}\r\ndescription: test\r\n---\r\n\r\n${body}`;
+  const a=doc('example','  indented\r\n---\r\nhello');
+  const inline=setSkillDelivery(a,'inline');
+  assert.equal(skillDelivery(a),'auto');
+  assert.equal(skillDelivery(inline),'inline');
+  assert.equal(setSkillDelivery(inline,'file'),setSkillDelivery(a,'file'));
+  assert.equal(skillBody(inline),'\r\n  indented\r\n---\r\nhello');
+  assert.throws(()=>store.createFromContent(inline.replace('inline','unknown')),/desk-delivery/);
+  store.createFromContent(a);
+  store.createFromContent(setSkillDelivery(doc('ref','not inline'),'file'));
+  store.createFromContent(doc('parent','see #example'));
+  store.createFromContent(doc('aux','has a script'));
+  store.writeFile('aux','scripts/init.sh','echo hi');
+  const prepare=(...names:string[])=>prepareSkillInput('user',names,dir,collectSkillBundle(store,names)!);
+  for(const name of ['ref','aux','parent'])assert.deepEqual(prepare(name),{text:'user',skills:[name]});
+  const mixed=prepare('ref','example','parent');
+  assert.equal(mixed.skills,undefined);
+  assert.match(mixed.text,/#ref .*SKILL.md[\s\S]*#example [\s\S]*indented[\s\S]*#parent [\s\S]*user$/);
+  assert.doesNotMatch(mixed.text,/not inline|see #example/);
+  const big=doc('example','가'.repeat(700));
+  store.writeFile('example','SKILL.md',big);
+  assert.equal(prepare('example').text,'user');
+  store.writeFile('example','SKILL.md',setSkillDelivery(big,'inline'));
+  assert.match(prepare('example').text,/가{700}/);
+  store.writeFile('example','SKILL.md',setSkillDelivery(doc('example','x'.repeat(32769)),'inline'));
+  assert.equal(prepare('example').text,'user');
+});
+
+test('delivery metadata ends at the first closing marker, never at a body rule',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'delivery-header-'));
+  t.after(()=>rmSync(dir,{force:true,recursive:true}));
+  const store=new SkillStore(dir);
+  const body='IMPORTANT\n---\nrest';
+  const md='---\nname: sample\ndescription: example\n--- # end\n'+body;
+  const file=setSkillDelivery(md,'file');
+  assert.equal(skillDelivery(file),'file');
+  assert.equal(skillBody(file),body);
+  store.createFromContent(file);
+  const bundle=collectSkillBundle(store,['sample'])!;
+  const home=materializeSkillSnapshot(dir,bundle);
+  assert.deepEqual(prepareSkillInput('user',['sample'],home,bundle),{text:'user',skills:['sample']});
+  for(const key of ['desk-delivery : file','"desk-delivery": file', "desk-delivery: 'file' # default"]) {
+    const input=file.replace('desk-delivery: file',key);
+    assert.equal(skillDelivery(input),'file');
+    const updated=setSkillDelivery(input,'inline');
+    assert.equal(skillDelivery(updated),'inline');
+    assert.equal(skillBody(updated),body);
+    assert.equal(updated.match(/desk-delivery/g)?.length,1);
+  }
+  assert.equal(skillDelivery(file.replace('--- # end','---extra')),undefined);
+  assert.equal(skillDelivery(file.replace('desk-delivery: file','desk-delivery: file\ndesk-delivery: auto')),undefined);
 });

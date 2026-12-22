@@ -43,3 +43,14 @@ test('rewriting identical content changes the generation, and legacy callers rem
   assert.throws(()=>call('DELETE',{expected_revision:old}),{status:409});
   call('DELETE');
 }));
+
+test('editor validates delivery after resolving equivalent skill paths',()=>fixture(skills=>{
+  const original=skills.readFile('example','SKILL.md').content;
+  const content='---\nname: example\ndescription: test\ndesk-delivery: typo\n---\nbody';
+  for(const path of ['SKILL.md','./SKILL.md','/SKILL.md','scripts/../SKILL.md']){
+    const url=new URL('http://localhost/skills/example/file');
+    url.searchParams.set('path',path);
+    assert.throws(()=>workspaceApi({skills} as Hub,'PUT',url,{content}),{status:400},path);
+    assert.equal(skills.readFile('example','SKILL.md').content,original);
+  }
+}));

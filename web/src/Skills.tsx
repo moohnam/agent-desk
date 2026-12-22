@@ -1,10 +1,11 @@
-import { frontmatter } from '../../shared/skill-markdown.ts';
+import { frontmatter, skillDelivery, setSkillDelivery, type SkillDelivery } from '../../shared/skill-markdown.ts';
 import { RequestTimeout } from './requestTimeout.ts';
 import { readSkillRecovery, writeSkillRecovery, clearSkillRecovery } from './skillRecovery.ts';
 import { useConfirm } from './useConfirm.tsx';
 import { imeKey } from './keys.ts';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api.ts';
+import { Select } from './Select.tsx';
 import { Modal } from './Modal.tsx';
 import { refreshSkills, useSkills } from './skills.ts';
 
@@ -62,6 +63,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
   const [note, setNote] = useState<string | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const skill = creating ? {name: '새 스킬', files: []} : skills.find((s) => s.name === sel) ?? (recovery ? {name: recovery.name, files: []} : null);
+  const delivery = path === 'SKILL.md' ? skillDelivery(content) : undefined;
   const dirty = creating || content !== saved;
 
   useEffect(() => { if (!creating && !sel && skills.length) setSel(skills[0].name); }, [skills, sel, creating]);
@@ -193,6 +195,15 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
               <button className="btn" disabled={!newPath.trim() || saving || loading || !!recovery} onClick={addFile}>추가</button>
             </div>}
             {serverContent !== undefined && <details><summary>서버의 현재 내용</summary><pre>{serverContent}</pre></details>}
+            {path === 'SKILL.md' && <label className="sk-head">전달 방식
+              <Select className="input" aria-label="스킬 전달 방식" disabled={saving || loading || !!recovery || !delivery}
+                value={delivery ?? ''} onChange={e => { setContent(setSkillDelivery(content, e.target.value as SkillDelivery)); setNote(null); }}>
+                {!delivery && <option value="">메타데이터 확인</option>}
+                <option value="auto">자동</option><option value="inline">본문 포함</option><option value="file">파일 참조</option>
+              </Select>
+              <span className="muted">{!delivery ? '메타데이터 구분선과 desk-delivery 값을 확인하세요.' : delivery === 'inline' ? '입력당 본문 합계 32 KiB를 넘기는 스킬은 파일로 참조합니다.' :
+                delivery === 'file' ? '에이전트가 요청 시점의 파일을 읽습니다.' : '2 KiB 이하의 독립 스킬만 본문을 포함합니다.'}</span>
+            </label>}
             <textarea ref={editor} className="input sk-editor" spellCheck={false} readOnly={!!recovery} disabled={saving || loading} aria-label="스킬 본문" value={content}
               onChange={(e) => { setContent(e.target.value); setNote(null); }}
               onKeyDown={(e) => {
