@@ -98,3 +98,32 @@ export function claudeMcpOptions(mcp?: RunnerMcp, connector?: ConnectorMcp) {
   }
   return {mcpServers,env};
 }
+
+export interface AcpHttpMcpServer {
+  type: 'http';
+  name: string;
+  url: string;
+  headers: { name: string; value: string }[];
+}
+
+/** ACP session/new, session/resume, and session/fork HTTP MCP server definitions for agy. */
+export function agyMcpServers(mcp?: RunnerMcp, connector?: ConnectorMcp): AcpHttpMcpServer[] {
+  if (mcp?.token && !mcp.workspaceId) throw new Error('인증된 엔진 MCP에는 작업공간 ID가 필요합니다');
+  const servers: AcpHttpMcpServer[] = [];
+  if (mcp) {
+    const headers: { name: string; value: string }[] = [];
+    if (mcp.token) {
+      headers.push({ name: 'Authorization', value: `Bearer ${mcp.token}` });
+      headers.push({ name: 'x-workspace-id', value: mcp.workspaceId! });
+    }
+    if (mcp.sessionCredential) headers.push({ name: 'x-desk-session', value: mcp.sessionCredential });
+    servers.push({ type: 'http', name: SERVER, url: mcp.url, headers });
+  }
+  if (connector) {
+    servers.push({
+      type: 'http', name: CONNECTOR_SERVER, url: connector.url,
+      headers: [{ name: 'Authorization', value: `Bearer ${connector.token}` }],
+    });
+  }
+  return servers;
+}

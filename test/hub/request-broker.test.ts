@@ -26,7 +26,7 @@ function owner(name: string) {
   store.database.prepare('INSERT INTO workspace_identity VALUES (?)').run(dir);
   const sent: unknown[] = [];
   const hub = new Hub(store, { skills: new SkillStore(join(dir, 'skills')),
-    runner: () => ({ connected: true, id: name, engines: new Set(['claude']), has: () => false,
+    runner: () => ({ connected: true, id: name, engines: new Set(['claude']), agyMcpSupported: true, has: () => false,
       handle: command => { sent.push(command); } }) });
   const project = hub.createProject(name, dir);
   const task = hub.createTask(project.id, `${name} task`, '일하세요', 'default', 'claude');
@@ -182,17 +182,18 @@ test('cross-source stale or unbound mentions require approval after target-side 
   } finally {from.close();to.close();}
 });
 
-test('cross-source receive rejects an Antigravity target before storing a question', () => {
+test('cross-source receive accepts an Antigravity target and queues without steering', () => {
   const from = owner('agy-asker'), to = owner('agy-target');
   try {
     to.store.database.prepare('UPDATE session SET engine=? WHERE id=?').run('agy', to.session.id);
     const id = randomUUID();
-    assert.throws(() => to.hub.requests.receiveCross(id, { text: '질문', from: peer(from), toTaskId: to.task.id }), /desk_reply 연결을 지원하지 않아/);
-    assert.equal(to.store.getRequest(id), undefined);
+    const r = to.hub.requests.receiveCross(id, { text: '질문', from: peer(from), toTaskId: to.task.id });
+    assert.equal(r.to_task_id, to.task.id);
+    assert.equal(to.store.getRequest(id)?.id, id);
   } finally { from.close(); to.close(); }
 });
 
-test('cross-source receive replays a matching old request even after its target changes to Antigravity', () => {
+test('cross-source receive replays a matching old request and accepts new requests after target changes to Antigravity', () => {
   const from = owner('agy-replay-asker'), to = owner('agy-replay-target');
   try {
     const id = randomUUID();
@@ -201,7 +202,8 @@ test('cross-source receive replays a matching old request even after its target 
     to.store.database.prepare('UPDATE session SET engine=? WHERE id=?').run('agy', to.session.id);
     assert.deepEqual(to.hub.requests.receiveCross(id, input), original);
     assert.throws(() => to.hub.requests.receiveCross(id, { ...input, text: '바뀐 질문' }), /같은 요청 ID의 내용이 바뀌었습니다/);
-    assert.throws(() => to.hub.requests.receiveCross(randomUUID(), input), /desk_reply 연결을 지원하지 않아/);
+    const nextId = randomUUID();
+    assert.equal(to.hub.requests.receiveCross(nextId, input).id, nextId);
   } finally { from.close(); to.close(); }
 });
 

@@ -32,6 +32,7 @@ export interface RemoteExchange {
   skillSnapshot?: boolean;
   instructions?: boolean;
   connectorMcp?: boolean;
+  agyMcp?: boolean;
 }
 export interface RemoteReply {
   eventAck: number;

@@ -7,7 +7,7 @@ import { Store } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
 import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
-import { claudeMcpOptions, codexMcpProcess, sharedRunnerMcp } from '../../hub/src/runner/managed-mcp.ts';
+import { agyMcpServers, claudeMcpOptions, codexMcpProcess, sharedRunnerMcp } from '../../hub/src/runner/managed-mcp.ts';
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'desk-managed-mcp-'));
@@ -81,6 +81,22 @@ test('engine MCP options keep the bearer out of argv and config text', () => {
     assert.equal(claude.env?.AGENT_DESK_RUNNER_MCP_AUTH === `Bearer ${mcp.token}`, true);
     assert.equal((claude.mcpServers['agent-desk-runtime'] as any).headers.Authorization,
       '${AGENT_DESK_RUNNER_MCP_AUTH}');
+    const agy = agyMcpServers({ ...mcp, sessionCredential: 'sess-cred' }, { url: 'http://127.0.0.1:7432/v1/connector-mcp', token: 'conn-tok' });
+    assert.deepEqual(agy, [
+      {
+        type: 'http', name: 'agent-desk-runtime', url: mcp.url,
+        headers: [
+          { name: 'Authorization', value: `Bearer ${mcp.token}` },
+          { name: 'x-workspace-id', value: mcp.workspaceId! },
+          { name: 'x-desk-session', value: 'sess-cred' },
+        ],
+      },
+      {
+        type: 'http', name: 'agent-desk-connections', url: 'http://127.0.0.1:7432/v1/connector-mcp',
+        headers: [{ name: 'Authorization', value: 'Bearer conn-tok' }],
+      },
+    ]);
+    assert.throws(() => agyMcpServers({ url: mcp.url, token: mcp.token }), /작업공간 ID/);
   } finally { f.close(); }
 });
 

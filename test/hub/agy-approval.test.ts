@@ -489,3 +489,108 @@ for await (const line of createInterface({input:process.stdin})) {
   `],{cwd:dir,env:{...process.env,AGY_BIN:cli},encoding:'utf8',timeout:10000});
   assert.equal(result.status,0,result.stderr||String(result.error));
 });
+
+for (const httpCap of [true, false]) test(`agy passes HTTP MCP servers only when ACP advertises http capability and reports request start (http=${httpCap})`, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-agy-mcp-'));
+  try {
+    const cli = join(dir, 'agy');
+    writeFileSync(cli, `#!/usr/bin/env node
+import {createInterface} from 'node:readline';
+import {appendFileSync} from 'node:fs';
+if(process.argv[2]==='models'){console.log('gemini-3.8-flash-medium');process.exit(0);}
+const send=msg=>console.log(JSON.stringify({jsonrpc:'2.0',...msg}));
+for await(const line of createInterface({input:process.stdin})){
+  const r=JSON.parse(line);
+  if(r.method==='initialize') send({id:r.id,result:{protocolVersion:1,agentCapabilities:${httpCap ? '{mcpCapabilities:{http:true}}' : '{}'}}});
+  else if(r.method==='session/new'){appendFileSync('seen.jsonl',JSON.stringify(r.params.mcpServers)+'\\n');send({id:r.id,result:{sessionId:'native-mcp'}});}
+  else if(r.method==='session/prompt') send({id:r.id,result:{stopReason:'end_turn'}});
+  else send({id:r.id,result:{}});
+}
+`, { mode: 0o755 });
+    const adapter = new URL('../../hub/src/runner/agy.ts', import.meta.url).href;
+    const driver = `
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {startAgy} from ${JSON.stringify(adapter)};
+const started=[];
+let turns=0;
+await new Promise((done,fail)=>{
+  const engine=startAgy({
+    sessionId:'desk',cwd:process.cwd(),prompt:'first',requestInputId:'req-1',permissionMode:'auto',
+    mcp:{url:'http://127.0.0.1:17641/mcp',sessionCredential:'cred-1'},
+    onRequestStarted:id=>started.push(id),
+    emit(m){
+      if(m.type==='event' && m.event.kind==='status' && m.event.state==='turn_done'){
+        if(++turns===1) engine.send('second',undefined,false,undefined,'req-2');
+        else { engine.close(); done(); }
+      }
+      if(m.type==='event' && m.event.kind==='status' && m.event.state==='error') fail(Error(m.event.detail.message));
+    },
+  });
+});
+assert.deepEqual(started,['req-1','req-2']);
+const seen=JSON.parse(readFileSync('seen.jsonl','utf8').trim());
+assert.deepEqual(seen,${httpCap ? `[{type:'http',name:'agent-desk-runtime',url:'http://127.0.0.1:17641/mcp',headers:[{name:'x-desk-session',value:'cred-1'}]}]` : '[]'});`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', driver], {
+      cwd: dir, env: { ...process.env, AGY_BIN: cli }, encoding: 'utf8', timeout: 8000,
+    });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('agy omits bound receipt without http MCP, skips onRequestStarted on rejected prompts, and scrubs MCP env vars', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-agy-mcp-guard-'));
+  try {
+    const cli = join(dir, 'agy');
+    writeFileSync(cli, `#!/usr/bin/env node
+import {createInterface} from 'node:readline';
+import {writeFileSync} from 'node:fs';
+if(process.argv[2]==='models'){console.log('gemini-3.8-flash-medium');process.exit(0);}
+writeFileSync('env.json', JSON.stringify({
+  sess: process.env.AGENT_DESK_SESSION_CREDENTIAL ?? null,
+  auth: process.env.AGENT_DESK_RUNNER_MCP_AUTH ?? null,
+  conn: process.env.AGENT_DESK_CONNECTOR_MCP_AUTH ?? null,
+}));
+const send=msg=>console.log(JSON.stringify({jsonrpc:'2.0',...msg}));
+for await(const line of createInterface({input:process.stdin})){
+  const r=JSON.parse(line);
+  if(r.method==='initialize') send({id:r.id,result:{protocolVersion:1,agentCapabilities:{mcpCapabilities:{http:false},mcp_capabilities:{http:true}}}});
+  else if(r.method==='session/new') send({id:r.id,result:{sessionId:'native-guard'}});
+  else if(r.method==='session/prompt') send({id:r.id,error:{code:-32603,message:'prompt rejected'}});
+  else send({id:r.id,result:{}});
+}
+`, { mode: 0o755 });
+    const runnerUrl = new URL('../../hub/src/runner/runner.ts', import.meta.url).href;
+    const driver = `
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {Runner} from ${JSON.stringify(runnerUrl)};
+const receipts=[];
+await new Promise((done,fail)=>{
+  const runner=new Runner('test',m=>{
+    if(m.type==='event' && m.event.kind==='status' && m.event.state==='request_receipt') receipts.push(m.event.detail.phase);
+    if(m.type==='event' && m.event.kind==='status' && m.event.state==='error'){
+      runner.handle({type:'close',sessionId:'s'});
+      done();
+    }
+  },{mcp:{url:'http://127.0.0.1:17641/mcp'},receiptPath:join(process.cwd(),'receipts.db')});
+  runner.handle({type:'start',sessionId:'s',engine:'agy',cwd:process.cwd(),prompt:'first',requestInputId:'req-reject',requestCredential:'cred',permissionMode:'auto'});
+});
+assert.deepEqual(receipts,['received'],'no bound receipt without http MCP and no started receipt on rejected prompt');
+assert.deepEqual(JSON.parse(readFileSync('env.json','utf8')),{sess:null,auth:null,conn:null});`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', driver], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        AGY_BIN: cli,
+        AGENT_DESK_SESSION_CREDENTIAL: 'leak-sess',
+        AGENT_DESK_RUNNER_MCP_AUTH: 'Bearer leak-auth',
+        AGENT_DESK_CONNECTOR_MCP_AUTH: 'Bearer leak-conn',
+      },
+      encoding: 'utf8',
+      timeout: 8000,
+    });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

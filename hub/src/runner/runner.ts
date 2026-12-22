@@ -193,7 +193,8 @@ export class Runner {
   }
 
   /** `close`: understands the close command (older runners ignore it). */
-  get capabilities(): Capabilities { return { codeOpeningContext:1, engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, pathCompletion:true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
+  /** `agyMcp` reflects runner MCP wiring (`!!this.mcp`), not a startup `agy acp` probe; older `agy` binaries omit `bound` and fail the turn without 403 loops. */
+  get capabilities(): Capabilities { return { codeOpeningContext:1, engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agyMcp: !!this.mcp, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, pathCompletion:true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
 
   usageReports() {
     return [...this.usage.values()].flatMap(({ report }) => report ? [report] : []).slice(0, 3);
@@ -648,14 +649,17 @@ export class Runner {
       case 'refresh_models': this.refreshModels(cmd.force); break;
       case 'refresh_usage': this.refreshUsage(cmd.request, report => this.emit({ type: 'usage', sessionId: cmd.sessionId, report })); break;
       case 'start': {
-        if (mcp && cmd.requestCredential) this.emit({type:'event',sessionId:cmd.sessionId,event:{
-          kind:'status',state:'request_receipt',detail:{phase:'bound',proof:signRequest(cmd.requestCredential,['bound',cmd.sessionId])},
-        }});
         if(this.switchingProfiles.has(cmd.sessionId)){this.switchingProfiles.get(cmd.sessionId)!.rejectedInput=true;this.emit({type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'계정 변경 중입니다. 완료 후 다시 보내주세요.'}}});break;}
         const old = this.sessions.get(cmd.sessionId);
         const inherited=old?.commands?.draining ? old.commands : undefined;
         if (old) { this.drop(cmd.sessionId, old); old.adapter?.close(); }
         const entry: Entry = { adapter: null, engine:cmd.engine, live: { sessionId: cmd.sessionId, busy: false, approvals: [] }, idleTimer: null, skillsHome: cmd.skillsHome, snapshotHomes: new Set(), deliveryVersion:0, pendingSends:new Set() };
+        const emitBound = () => {
+          if (this.sessions.get(cmd.sessionId) !== entry) return;
+          if (mcp && cmd.requestCredential) this.emit({type:'event',sessionId:cmd.sessionId,event:{
+            kind:'status',state:'request_receipt',detail:{phase:'bound',proof:signRequest(cmd.requestCredential,['bound',cmd.sessionId])},
+          }});
+        };
         if (inherited) {
           entry.resumeCommand=old!.resumeCommand;
           entry.resumeMcp=old!.resumeMcp;
@@ -677,6 +681,7 @@ export class Runner {
           };
         }
         this.sessions.set(cmd.sessionId, entry);
+        if (cmd.engine !== 'agy') emitBound();
         // An engine this runner doesn't know (a newer hub talking to an older daemon) must not run as another engine.
         const start = this.start ?? (Object.hasOwn(ENGINES, cmd.engine) ? ENGINES[cmd.engine] : null);
         try {
@@ -728,7 +733,7 @@ export class Runner {
               if (this.sessions.get(cmd.sessionId) !== entry) return;
               const changed = this.receipts?.prepare('UPDATE receipt SET started=1 WHERE session=? AND id=? AND started=0').run(cmd.sessionId,id).changes;
               if (changed) this.receipt(cmd.sessionId,id,'started');
-            }, resume: cmd.resume, fork: inherited ? true : cmd.fork, permissionMode: cmd.permissionMode,
+            }, onMcpBound: cmd.engine === 'agy' ? emitBound : undefined, resume: cmd.resume, fork: inherited ? true : cmd.fork, permissionMode: cmd.permissionMode,
             mcpObserver:(this.mcpRegistrations??=new McpRegistrationStore(this.receiptStore())).session(),
             connectorMcp: cmd.connectorMcp, instructions: cmd.instructions, assistantStreaming: cmd.assistantStreaming, model: cmd.model, effort: cmd.effort, skills: input.skills, skillsHome: cmd.skillsHome, skillSnapshotHome, subagents: cmd.subagents, subagentLinks: cmd.subagentLinks, mcp: mcp && cmd.requestCredential ? {...mcp,sessionCredential:cmd.requestCredential} : mcp,
             emit: (m) => {

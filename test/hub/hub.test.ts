@@ -43,7 +43,7 @@ class FakeRunner implements RunnerPort {
     this.connected = true;
     this.id = 'fake';
     this.live = new Set(sessions.map((s) => s.sessionId));
-    this.onMessage({ type: 'hello', runnerId: 'fake', host: 'test', outputStream, capabilities: { engines: [...this.engines], close: true }, sessions });
+    this.onMessage({ type: 'hello', runnerId: 'fake', host: 'test', outputStream, capabilities: { engines: [...this.engines], close: true, agyMcp: true }, sessions });
     this.onConnection(true);
   }
   say(m: RunnerToHub) {
@@ -942,23 +942,32 @@ test('a background investigation keeps the explicit request open until its conti
   } finally { hub.dispose(); }
 });
 
-test('an Antigravity target is rejected before a local request is created', () => {
-  const { hub, taskId, dir } = started(setup(), '#agy 진행');
+test('an Antigravity target accepts local requests, rejects older runners without agyMcp, and blocks sendQueuedNow while busy', () => {
+  const { hub, runner, taskId, dir } = started(setup(), '#agy 진행');
   const asker = hub.external.attachExternal({ title: 'asker', summary: '질문', cwd: dir });
-  assert.throws(() => hub.requests.request({ to: taskId, text: '질문', fromTaskId: asker.id }), /desk_reply 연결을 지원하지 않아/);
-  assert.equal(hub.store.openRequests().length, 0);
+  const r = hub.requests.request({ to: taskId, text: '질문', fromTaskId: asker.id });
+  assert.equal(r.to_task_id, taskId);
+  assert.equal(r.status, 'approval');
+  assert.equal(hub.store.openRequests().length, 1);
+  runner.say({ type: 'busy', sessionId: hub.store.latestSession(taskId)!.id, busy: true });
+  hub.resolveApproval(r.approval_id!, true);
+  const queued = hub.store.queued({ taskId });
+  assert.equal(queued.length, 1);
+  assert.throws(() => hub.sendQueuedNow(taskId, queued[0].id), /실행 중인 턴에 문의를 끼워넣을 수 없습니다/);
+  runner.say({ type: 'hello', runnerId: 'old', host: 'old', capabilities: { engines: ['claude', 'codex', 'agy'] }, sessions: [] });
+  assert.throws(() => hub.requests.request({ to: taskId, text: '새 질문', fromTaskId: asker.id }), /desk_reply 연결을 지원하지 않습니다/);
 });
 
-test('a project request does not silently target an older Codex task when the newest runs Antigravity', () => {
+test('a project request targets the newest Antigravity task', () => {
   const { hub, taskId, dir } = started(setup(), '#codex 첫 작업');
   const project = hub.store.getTask(taskId)!;
   const newest = hub.createTask(project.project_id, '새 작업', '#agy 다음 작업');
   hub.store.database.prepare('UPDATE task SET updated_at=? WHERE id=?').run('2026-01-01T00:00:00.000Z', taskId);
   hub.store.database.prepare('UPDATE task SET updated_at=? WHERE id=?').run('2026-12-01T00:00:00.000Z', newest.id);
   const asker = hub.external.attachExternal({ title: 'asker', summary: '질문', cwd: dir });
-  assert.throws(() => hub.requests.request({ to: '@web', text: '질문', fromTaskId: asker.id }), /desk_reply 연결을 지원하지 않아/);
-  assert.throws(() => hub.requests.request({ to: newest.id, text: '질문', fromTaskId: asker.id }), /desk_reply 연결을 지원하지 않아/);
-  assert.equal(hub.store.openRequests().length, 0);
+  const r = hub.requests.request({ to: '@web', text: '질문', fromTaskId: asker.id });
+  assert.equal(r.to_task_id, newest.id);
+  assert.equal(hub.store.openRequests().length, 1);
 });
 
 test('queued user input retains its accepted cross-workspace mention identities', () => {

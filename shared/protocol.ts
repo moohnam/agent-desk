@@ -31,7 +31,7 @@ export const PROTOCOL_VERSION = 1;
 
 /** What a runner can do: the engines it runs, and `close`: it understands the close command. */
 export interface Capabilities {
-  codeOpeningContext?:1; engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; agySteering?: true; agyFork?: true; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true; pathCompletion?:true }
+  codeOpeningContext?:1; engines: string[]; close?: boolean; skillSnapshot?: boolean; instructions?: boolean; connectorMcp?: boolean; agyMcp?: boolean; agySteering?: true; agyFork?: true; ipv6Mcp?: true; modelCatalogs?: ModelCatalogs; usage?: true; accountProfiles?: true; accountAutoSwitch?:true; accountPriority?:true; pathCompletion?:true }
 
 /** A Codex question asked in passing (delivery 'async'): the user's next message answers it. */
 export interface AsyncQuestion { title: string; options: string[] }
@@ -248,6 +248,7 @@ export function checkRunnerToHub(m: unknown): RunnerToHub | string {
   if (!isObj(m) || !str(m.type)) return 'not a message';
   if (m.type === 'hello') {
     return str(m.runnerId) && Array.isArray(m.sessions) && isObj(m.capabilities) && Array.isArray(m.capabilities.engines)
+      && (m.capabilities.agyMcp === undefined || typeof m.capabilities.agyMcp === 'boolean')
       && (m.capabilities.modelCatalogs === undefined || checkModelCatalogs(m.capabilities.modelCatalogs))
       ? m as RunnerToHub : 'hello: bad fields';
   }

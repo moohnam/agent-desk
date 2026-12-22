@@ -99,7 +99,11 @@ function readCodex():Promise<CatalogModel[]> {
   })(),'Codex').finally(()=>child.kill());
 }
 function readAgy():Promise<CatalogModel[]> {
-  return new Promise((resolve,reject)=>execFile(config.agyBin,['models'],{cwd:tmpdir(),timeout:TIMEOUT_MS,maxBuffer:1024*1024},(error,stdout)=>{
+  const env = { ...process.env };
+  delete env.AGENT_DESK_SESSION_CREDENTIAL;
+  delete env.AGENT_DESK_RUNNER_MCP_AUTH;
+  delete env.AGENT_DESK_CONNECTOR_MCP_AUTH;
+  return new Promise((resolve,reject)=>execFile(config.agyBin,['models'],{cwd:tmpdir(),env,timeout:TIMEOUT_MS,maxBuffer:1024*1024},(error,stdout)=>{
     if(error)reject(error);else resolve(agyCatalog(stdout));
   }));
 }
