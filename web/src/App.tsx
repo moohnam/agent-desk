@@ -1,3 +1,4 @@
+import {SharedInvitation} from './SharedInvitation.tsx';
 import {SharedProjects} from './WorkspaceServer.tsx';
 import type {SharedTarget} from './collaborationLinks.ts';
 import { useThreadAutoScroll } from './booleanSetting.ts';
@@ -197,10 +198,23 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceApproval, setWorkspaceApproval] = useState<string>();
   const [runnersOpen, setRunnersOpen] = useState(false);
+  const sharedDirty=useRef(false);
+  const [sharedInstance,newSharedInstance]=useState(0);
+  const markSharedDraft=useCallback((value:boolean)=>{sharedDirty.current=value;},[]);
+  const changeShared=useCallback((next?:SharedTarget|'manual')=>{
+    if(sharedDirty.current&&!confirm('공유 스레드에 작성 중인 글이나 진행 중인 요청이 있습니다. 이동할까요?'))return false;
+    if(next)newSharedInstance(n=>n+1);
+    sharedDirty.current=false;
+    setCollaborating(next);
+    return true;
+  },[]);
   const [collaborating,setCollaborating]=useState<SharedTarget|'manual'>();
   useEffect(()=>{
     if(!hub.local||detached)return;
-    const open=(e:Event)=>setCollaborating(previous=>previous??(e as CustomEvent<SharedTarget>).detail);
+    const open=(e:Event)=>{
+      const target=(e as CustomEvent<SharedTarget>).detail;
+      if(changeShared(target))setDrawer(false);
+    };
     window.addEventListener('desk-open-collaboration',open);
     return ()=>window.removeEventListener('desk-open-collaboration',open);
   },[hub.local,detached]);
@@ -265,7 +279,7 @@ export function App() {
     : view === 'project' ? Math.max(0, new Set([...visibleTasks.values()].map((t) => t.project_id)).size - viewLimit) : 0;
   const setColumns: typeof setCustom = editable ? setCustom : () => setToast(FIXED_NOTE);
   const switchView = (v: View) => {
-    if (detached || v === view) return;
+    if (detached || (collaborating&&!changeShared()) || v === view) return;
     if(guardPermission(()=>switchView(v)))return;
     messageNavigation.reset();
     closeCode();
@@ -930,6 +944,7 @@ export function App() {
       void windows.detach({ taskId, postId: at.post }).catch(fail);
       return;
     }
+    if(collaborating&&!changeShared())return;
     setThreadFilterState({taskId,value:'all'});
     if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
@@ -1520,6 +1535,7 @@ export function App() {
     const i = (jumpIndex.current[key] ?? -1) + 1;
     jumpIndex.current[key] = i;
     const task = list[i % list.length];
+    if(collaborating){openThread(task.id);return;}
     const order = [activeIdx, ...deck.map((_, k) => k).filter((k) => k !== activeIdx)];
     for (const k of order) {
       const col = deck[k];
@@ -1878,7 +1894,14 @@ export function App() {
       setWidth, widthOf, toggleReferences: codeVisible ? closeFilePane : canRead ? toggleReferences : undefined,
       togglePostReference: canPinPosts ? togglePostReference : undefined,
     };
-    const onKey = (ev: KeyboardEvent) => onDeckKey(ev, keys);
+    const onKey = (ev: KeyboardEvent) => {
+      if(collaborating && !drawer){
+        if(ev.key==='Escape'&&!ev.defaultPrevented&&!ev.isComposing&&!document.querySelector('[aria-modal=true]'))
+          document.querySelector<HTMLButtonElement>('[data-close-shared]')?.click();
+        return;
+      }
+      onDeckKey(ev, keys);
+    };
     const onDocumentKey = (event: MessageEvent) => {
       const type = event.data?.type;
       if (!referencesVisible || (type !== 'desk-document-escape' && type !== 'desk-document-step' && type !== 'desk-document-expand' && type !== 'desk-document-find')) return;
@@ -2227,7 +2250,12 @@ export function App() {
               openThread(task.id, { from: columns.find((c) => !c.channelId && isAllFilter(c.filter))?.id });
             }} />
         )}
-        <div className="deck-space" inert={drawerOverlays && !attachmentImage}>
+        {collaborating && hub.local && <div className="deck-space" inert={drawerOverlays}>
+          <Suspense fallback={<p>공유 스레드를 여는 중…</p>}><CollaborationPane
+            key={sharedInstance}
+            target={collaborating==='manual'?undefined:collaborating} onDraft={markSharedDraft} onClose={()=>changeShared()}/></Suspense>
+        </div>}
+        <div className="deck-space" style={collaborating?{display:'none'}:undefined} inert={!!collaborating || (drawerOverlays && !attachmentImage)}>
         {attachmentImage && <AttachmentImagePane key={attachmentImage.image.id} image={attachmentImage.image} fullscreen={attachmentImage.fullscreen || phone} onClose={() => setAttachmentImage(null)} />}
         {canRead && threadTaskView && (referencesVisible || (referenceTask === threadTask && (references.ids.length > 0 || !!references.files?.length))) && <ThreadReferences navigation={referenceNavigation} key={threadTaskView.id} task={threadTaskView}
           visible={referencesVisible} expanded={referencesExpanded}
@@ -2271,7 +2299,7 @@ export function App() {
         {searchIdx >= 0 && <aside className="search-float" aria-label="검색" aria-hidden={searchCovered} inert={searchCovered}
           style={{ width: widthOf(SEARCH) }}>{renderColumn(deck[searchIdx], searchIdx)}</aside>}
         </div>
-        {floatThread && threadIdx >= 0 && (
+        {!collaborating && floatThread && threadIdx >= 0 && (
           // Covering the whole workspace, the thread steps aside (keeping its place) while the focus is in the deck.
           <div inert={drawerOverlays || overlayReading} className={`thread-split${paneCover ? ` cover${activeCol?.id === THREAD ? '' : ' away'}` : ''}`}
             style={paneCover ? undefined : { flexBasis: paneWidth }}>
@@ -2359,11 +2387,11 @@ export function App() {
         onDecision={(request, action) => resolveQueueDecision(`workspace:${request.linkId}:${request.id}`,
           workspaceRequests.requests.some(item => item.linkId === request.linkId && item.id === request.id), action, true)}
         onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
-      {collaborating && hub.local && <Suspense fallback={null}><CollaborationDialog target={collaborating==='manual'?undefined:collaborating} onClose={()=>setCollaborating(undefined)}/></Suspense>}
-      {workspaceOpen && <WorkspaceDialog onCollaborate={hub.local && location.hostname==='127.0.0.1' ? ()=>{setWorkspaceOpen(false);setCollaborating('manual');} : undefined} value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
+      <SharedInvitation active={hub.local&&!detached}/>
+      {workspaceOpen && <WorkspaceDialog onCollaborate={hub.local && location.hostname==='127.0.0.1' ? ()=>{setWorkspaceOpen(false);changeShared('manual');} : undefined} value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
     </div></AttachmentImageContext></RequestGrantOpener></RequestTasks>
   );
 }
 
-const CollaborationDialog=lazy(async()=>({default:(await import('./Collaboration.tsx')).CollaborationDialog}));
+const CollaborationPane=lazy(async()=>({default:(await import('./Collaboration.tsx')).CollaborationPane}));

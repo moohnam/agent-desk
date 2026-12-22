@@ -1,5 +1,6 @@
 import {ColumnHeader} from './ColumnHeader.tsx';
 import {useEffect,useState} from 'react';
+import {flushSync} from 'react-dom';
 import type {CollaborationLink} from '../../shared/collaboration.ts';
 import {linkRequest,linksChanged,openShared,useLinks} from './collaborationLinks.ts';
 import {Select} from './Select.tsx';
@@ -40,7 +41,46 @@ export function AddServer({address,clear}:{address:string;clear:()=>void}){
   </fieldset>;
 }
 
-export function ServerRole({link}:{link:CollaborationLink}){
+export type OpenProject=(link:CollaborationLink,project:string)=>void;
+const showProject:OpenProject=(link,project)=>openShared({link,project});
+
+function AddProject({link,onOpenProject=showProject}:{link:CollaborationLink;onOpenProject?:OpenProject}){
+  const [expanded,expand]=useState(false);
+  if(!expanded)return <button type="button" className="btn" onClick={()=>expand(true)}>＋ 프로젝트 추가</button>;
+  return <ProjectForm link={link} close={()=>expand(false)} onOpenProject={onOpenProject}/>;
+}
+
+function ProjectForm({link,close,onOpenProject}:{link:CollaborationLink;close:()=>void;onOpenProject:OpenProject}){
+  const [create,setCreate]=useState(false);
+  const [name,setName]=useState(''),[path,setPath]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  useSettingsPanel(!!name||!!path||create,busy);
+  return <form className="form" onSubmit={async e=>{
+    e.preventDefault();
+    if(busy||!name.trim()||!path.trim())return;
+    setBusy(true);setError('');
+    try{
+      const id=await linkRequest<string>(link.id,{action:'register',name:name.trim(),path:path.trim(),create});
+      linksChanged();
+      // Release the settings panel guard before asking the dialog to close.
+      flushSync(close);
+      onOpenProject({...link,projects:[...link.projects,{id,name:name.trim()}]},id);
+    }catch(e){setError((e as Error).message);setBusy(false);}
+  }}>
+    <fieldset className="field-group" disabled={busy}>
+      <legend>공유 프로젝트 추가</legend>
+      <label className="field">프로젝트 이름<input className="input" autoFocus required value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label className="field">서버 폴더<input className="input" required placeholder="~/projects/demo" value={path} onChange={e=>setPath(e.target.value)}/></label>
+      <label><input type="checkbox" checked={create} onChange={e=>setCreate(e.target.checked)}/> 빈 폴더 새로 만들기</label>
+      <p className="muted small">{link.address}의 홈 폴더 아래에 등록합니다. 초대한 멤버가 폴더의 파일을 볼 수 있으니 공유할 소스만 있는 폴더를 선택하세요.</p>
+      {error&&<p className="error" role="alert">{error}</p>}
+      <div><button type="button" className="btn" onClick={close}>취소</button>{' '}
+        <button type="submit" className="btn primary" disabled={!name.trim()||!path.trim()}>{busy?'등록 중…':'프로젝트 등록'}</button></div>
+    </fieldset>
+  </form>;
+}
+
+export function ServerRole({link,onOpenProject=showProject}:{link:CollaborationLink;onOpenProject?:OpenProject}){
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
   async function run(action:string){
     if(action==='disconnect'&&!confirm('워크스페이스 연결을 끊을까요? 대기 요청은 재연결할 때까지 실행되지 않습니다. 원격 러너와 서버 파일은 유지됩니다.'))return;
@@ -52,8 +92,8 @@ export function ServerRole({link}:{link:CollaborationLink}){
   return <section className="field">
     <strong>워크스페이스 서버 · {link.connected?'연결됨':'연결 대기'}{link.admin?' · 관리자':''}</strong>
     <span className="small muted">모델 실행 · 이 허브</span>
-    {link.connected&&link.projects.map(p=><button className="btn" key={p.id} onClick={()=>openShared({link,project:p.id})}>{p.name}</button>)}
-    {link.connected&&link.admin&&<button className="btn" onClick={()=>openShared({link,create:true})}>프로젝트 추가</button>}
+    {link.connected&&link.projects.map(p=><button className="btn" key={p.id} onClick={()=>onOpenProject(link,p.id)}>{p.name}</button>)}
+    {link.connected&&link.admin&&<AddProject link={link} onOpenProject={onOpenProject}/>}
     {link.connected&&!link.projects.length&&<span>참여 중인 프로젝트가 없습니다.</span>}
     {(error||link.error)&&<p className="error" role="alert">{error||link.error}</p>}
     <div><button className="btn" disabled={busy} onClick={()=>run('refresh')}>연결 확인</button>{' '}
@@ -69,7 +109,7 @@ export function SharedProjects({active,drawer=false}:{active:boolean;drawer?:boo
     <div className={drawer?'field':'feed'}>
       {!link.connected?<p className="muted">연결 대기 중</p>:<>
         {link.projects.map(p=><button className="btn" key={p.id} onClick={()=>openShared({link,project:p.id})}>{p.name}</button>)}
-        {link.admin&&<button className="btn" onClick={()=>openShared({link,create:true})}>＋ 프로젝트 추가</button>}
+        {link.admin&&<AddProject link={link}/>}
       </>}
     </div>
   </section>);

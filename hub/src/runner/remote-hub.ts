@@ -7,7 +7,7 @@ import { DEFAULT_INSTRUCTIONS } from '../instruction-store.ts';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RemoteExchange, RemoteReply, RemoteRunnerView } from '../../../shared/remote.ts';
-import { remoteLocation } from '../../../shared/remote.ts';
+import { remoteLocation, sshAddressKey } from '../../../shared/remote.ts';
 import { checkRunnerToHub, type HubToRunner, type LiveSession, type RunnerToHub } from '../../../shared/protocol.ts';
 import type { Session, Store } from '../db.ts';
 import { HttpError } from '../errors.ts';
@@ -315,7 +315,7 @@ export class RemoteRunners implements RunnerPort {
     try {
       if (typeof address !== 'string' || remoteLocation(`${address}:/`)?.address !== address) throw new Error();
     } catch { throw new HttpError(400, '호스트 또는 사용자@호스트 형식으로 입력하세요'); }
-    if (this.peers().some(p => p.address === address)) throw new HttpError(409, '이미 등록된 러너입니다');
+    if (this.peers().some(p => sshAddressKey(p.address) === sshAddressKey(address))) throw new HttpError(409, '이미 등록된 러너입니다');
     if (this.db.prepare('SELECT 1 FROM remote_migration WHERE address=?').get(address))
       throw new HttpError(409, '이미 해당 머신의 작업공간으로 이관한 러너입니다');
     const id = `remote-${randomUUID()}`, token = randomBytes(32).toString('base64url');

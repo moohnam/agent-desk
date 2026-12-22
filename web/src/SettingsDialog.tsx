@@ -13,6 +13,7 @@ import { Modal } from './Modal.tsx';
 import { ModelDialog } from './ModelDialog.tsx';
 import { InstructionsDialog } from './InstructionsDialog.tsx';
 import { ChannelsDialog } from './Channels.tsx';
+import { openShared } from './collaborationLinks.ts';
 import { RunnersDialog } from './Runners.tsx';
 import { SessionsPanel } from './Sessions.tsx';
 import { ConnectorsPanel } from './Connectors.tsx';
@@ -221,7 +222,8 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
             </li>)}
           </ul> : <p className="muted small">예약한 메시지가 없습니다.</p>)}
           {panel('runners','열린 세션','현재 실행 중인 엔진과 터미널 세션',<SessionsPanel tasks={tasks} onOpen={async id=>{if(await canClose()){onOpenSession(id);onClose();}}}/>)}
-          {local?panel('runners','러너 연결 관리','원격 러너와 워크스페이스 서버 연결',<RunnersDialog onManagePeers={onManagePeers} onClose={close}/>):<p className="muted small">러너 등록과 연결 관리는 허브가 실행 중인 기기에서 할 수 있습니다.</p>}
+          {local?panel('runners','러너 연결 관리','원격 러너와 워크스페이스 서버 연결',<RunnersDialog onManagePeers={onManagePeers} onClose={close}
+            onOpenProject={async(link,project)=>{if(await canClose()){onClose();openShared({link,project});}}}/>):<p className="muted small">러너 등록과 연결 관리는 허브가 실행 중인 기기에서 할 수 있습니다.</p>}
           {panel('runners','공유 러너 전달 내역','연결 대기 또는 처리에 실패한 요청',<WorkspaceDeliveries/>)}
         </section>
         <section className="settings-content" hidden={section!=='version'} aria-label="업데이트">

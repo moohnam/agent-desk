@@ -3,7 +3,8 @@ import {readBody,sameOrigin} from '../body.ts';
 import {HttpError} from '../errors.ts';
 import type {WorkspaceAuth} from './auth.ts';
 import {Collaboration,field} from './service.ts';
-import {registerProject,type Registration} from './registration.ts';
+import {registerProject,startProject,type Registration} from './registration.ts';
+import {Invitations} from './invitations.ts';
 import {Commands} from './commands.ts';
 
 export function respond(res:ServerResponse,status:number,value:unknown) {
@@ -22,8 +23,10 @@ export function rpc(req:IncomingMessage,res:ServerResponse,handler:(body:any,tok
 }
 
 export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?:Registration){
-  const commands=new Commands(s.db);
+  const commands=new Commands(s.db),invites=new Invitations(s,auth);
   return createServer((req,res)=>rpc(req,res,async(b,token)=>{
+    if(b.action==='joinChallenge')return invites.challenge(b);
+    if(b.action==='joinRequest')return invites.request(b.id,b.signature);
     if(b.action==='challenge')return auth.ssh.challenge(b.fingerprint,b.workspace);
     if(b.action==='authenticate'){
       const {token,expires,workspaceId,peer}=await auth.ssh.authenticateChallenge(b.id,b.signature);
@@ -36,17 +39,20 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
     };
     switch(b.action){
       case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a)};
+      case 'startProject':return startProject(s,registration,a,b);
       case 'register':return registerProject(s,registration,a.id,b);
       case 'projects':return s.projects(a);
       case 'state':return s.state(a,p,b.thread,b.after);
+      case 'createInvite':owner();return invites.create(p);
+      case 'listRequests':owner();return invites.list(p);
+      case 'decideRequest':return invites.decide(a,p,b.id,b.role,owner);
       case 'invite':{
         owner();
         if(b.role!=='Viewer'&&b.role!=='Editor')throw new HttpError(400,'역할을 선택하세요');
         const name=field(b.name);
         const id=await auth.enroll(name,b.key,owner);
         owner();
-        if(s.db.prepare('SELECT 1 FROM members WHERE project=? AND user=? AND role IS NOT NULL').get(p,id))throw new HttpError(409,'이미 참여 중인 키입니다');
-        return s.change(a,p,id,name,b.role);
+        return invites.addMember(a,p,id,name,b.role,b.key);
       }
       case 'role':{
         owner();
