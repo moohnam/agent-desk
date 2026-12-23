@@ -35,7 +35,7 @@ async function fixture(opts={}){
     if(req.method==='POST'&&/\/tasks\/[^/]+\/(?:messages|async-answers)$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));if(ctl.answerWait)await ctl.answerWait;res.writeHead(opts.answerStatus??200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
-      if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks,...Array.from({length:opts.extraTasks??0},(_,i)=>({...body.tasks[0],id:`t${10+i}`,seq:11+i,title:`숨은 작업 ${i}`,last_event:undefined,created_at:'2020-01-01T00:00:00Z',updated_at:new Date(Date.UTC(2020,0,1-i)).toISOString()}))].map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
+      if(url.pathname==='/api/state')body={...body,projects:opts.projects??body.projects,tasks:[...body.tasks,...Array.from({length:opts.extraTasks??0},(_,i)=>({...body.tasks[0],id:`t${10+i}`,seq:11+i,title:`숨은 작업 ${i}`,last_event:undefined,created_at:'2020-01-01T00:00:00Z',updated_at:new Date(Date.UTC(2020,0,1-i)).toISOString()}))].map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
       if(/^\/api\/tasks\/[^/]+$/.test(url.pathname))body=(data(new URL('/api/state',url)).tasks.find(task=>task.id===url.pathname.split('/').at(-1)))??null;
       if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
@@ -580,5 +580,37 @@ test('async question shows choices once and keeps custom input beside submit', {
     await f.page.click(post+' .yes');
     await f.page.waitForFunction(()=>!document.querySelector('.thread-content [data-post="44"] textarea'));
     assert.deepEqual(f.sends.map(send=>send.text),['#now\n\n직접 답변']);
+  } finally { await f.close(); }
+});
+
+test('project column shows the folder and reveals its full path without shifting the feed', {timeout:30000},async()=>{
+  const folder='작업 폴더 '+ 'agent-orchestration-review-branch-2026-12-23'.repeat(3);
+  const path='/Users/me/Projects/'+folder;
+  const f=await fixture({projects:[{id:'p',name:'업무',root_path:path,created_at:'2026-01-01T00:00:00Z'}]});
+  try {
+    const page=f.page;
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('[data-post]');
+    await page.keyboard.press('F2');
+    const button='.feed-head .col-folder button';
+    await page.waitForSelector(button);
+    assert.equal(await page.$eval(button,b=>b.textContent.trim()),folder);
+    assert.ok(await page.$eval('.feed-head',el=>{
+      el.closest('.column').style.setProperty('--w','260px');
+      const title=el.querySelector('h2');
+      return title.clientWidth===title.scrollWidth && el.scrollWidth<=el.clientWidth;
+    }));
+    const height=()=>page.$eval('.feed-head',el=>el.offsetHeight);
+    const before=await height();
+    assert.ok(before<=44);
+    await page.click(button);
+    assert.equal(await page.$eval('.col-workdir',el=>el.textContent),path);
+    assert.equal(await height(),before);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$('.col-workdir'),null);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.col-workdir');
+    await page.click('.feed-head h2');
+    assert.equal(await page.$('.col-workdir'),null);
   } finally { await f.close(); }
 });

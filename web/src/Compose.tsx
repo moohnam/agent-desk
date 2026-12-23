@@ -301,7 +301,25 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     const options = list.current;
     const active = options?.querySelector<HTMLElement>('.opt.on');
     if (!options || !active) return;
-    if (!horizontal) { active.scrollIntoView({block:'nearest'}); return; }
+    if (!horizontal) {
+      const box = options.closest('.inline-reply')?.closest('.reply-box');
+      const popup = options.parentElement;
+      if (!box || !popup) { active.scrollIntoView({block:'nearest'}); return; }
+      const toolbar = document.querySelector('.topbar');
+      const fit = () => {
+        const top = toolbar?.getBoundingClientRect().bottom ?? 0;
+        const bounds = popup.getBoundingClientRect();
+        const chromeHeight = bounds.height - options.getBoundingClientRect().height;
+        options.style.setProperty('--available-height', Math.max(0, bounds.bottom - top - chromeHeight) + 'px');
+        active.scrollIntoView({block:'nearest'});
+      };
+      const observer = new ResizeObserver(fit);
+      observer.observe(box);
+      if (toolbar) observer.observe(toolbar);
+      window.addEventListener('resize', fit);
+      fit();
+      return () => { observer.disconnect(); window.removeEventListener('resize', fit); };
+    }
     const reveal = () => {
       const item = active.getBoundingClientRect(), bounds = options.getBoundingClientRect();
       if (item.left < bounds.left) options.scrollLeft += item.left - bounds.left;

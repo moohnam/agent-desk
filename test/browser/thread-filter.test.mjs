@@ -108,7 +108,8 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
 
     for(const width of [1500,800,1200]){
       await page.setViewport({width,height:900});
-      await page.waitForFunction(w=>innerWidth===w && document.querySelector('.compact-thread').clientWidth>=(w===1500?700:500),{},width);
+      await page.waitForFunction(w=>innerWidth===w && document.querySelector('.compact-thread')?.clientWidth>0,{},width);
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
       assert.ok(await page.$eval('.compact-thread',e=>e.scrollWidth<=e.clientWidth && e.offsetHeight<=44));
       assert.ok(await page.$eval('.topbar',bar=>bar.querySelector('button').getBoundingClientRect().left>=80 && bar.scrollWidth<=bar.clientWidth));
     }

@@ -1,6 +1,6 @@
 import { ColumnHeader } from './ColumnHeader.tsx';
 import { imeKey } from './keys.ts';
-import { ArrowDown, Ellipsis } from 'lucide-react';
+import { ArrowDown, Ellipsis, Folder } from 'lucide-react';
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { PostView } from './PostView.tsx';
 import { taskColor } from './task-colors.ts';
@@ -230,6 +230,48 @@ export function ExternalNote({ pending, onAnswer }: { pending: boolean; onAnswer
   );
 }
 
+const segments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined;
+
+const ColumnName = memo(function ColumnName({ text }: { text: string }) {
+  const chars = segments ? Array.from(segments.segment(text), part => part.segment) : Array.from(text);
+  const cut = Math.max(Math.ceil(chars.length / 2), chars.length - 6);
+  return <span className="col-name"><span>{chars.slice(0, cut).join('')}</span><span><bdi>{chars.slice(cut).join('')}</bdi></span></span>;
+});
+
+function ProjectFolder({ path }: { path: string }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      root.current?.querySelector('button')?.focus();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [open]);
+  return <div className="col-folder" ref={root}>
+    <button type="button" title={path} aria-label={`프로젝트 경로: ${path}`} aria-expanded={open}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+      onClick={() => setOpen(value => !value)}>
+      <Folder aria-hidden="true" size={14} /><ColumnName text={path.split(/[\\/]/).filter(Boolean).at(-1) ?? path} />
+    </button>
+    {open && <code className="col-workdir" dir="ltr">{path}</code>}
+  </div>;
+}
+
 /** `loaded`: the posts the column has loaded; `total`: all it has in the hub, when counted. */
 export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRenaming, onRename, onMenu }: {
   def: ColumnDef; loaded: number; total?: number; projects: Map<string, Project>; tasks: Map<string, TaskView>;
@@ -240,7 +282,7 @@ export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRe
   const project = f.projectIds?.length === 1 && !def.note && !f.taskIds?.length && !f.kinds?.length && !f.statuses?.length && !f.query
     ? projects.get(f.projectIds[0]) : undefined;
   return (
-    <ColumnHeader footer={project && <code className="col-workdir" dir="ltr">{project.root_path}</code>}>
+    <ColumnHeader>
         {renaming ? (
           <input className="input col-rename" defaultValue={def.title} aria-label="컬럼 이름" autoFocus
             onFocus={(e) => e.currentTarget.select()}
@@ -251,14 +293,15 @@ export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRe
             }}
             onBlur={(e) => { const t = e.currentTarget.value.trim(); if (t && t !== def.title) onRename(t); onRenaming(false); }} />
         ) : (
-          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}>{def.title}</h2>
+          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={def.title} /></h2>
         )}
         {total == null ? <span className="count" title="불러온 글">{loaded}</span> : (
           <span className="count" title={`불러온 글 ${loaded}개 / 전체 ${Math.max(total, loaded)}개`}>
             {loaded}{total > loaded && <span className="of"> / {total.toLocaleString()}</span>}
           </span>
         )}
-        <span className="filter" title={label}>{label}</span>
+        {project && <ProjectFolder key={project.id} path={project.root_path} />}
+        {label && <span className="filter" title={label}>{label}</span>}
         <button className="icon-btn" title="컬럼 메뉴" aria-label="컬럼 메뉴" onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}><Ellipsis /></button>
     </ColumnHeader>
   );
