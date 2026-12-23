@@ -1,7 +1,7 @@
 import { schemes } from './readingColors.ts';
 import { useSyncExternalStore } from 'react';
 
-export const styles = { soft: '소프트', book: '문서형', dev: '개발자형', cards: '카드형', classic: '기존 스타일' };
+export const styles = { soft: '강조형', book: '문서형', dev: '밀집형', cards: '카드형', classic: '기본형' };
 export const linkedStyles = { same: '대화와 동일', ...styles };
 export { schemes };
 export const sizes = { small: '작게', normal: '기본', large: '크게' };
