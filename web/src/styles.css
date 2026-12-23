@@ -280,7 +280,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .feed-head { position:relative; container:feed-head / inline-size; gap:5px; padding:6px 9px; min-height:42px; background:var(--col-head); border-bottom:1px solid var(--line); }
 .col-head.feed-head h2 { min-width:0; max-width:53%; font-size:16px; font-weight:600; letter-spacing:-.03em; }
 .feed-head.tinted {
-  background:linear-gradient(100deg,color-mix(in srgb,var(--stripe) 16%,var(--col-head)),color-mix(in srgb,var(--text) 6%,var(--col-head)) 80%);
+  background:transparent;
   box-shadow:inset 0 3px var(--stripe);
 }
 .feed-head .task-key { display:flex; align-items:center; max-width:50%; min-width:0; padding:3px 0; border:0; background:none; color:var(--text); font-size:14px; font-weight:600; cursor:pointer; --tc:var(--stripe); }
@@ -1196,8 +1196,9 @@ textarea.input { resize: none; }
 .inline-reply:has(.multiline) .reply-tools .attachment-trigger { top:auto; transform:none; bottom:8px; }
 .inline-reply .reply-tools .primary { flex-direction:column; gap:0; height:34px; }
 .inline-reply .reply-tools .primary:has(> svg) { width:34px; padding:0; }
-.inline-reply .primary svg.lucide { width:16px; height:16px; }
+.inline-reply .primary svg.lucide { width:20px; height:20px; }
 .inline-reply .reply-shortcut { display:flex; }
+.inline-reply .primary svg + .reply-shortcut kbd { font-size:5px; line-height:6px; letter-spacing:.15px; }
 .inline-reply .reply-shortcut kbd { color:inherit; opacity:1; font:600 9px/10px system-ui,sans-serif; background:none; padding:0; border:0; }
 /* Keep the scrollport to one line. Padding inside a scrolling textarea exposes adjacent lines. */
 .inline-reply .cmp-field:not(.multiline) { display:grid; grid-template-columns:minmax(0,1fr); align-items:center; min-height:48px; }
