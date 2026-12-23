@@ -225,10 +225,11 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, inlineReply = false, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onFocus, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, inlineReply = false, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange }: {
   value: string; onChange: (v: string) => void; onSubmit: (queuedShortcut?: boolean) => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
+  onFocus?: () => void;
   onBlur?: () => void;
   onFileUploadingChange?: (count: number) => void;
   inputRef: RefObject<DeskInput | null>;
@@ -417,7 +418,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       <EditorInput id={id} inputRef={inputRef} value={value} rows={rows} placeholder={placeholder}
         onChange={(text, position) => { onChange(text); setCaret(position); setDismissed(false); }}
         onSelect={position => { if (!pendingSelection.current) setCaret(position); }} onMode={setInsert}
-        onBlur={() => { setPreview(null); setDismissed(true); onBlur?.(); }} onFocus={() => setDismissed(false)}
+        onBlur={() => { setPreview(null); setDismissed(true); onBlur?.(); }} onFocus={() => { setDismissed(false); onFocus?.(); }}
         onKey={(e, mode) => {
           if (imeKey(e) || e.defaultPrevented) return;
           if (e.key === 'Escape' && e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
@@ -880,7 +881,8 @@ function replyDraftText(draft: ReplyDraft | undefined | null) {
     ? `#${draft.pick}\n${text}` : text;
 }
 
-export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
+export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
+  stopShortcutActive: boolean;
   task: TaskView; inputRef: RefObject<DeskInput | null>; onError: (msg: string) => void;
   /** For @mentions: naming another project or task lets this task's agent ask it (desk_request) without a card. */
   projects: Project[]; tasks: TaskView[];
@@ -893,6 +895,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   // draft until it is sent, across other threads and reloads.
   const answerTarget = useAnswerTarget(task.id);
   const enterSends = useEnterSends();
+  const [focused, setFocused] = useState(false);
   const sendKey = enterSends ? 'Enter' : /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter';
   useEffect(() => {
     if (answerTarget) inputRef.current?.focus();
@@ -937,6 +940,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const problem = c.problem ?? modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
   const content = !!(c.body || c.skills.length || images.images.length);
   const running = isRunning(task);
+  const sendHint = running ? `대기열에 추가 ${sendKey}${stopShortcutActive && !focused ? ' · 중단 s' : ''}` : sendKey;
   const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length || images.images.length) && !(branch && !content);
 
   const send = async (body: string, attempt?: NonNullable<typeof scheduledAttempt.current>):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
@@ -1073,9 +1077,9 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         </ol>
       )}
       <AnswerDestination taskId={task.id} />
-      <ReplyComposer inlineReply attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+      <ReplyComposer inlineReply attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); shortcut.current.reset(); }} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
-        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : sendKey}
+        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : sendHint}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>

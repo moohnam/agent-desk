@@ -252,7 +252,14 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
     const input='.reply-box textarea';
     await f.page.waitForSelector(input);
-    assert.equal(await f.page.$('.reply-box .reply-note'),null,'an empty running reply has no delivery hint');
+    assert.equal(await f.page.$('.reply-box .reply-note'),null,'no extra row for delivery hints');
+    const key=await f.page.evaluate(()=>/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ + ↩':'Ctrl + Enter');
+    const hint=()=>f.page.$eval(input,el=>el.placeholder);
+    assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
+    await f.page.focus(input);
+    assert.equal(await hint(),`대기열에 추가 ${key}`);
+    await f.page.$eval(input,el=>el.blur());
+    assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
     const initialTop=await f.page.$eval(input,el=>el.getBoundingClientRect().top);
     await f.page.type(input,'#');
     await f.page.waitForSelector('.reply-box .tag-strip .on');
@@ -263,7 +270,7 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
     assert.ok(await f.page.$('.reply-tools .stop-btn + .primary[aria-label="대기"] svg.lucide-arrow-up-to-line'));
     assert.equal(await f.page.$('.inline-reply .primary kbd'),null);
-    assert.equal(await f.page.$eval(input,el=>el.placeholder),await f.page.evaluate(()=>/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ + ↩':'Ctrl + Enter'));
+    assert.equal(await hint(),`대기열에 추가 ${key}`);
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
     const before=await editorTop();
