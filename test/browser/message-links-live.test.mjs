@@ -22,7 +22,7 @@ after(async()=>{
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function fixture(opts={}){
-  const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[];
+  const data=interactionData(opts.feedSize??4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[];
   const all=Array.from({length:50},(_,i)=>i+1);
   const text={};
   const special={},sends=[],taskPatch={};
@@ -535,6 +535,51 @@ for(const scenario of [
 });
 
 
+test('column position follows selection and counts grouped tasks separately', async()=>{
+  const f=await fixture();
+  try {
+    const {page}=f;
+    await page.setViewport({width:1400,height:900});
+    await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([
+      {id:'all',title:'전체',filter:{}},{id:'grouped',title:'작업별',filter:{},byTask:true},
+      {id:'empty',title:'빈 컬럼',filter:{taskIds:['missing']}}
+    ])));
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    const check=(id,value)=>page.waitForFunction((id,value)=>
+      document.querySelector(`[data-col="${id}"] .feed-head .count`)?.textContent===value,{},id,value);
+    await page.waitForSelector('[data-col="all"] .post');
+    await page.keyboard.type('gg');
+    await check('all','1 / 40');
+    await page.keyboard.press('j');
+    await check('all','2 / 40');
+    await page.keyboard.press('k');
+    await check('all','1 / 40');
+    await page.keyboard.press('l'); await page.keyboard.type('gg');
+    await page.keyboard.press('j');
+    await check('grouped','2 / 10');
+    await check('all','40');
+    await check('empty','0');
+  } finally {await f.close()}
+});
+
+test('selection position stays stable while older posts load',async()=>{
+  const f=await fixture({feedSize:25});
+  try {
+    const {page}=f;
+    await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([
+      {id:'all',title:'전체',filter:{}}
+    ])));
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    const badge='[data-col="all"] .feed-head .count';
+    await page.waitForFunction(s=>document.querySelector(s)?.title.includes('불러온 글 200개 / 전체 250개'),{},badge);
+    await page.keyboard.press('G');
+    await page.waitForFunction(s=>document.querySelector(s)?.title.includes('불러온 글 250개'),{},badge);
+    assert.equal(await page.$eval(badge,el=>el.textContent),'200 / 250');
+    await page.keyboard.press('j');
+    await page.waitForFunction(s=>document.querySelector(s).textContent==='201 / 250',{},badge);
+  } finally {await f.close()}
+});
+
 test('column scrollbars stay hidden while wheel scrolling still works', {timeout:20000}, async()=>{
   const f=await fixture();
   try {
@@ -565,7 +610,7 @@ test('column finder opens a task beyond the visible column limit',{timeout:30000
   assert.equal(await f.page.$eval(taskColumn+' .feed-head',el=>getComputedStyle(el).boxShadow),'none');
   assert.notEqual(await f.page.$eval(taskColumn+' .task-key .seq',el=>getComputedStyle(el).boxShadow),'none');
   assert.equal(await f.page.$(taskColumn+' .group .ctx'),null);
-  assert.equal(await f.page.$(taskColumn+' .col-head .count'),null);
+  await f.page.waitForFunction(s=>document.querySelector(s+' .col-head .count')?.title.includes('전체 4개'),{},taskColumn);
   assert.equal(await f.page.$('[data-col="v:t:t24"]'),null);
   await f.page.keyboard.press(';');
   await f.page.waitForSelector('.finder input.input');
