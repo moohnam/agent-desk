@@ -446,9 +446,11 @@ for(const view of ['message','live'])for(const mode of ['choice','composer'])tes
  }finally{await f.close();}
 });
 
-for(const mode of ['custom','composer','reading'])test(`typed answer follows the agent once (${mode})`,{timeout:30000},async()=>{
+for(const mode of ['custom','composer','reading','burst','update','early'])test(`typed answer follows the agent once (${mode})`,{timeout:30000},async()=>{
  const f=await fixture({receipt:{answered:true}});
  try{
+  let release;
+  if(mode==='early')f.ctl.answerWait=new Promise(resolve=>{release=resolve;});
   f.special[10]={kind:'assistant',payload:{text:'어느 방향인가요?',questions:[{title:'방향',options:mode==='composer'?[]:['기본']}]}};
   f.taskPatch.t0={pending_asks:[{event_id:10,text:'방향',ts:'2026-11-25T00:00:00Z'}]};
   await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.thread-auto-scroll','off'));
@@ -465,22 +467,35 @@ for(const mode of ['custom','composer','reading'])test(`typed answer follows the
    await f.page.click(card+' .yes');
   }
   const selected=id=>f.page.waitForSelector(`.thread-content [data-post="${id}"].selected`,{timeout:3000});
-  await selected(50);
+  if(mode!=='early')await selected(50);
   f.special[51]={kind:'user',payload:{text:'직접 답변',async_question_id:10}};
   f.push(51);
-  await f.page.waitForSelector('.thread-content [data-post="51"]');
+  if(mode!=='early')await f.page.waitForSelector('.thread-content [data-post="51"]');
   if(mode==='reading'){
    await f.page.focus('.thread-feed');await f.page.keyboard.press('g');await f.page.keyboard.press('g');
    await selected(1);
   }
   f.text[52]='에이전트의 새 답변\n\n'.repeat(8);
+  if(mode==='update')f.special[52]={kind:'update',payload:{text:f.text[52]}};
   f.push(52);
+  if(mode==='early'){
+   await f.page.waitForFunction(()=>document.querySelector('.thread-content .older-posts')?.textContent.includes('최신') || document.querySelector('.thread-content [data-post="52"]'));
+   release();
+  }
+  if(mode==='burst'){
+   f.special[53]={kind:'user',payload:{text:'다른 메시지\n\n'.repeat(30)}};
+   f.push(53);
+  }
   await f.page.waitForSelector('.thread-content [data-post="52"]');
   if(mode!=='reading'){
    await selected(52);
-   await f.page.waitForFunction(()=>{const el=document.querySelector('.thread-feed');return el.scrollHeight-el.scrollTop-el.clientHeight<3;});
+   await f.page.waitForFunction(()=>{
+    const feed=document.querySelector('.thread-feed').getBoundingClientRect();
+    const post=document.querySelector('.thread-content [data-post="52"]').getBoundingClientRect();
+    return post.bottom>feed.top && post.top<feed.bottom;
+   });
   }
-  f.push(53);
+  if(mode!=='burst')f.push(53);
   await f.page.waitForSelector('.thread-content [data-post="53"]');
   await selected(mode==='reading'?1:52);
   assert.equal(f.sends.length,1);

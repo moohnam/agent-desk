@@ -2028,13 +2028,13 @@ test('answer completion notifies only after acceptance and keeps the destination
  const module=load('answerComposer.tsx',{react:hooks().react,'react/jsx-runtime':{},'./drafts.ts':{}},{window:{dispatchEvent:(event:CustomEvent)=>events.push(event)},CustomEvent});
  let resolve!:(value:string)=>void;
  const pending=module.answerOperation('question',()=>new Promise<string>(done=>{resolve=done;}),'w:source:task');
- assert.equal(events.length,0);
+ assert.equal(events.length,1);assert.equal(events[0].type,module.ANSWER_START);
  await assert.rejects(()=>module.answerOperation('question',async()=>{},'w:source:task'),/전송 중/);
  resolve('accepted');assert.equal(await pending,'accepted');
- assert.equal(events.length,1);assert.equal(events[0].type,module.ANSWER_SENT);assert.equal(events[0].detail.taskId,'w:source:task');
+ assert.equal(events.length,2);assert.equal(events[1].type,module.ANSWER_SENT);assert.equal(events[1].detail,events[0].detail);assert.equal(events[1].detail.taskId,'w:source:task');
  await assert.rejects(()=>module.answerOperation('failed',async()=>{throw Error('failed');},'task'),/failed/);
  await module.answerOperation('skip',async()=>{});
- assert.equal(events.length,1);
+ assert.equal(events.length,3);assert.equal(events[2].type,module.ANSWER_START);
 });
 
 test('워크스페이스 주소에서 명시한 프로젝트 이름과 SSH 계정을 구분한다',()=>{

@@ -24,7 +24,7 @@ import { feedCursor } from './feedCache.ts';
 import { ThreadPrompt } from './ThreadPrompt.tsx';
 import { ThreadPosts, type ThreadPostActions } from './ThreadPosts.tsx';
 import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
-import { ANSWER_COMPOSE, ANSWER_SENT } from './answerComposer.tsx';
+import { ANSWER_COMPOSE, ANSWER_START, ANSWER_SENT } from './answerComposer.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
 import { compareEvents, splitId } from './federation.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
@@ -163,7 +163,7 @@ export function App() {
   const [threadFocus, setThreadFocus] = useState<number | null>(detached?.postId ?? null);
   const openedThreadFrame = useRef<number | null>(null);
   const threadInteracted = useRef(false);
-  const answerFollow = useRef<{ task: string; anchor?: number } | null>(null);
+  const answerFollow = useRef<{ task: string; after: number; anchor?: number } | null>(null);
   const readerSelection = useRef<number | null>(null);
   // A new object per call, so choosing the same index again still re-renders and counts as a choice.
   const [activeState, setActiveState] = useState({ i: 0 });
@@ -980,7 +980,7 @@ export function App() {
    * it (otherwise it stays where it is). `post`: start reading at that post's top; otherwise the
    * thread lands on its newest post. Reopening the open thread lands again.
    */
-  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean; main?: boolean; focus?: boolean; answered?: boolean } = {}) => {
+  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean; main?: boolean; focus?: boolean; answerAfter?: number } = {}) => {
     if (hub.gone.has(taskId)) return;
     if(taskId!==threadTask&&guardPermission(()=>openThread(taskId,at)))return;
     if (detached && taskId !== detached.taskId) {
@@ -996,7 +996,7 @@ export function App() {
     if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
     threadInteracted.current = false;
-    answerFollow.current = at.answered ? { task: taskId } : null;
+    answerFollow.current = at.answerAfter != null ? { task: taskId, after: at.answerAfter } : null;
     readerSelection.current = null;
     questionFocus.current = null;
     const searchFrom = deckDefs.find((c) => c.id === searchOrigin.current && c.id !== SEARCH)?.id;
@@ -1353,13 +1353,24 @@ export function App() {
       answerFollow.current = null;
       return;
     }
-    const last = threadPosts.at(-1);
-    if (pending.anchor == null || !last || last.id <= pending.anchor || last.event.kind !== 'assistant') return;
-    answerFollow.current = null;
-    readerSelection.current = last.id;
-    select(THREAD, last.id);
-    threadAtBottom.current = true;
-    stickThread();
+    if (pending.anchor == null) return;
+    for (let i = threadPosts.length - 1; i >= 0 && threadPosts[i].id > pending.after; i--) {
+      const post = threadPosts[i];
+      if (post.kind !== 'assistant') continue;
+      answerFollow.current = null;
+      if (post.id === pending.anchor) return;
+      readerSelection.current = post.id;
+      select(THREAD, post.id);
+      if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
+      openedThreadFrame.current = requestAnimationFrame(() => {
+        openedThreadFrame.current = null;
+        if (threadInteracted.current) return;
+        revealPost(THREAD, post.id);
+        const feed = threadFeed();
+        if (feed) threadAtBottom.current = atThreadBottom(feed);
+      });
+      return;
+    }
   }, [threadTask, threadPosts, selection, threadFilter, collaborating, messageWindow]);
   // A page that brought no older posts (or failed) has nothing to hold in place.
   useEffect(() => { if (!threadLoadingEarlier) threadAnchor.current = null; }, [threadLoadingEarlier]);
@@ -2021,7 +2032,8 @@ export function App() {
   const menuDef = menu ? columns.findIndex((c) => c.id === menu.colId) : -1;
 
   // The global answer shortcut must open the thread using the latest App state.
-  const postActions = useRef({ openThread, threadTask, collaborating });
+  const latestEvent = Math.max(threadEvents.at(-1)?.id ?? 0, threadTaskInfo?.last_event?.id ?? 0);
+  const postActions = useRef({ openThread, threadTask, collaborating, latestEvent });
   useEffect(() => {
     const openAnswer = (event: Event) => {
       const taskId = (event as CustomEvent).detail?.taskId;
@@ -2030,20 +2042,28 @@ export function App() {
       if (box) box.querySelector<HTMLElement>(deskInputSelector)?.focus();
       else postActions.current.openThread(taskId);
     };
+    // A live response can beat the POST receipt. Pair each attempt by object identity.
+    const starts = new WeakMap<object, number>();
+    const started = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.taskId === postActions.current.threadTask) starts.set(detail, postActions.current.latestEvent);
+    };
     const answered = (event: Event) => {
       const taskId = (event as CustomEvent).detail?.taskId;
       if (typeof taskId === 'string' && taskId === postActions.current.threadTask && !postActions.current.collaborating)
-        postActions.current.openThread(taskId, { focus: false, answered: true });
+        postActions.current.openThread(taskId, { focus: false, answerAfter: starts.get((event as CustomEvent).detail) });
     };
     window.addEventListener(ANSWER_COMPOSE, openAnswer);
+    window.addEventListener(ANSWER_START, started);
     window.addEventListener(ANSWER_SENT, answered);
     return () => {
       window.removeEventListener(ANSWER_COMPOSE, openAnswer);
+      window.removeEventListener(ANSWER_START, started);
       window.removeEventListener(ANSWER_SENT, answered);
     };
   }, []);
 
-  postActions.current = { openThread, threadTask, collaborating };
+  postActions.current = { openThread, threadTask, collaborating, latestEvent };
   const threadActions = useRef<ThreadPostActions>(null!);
   threadActions.current = {
     select: p => { const k = deck.findIndex(c => c.id === THREAD); if (k >= 0) setActive(k); select(THREAD, p.id); },
