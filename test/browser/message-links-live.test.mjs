@@ -460,21 +460,24 @@ for(const scenario of [
   await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
   await f.page.keyboard.press(';');
   await f.page.waitForSelector('.finder input.input');
-  await f.page.waitForSelector('.finder input[type="checkbox"]',{visible:true});
-  assert.equal(await f.page.$eval('.finder',el=>{
-   const box=el.querySelector('input[type="checkbox"]').getBoundingClientRect();
-   return el.querySelector('input.input').getBoundingClientRect().bottom<=box.top &&
-     box.bottom<=el.querySelector('.finder-list').getBoundingClientRect().top;
+  await f.page.waitForSelector('.finder-thread-option input[type="checkbox"]',{visible:true});
+  assert.equal(await f.page.$eval('.dialog[aria-label="컬럼 찾기"]',el=>{
+   const title=el.querySelector('header h2').getBoundingClientRect();
+   const option=el.querySelector('header .finder-thread-option').getBoundingClientRect();
+   const close=el.querySelector('header button').getBoundingClientRect();
+   return title.right<=option.left && option.right<=close.left &&
+     Math.abs(title.top+title.height/2-option.top-option.height/2)<2 &&
+     option.bottom<=el.querySelector('.finder input.input').getBoundingClientRect().top;
   }),true);
-  assert.doesNotMatch(await f.page.$eval('.finder',el=>el.textContent),/작업 하나가 지정된 컬럼만/);
-  assert.equal(await f.page.$eval('.finder input[type="checkbox"]',el=>el.checked),false);
+  assert.doesNotMatch(await f.page.$eval('.dialog[aria-label="컬럼 찾기"]',el=>el.textContent),/작업 하나가 지정된 컬럼만/);
+  assert.equal(await f.page.$eval('.finder-thread-option input[type="checkbox"]',el=>el.checked),false);
   if(scenario.enabled){
-   await f.page.click('.finder input[type="checkbox"]');
+   await f.page.click('.finder-thread-option input[type="checkbox"]');
    await f.page.reload({waitUntil:'domcontentloaded'});
    await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
    await f.page.keyboard.press(';');
    await f.page.waitForSelector('.finder input.input');
-   assert.equal(await f.page.$eval('.finder input[type="checkbox"]',el=>el.checked),true);
+   assert.equal(await f.page.$eval('.finder-thread-option input[type="checkbox"]',el=>el.checked),true);
   }
   await f.page.type('.finder input.input',scenario.multi?'여러 작업':'단일 작업');
   if(scenario.shift)await f.page.keyboard.down('Shift');
@@ -514,7 +517,7 @@ for(const shift of [false,true])test(`column finder checkbox focus accepts ${shi
   await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
   await f.page.keyboard.press(';');await f.page.waitForSelector('.finder input.input');
   if(shift){await f.page.keyboard.press('Tab');await f.page.keyboard.press('Space');}
-  else await f.page.click('.finder input[type="checkbox"]');
+  else await f.page.click('.finder-thread-option input[type="checkbox"]');
   assert.equal(await f.page.evaluate(()=>document.activeElement?.getAttribute('type')),'checkbox');
   if(shift)await f.page.keyboard.down('Shift');
   await f.page.keyboard.press('Enter');

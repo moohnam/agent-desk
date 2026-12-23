@@ -1,5 +1,5 @@
 import { imeKey } from './keys.ts';
-import { useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
 import { Modal } from './Modal.tsx';
 
 /** A column the finder can jump to. `sub`: a second line (the column's note), also searched. */
@@ -57,13 +57,22 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
   }, [items, query]);
   const at = Math.min(cur, Math.max(0, found.length - 1));
   const pick = (i: number, forceThread = false) => { const x = found[i]; if (x) { onPick(x.item.id, !!x.item.canOpenThread && (openThread || forceThread)); onClose(); } };
+  const handleEnter = (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' || imeKey(e.nativeEvent) || e.defaultPrevented || e.repeat) return;
+    e.preventDefault();
+    pick(at, e.shiftKey);
+  };
   return (
-    <Modal title="컬럼 찾기" onClose={onClose}>
-      <div className="finder" onKeyDown={e => {
-        if (e.key !== 'Enter' || imeKey(e.nativeEvent) || e.defaultPrevented || e.repeat) return;
-        e.preventDefault();
-        pick(at, e.shiftKey);
-      }}>
+    <Modal title="컬럼 찾기" onClose={onClose} headerActions={
+      <label className="finder-thread-option">
+        <input type="checkbox" checked={openThread} onKeyDown={handleEnter} onChange={e => {
+          setOpenThread(e.target.checked);
+          try { localStorage.setItem('agent-desk.finder-open-thread', e.target.checked ? '1' : '0'); } catch { /* optional preference */ }
+        }} />
+        스레드도 바로 열기
+      </label>
+    }>
+      <div className="finder" onKeyDown={handleEnter}>
         <input className="input" autoFocus value={query} placeholder="컬럼 이름 (글자 일부만 써도 됩니다)"
           onChange={(e) => { setQuery(e.target.value); setCur(0); }}
           onKeyUp={() => { navigationKey.current = null; }}
@@ -84,10 +93,6 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
               e.preventDefault(); setCur(Math.max(0, Math.min(found.length - 1, at + (down ? 1 : -1))));
             }
           }} />
-        <label><input type="checkbox" checked={openThread} onChange={e => {
-          setOpenThread(e.target.checked);
-          try { localStorage.setItem('agent-desk.finder-open-thread', e.target.checked ? '1' : '0'); } catch { /* optional preference */ }
-        }} /> 스레드도 바로 열기</label>
         <ul className="finder-list" role="listbox">
           {found.map((x, i) => (
             <li key={x.item.id} role="option" aria-selected={i === at} className={i === at ? 'on' : undefined}
