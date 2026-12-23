@@ -14,6 +14,18 @@ import { CopyButton } from './CopyButton.tsx';
 import { referenceEvents, referenceOrder, type ReferenceEntry } from './threadReferences.ts';
 import type { HubEvent, TaskView } from './types.ts';
 
+function ReferenceAuthor({event,task,onError}: {event: HubEvent; task: TaskView; onError: (message: string) => void}) {
+  const p = event.payload;
+  const markdown = event.kind === 'assistant' || event.kind === 'update' || event.kind === 'user';
+  return (
+    <div className="reference-author">
+      <b>{event.kind === 'user' ? '나' : event.kind === 'assistant' || event.kind === 'update' ? ENGINE_LABEL[engineOf(task.engine)] : event.kind === 'status' ? '알림' : '질문·승인'}</b>
+      <time dateTime={event.ts}>{new Date(event.ts).toLocaleString('ko-KR')}</time>
+      {markdown && typeof p.text === 'string' && p.text && <CopyButton text={p.text} label="메시지 Markdown 원문 복사" onNotice={onError} />}
+    </div>
+  );
+}
+
 /** A reading copy, without a second set of live approval/answer controls. */
 const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
   event: HubEvent; task: TaskView; onError: (message: string) => void;
@@ -23,11 +35,6 @@ const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
   const markdown = event.kind === 'assistant' || event.kind === 'update' || event.kind === 'user';
   const open = useMemo(() => openLink(task.id, onError), [task.id, onError]);
   return <>
-    <div className="reference-author">
-      <b>{event.kind === 'user' ? '나' : event.kind === 'assistant' || event.kind === 'update' ? ENGINE_LABEL[engineOf(task.engine)] : event.kind === 'status' ? '알림' : '질문·승인'}</b>
-      <time dateTime={event.ts}>{new Date(event.ts).toLocaleString('ko-KR')}</time>
-      {markdown && typeof p.text === 'string' && p.text && <CopyButton text={p.text} label="메시지 Markdown 원문 복사" onNotice={onError} />}
-    </div>
     {markdown
       ? <div className={'body md ' + reading} data-selection-task={task.kind!=='note'&&event.kind==='assistant'?task.id:undefined} data-selection-event={event.id}><Markdown sections text={String(p.text ?? '')} emoji={!p.request} mentions={event.kind === 'user'} taskId={task.id} onLocalLink={open} onNotice={onError} /></div>
       : event.kind === 'approval'
@@ -185,9 +192,9 @@ function ThreadReferencesInner({ navigation, visible, expanded, onExpand, task, 
   const entries = useMemo(() => referenceOrder({ ids, files, order }), [ids, files, order]);
   const moveFile = useCallback((href: string, direction: -1 | 1) => onMove({ kind: 'file', href }, direction), [onMove]);
   const focusedLink = fileFocus ? documentLinkKey(fileFocus.href) : undefined;
-  return <ReadingPane visible={visible} label="고정한 글" feedRef={feed}
+  return <ReadingPane className="pinned-pane" visible={visible} label="고정한 글" feedRef={feed}
     toolbar={query!==null&&<ReferenceSearch feed={feed} query={query} change={setQuery} close={closeSearch}/>} header={<>
-      <div><h2><Bookmark /> 고정한 글·문서 <span>{entries.length}</span></h2><p>{task.project_name}#{task.seq}</p></div>
+      <div><h2><Bookmark /> 고정한 글·문서 <span>{entries.length}</span></h2><p title={`${task.project_name}#${task.seq}`}>{task.project_name}#{task.seq}</p></div>
       <button className="icon-btn" aria-label="고정창 검색" title="고정창 검색 (⌘F / Ctrl+F)" aria-keyshortcuts="Meta+F Control+F" onClick={openSearch}><Search/></button>
       {entries.length > 1 && <span className="reference-navigation" onPointerDown={rememberFocus}>
         <button className="icon-btn" aria-label="이전 고정 항목" aria-keyshortcuts="[" title="이전 고정 항목 ([)" onClick={()=>step(-1)}><ChevronUp/></button>
@@ -205,14 +212,17 @@ function ThreadReferencesInner({ navigation, visible, expanded, onExpand, task, 
           focusRevision={fileFocus && focusedLink === documentLinkKey(entry.href) ? fileFocus.revision : 0}
           first={first} last={last} onMove={moveFile} onResolve={onResolveFile} onRemove={onRemoveFile} onError={onError}/>;
         const id = entry.id;
+        const original = originals.get(id);
         const actions = {first, last, onMove: (direction: -1 | 1) => onMove(entry, direction), onReveal: () => onReveal(id), onRemove: () => onRemove(id)};
         return <ReferenceSection className="reference-card" key={`event:${id}`} data-reference={id} visible={visible} actions={actions}>
-        <div className="reference-tools"><span>{index + 1}</span><span className="spacer" />
+        <div className="reference-tools"><span>{index + 1}</span>
+          {original && <ReferenceAuthor event={original} task={task} onError={onError} />}
+          <span className="spacer" />
           <ReferenceMoveButtons first={first} last={last} onMove={actions.onMove} />
           <button className="icon-btn" title="스레드에서 원문 보기" aria-label={`고정한 글 ${index + 1} 원문 보기`} onClick={actions.onReveal}><ArrowUpRight /></button>
           <button className="icon-btn" title="고정 해제" aria-label={`고정한 글 ${index + 1} 해제`} onClick={actions.onRemove}><X /></button>
         </div>
-        {originals.has(id) ? <ReferenceBody searching={searching} visible={visible} event={originals.get(id)!} task={task} onError={onError} />
+        {original ? <ReferenceBody searching={searching} visible={visible} event={original} task={task} onError={onError} />
           : <p className="empty">{absent.has(id) ? <>원문을 찾을 수 없습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></> : error ? '불러오기를 다시 시도해 주세요.' : '원문을 불러오는 중…'}</p>}
       </ReferenceSection>; })}
   </ReadingPane>;

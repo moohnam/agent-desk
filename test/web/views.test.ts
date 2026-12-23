@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { filterLabel } from "../../web/src/layout.ts";
 import { applyOrder, defaultColumn, viewColumnLimit, viewColumns, VIEW_MAX } from '../../web/src/views.ts';
 import type { Project, TaskView } from '../../web/src/types.ts';
 
@@ -58,4 +59,18 @@ test('every view defaults to its first populated column, waiting for earlier fee
   }
   assert.equal(defaultColumn([], () => true), null);
   assert.equal(defaultColumn([{ id: 'empty', posts: [] }], () => true), null);
+});
+
+test('column labels keep unique filters and status without repeating the title', () => {
+  const byId = new Map(projects.map(p => [p.id, p]));
+  const project = cols('project')[0]!;
+  const task = cols('task')[0]!;
+  assert.equal(filterLabel(project, byId, tasks), '');
+  assert.equal(filterLabel({...project, byTask:true}, byId, tasks), '작업별');
+  assert.equal(filterLabel({...project, title:'나중에'}, byId, tasks), '@' + project.title);
+  assert.equal(filterLabel(task, byId, tasks), '완료');
+  assert.equal(filterLabel({...task, byTask:true}, byId, tasks), '완료 · 작업별');
+  assert.equal(filterLabel({...task, title:'관심 작업'}, byId, tasks), task.title.split(' ')[0] + ' · 완료');
+  assert.equal(filterLabel({...task, note:'직접 지정한 안내'}, byId, tasks), '직접 지정한 안내');
+  assert.equal(filterLabel({...task, title:'전체', filter:{}}, byId, tasks), '');
 });

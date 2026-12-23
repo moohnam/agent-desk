@@ -29,7 +29,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       if(url.pathname==='/api/prompt-templates')body={revision:'initial',items:[]};
       if(url.pathname.endsWith('/account-profiles'))body={requestId:'profiles-test'};
       if(url.pathname==='/api/account-profiles/profiles-test')body={requestId:'profiles-test',view:{profiles:[],defaultId:null,selectedId:null}};
-      if(url.pathname==='/api/state') body={...body,tasks:body.tasks.map(t=>({...t,runner_id:'test-runner',runner_connected:false,source:'app'}))};
+      if(url.pathname==='/api/state') body={...body,projects:[...body.projects,...Array.from({length:20},(_,i)=>({...body.projects[0],id:"extra"+i,name:"extra"+i})),{...body.projects[0],id:'second',name:'대상'}],tasks:body.tasks.map(t=>({...t,runner_id:'test-runner',runner_connected:false,source:'app'}))};
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){const older=url.searchParams.has('before');if(older)earlierRequests++;body={events:older?earlier:data.data[9],more:hasHistory&&!older};
         if(long&&!older)body={events:Array.from({length:30},(_,i)=>({...data.data[9][0],id:901+i})),more:true};
         if(probe&&older){
@@ -53,7 +53,118 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.waitForSelector('[data-post]');await page.keyboard.press('r');
     await page.waitForSelector('.thread-filter');
     await page.waitForSelector('.thread-content > article[data-post="901"]');
-    assert.ok(await page.$('.thread-head .meta [title^="러너 ID"] + .thread-filter'));
+    const detail = '.compact-thread .thread-details-toggle';
+    const meta = '.compact-thread .meta';
+    assert.ok(await page.$('.thread-actions .thread-filter'));
+    assert.equal(await page.$eval(meta,e=>e.hidden),true);
+    const top = await page.$eval('.thread-feed',e=>e.getBoundingClientRect().top);
+    await page.click(detail);
+    await page.waitForSelector(meta+' [title^="러너 ID"]',{visible:true});
+    assert.equal(await page.$eval('.thread-feed',e=>e.getBoundingClientRect().top),top);
+    await page.setViewport({width:1200,height:340});
+    assert.ok(await page.$eval(meta,e=>e.scrollWidth<=e.clientWidth));
+    await page.setViewport({width:1200,height:900});
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$eval(meta,e=>e.hidden),true);
+    await page.click(detail);
+    await page.click('.reply-box textarea');
+    assert.equal(await page.$eval(meta,e=>e.hidden),true);
+    const buttonPosition = () => page.$eval('.inline-reply', box => {
+      const button = box.querySelector('.reply-tools .primary').getBoundingClientRect();
+      const rect = box.getBoundingClientRect();
+      const icon = box.querySelector('.primary svg')?.getBoundingClientRect();
+      return { height:rect.height, bottom:rect.bottom-button.bottom, clip:box.querySelector(".attach").getBoundingClientRect().bottom, right:rect.right-button.right,
+        positioned:!icon || Math.abs(icon.top+icon.bottom-button.top-button.bottom)<1 };
+    });
+    const initial = await buttonPosition();
+    assert.equal(await page.$eval('.inline-reply textarea',el=>el.rows),1);
+    await page.keyboard.type('first');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('second');
+    assert.deepEqual(await buttonPosition(),initial);
+    await page.$eval('.reply-box textarea',el=>el.select());
+    await page.keyboard.press('Backspace');
+    const field = '.inline-reply textarea';
+    const key = await page.evaluate(()=> /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter');
+    const placeholder = await page.$eval(field,el=>el.placeholder);
+    assert.equal(placeholder,key);
+    assert.equal(await page.$('.inline-reply .primary kbd'),null);
+    for (const value of ['on','off']) {
+      await page.evaluate(newValue=>{
+        const key='agent-desk.enter-sends';
+        localStorage.setItem(key,newValue);
+        window.dispatchEvent(new StorageEvent('storage',{key,newValue}));
+      },value);
+      await page.waitForFunction((s,v)=>document.querySelector(s)?.placeholder===v,{},field,value==='on'?'Enter':key);
+    }
+    await page.type('.reply-box textarea','#later {+5m} test');
+    await page.waitForSelector('.inline-reply .primary[aria-label="예약"]');
+    assert.ok((await buttonPosition()).positioned);
+    await page.focus('.reply-box textarea');
+    await page.keyboard.press('End');
+    for (const c of '#later {+5m} test') await page.keyboard.press('Backspace');
+    await page.focus('.inline-reply .compose-height-grip');
+    for (let i=0; i<5; i++) await page.keyboard.press('ArrowUp');
+    const enlarged = await buttonPosition();
+    assert.ok(enlarged.height > initial.height);
+    assert.ok(initial.positioned && enlarged.positioned);
+    assert.equal(enlarged.bottom,initial.bottom);
+    assert.equal(enlarged.clip,initial.clip);
+    assert.equal(enlarged.right,initial.right);
+    assert.ok(enlarged.bottom >= 0 && enlarged.bottom <= 10);
+    await page.keyboard.press('Home');
+    await page.click('.reply-box textarea');
+    await page.setViewport({width:1200,height:480});
+    await page.focus('.inline-reply .compose-height-grip');
+    for (let i=0; i<16; i++) await page.keyboard.press('ArrowUp');
+    await page.focus('.reply-box textarea');
+    await page.keyboard.type('@');
+    await page.waitForSelector('.inline-reply .opt.on');
+    assert.ok(await page.$eval('.inline-reply .opt.on',opt=>{
+      const r=opt.getBoundingClientRect();
+      return opt.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }));
+    await page.keyboard.press('Escape');
+    await page.focus('.reply-box textarea');
+    await page.keyboard.press('Backspace');
+    await page.focus('.inline-reply .compose-height-grip');
+    await page.keyboard.press('Home');
+    await page.setViewport({width:1200,height:900});
+    await page.click('.reply-box textarea');
+    const bridge = await readFile(new URL('../../desktop/src-tauri/src/thread_windows.js',import.meta.url),'utf8');
+    await page.evaluate(()=>{window.drags=0;window.__TAURI__={core:{invoke:async(_,args)=>{if(args.action==='dragToolbar') window.drags++;}}};});
+    await page.addScriptTag({content:bridge.replace('__DESK_CONFIGURATION__',JSON.stringify({hub:page.url(),tasks:[],compactTitle:true}))});
+    await page.click('.topbar',{offset:{x:78,y:22}});
+    assert.equal(await page.evaluate(()=>window.drags),1);
+    await page.click('.topbar .chip.zero');
+    assert.equal(await page.evaluate(()=>window.drags),1);
+
+    for(const width of [1500,800,1200]){
+      await page.setViewport({width,height:900});
+      await page.waitForFunction(w=>innerWidth===w && document.querySelector('.compact-thread')?.clientWidth>0,{},width);
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+      assert.ok(await page.$eval('.compact-thread',e=>e.scrollWidth<=e.clientWidth && e.offsetHeight<=44));
+      assert.ok(await page.$eval('.topbar',bar=>bar.querySelector('button').getBoundingClientRect().left>=80 && bar.scrollWidth<=bar.clientWidth));
+    }
+    await page.setViewport({width:1200,height:500});
+    await page.click('.thread-head [aria-label="컬럼 메뉴"]');
+    await page.waitForSelector('.menu [aria-label="프로젝트로 이동"]');
+    await page.waitForFunction(()=>{
+      const menu=document.querySelector('.menu');
+      menu.scrollTop=menu.scrollHeight;
+      return menu.lastElementChild.getBoundingClientRect().bottom <= innerHeight;
+    });
+    await page.keyboard.press('Escape');
+    await page.setViewport({width:1200,height:900});
+    await page.evaluate(()=>document.documentElement.classList.remove('mac-toolbar'));
+    assert.equal(await page.$('.thread-head [aria-label="프로젝트로 이동"]'),null);
+    await page.click('.thread-head [aria-label="컬럼 메뉴"]');
+    await page.waitForSelector('.menu [aria-label="프로젝트로 이동"]');
+    await page.click('.menu [aria-label="프로젝트로 이동"]');
+    await page.waitForSelector('.thread-move');
+    assert.equal(await page.$('.menu [aria-label="프로젝트로 이동"]'),null);
+    await page.click('.thread-move > button[type="button"]');
+    await page.waitForSelector('.thread-move',{hidden:true});
     assert.equal(await page.$('.thread-filter [role=status]'),null);
     assert.deepEqual(await page.$$eval('.thread-filter option',options=>options.map(o=>o.textContent)),['전체','내 질문','첨부 자료']);
     await page.$eval('.thread-feed',e=>e.focus());

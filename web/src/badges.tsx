@@ -1,10 +1,11 @@
 import type { MouseEventHandler } from 'react';
-import { CircleAlert, LoaderCircle, MessageCircleQuestion, Pause, PenLine } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleDashed, Clock, FileText, Layers, LoaderCircle, Terminal, MessageCircleQuestion, Pause, PenLine } from 'lucide-react';
 import { inBackground, stalledMinutes, statusLabel } from './format.ts';
 import type { TaskView } from './types.ts';
 
 /** Marks a task holding unsent text in its reply or answer box. */
-export function DraftBadge() {
+export function DraftBadge({ iconOnly = false }: { iconOnly?: boolean }) {
+  if (iconOnly) return <span className="draft-badge" role="img" aria-label="작성 중" title="작성 중 · 이 기기에 저장한 미전송 메시지가 있습니다"><PenLine aria-hidden="true" /></span>;
   return <span className="draft-badge" title="전송하지 않은 메시지가 있습니다 (이 기기에 저장됨)"><PenLine /> 작성 중</span>;
 }
 
@@ -28,7 +29,21 @@ export function Chip({ kind, n, label, detail, hint, title, onClick, onMouseDown
 }
 
 /** The status badge, or "응답 없음 N분" for a running app task that has gone quiet. */
-export function StatusBadge({ task, now }: { task: TaskView; now: number }) {
+export function StatusBadge({ task, now, iconOnly = false }: { task: TaskView; now: number; iconOnly?: boolean }) {
+  if (iconOnly) {
+    const note = task.kind === 'note';
+    const idle = note ? null : stalledMinutes(task, now);
+    const background = !note && inBackground(task) ? task.background : undefined;
+    const pending = (task.status === 'done' || task.status === 'idle') && task.request_wait;
+    const Icon = note ? FileText : idle != null ? Pause : background ? (background.some(b => b.state === 'unknown') ? CircleAlert : Layers)
+      : pending ? Clock : { running: LoaderCircle, waiting: MessageCircleQuestion, error: CircleAlert, done: CircleCheck, idle: CircleDashed }[task.status];
+    const label = note ? '메모' : idle != null ? `응답 없음 ${idle}분` : background ? `${statusLabel(task)} ${background.length}개` : statusLabel(task);
+    const kind = note ? '' : idle != null ? 'stalled' : background ? 'running' : pending ? 'waiting' : task.status;
+    return <span className={`badge ${kind}`} role="img" aria-label={label}
+      title={[label, ...(background ?? []).map(b => b.description)].join('\n')}>
+      <Icon aria-hidden="true" />{idle != null ? <span className="elapsed">{idle}분</span> : background?.length}
+    </span>;
+  }
   if (task.kind === 'note') return <span className="badge">메모</span>;
   const idle = stalledMinutes(task, now);
   if (idle != null) {
@@ -43,6 +58,7 @@ export function StatusBadge({ task, now }: { task: TaskView; now: number }) {
   return <span className={`badge ${task.status}`}>{statusLabel(task)}</span>;
 }
 
-export function TerminalBadge() {
+export function TerminalBadge({ iconOnly = false }: { iconOnly?: boolean }) {
+  if (iconOnly) return <span className="badge term" role="img" aria-label="터미널" title="터미널 세션 · 앱에서는 질문에만 답할 수 있습니다"><Terminal aria-hidden="true" /></span>;
   return <span className="badge term" title="터미널에서 실행 중인 세션이 MCP로 붙었습니다. 앱에서는 질문에만 답할 수 있습니다.">터미널</span>;
 }

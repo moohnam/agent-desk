@@ -6,16 +6,16 @@ import { remoteLocation } from '../../shared/remote.ts';
 import { replaceFieldText } from './emacsKeys.ts';
 import {pathToken,usePathCompletion} from './pathCompletion.ts';
 import { Select } from './Select.tsx';
-import { imeKey } from './keys.ts';
+import { imeKey, isEditingTarget } from './keys.ts';
 import { composeEnterAction } from './composeSubmit.ts';
 import { useEnterSends } from './booleanSetting.ts';
 import { EditorInput, editorText, inputElement, type DeskInput } from './EditorInput.tsx';
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
-import { ArrowDown, ArrowUp, Paperclip, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpToLine, Paperclip, Square, X } from 'lucide-react';
 import { createPortal, flushSync } from 'react-dom';
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
 import {
   DEFAULT_ENGINE, DEFAULT_MODE, DELIVERY_LABEL, ENGINE_INFO, ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, TAG_HELP, effortNote, modelEngine,
   modelHelpOf, modelProblem, modelTagsOf, parseCompose, parseComposeTarget, parseNoteCompose, wantedEngine, type Delivery, type Effort, type EngineName, type ModelName,
@@ -170,13 +170,13 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
     const style = getComputedStyle(input), line = parseFloat(style.lineHeight);
     if (!Number.isFinite(line) || line <= 0) return;
     const inset = [style.paddingTop, style.paddingBottom, style.borderTopWidth, style.borderBottomWidth].reduce((total, value) => total + parseFloat(value), 0);
-    const visible = Math.max(2, Math.round((input.offsetHeight - inset) / line));
+    const visible = Math.max(Math.min(2,defaultRows), Math.round((input.offsetHeight - inset) / line));
     const maxRows = Math.max(2, Math.floor((Math.min(620, window.innerHeight / 2) - inset) / line));
     return { visible, maxRows, line };
   };
   const drag = useRef<{ pointer: number; x: number; y: number; size: NonNullable<ReturnType<typeof measure>>; moved: boolean } | null>(null);
   const lastTap = useRef<{ time: number; pointerType: string } | null>(null);
-  const resize = (next: number, max: number) => changeRows(Math.max(2, Math.min(next, max)));
+  const resize = (next: number, max: number) => changeRows(defaultRows === 1 && next <= 1 ? undefined : Math.max(2, Math.min(next, max)));
   const resizeBy = ({ visible, maxRows, line }: NonNullable<ReturnType<typeof measure>>, dy: number) =>
     resize(visible + Math.round(dy / line * (resizeFrom === 'top' ? -1 : 1)), maxRows);
   const grip = <button type="button" className="compose-height-grip" aria-controls={id}
@@ -228,7 +228,7 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, inlineReply = false, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange }: {
   value: string; onChange: (v: string) => void; onSubmit: (queuedShortcut?: boolean) => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
@@ -238,7 +238,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   projects: Project[]; tasks: TaskView[]; mentions: Mentions; placeholder: string; rows: number; source?:string; runnerId?:string; completionTask?:TaskView; completionProject?:Project;
   resizeFrom?: 'top' | 'bottom';
   onBeforeResize?: () => (() => void) | undefined;
-  emojiEnabled?: boolean; completionSlot?: HTMLDivElement | null; imageDraft?: string; imageDisabled?: boolean; onImageEdit?: () => void;
+  emojiEnabled?: boolean; inlineReply?: boolean; completionSlot?: HTMLDivElement | null; imageDraft?: string; imageDisabled?: boolean; onImageEdit?: () => void;
 }) {
   const value = editorText(draft);
   const enterSends = useEnterSends();
@@ -304,7 +304,25 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     const options = list.current;
     const active = options?.querySelector<HTMLElement>('.opt.on');
     if (!options || !active) return;
-    if (!horizontal) { active.scrollIntoView({block:'nearest'}); return; }
+    if (!horizontal) {
+      const box = options.closest('.inline-reply')?.closest('.reply-box');
+      const popup = options.parentElement;
+      if (!box || !popup) { active.scrollIntoView({block:'nearest'}); return; }
+      const toolbar = document.querySelector('.topbar');
+      const fit = () => {
+        const top = toolbar?.getBoundingClientRect().bottom ?? 0;
+        const bounds = popup.getBoundingClientRect();
+        const chromeHeight = bounds.height - options.getBoundingClientRect().height;
+        options.style.setProperty('--available-height', Math.max(0, bounds.bottom - top - chromeHeight) + 'px');
+        active.scrollIntoView({block:'nearest'});
+      };
+      const observer = new ResizeObserver(fit);
+      observer.observe(box);
+      if (toolbar) observer.observe(toolbar);
+      window.addEventListener('resize', fit);
+      fit();
+      return () => { observer.disconnect(); window.removeEventListener('resize', fit); };
+    }
     const reveal = () => {
       const item = active.getBoundingClientRect(), bounds = options.getBoundingClientRect();
       if (item.left < bounds.left) options.scrollLeft += item.left - bounds.left;
@@ -379,7 +397,9 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
   return (
     <ResizableEditor inputRef={inputRef} rows={rows} resizeFrom={resizeFrom} heightKind={mentions === 'route' ? 'compose' : 'reply'} onBeforeResize={onBeforeResize}>{({ id, rows }) => (
-    <div className={`cmp-field${files.over ? ' drop-over' : ''}`} {...browserDrop} onPasteCapture={event => {
+    <div className={`cmp-field${inlineReply && rows > 1 ? ' multiline' : ''}${files.over ? ' drop-over' : ''}`} {...browserDrop}
+      onClick={e => { if (inlineReply && e.target === e.currentTarget) inputRef.current?.focus(); }}
+      onPasteCapture={event => {
       if (!imageDraft) return;
       const data = event.clipboardData;
       const itemFiles = [...data.items].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => !!file);
@@ -440,10 +460,10 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
           if (e.key === 'Escape' && mode.leave && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); }
         }} />
       {pasteError && <div className="upload-note warn" role="alert">{pasteError}</div>}
-      {!app && (
+      {(!app || inlineReply) && (
         <>
           <button type="button" className="attach" title={imageDraft ? "파일 첨부: 이미지는 첨부 목록에, 일반 파일은 경로로 넣습니다" : "파일 첨부: 허브에 올리고 경로를 넣습니다"}
-            aria-label="파일 첨부" onClick={() => picker.current?.click()}><Paperclip /></button>
+            aria-label="파일 첨부" onClick={() => picker.current?.click()}><Paperclip aria-hidden="true" /></button>
           <input ref={picker} type="file" multiple hidden
             onChange={(e) => { void files.upload([...(e.target.files ?? [])]); e.target.value = ''; }} />
         </>
@@ -839,16 +859,19 @@ export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop
   }) {
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const fileUploads = useFileUploadBlock();
-  return <>
-    <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={queuedShortcut => { if (!fileUploads.blocked()) input.onSubmit(queuedShortcut); }} completionSlot={completionSlot} mentions="refer" rows={2} />
-    {children}
-    <div className="reply-tools">
+  const editor = <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={queuedShortcut => { if (!fileUploads.blocked()) input.onSubmit(queuedShortcut); }} completionSlot={completionSlot} mentions="refer" rows={input.inlineReply ? 1 : 2} />;
+  const SubmitIcon = input.inlineReply && (submitLabel === '전송' ? ArrowUp : submitLabel === '대기' ? ArrowUpToLine : null);
+  const tools = <div className="reply-tools">
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
-      {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={onStop}><Square /> <kbd>s</kbd></button>}
-      <button className="btn primary" disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{submitLabel}</button>
-      <SubmitShortcut />
-    </div>
+      {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
+      <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}</button>
+      {!input.inlineReply && <SubmitShortcut />}
+    </div>;
+  if (!input.inlineReply) return <>{editor}{children}{tools}</>;
+  return <>
+    <div className="inline-reply">{editor}{tools}</div>
+    {children}
   </>;
 }
 
@@ -860,7 +883,18 @@ function replyDraftText(draft: ReplyDraft | undefined | null) {
     ? `#${draft.pick}\n${text}` : text;
 }
 
-export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
+function subscribeEditorFocus(update: () => void) {
+  document.addEventListener('focusin', update);
+  document.addEventListener('focusout', update);
+  return () => {
+    document.removeEventListener('focusin', update);
+    document.removeEventListener('focusout', update);
+  };
+}
+const editorFocused = () => isEditingTarget(document.activeElement);
+
+export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
+  stopShortcutActive: boolean;
   task: TaskView; inputRef: RefObject<DeskInput | null>; onError: (msg: string) => void;
   /** For @mentions: naming another project or task lets this task's agent ask it (desk_request) without a card. */
   projects: Project[]; tasks: TaskView[];
@@ -872,6 +906,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   // Mounted per task (keyed by its id): the box restores the task's unsent reply and keeps it as a
   // draft until it is sent, across other threads and reloads.
   const answerTarget = useAnswerTarget(task.id);
+  const enterSends = useEnterSends();
+  const sendKey = enterSends ? 'Enter' : /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter';
   useEffect(() => {
     if (answerTarget) inputRef.current?.focus();
     const focus = (event: Event) => { if ((event as CustomEvent).detail?.taskId === task.id) inputRef.current?.focus(); };
@@ -919,6 +955,8 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   const problem = c.problem ?? modelProblem(fresh ? wantedEngine(c) ?? taskEngine : taskEngine, c);
   const content = !!(c.body || c.skills.length || images.images.length);
   const running = isRunning(task);
+  const editing = useSyncExternalStore(subscribeEditorFocus, editorFocused, () => false);
+  const sendHint = running ? `대기열에 추가 ${sendKey}${stopShortcutActive && !editing ? ' · 중단 s' : ''}` : sendKey;
   const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length || images.images.length) && !(branch && !content);
 
   const send = async (body: string, attempt?: NonNullable<typeof scheduledAttempt.current>):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
@@ -1053,10 +1091,9 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
         </ol>
       )}
       <AnswerDestination taskId={task.id} />
-      <div className="to"><b>@{name}</b>에게 전송 · {task.project_name}#{task.seq}</div>
-      <ReplyComposer attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+      <ReplyComposer inlineReply attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
-        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : running ? '실행 중… 현재 턴이 끝나면 메시지를 전송합니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '메시지 입력…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
+        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : sendHint}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>

@@ -1,6 +1,10 @@
 import { ASK_USER } from '../../shared/protocol.ts';
 import type { Approval, Post } from './types.ts';
 
+export function isEditingTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && (!!target.closest('input, textarea, select, [data-desk-input], [data-desk-select]') || !!(target as HTMLElement).isContentEditable);
+}
+
 /** Some WebKit IME confirmation events are marked only by the legacy key code. */
 export function imeKey(e: KeyboardEvent): boolean {
   return e.isComposing || e.keyCode === 229 || e.key === 'Process';

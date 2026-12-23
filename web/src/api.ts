@@ -257,14 +257,14 @@ async function feedCount(q:FeedQuery,signal?:AbortSignal,scope?:string,details=f
     let r:Response;
     try {r=await fetch(sourceBase(source.id)+'/feed/count?'+feedSearch(filter),{signal});}
     catch(error){
-      if (details && scope === undefined && source.id && !signal?.aborted) return;
+      if (details && scope === undefined && !signal?.aborted) return;
       if (!source.id && scope === undefined && !signal?.aborted) return empty;
       throw error;
     }
     if(!r.ok){
       if (scope===undefined && r.status>=500) {
-        if (!source.id) return empty;
         if (details) return;
+        if (!source.id) return empty;
       }
       throw Error('글 수를 불러오지 못했습니다');
     }

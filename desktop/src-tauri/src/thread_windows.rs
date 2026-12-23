@@ -179,6 +179,7 @@ impl ThreadWindows {
         include_str!("thread_windows.js").replace(
             "__DESK_CONFIGURATION__",
             &json!({
+                "compactTitle":cfg!(target_os = "macos") && label == "main",
                 "hub":self.hub.as_str(),"tasks":snapshot["tasks"],"thread":snapshot["thread"]
             })
             .to_string(),
@@ -358,6 +359,11 @@ pub(super) async fn desk_window_action(
         &window.url().map_err(|_| "창 주소를 확인하지 못했습니다")?,
     )?;
     match action.as_str() {
+        #[cfg(target_os = "macos")]
+        "dragToolbar" if window.label() == "main" => {
+            window.start_dragging().map_err(|error| error.to_string())?;
+            return Ok(Value::Null);
+        }
         "detach" => detach(&app, &windows, input)?,
         "openMain" => {
             validate_target(&input, false)?;
@@ -427,7 +433,19 @@ pub(super) fn create_window(
         WebviewUrl::External(hub.clone())
     };
     let script = format!("{}\n{}", crate::init_script(&hub), windows.script(label));
-    let window = WebviewWindowBuilder::new(app, label, url)
+    let builder = WebviewWindowBuilder::new(app, label, url);
+    #[cfg(target_os = "macos")]
+    let builder = if main && windows.native_capabilities {
+        builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            // Wry adds this inset to the button height, not the button origin.
+            // The native smoke test checks the center against the 44pt web toolbar.
+            .traffic_light_position(tauri::LogicalPosition::new(14.0, 24.0))
+    } else {
+        builder
+    };
+    let window = builder
         .title(if main {
             "Agent Desk"
         } else {

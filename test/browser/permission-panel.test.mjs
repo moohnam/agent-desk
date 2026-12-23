@@ -71,7 +71,14 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
    const button=await page.waitForFunction((selector,text)=>[...document.querySelectorAll(selector)].find(el=>el instanceof HTMLButtonElement&&el.textContent.includes(text)&&!el.matches(':disabled')&&el.checkVisibility({visibilityProperty:true})),{},selector,text);
    try{await button.asElement().click()}finally{await button.dispose()}
   };
-  await page.click('[aria-label="Whitelist"]');await page.waitForSelector('.permission-panel');
+  const openWhitelist=async()=>{
+    assert.equal(await page.$('.thread-head [aria-label="Whitelist"]'),null);
+    await page.click('.thread-head [aria-label="컬럼 메뉴"]');
+    await page.waitForSelector('.menu [aria-label="Whitelist"]');
+    await page.click('.menu [aria-label="Whitelist"]');
+    await page.waitForSelector('.menu [aria-label="Whitelist"]',{hidden:true});
+  };
+  await openWhitelist();await page.waitForSelector('.permission-panel');
   await page.waitForFunction(()=>!document.querySelector('.permission-panel').textContent.includes('불러오는 중'));
   if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:'tmp/whitelist-desktop.png'});
   const shrunk=await page.$eval('.thread-feed',e=>e.getBoundingClientRect().width);assert.ok(shrunk<before,{before,shrunk});
@@ -97,18 +104,18 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   assert.equal(await page.$eval('.thread-feed',e=>e.getBoundingClientRect().width),before);
   assert.equal(await page.$eval('.thread-feed',e=>e.scrollTop),await page.evaluate(()=>window.__scrollBefore));
   assert.equal(await page.$eval('.thread .reply-box textarea',e=>e.value),'보존할 초안');
-  await page.click('[aria-label="Whitelist"]');await page.waitForSelector('.permission-rule');
+  await openWhitelist();await page.waitForSelector('.permission-rule');
   await clickText('.permission-panel button','규칙 추가');
   await page.evaluate(async()=>{const state=await(await fetch('/api/state')).json();const current=document.querySelector('.thread').dataset.task;window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId:state.tasks.find(t=>t.id!==current).id}}))});
   await page.waitForSelector('[aria-modal=true]');await clickText('[aria-modal=true] button','계속 편집');assert.ok(await page.$('.permission-editor'));
   await page.click('[aria-label="Whitelist 닫기"]');await clickText('[aria-modal=true] button','버리고 이동');await page.waitForSelector('.permission-panel',{hidden:true});
-  await page.click('[aria-label="Whitelist"]');await clickText('.permission-panel button','규칙 추가');
+  await openWhitelist();await clickText('.permission-panel button','규칙 추가');
   const sameTask=await page.$eval('.thread',e=>e.dataset.task);
   await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),sameTask);
   await page.waitForSelector('[aria-modal=true]');await clickText('[aria-modal=true] button','버리고 이동');
   await page.waitForSelector('.permission-panel');await page.waitForSelector('.permission-editor',{hidden:true});
   await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('.permission-panel',{hidden:true});
-  await page.click('[aria-label="Whitelist"]');await page.waitForSelector('.permission-rule');
+  await openWhitelist();await page.waitForSelector('.permission-rule');
   const delayedResponse=page.waitForResponse(r=>r.headers()['x-fixture-delayed']==='1');holdNext=true;const started=new Promise(resolve=>{readStarted=resolve});await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await started;
   await clickText('.permission-rule button','수정');const input=await page.$('.permission-editor label input');await input.evaluate(e=>{e.focus();e.select()});await page.keyboard.press('Backspace');await input.type('git status --short');
   await clickText('.permission-body > .form-actions button','변경 저장');await page.waitForSelector('.permission-editor',{hidden:true}).catch(async()=>{throw Error(await page.$eval('.permission-panel',e=>e.textContent))});

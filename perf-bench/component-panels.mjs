@@ -31,6 +31,7 @@ export function componentFixture(scenario, mock) {
     async response(req,url) {
       const path=url.pathname;
       if(path==='/api/state') return {...mock(url),approvals};
+      if(scenario==='permission-rules' && req.method==='GET' && path==='/api/tasks/t0/mcp-consents') return [];
       if(path==='/api/tasks/t0/permission-rules' && scenario==='permission-rules') {
         if(req.method==='PUT') {
           const {rules:next}=await readBody(req);
@@ -184,7 +185,11 @@ export async function measureComponent(page,scenario,fixture) {
   }
   await page.click('section[data-col="c0"] [data-post]');
   if(scenario==='permission-rules') {
-    const open=()=>page.click('button[aria-label="Whitelist"]');
+    const open=async()=>{
+      await page.click('.thread-head [aria-label="컬럼 메뉴"]');
+      await page.waitForSelector('.menu [aria-label="Whitelist"]');
+      await page.click('.menu [aria-label="Whitelist"]');
+    };
     const openMs=await measurePanelStep(page,'rules',open);
     const editMs=await measurePanelStep(page,'edit',()=>page.click('.permission-rule button'));
     await page.locator('.permission-editor label input').fill('echo edited');

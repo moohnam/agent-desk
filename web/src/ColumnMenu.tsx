@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { focusMenuItem } from './ContextMenu.tsx';
 import { WIDTH_PRESETS } from './columns.ts';
 import type { ColumnDef } from './types.ts';
@@ -59,6 +59,15 @@ export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, acco
     window.addEventListener('keydown', key);
     return () => { window.removeEventListener('mousedown', down); window.removeEventListener('keydown', key); };
   }, [onClose, mobile, trigger]);
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    if (!menu || mobile) return;
+    const fit = () => menu.classList.toggle('scroll-menu', menu.scrollHeight > menu.clientHeight);
+    const observer = new ResizeObserver(fit);
+    observer.observe(menu);
+    fit();
+    return () => observer.disconnect();
+  }, [mobile, y]);
   const left = Math.max(8, Math.min(x - 236, window.innerWidth - 244));
   if (mobileThreadActions) return (
     <div ref={ref} className="menu mobile-thread-menu" role="menu" aria-label="스레드 더보기" style={{ left, top: y + 4 }}>
@@ -67,7 +76,7 @@ export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, acco
     </div>
   );
   return (
-    <div ref={ref} className="menu" role="menu" style={{ left, top: y + 4 }}>
+    <div ref={ref} className="menu" role="menu" style={{ left, top: y + 4, maxHeight: `calc(100dvh - ${y + 12}px)` }}>
       <div className="lbl"><span>컬럼 폭</span><span className="mono">{width}px</span></div>
       <div className="seg">
         {WIDTH_PRESETS.map((p) => (
