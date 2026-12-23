@@ -8,7 +8,7 @@ export const scheduledReplyHint = '#later {시각}과 #repeat {간격}은 스레
 export const scheduledReplyPlainText = '예약할 메시지는 본문으로 작성해 주세요. 스킬·외부 조회·실행 설정 태그는 일반 메시지에서 사용할 수 있습니다';
 
 export type Repeat = { every: string; count?: number; until?: string };
-export type ScheduleTime = string | { at:string; repeat:Repeat };
+export type ScheduleTime = string | { at:string; repeat:Repeat; catchUp?:true };
 export type Series = Repeat & { sent:number; paused?:boolean };
 
 export function durationMinutes(value: string) {
@@ -39,17 +39,17 @@ const validTime=(ms:number)=>Number.isFinite(ms) && ms<253402300800000;
 export function resolveSchedule(value:unknown, now:number) {
   if (typeof value==='string') return {instant:instant(value),immediate:false,repeat:undefined};
   if (!value || typeof value!=='object') return;
-  const {at,repeat:raw}=value as Exclude<ScheduleTime,string>;
-  const immediate=at==='now';
-  const first=immediate?now:instant(at);
+  const {at,repeat:raw,catchUp}=value as Exclude<ScheduleTime,string>;
+  const first=at==='now'?now:instant(at);
+  const immediate=at==='now'||(catchUp===true&&first<=now);
   let rule=raw;
-  if(immediate && typeof raw?.until==='string' && raw.until.startsWith('+')){
+  if(at==='now' && typeof raw?.until==='string' && raw.until.startsWith('+')){
     const end=first+durationMinutes(raw.until)*60000;
     if(!validTime(end))return;
     rule={...raw,until:new Date(end).toISOString()};
   }
   const repeat=parseRepeat(rule,first);
-  if(repeat)return {instant:first,immediate,repeat};
+  if(repeat && (!repeat.until || instant(repeat.until)>=now))return {instant:first,immediate,repeat};
 }
 
 function instant(value: unknown) {
@@ -60,7 +60,7 @@ function instant(value: unknown) {
 
 /** Resolve a typed schedule only on the authoring device. Servers receive the UTC instant. */
 export function parseScheduledReply(text: string, now = Date.now()):
-  { text: string; at: string; relativeMinutes?: number; repeat?: Repeat; clockStart?:true; immediate?:true; relativeEnd?:string } | { error: string } | undefined {
+  { text: string; at: string; relativeMinutes?: number; repeat?: Repeat; adjusted?:true;clockStart?:true; immediate?:true; relativeEnd?:string } | { error: string } | undefined {
   if (!scheduleStart.test(text)) return undefined;
   text = normalizeTagInput(text);
   try { return parseMarkedReply(text, now); }
@@ -91,20 +91,19 @@ function parseMarkedReply(text: string, now: number) {
   const spec=input[2];
   if (input[1].toLowerCase()==='repeat') {
     const invalid={error:'반복 간격과 종료 조건을 확인하세요. 예: #repeat {+1h:5} 또는 #repeat {+1h:~+8h}'};
-    const match=/^(now|(?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2})?(\+\d+[mhdw])(?::(~[^@]+|[1-9]\d{0,5}))?(?:@(.+))?$/i.exec(spec);
+    const match=/^(now|(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?Z?|\d{2}:\d{2}))?(\+\d+[mhdw])(?::(~[^@]+|[1-9]\d{0,5}))?$/i.exec(spec);
     if (!match) return invalid;
-    const [,start,every,end,anchor]=match;
-    if(start && anchor)return invalid;
+    const [,start,every,end]=match;
     const immediate=start?.toLowerCase()==='now';
     const step=durationMinutes(every)*60000;
     let first=base+step;
-    if(anchor){
-      first=wallInstant(anchor);
-      if(first<=now)first+=(Math.floor((now-first)/step)+1)*step;
-    }else if(immediate)first=now;
+    let adjusted=false;
+    if(immediate)first=now;
     else if(start){
       first=start.length===5?clockInstant(start,now,false):wallInstant(start);
-      if(first<=now)return {error:'시작 시각은 현재보다 나중이어야 합니다'};
+      if(first<=now){
+        adjusted=true;
+      }
     }
     if(!validTime(first))return invalid;
     const rule:Repeat={every:every.toLowerCase()};
@@ -114,13 +113,14 @@ function parseMarkedReply(text: string, now: number) {
         : /^\d{2}:\d{2}$/.test(target) ? clockInstant(target,first,true)
         : wallInstant(/^\d{4}-\d\d-\d\d$/.test(target)?target+' 23:59:59.999':target);
       if (!validTime(time)) return invalid;
-      if (time<first) return {error:'종료 시각까지 전송할 회차가 없습니다'};
+      if (time<first || time<now) return {error:'종료 시각까지 전송할 회차가 없습니다'};
       rule.until=new Date(time).toISOString();
     } else if (end) rule.count=Number(end);
     const repeat=parseRepeat(rule,first);
     if (!repeat) return invalid;
     return {text:body,at:new Date(first).toISOString(),repeat,
       ...(start?.length===5?{clockStart:true as const}:{}),
+      ...(adjusted?{adjusted:true as const}:{}),
       ...(immediate?{immediate:true as const,...(end?.startsWith('~+')?{relativeEnd:end.slice(1)}:{})}:{})};
   }
   const minutes=durationMinutes(spec);
@@ -132,9 +132,9 @@ function parseMarkedReply(text: string, now: number) {
   return {text:body,at:new Date(time).toISOString()};
 }
 
-export function scheduleTime(value:{at:string;repeat?:Repeat;immediate?:true;relativeEnd?:string}):ScheduleTime {
+export function scheduleTime(value:{at:string;repeat?:Repeat;immediate?:true;adjusted?:true;relativeEnd?:string}):ScheduleTime {
   if(!value.repeat)return value.at;
-  if(!value.immediate)return {at:value.at,repeat:value.repeat};
+  if(!value.immediate)return {at:value.at,repeat:value.repeat,...(value.adjusted?{catchUp:true as const}:{})};
   return {at:'now',repeat:value.relativeEnd?{...value.repeat,until:value.relativeEnd}:value.repeat};
 }
 
@@ -169,12 +169,17 @@ function wallInstant(spec:string) {
   return date.getTime();
 }
 
-export function scheduledReplyDraft(at: string, text: string) {
+export function scheduledReplyDraft(at: string, text: string, repeat?: Series) {
   const date = new Date(at);
   const pad = (n: number) => String(n).padStart(2, '0');
   const day = [String(date.getFullYear()).padStart(4, '0'), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
   const clock = [date.getHours(), date.getMinutes(), ...(date.getSeconds() ? [date.getSeconds()] : [])].map(pad).join(':');
   const wallTime = new Date(`${day}T${clock}`);
   const atDraft = wallTime.getTime() === date.getTime() ? `${day} ${clock}` : date.toISOString().replace('T', ' ').replace('.000Z', 'Z');
+  if (repeat) {
+    const end = repeat.until ? ':~' + repeat.until.replace('T', ' ')
+      : repeat.count ? ':' + (repeat.count - repeat.sent) : '';
+    return `#repeat {${atDraft}${repeat.every}${end}} ${text}`;
+  }
   return `#later {${atDraft}} ${text}`;
 }

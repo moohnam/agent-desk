@@ -874,7 +874,7 @@ export class Hub extends DeskCore {
     const q: ScheduledReply = { ...(repeat && {repeat:{...repeat,sent:0}}), async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, id: randomUUID(), task_id: taskId, session_id: session.id, text: body, created_at: now(), scheduled_at: new Date(instant).toISOString(), request_local_mentions: this.requests.localMentionBindings(body), ...(requestMentions && {request_mentions:requestMentions}) };
     const queuedId=this.atomic(()=>{
       this.store.scheduleReply(q);
-      const id=immediate?this.releaseSeries(q,instant,true):q.id;
+      const id=immediate?this.releaseSeries(q,Date.now(),true):q.id;
       this.publishTask(taskId);
       this.afterCommit(()=>{
         this.armScheduledReplies();

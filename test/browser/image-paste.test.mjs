@@ -9,7 +9,7 @@ let browser;
 const PIXEL='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 before(async()=>{browser=await puppeteer.launch({timeout:45000,executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--host-resolver-rules=MAP desk.test 127.0.0.1','--no-proxy-server',...(process.platform==='linux'?['--no-sandbox']:[])]});},{timeout:60000});
 after(async()=>{await browser?.close();});
-async function fixture(mode='emacs', insecure=false, sentText) {
+async function fixture(mode='emacs', insecure=false, sentText, queued) {
   const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),uploads=[],previews=[],sends=[],promotes=[],scheduled=[],control={holdMessages:false,finishMessages:[],recordSent:false};
   if(sentText) for(const events of data.data) for(const event of events) if(event.kind==='user') event.payload.text=sentText;
   const server=createServer(async(req,res)=>{
@@ -20,7 +20,7 @@ async function fixture(mode='emacs', insecure=false, sentText) {
     if(req.method==='POST'&&url.pathname.endsWith('/scheduled-replies')){let raw='';for await(const chunk of req)raw+=chunk;scheduled.push({body:JSON.parse(raw),id:req.headers['x-desk-operation-id']});res.writeHead(scheduled.length<3?503:200,{'content-type':'application/json'}).end(JSON.stringify(scheduled.length<3?{error:'retry'}:{task_id:url.pathname.split('/')[3],queued_id:'scheduled-1'}));return;}
     if(req.method==='POST'&&url.pathname.includes('/queue/')){promotes.push(url.pathname);res.writeHead(200,{'content-type':'application/json'}).end('{}');return;}
     if(req.method==='POST'&&(url.pathname==='/api/compose'||url.pathname.endsWith('/messages'))){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));if(control.recordSent)data.data[0].push({...data.data[0][0],id:1000,ts:new Date().toISOString(),payload:{text:JSON.parse(raw).text}});const finish=()=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(url.pathname==='/api/compose'?data(new URL('http://x/api/state')).tasks[0]:{task_id:url.pathname.split('/')[3],queued_id:'queued-1'}));if(control.holdMessages)control.finishMessages.push(finish);else finish();return;}
-    if(url.pathname.startsWith('/api/')){let body=data(url)??[];if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,source:'app',status:'running',runner_id:'local'}))};if(url.pathname.endsWith('/events'))body={events:[],more:false};res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;}
+    if(url.pathname.startsWith('/api/')){let body=data(url)??[];if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,source:'app',status:'running',runner_id:'local',...(queued?{queued}:{})}))};if(url.pathname.endsWith('/events'))body={events:[],more:false};res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;}
     try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -704,4 +704,46 @@ test('repeat asks for confirmation if fewer slots remain than previewed',{timeou
     await wait(()=>f.scheduled.length===1);
     assert.equal(f.scheduled[0].body.scheduled_at.at,'2026-12-22T10:02:01.000Z');
   } finally {await f.close();}
+});
+
+for (const mode of ['emacs','vim']) test(`repeat edit uses public syntax and preserves schedule (${mode})`,{timeout:30000},async()=>{
+ const at='2029-12-25T01:02:03.456Z';
+ const f=await fixture(mode,false,undefined,[{id:'repeat-edit',text:'inspect',scheduled_at:at,repeat:{every:'+1d',count:5,sent:2}}]);
+ try{
+   await f.page.click('.cmp-head [aria-label="닫기"]');
+   await f.page.keyboard.press('r');
+   await f.page.waitForSelector('.queued [title="대기열에서 빼서 입력창에서 고치기"]');
+   await f.page.click('.queued [title="대기열에서 빼서 입력창에서 고치기"]');
+   await f.page.waitForFunction(()=>{
+     const field=document.querySelector('.reply-box textarea, .reply-box .cm-content');
+     const text=field?.value??field?.textContent??'';
+     return text.startsWith('#repeat {2029-')&&!text.includes('@');
+   });
+   await f.page.click('.reply-tools .primary');
+   await wait(()=>f.scheduled.length>0);
+   assert.deepEqual(f.scheduled[0].body.scheduled_at,{at,repeat:{every:'+1d',count:3}});
+   assert.equal(f.scheduled[0].body.text,'inspect');
+   assert.equal(f.sends.length,0);
+   assert.deepEqual(f.errors,[]);
+ }finally{await f.close();}
+});
+
+test('repeat edit advances an elapsed slot and shows the new time before saving',{timeout:30000},async()=>{
+ const at='2029-12-25T01:02:00.000Z';
+ const f=await fixture('emacs',false,undefined,[{id:'repeat-edit',text:'inspect',scheduled_at:at,repeat:{every:'+1m',count:5,sent:2}}]);
+ try{
+   await f.page.evaluate(at=>Date.now=()=>Date.parse(at)-1000,at);
+   await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');
+   await f.page.waitForSelector('.queued [title="대기열에서 빼서 입력창에서 고치기"]');
+   await f.page.click('.queued [title="대기열에서 빼서 입력창에서 고치기"]');
+   await f.page.waitForFunction(()=>document.querySelector('.reply-box textarea')?.value.startsWith('#repeat'));
+   await f.page.evaluate(at=>Date.now=()=>Date.parse(at)+1000,at);
+   await f.page.click('.reply-tools .primary');
+   await f.page.waitForFunction(()=>document.querySelector('.reply-note')?.textContent.includes('지금 한 번 전송'));
+   assert.equal(f.scheduled.length,0);
+   await f.page.click('.reply-tools .primary');
+   await wait(()=>f.scheduled.length>0);
+   assert.deepEqual(f.scheduled[0].body.scheduled_at,{at:'2029-12-25T01:02:00.000Z',repeat:{every:'+1m',count:3},catchUp:true});
+   assert.deepEqual(f.errors,[]);
+ }finally{await f.close();}
 });
