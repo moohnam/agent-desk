@@ -163,6 +163,7 @@ export function App() {
   const [threadFocus, setThreadFocus] = useState<number | null>(detached?.postId ?? null);
   const openedThreadFrame = useRef<number | null>(null);
   const threadInteracted = useRef(false);
+  const answerFollow = useRef<{ task: string; anchor?: number } | null>(null);
   const readerSelection = useRef<number | null>(null);
   // A new object per call, so choosing the same index again still re-renders and counts as a choice.
   const [activeState, setActiveState] = useState({ i: 0 });
@@ -979,7 +980,7 @@ export function App() {
    * it (otherwise it stays where it is). `post`: start reading at that post's top; otherwise the
    * thread lands on its newest post. Reopening the open thread lands again.
    */
-  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean; main?: boolean; focus?: boolean } = {}) => {
+  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean; main?: boolean; focus?: boolean; answered?: boolean } = {}) => {
     if (hub.gone.has(taskId)) return;
     if(taskId!==threadTask&&guardPermission(()=>openThread(taskId,at)))return;
     if (detached && taskId !== detached.taskId) {
@@ -995,6 +996,7 @@ export function App() {
     if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
     threadInteracted.current = false;
+    answerFollow.current = at.answered ? { task: taskId } : null;
     readerSelection.current = null;
     questionFocus.current = null;
     const searchFrom = deckDefs.find((c) => c.id === searchOrigin.current && c.id !== SEARCH)?.id;
@@ -1236,6 +1238,7 @@ export function App() {
     // A live event can arrive before the history that holds the post to open at; wait for it.
     if (threadFocus != null && !target && !threadLoaded) return;
     if (!target) readerSelection.current = last.id;
+    if (answerFollow.current?.task === threadTask) answerFollow.current.anchor = last.id;
     select(THREAD, (target ?? last).id);
     if (target && messageWindow) setFlash(target.id);
     openedThreadFrame.current = requestAnimationFrame(() => {
@@ -1340,6 +1343,24 @@ export function App() {
     autoEarlier.current = oldest;
     loadEarlier();
   }, [threadFilter, threadLoaded, threadEvents, threadPosts, threadMore, threadLoadingEarlier, loadEarlier]);
+  // The answer receipt often precedes the agent post. Follow it once, even with
+  // continuous scrolling off, unless the reader has since navigated elsewhere.
+  useLayoutEffect(() => {
+    const pending = answerFollow.current;
+    if (!pending) return;
+    if (pending.task !== threadTask || threadInteracted.current || threadFilter !== 'all' ||
+        collaborating || messageWindow || (pending.anchor != null && selection[THREAD] !== pending.anchor)) {
+      answerFollow.current = null;
+      return;
+    }
+    const last = threadPosts.at(-1);
+    if (pending.anchor == null || !last || last.id <= pending.anchor || last.event.kind !== 'assistant') return;
+    answerFollow.current = null;
+    readerSelection.current = last.id;
+    select(THREAD, last.id);
+    threadAtBottom.current = true;
+    stickThread();
+  }, [threadTask, threadPosts, selection, threadFilter, collaborating, messageWindow]);
   // A page that brought no older posts (or failed) has nothing to hold in place.
   useEffect(() => { if (!threadLoadingEarlier) threadAnchor.current = null; }, [threadLoadingEarlier]);
   /** Puts the anchored post back where it was read; false when the thread should stick to its bottom. */
@@ -1389,6 +1410,7 @@ export function App() {
     threadAtBottom.current = atThreadBottom(feed);
   }, [floatThread]);
   const onThreadSend = () => {
+    answerFollow.current = null;
     setThreadFilterState({taskId:threadTask,value:'all'});
     if (messageWindow && threadTask) openThread(threadTask);
     if (!followThread) { sentFrom.current = null; return; }
@@ -2011,7 +2033,7 @@ export function App() {
     const answered = (event: Event) => {
       const taskId = (event as CustomEvent).detail?.taskId;
       if (typeof taskId === 'string' && taskId === postActions.current.threadTask && !postActions.current.collaborating)
-        postActions.current.openThread(taskId, { focus: false });
+        postActions.current.openThread(taskId, { focus: false, answered: true });
     };
     window.addEventListener(ANSWER_COMPOSE, openAnswer);
     window.addEventListener(ANSWER_SENT, answered);

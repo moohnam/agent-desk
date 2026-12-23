@@ -446,6 +446,47 @@ for(const view of ['message','live'])for(const mode of ['choice','composer'])tes
  }finally{await f.close();}
 });
 
+for(const mode of ['custom','composer','reading'])test(`typed answer follows the agent once (${mode})`,{timeout:30000},async()=>{
+ const f=await fixture({receipt:{answered:true}});
+ try{
+  f.special[10]={kind:'assistant',payload:{text:'어느 방향인가요?',questions:[{title:'방향',options:mode==='composer'?[]:['기본']}]}};
+  f.taskPatch.t0={pending_asks:[{event_id:10,text:'방향',ts:'2026-11-25T00:00:00Z'}]};
+  await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.thread-auto-scroll','off'));
+  await f.page.goto(f.link(10),{waitUntil:'domcontentloaded'});
+  const card='.thread-content [data-post="10"] .ask-card';
+  await f.page.waitForSelector(card);
+  if(mode==='composer'){
+   await f.page.click(card+' .link');
+   await f.page.type('.reply-box textarea','직접 답변');
+   await f.page.click('.reply-box .btn.primary');
+  }else{
+   await f.page.click(card+' .ask-opt:last-child');
+   await f.page.type(card+' textarea','직접 답변');
+   await f.page.click(card+' .yes');
+  }
+  const selected=id=>f.page.waitForSelector(`.thread-content [data-post="${id}"].selected`,{timeout:3000});
+  await selected(50);
+  f.special[51]={kind:'user',payload:{text:'직접 답변',async_question_id:10}};
+  f.push(51);
+  await f.page.waitForSelector('.thread-content [data-post="51"]');
+  if(mode==='reading'){
+   await f.page.focus('.thread-feed');await f.page.keyboard.press('g');await f.page.keyboard.press('g');
+   await selected(1);
+  }
+  f.text[52]='에이전트의 새 답변\n\n'.repeat(8);
+  f.push(52);
+  await f.page.waitForSelector('.thread-content [data-post="52"]');
+  if(mode!=='reading'){
+   await selected(52);
+   await f.page.waitForFunction(()=>{const el=document.querySelector('.thread-feed');return el.scrollHeight-el.scrollTop-el.clientHeight<3;});
+  }
+  f.push(53);
+  await f.page.waitForSelector('.thread-content [data-post="53"]');
+  await selected(mode==='reading'?1:52);
+  assert.equal(f.sends.length,1);
+ }finally{await f.close();}
+});
+
 for(const failure of ['rejected','unconfirmed'])test(`${failure} answer and another task completion preserve the reading position`,{timeout:30000},async()=>{
  const f=await fixture(failure==='rejected'?{answerStatus:403,receipt:{error:'답변 거절'}}:{});
  try{
