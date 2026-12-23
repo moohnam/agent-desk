@@ -66,7 +66,7 @@ async function fixture(opts={}){
   const origin=`http://127.0.0.1:${server.address().port}`;
   const buttons=()=>page.$$eval('.thread-content .older-posts button',n=>n.map(x=>x.textContent));
   const close=async()=>{try{await context.close();}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}};
-  return {page,origin,push,ctl,all,text,special,sends,taskPatch,streams,buttons,close,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
+  return {page,origin,push,ctl,all,text,special,sends,taskPatch,streams,buttons,close,data,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
 }
 
 test('an event that arrives while the first message window loads is still offered', {timeout:30000}, async()=>{
@@ -580,6 +580,32 @@ test('selection position stays stable while older posts load',async()=>{
   } finally {await f.close()}
 });
 
+test('only the active column header is tinted in both themes',async()=>{
+  const f=await fixture();
+  try {
+    const {page}=f;
+    await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify(
+      ['left','right'].map(id=>({id,title:id,filter:{taskIds:['t0']}})))));
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('.feed-head h2 .col-name');
+    const read=()=>page.$$eval('.feed-head',headers=>headers.map(el=>{
+      const name=el.querySelector('h2 .col-name');
+      return [getComputedStyle(el).backgroundColor,getComputedStyle(name).boxShadow,getComputedStyle(el.querySelector('h2')).textDecorationLine];
+    }));
+    for(const theme of ['light','dark']){
+      await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+      const [a,b]=await read();
+      assert.notEqual(a[0],b[0]);
+      assert.deepEqual(a.slice(1),['none','none']);
+      await page.keyboard.press('l');
+      await page.waitForSelector('[data-col="right"].focused');
+      assert.deepEqual(await read(),[b,a]);
+      await page.keyboard.press('h');
+      await page.waitForSelector('[data-col="left"].focused');
+    }
+  } finally {await f.close()}
+});
+
 test('a failed count never turns a partial page into the total',async()=>{
   const f=await fixture({feedSize:25});
   try {
@@ -591,6 +617,25 @@ test('a failed count never turns a partial page into the total',async()=>{
     await page.keyboard.type('gg');
     await page.waitForSelector('.post.selected');
     assert.equal(await page.$eval('.column.focused .feed-head .count',el=>el.textContent),'1 / …');
+  } finally {await f.close()}
+});
+
+test('a failed recount after a live post does not reuse the previous total',async()=>{
+  const f=await fixture({feedSize:25});
+  try {
+    const {page}=f;
+    await page.goto(f.origin,{waitUntil:'networkidle2'});
+    await page.keyboard.type('gg');
+    const badge='.column.focused .feed-head .count';
+    await page.waitForFunction(s=>document.querySelector(s)?.textContent==='1 / 250',{},badge);
+    await page.setRequestInterception(true);
+    page.on('request',r=>new URL(r.url()).pathname==='/api/feed/count'
+      ? r.respond({status:503,body:'{}'}) : r.continue());
+    const failed=page.waitForResponse(r=>r.status()===503);
+    for(const message of f.data.next())for(const stream of f.streams)
+      stream.write(`data: ${JSON.stringify({source:'',message})}\n\n`);
+    await failed;
+    await page.waitForFunction(s=>document.querySelector(s)?.textContent==='2 / …',{},badge);
   } finally {await f.close()}
 });
 

@@ -61,6 +61,9 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.click(detail);
     await page.waitForSelector(meta+' [title^="러너 ID"]',{visible:true});
     assert.equal(await page.$eval('.thread-feed',e=>e.getBoundingClientRect().top),top);
+    await page.setViewport({width:1200,height:340});
+    assert.ok(await page.$eval(meta,e=>e.scrollWidth<=e.clientWidth));
+    await page.setViewport({width:1200,height:900});
     await page.keyboard.press('Escape');
     assert.equal(await page.$eval(meta,e=>e.hidden),true);
     await page.click(detail);

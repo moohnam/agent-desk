@@ -299,7 +299,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .col-name > span:last-child { display:flex; flex-flow:row-reverse wrap; justify-content:flex-end; align-content:flex-start; height:1lh; }
 .col-name bdi { flex:none; }
 .feed-head h2 .col-name { width:fit-content; max-width:100%; padding-bottom:1px; align-items:center; }
-.column.focused .feed-head h2 .col-name { box-shadow:inset 0 -2px currentColor; }
+.column.focused .feed-head { background:color-mix(in srgb, var(--accent) 7%, var(--col-head)); }
 @container feed-head (max-width:300px) {
   .col-folder button { gap:3px; padding-inline:4px; }
   .feed-head > .icon-btn { padding-inline:3px; }
@@ -1151,7 +1151,8 @@ textarea.input { resize: none; }
 .compact-thread .thread-actions { display:flex; align-items:center; gap:4px; min-width:0; overflow-x:auto; scrollbar-width:none; }
 .compact-thread .thread-actions > * { flex:none; }
 .compact-thread .meta[hidden] { display:none; }
-.compact-thread .meta { position:absolute; inset:100% 6px auto auto; margin:0; padding:12px 14px; width:min(360px, calc(100% - 12px)); z-index:12; background:var(--col); border:1px solid var(--line); border-radius:9px; box-shadow:var(--shadow); max-height:45vh; overflow:auto; overflow-wrap:anywhere; gap:7px; flex-direction:column; align-items:stretch; }
+.compact-thread .meta { position:absolute; inset:100% 6px auto auto; margin:0; padding:12px 14px; width:min(360px, calc(100% - 12px)); z-index:12; background:var(--col); border:1px solid var(--line); border-radius:9px; box-shadow:var(--shadow); max-height:45vh; overflow:auto; overflow-wrap:anywhere; gap:7px; flex-flow:column nowrap; align-items:stretch; }
+.compact-thread .meta > * { flex-shrink:0; }
 .compact-thread .workdir { flex-basis:auto; color:var(--text); }
 @container thread-head (max-width:640px) {
   .compact-thread .row1, .compact-thread .thread-actions { gap:2px; }
