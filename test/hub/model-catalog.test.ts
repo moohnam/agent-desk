@@ -250,7 +250,12 @@ test('Claude aliases normalize to canonical exact selections and never drift aft
   assert.equal(chosen,'model:claude:claude-fable-5-1');
   assert.equal(catalogProblem('claude',chosen,'high',before),null);
   const after=catalog('claude',claudeCatalog([{value:'fable',resolvedModel:'claude-fable-5-2',displayName:'Fable',supportedEffortLevels:['high']} ]));
-  assert.match(catalogProblem('claude',chosen,'high',after)!,/목록에/);
+  const problem=catalogProblem('claude',chosen,'high',after)!;
+  assert.match(problem,/목록에.*claude-fable-5-1/);
+  assert.match(problem,/스레드.*#.*모델 태그/);
+  assert.match(problem,/설정 → 모델·계정 → 기본 모델·사용량/);
+  assert.equal(catalogModel(after,chosen),undefined);
+  assert.equal(catalogProblem('claude',catalogModelTags([{claude:after}]).fable,'high',after),null);
   const opus=claudeCatalog([{value:'default',resolvedModel:'claude-opus-5-5',displayName:'Default'}, {value:'opus',resolvedModel:'claude-opus-5-5',displayName:'Opus'}]);
   assert.equal(opus.length,1);assert.equal(opus[0].isDefault,true);
   assert.equal(catalogModel(catalog('claude',opus),'opus')?.id,'claude-opus-5-5');
@@ -331,4 +336,16 @@ test('dotted catalog IDs become tags only with inner dots, and skills stay dot-f
   // Unknown dotted tags and dotted words that look like skills stay in the body.
   const other=parseCompose('#foo.bar 확인',['foo'],true,tags);
   assert.deepEqual(other.skills,[]);assert.equal(other.body,'#foo.bar 확인');
+});
+
+test('Claude Opus 선택은 기본 모델이 이전 버전이어도 SDK의 opus 별칭을 따른다',()=>{
+  const list=catalog('claude',claudeCatalog([
+    {value:'default',resolvedModel:'claude-opus-5-5',displayName:'Default'},
+    {value:'opus',resolvedModel:'claude-opus-5-6',displayName:'Opus 5.6'},
+  ]));
+  assert.equal(list.models.find(m=>m.isDefault)?.id,'claude-opus-5-5');
+  assert.equal(catalogModel(list,'opus')?.id,'claude-opus-5-6');
+  const exact=catalogModelName('claude','claude-opus-5-6');
+  assert.equal(catalogModelTags([{claude:list}])['claude-opus-5-6'],exact);
+  assert.equal(catalogModel(list,exact)?.id,'claude-opus-5-6');
 });
