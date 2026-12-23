@@ -249,9 +249,9 @@ test('pasted images open in the shared reading pane, from memory then from the h
   }finally{await f.close();}
 });
 
-test('reply attachment control belongs to the existing toolbar',{timeout:30000},async()=>{
-  const f=await fixture();try{
-    await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');f.field='.reply-box textarea';
+for (const mode of ['emacs','vim']) test(`reply attachment control belongs to the existing toolbar (${mode})`,{timeout:30000},async()=>{
+  const f=await fixture(mode);try{
+    await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');f.field=mode==='vim'?'.reply-box [data-desk-input]':'.reply-box textarea';
     await f.page.waitForSelector(f.field);await f.page.focus(f.field);
     await paste(f,'설명');await wait(()=>f.uploads.length===1);
     await f.page.waitForSelector('.reply-tools .attachment-trigger');
@@ -261,6 +261,9 @@ test('reply attachment control belongs to the existing toolbar',{timeout:30000},
       const rect=s=>box.querySelector(s).getBoundingClientRect();
       return rect('.attach').right<=rect('.attachment-trigger').left;
     }));
+    if(mode==='vim') assert.ok(await f.page.$eval('.inline-reply',box=>
+      box.querySelector('.attachment-trigger').getBoundingClientRect().right <=
+      box.querySelector('.editor-mode').getBoundingClientRect().left));
     assert.equal(await f.page.$('.reply-box > .image-attachments'),null);
     assert.ok(await f.page.$('.attachment-bubble .image-attachments'));
   }finally{await f.close();}

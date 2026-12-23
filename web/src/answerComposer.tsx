@@ -3,6 +3,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 
 export const ANSWER_COMPOSE = 'desk-answer-compose';
+export const ANSWER_START = 'desk-answer-start';
 export const ANSWER_SENT = 'desk-answer-sent';
 interface Target { key: string; taskId: string; title: string }
 interface Handler { active: boolean; accept: (text: string) => Promise<MessageReceipt | void> }
@@ -14,9 +15,11 @@ const operations = new Set<string>();
 export async function answerOperation<T>(key: string, action: () => Promise<T>, taskId?: string) {
   if (operations.has(key)) throw new Error('이 질문의 답변을 전송 중입니다.');
   operations.add(key); emit();
+  const detail = { taskId };
   try {
+    if (taskId) window.dispatchEvent(new CustomEvent(ANSWER_START, { detail }));
     const result = await action();
-    if (taskId) window.dispatchEvent(new CustomEvent(ANSWER_SENT, { detail: { taskId } }));
+    if (taskId) window.dispatchEvent(new CustomEvent(ANSWER_SENT, { detail }));
     return result;
   } finally { operations.delete(key); emit(); }
 }

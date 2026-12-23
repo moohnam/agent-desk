@@ -441,6 +441,7 @@ const NEWEST_FEED_PAGE = 200;
 interface FeedEntry extends ColumnFeed {
   q: FeedQuery; at: number; live: boolean; token: object; requestedAt?: number; olderCursor?: HubEvent;
   sourceTotals?: Map<string, FeedTotal>;
+  countVersions?: Map<string, number>;
   verifiedNewest?: Map<string, HubEvent>;
 }
 
@@ -510,24 +511,35 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
   };
   // Counts waiting to be fetched, by query key.
   const counting = useRef(new Map<string, number>());
-  const applyCounts = (key: string, total: FeedTotal & { bySource?: Map<string, FeedTotal> }, sourceId?: string) => set(key, entry => {
-    if (!total.bySource) return { ...entry, total };
-    const configured = new Set(['', ...getSources().map(source => source.id)]);
-    const sourceTotals = new Map(sourceId === undefined ? total.bySource : [...(entry.sourceTotals ?? []), ...total.bySource]);
-    let posts = 0, tasks = 0;
-    for (const [source, counts] of sourceTotals) {
-      if (!configured.has(source)) { sourceTotals.delete(source); continue; }
-      posts += counts.posts;
-      tasks += counts.tasks;
-    }
-    return { ...entry, sourceTotals, total: sourceTotals.size === configured.size ? { posts, tasks } : undefined };
-  });
+  const countVersion = useRef(0);
+  const requestCounts = (key: string, q: FeedQuery, scope?: string) => {
+    const version = ++countVersion.current;
+    request(key, signal => api.feedCount(q, signal, scope, true), total => set(key, entry => {
+      if (!total.bySource) return { ...entry, total };
+      // A full read can finish after a reconnect. Even missing counts have a version:
+      // only a newer read of that source may replace its result.
+      const sourceTotals = new Map<string, FeedTotal>();
+      const countVersions = new Map<string, number>();
+      let posts = 0, tasks = 0;
+      for (const source of ['', ...getSources().map(s => s.id)]) {
+        const previous = entry.countVersions?.get(source) ?? 0;
+        const update = (scope === undefined || source === scope) && version > previous;
+        const value = update ? total.bySource.get(source) : entry.sourceTotals?.get(source);
+        countVersions.set(source, update ? version : previous);
+        if (!value) continue;
+        sourceTotals.set(source, value);
+        posts += value.posts;
+        tasks += value.tasks;
+      }
+      return { ...entry, sourceTotals, countVersions, total: sourceTotals.size === countVersions.size ? { posts, tasks } : undefined };
+    }));
+  };
   const count = (key: string, delay = 0) => {
     if (counting.current.has(key)) return;
     counting.current.set(key, window.setTimeout(() => {
       counting.current.delete(key);
       const e = cache.current.get(key);
-      if (e) request(key, signal => api.feedCount(e.q, signal, undefined, true), total => applyCounts(key,total));
+      if (e) requestCounts(key, e.q);
     }, delay));
   };
   const cancelRetry = (key: string) => {
@@ -714,7 +726,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
           });
           recheckNotes(key, notes);
         });
-        request(key, signal => api.feedCount(entry.q, signal, source, true), total => applyCounts(key,total,source));
+        requestCounts(key, entry.q, source);
       }
     }
   }, [sourceSynced]);

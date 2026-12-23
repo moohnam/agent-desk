@@ -2028,13 +2028,13 @@ test('answer completion notifies only after acceptance and keeps the destination
  const module=load('answerComposer.tsx',{react:hooks().react,'react/jsx-runtime':{},'./drafts.ts':{}},{window:{dispatchEvent:(event:CustomEvent)=>events.push(event)},CustomEvent});
  let resolve!:(value:string)=>void;
  const pending=module.answerOperation('question',()=>new Promise<string>(done=>{resolve=done;}),'w:source:task');
- assert.equal(events.length,0);
+ assert.equal(events.length,1);assert.equal(events[0].type,module.ANSWER_START);
  await assert.rejects(()=>module.answerOperation('question',async()=>{},'w:source:task'),/전송 중/);
  resolve('accepted');assert.equal(await pending,'accepted');
- assert.equal(events.length,1);assert.equal(events[0].type,module.ANSWER_SENT);assert.equal(events[0].detail.taskId,'w:source:task');
+ assert.equal(events.length,2);assert.equal(events[1].type,module.ANSWER_SENT);assert.equal(events[1].detail,events[0].detail);assert.equal(events[1].detail.taskId,'w:source:task');
  await assert.rejects(()=>module.answerOperation('failed',async()=>{throw Error('failed');},'task'),/failed/);
  await module.answerOperation('skip',async()=>{});
- assert.equal(events.length,1);
+ assert.equal(events.length,3);assert.equal(events[2].type,module.ANSWER_START);
 });
 
 test('워크스페이스 주소에서 명시한 프로젝트 이름과 SSH 계정을 구분한다',()=>{
@@ -2048,4 +2048,35 @@ test('워크스페이스 주소에서 명시한 프로젝트 이름과 SSH 계�
   assert.deepEqual(projectAddress.addressTarget('srv51',[link],[],true),{link});
   assert.deepEqual(projectAddress.addressTarget('another',[link],[],true),{legacy:true});
   assert.equal(projectAddress.projectAddress('@보고서:/Users/test 질문'),undefined);
+});
+
+test('late aggregate counts preserve a newer workspace reconnect count', async () => {
+  const h = hooks(), defs = [{ id: 'column', filter: {} }];
+  const timers: (() => void)[] = [];
+  const counts = new Map<string | undefined, (value: any) => void>();
+  const module = load('useHub.ts', {
+    react: h.react, './api.ts': { api: {
+      feedPage: async () => ({ events: [], complete: true }),
+      feedCount: (_q: unknown, _signal: AbortSignal, scope?: string) =>
+        new Promise(resolve => counts.set(scope, resolve)),
+    }, FEED_PAGE: 1000 },
+    './federation.ts': { ...federation, getSources: () => [{ id: 'remote' }] },
+    './posts.ts': posts, './feedCache.ts': feedCache, './projects.ts': {},
+  }, { AbortController, window: { setTimeout: (fn: () => void) => timers.push(fn) }, setTimeout, clearTimeout });
+  const epochs = new Map<string, number>();
+  const render = () => h.render(() => module.useColumnFeeds(defs, () => defs, new Map(),
+    () => () => {}, 0, new Set(), undefined, new Map(epochs)));
+  try {
+    render();
+    timers.shift()!();
+    epochs.set('remote', 1);
+    render();
+    counts.get('remote')!({ bySource: new Map([['remote', { posts: 7, tasks: 2 }]]) });
+    await Promise.resolve();
+    counts.get(undefined)!({ bySource: new Map([['', { posts: 3, tasks: 1 }]]) });
+    await Promise.resolve();
+    const total = render().feeds.get('column').total;
+    assert.equal(total?.posts, 10);
+    assert.equal(total?.tasks, 3);
+  } finally { h.unmount(); }
 });

@@ -10,6 +10,7 @@ use tauri::Manager;
 
 #[derive(Default)]
 struct Probe {
+    startup_checked: bool,
     child_ready: HashSet<String>,
     child_post: Option<u64>,
     child_events: usize,
@@ -18,6 +19,34 @@ struct Probe {
     failure: Option<String>,
     passed: bool,
     destroyed: HashSet<String>,
+}
+
+// Exercise the bundled connection page without starting a real hub.
+#[tauri::command]
+fn desk_startup(
+    retry: bool,
+    window: tauri::WebviewWindow,
+    probe: tauri::State<'_, Arc<Mutex<Probe>>>,
+) -> Result<Value, String> {
+    if probe.lock().unwrap().startup_checked {
+        return Ok(json!({"ready": retry}));
+    }
+    window.eval(r#"
+      const draggable = () => document.elementFromPoint(160,22)?.getAttribute('data-tauri-drag-region') === '';
+      const initial = draggable();
+      const verify = async () => {
+        if (document.querySelector('#status').textContent !== 'fixture error') return;
+        observer.disconnect();
+        const retry = document.querySelector('#retry');
+        const ok = initial && draggable() && !retry.hasAttribute('data-tauri-drag-region');
+        await window.__TAURI__.core.invoke('desk_window_probe', {action:ok?'startup':'failed',value:'startup and error drag region'});
+        if (ok) retry.click();
+      };
+      const observer = new MutationObserver(verify);
+      observer.observe(document.querySelector('#status'),{childList:true});
+      void verify();
+    "#).map_err(|e| e.to_string())?;
+    Ok(json!({"error":"fixture error"}))
 }
 
 #[tauri::command]
@@ -29,6 +58,16 @@ fn desk_window_probe(
     probe: tauri::State<'_, Arc<Mutex<Probe>>>,
 ) -> Result<Value, String> {
     match action.as_str() {
+        "startup" => {
+            probe.lock().unwrap().startup_checked = true;
+            Ok(Value::Null)
+        }
+        "zoom" => {
+            window
+                .set_zoom(value.as_f64().ok_or("zoom")?)
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
         "buttonCenters" => {
             use objc2_app_kit::{NSWindow, NSWindowButton};
             let _main = objc2::MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
@@ -123,6 +162,7 @@ fn desk_window_probe(
             Ok(Value::Null)
         }
         "failed" => {
+            eprintln!("probe failure: {value}");
             probe.lock().unwrap().failure = Some(value.to_string());
             app.exit(1);
             Ok(Value::Null)
@@ -150,9 +190,20 @@ const wait = async (predicate,label) => { for(let i=0;i<200;i++){const state=awa
     window.addEventListener('desk-thread-open',event=>void probe('childEvent',event.detail));
     await bridge.sync();await probe('childReady');return;
   }
-  await new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  await wait(()=>document.querySelector('html.mac-toolbar'),'toolbar');
   const centers=await probe('buttonCenters');
   assert(centers.every(y=>Math.abs(y-22)<=1),'native toolbar alignment '+centers);
+  const bar=document.createElement('div');
+  bar.className='topbar';
+  document.body.append(bar);
+  const initialWidth=innerWidth;
+  for (const zoom of [0.8,0.6,1]) {
+    await probe('zoom',zoom);
+    await wait(()=>Math.abs(innerWidth*zoom-initialWidth)<1 &&
+      Math.abs(parseFloat(getComputedStyle(bar).paddingLeft)*zoom-88)<1 &&
+      Math.abs(parseFloat(getComputedStyle(bar).minHeight)*zoom-44)<1,'toolbar zoom '+zoom);
+  }
+  bar.remove();
   const opened=[];
   window.addEventListener('desk-main-open',event=>opened.push(event.detail));
   await bridge.sync();
@@ -186,7 +237,7 @@ const wait = async (predicate,label) => { for(let i=0;i<200;i++){const state=awa
   const restoredCenters=await probe('buttonCenters');
   assert(restoredCenters.every(y=>Math.abs(y-22)<=1),'restored toolbar alignment '+restoredCenters);
   await probe('passed');
-})().catch(error=>void probe('failed',String(error.stack||error)));
+})().catch(error=>void probe('failed',String(error)+' '+error.stack));
 </script>"#;
 
 pub fn run() {
@@ -197,10 +248,18 @@ pub fn run() {
             let Ok(mut socket) = socket else {
                 return;
             };
-            let mut buffer = [0; 8192];
-            let _ = socket.read(&mut buffer);
-            let response=format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",PAGE.len(),PAGE);
-            let _ = socket.write_all(response.as_bytes());
+            // An idle WebKit connection must not block a subsequent preview request.
+            std::thread::spawn(move || {
+                let mut buffer = [0; 8192];
+                if !matches!(socket.read(&mut buffer), Ok(n) if n > 0) {
+                    return;
+                }
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    PAGE.len(), PAGE
+                );
+            });
         }
     });
     let probe = Arc::new(Mutex::new(Probe::default()));
@@ -209,6 +268,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(probe)
         .invoke_handler(tauri::generate_handler![
+            desk_startup,
             thread_windows::desk_window_action,
             desk_window_probe
         ])
@@ -225,7 +285,7 @@ pub fn run() {
         })
         .setup(move |app| {
             app.manage(ThreadWindows::new(test_hub.clone(), true));
-            // This fixture does not register startup, notification, opener or hub processes.
+            // Startup is mocked. No notifications, opener or hub processes are registered.
             // Window actions use precisely the production capability and runtime URL checks.
             let pattern = crate::notification_origin(&test_hub).unwrap();
             app.add_capability(
@@ -242,8 +302,15 @@ pub fn run() {
                     .windows(["main", "thread-*"])
                     .permission("allow-desk-window-probe"),
             )?;
-            let main = thread_windows::create_window(app.handle(), "main", true)?;
-            main.navigate(test_hub.clone())?;
+            app.add_capability(crate::startup_drag_capability())?;
+            app.add_capability(
+                tauri::ipc::CapabilityBuilder::new("fixture-startup")
+                    .local(true)
+                    .windows(["main"])
+                    .permission("allow-desk-startup")
+                    .permission("allow-desk-window-probe"),
+            )?;
+            thread_windows::create_window(app.handle(), "main", true)?;
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(30));
