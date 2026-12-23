@@ -99,8 +99,15 @@ test('typing during upload and removing an in-flight image never replaces text o
     assert.equal(f.sends[0].text,'@측정 설명 추가 지시');assert.deepEqual(f.errors,[]);
   }finally{await f.close();}
 });
-test('remote target rejects clipboard image bytes without losing the mixed text',{timeout:30000},async()=>{
+for(const pending of [false,true])test(`remote target rejects clipboard image bytes without losing the mixed text (lookup pending=${pending})`,{timeout:30000},async()=>{
   const f=await fixture();try{
+    if(pending){
+      await f.page.setRequestInterception(true);
+      f.page.on('request',request=>{
+        if(['/api/collaboration','/api/runners'].includes(new URL(request.url()).pathname))return;
+        void request.continue();
+      });
+    }
     await f.page.keyboard.type('@remote:server:/repo ');
     await paste(f,'이미지 확인');
     await f.page.waitForFunction(()=>document.querySelector('.upload-note.warn')?.textContent.includes('같은 머신'));
