@@ -338,7 +338,7 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
       if (receipt.pending || receipt.approvalId) throw new Error('공유 작업의 전송 승인을 기다립니다. 승인 뒤 질문 상태를 확인해 주세요.');
       if (!receipt.queued_id && !receipt.answered) throw new Error('답변 접수 결과를 확인하지 못했습니다.');
       return receipt;
-    });
+    }, post.taskId);
       const unchanged = pendingState.current.generation === generation;
       setSent(pendingState.current.open && unchanged ? text : undefined);
       if (unchanged || !pendingState.current.open) setSharedDraft(draftKey, null, { empty: true });
@@ -407,7 +407,7 @@ function QuestionCard({ reading, post, question, full, onToggle, onError }: {
   const answer = r?.kind === 'user' ? String(r.payload.text ?? '') : sent;
   const outcome = answer != null ? 'answered' : r ? 'cancelled' : question ? null : 'closed';
   const write = useAnswerWriter(post.taskId, `question:${p.questionId}`, !outcome && !!question, async (text) => {
-    await answerOperation(`${post.taskId}:question:${p.questionId}`, () => api.answer(question!.id, text)); setSent(text);
+    await answerOperation(`${post.taskId}:question:${p.questionId}`, () => api.answer(question!.id, text), post.taskId); setSent(text);
     setDraft(`question:${p.questionId}`, null, { empty: true });
   });
 

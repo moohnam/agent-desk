@@ -89,13 +89,13 @@ export function AskCard({ post, approval, onError }: {
     if (!ready || busy || sending || !approval) return;
     const out: Answers = Object.fromEntries(qs.map((q, i) => [q.question, answerOf(q, picks[i])]));
     setBusy(true);
-    try { await answerOperation(operationKey, () => api.resolve(approval.id, true, undefined, out)); setSent(out); }
+    try { await answerOperation(operationKey, () => api.resolve(approval.id, true, undefined, out), post.taskId); setSent(out); }
     catch (e) { onError?.(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
   const write = useAnswerWriter(post.taskId, questionId, inReply && !outcome && !!approval && !busy && !sending, async (text) => {
     const out = { [qs[0].question]: text };
-    await answerOperation(operationKey, () => api.resolve(approval!.id, true, undefined, out)); setSent(out);
+    await answerOperation(operationKey, () => api.resolve(approval!.id, true, undefined, out), post.taskId); setSent(out);
   });
   const skip = async () => {
     if (busy || sending || !approval) return;
