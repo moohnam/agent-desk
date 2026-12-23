@@ -82,9 +82,10 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.$eval('.reply-box textarea',el=>el.select());
     await page.keyboard.press('Backspace');
     const field = '.inline-reply textarea';
-    const key = await page.evaluate(()=> /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + Return' : 'Ctrl + Enter');
+    const key = await page.evaluate(()=> /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter');
     const placeholder = await page.$eval(field,el=>el.placeholder);
     assert.ok(placeholder.startsWith(key+': '));
+    assert.ok(placeholder.includes('#new · #fork · #later {+5m} · #repeat {now+1d}'));
     assert.equal(await page.$('.inline-reply .primary kbd'),null);
     for (const value of ['on','off']) {
       await page.evaluate(newValue=>{

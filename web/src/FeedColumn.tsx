@@ -166,7 +166,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
     <section ref={sectionRef} data-col={id} className={`column${active ? ' focused' : ''}`} style={{ '--w': `${width}px` } as CSSProperties}
       onMouseDown={() => act.current.press(id)}>
       {head ?? (
-        <ColumnHead single={single} onOpen={taskId => act.current.openThread(taskId, id)} def={col.def!} loaded={placed.length} selectedAt={selectedAt} total={total ?? (more || loading ? undefined : placed.length)} projects={projects} tasks={ctx.tasks}
+        <ColumnHead single={single} onOpen={taskId => act.current.openThread(taskId, id)} def={col.def!} loaded={placed.length} selectedAt={selectedAt} total={total} projects={projects} tasks={ctx.tasks}
           renaming={renaming} onRenaming={(on) => act.current.renaming(id, on)}
           onRename={(title) => act.current.rename(id, title)} onMenu={(r) => act.current.menu(id, r)} />
       )}
@@ -240,7 +240,10 @@ const segments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : u
 const ColumnName = memo(function ColumnName({ text }: { text: string }) {
   const chars = segments ? Array.from(segments.segment(text), part => part.segment) : Array.from(text);
   const cut = Math.max(Math.ceil(chars.length / 2), chars.length - 6);
-  return <span className="col-name"><span>{chars.slice(0, cut).join('')}</span><span><bdi>{chars.slice(cut).join('')}</bdi></span></span>;
+  return <span className="col-name">
+    <span>{chars.slice(0, cut).join('')}</span>
+    <span>{chars.slice(cut).map((char, i) => <bdi key={i} style={{ order: -i }}>{char}</bdi>)}</span>
+  </span>;
 });
 
 function ProjectFolder({ path }: { path: string }) {

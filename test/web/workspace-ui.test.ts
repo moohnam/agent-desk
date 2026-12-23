@@ -34,6 +34,7 @@ import * as searchQuery from '../../shared/search-query.ts';
 
 // Execute the real browser modules with deterministic hooks and browser boundaries.
 function load(file: string, imports: Record<string, unknown>, globals: Record<string, unknown> = {}, extra = ''): any {
+  if (file === 'Compose.tsx') globals = {navigator:{platform:'MacIntel'},...globals};
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
   imports = {'./editorHeight.ts':{useEditorHeight:()=>({remember:false,rows:{}}),saveEditorHeight(){},trackEditorHeight(){return ()=>{};}},'react-dom':{createPortal:(node:unknown)=>node},'./composeSubmit.ts':composeSubmit,'./booleanSetting.ts':{useEnterSends:()=>false,useThreadAutoScroll:()=>true,useMarkdownAssist:()=>true},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;

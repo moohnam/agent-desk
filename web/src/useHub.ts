@@ -520,14 +520,13 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
       posts += counts.posts;
       tasks += counts.tasks;
     }
-    return { ...entry, sourceTotals, total: { posts, tasks } };
+    return { ...entry, sourceTotals, total: sourceTotals.size === configured.size ? { posts, tasks } : undefined };
   });
   const count = (key: string, delay = 0) => {
     if (counting.current.has(key)) return;
     counting.current.set(key, window.setTimeout(() => {
       counting.current.delete(key);
       const e = cache.current.get(key);
-      // A hub not yet restarted has no count: the column shows only what it loaded.
       if (e) request(key, signal => api.feedCount(e.q, signal, undefined, true), total => applyCounts(key,total));
     }, delay));
   };

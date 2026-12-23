@@ -263,7 +263,7 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
     assert.ok(await f.page.$('.reply-tools .stop-btn + .primary[aria-label="대기"] svg.lucide-arrow-up-to-line'));
     assert.equal(await f.page.$('.inline-reply .primary kbd'),null);
-    assert.match(await f.page.$eval(input,el=>el.placeholder),/대기열에 추가/);
+    assert.match(await f.page.$eval(input,el=>el.placeholder),/대기열에 추가.*#now.*#new · #fork · #later \{\+5m\} · #repeat \{now\+1d\}/);
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
     const before=await editorTop();
@@ -577,6 +577,54 @@ test('selection position stays stable while older posts load',async()=>{
     assert.equal(await page.$eval(badge,el=>el.textContent),'200 / 250');
     await page.keyboard.press('j');
     await page.waitForFunction(s=>document.querySelector(s).textContent==='201 / 250',{},badge);
+  } finally {await f.close()}
+});
+
+test('a failed count never turns a partial page into the total',async()=>{
+  const f=await fixture({feedSize:25});
+  try {
+    const {page}=f;
+    await page.setRequestInterception(true);
+    page.on('request',r=>new URL(r.url()).pathname==='/api/feed/count'
+      ? r.respond({status:503,body:'{}'}) : r.continue());
+    await page.goto(f.origin,{waitUntil:'networkidle2'});
+    await page.keyboard.type('gg');
+    await page.waitForSelector('.post.selected');
+    assert.equal(await page.$eval('.column.focused .feed-head .count',el=>el.textContent),'1 / …');
+  } finally {await f.close()}
+});
+
+test('task column title stays editable beside a long position at minimum width',async()=>{
+  const f=await fixture({feedSize:120});
+  try {
+    const {page}=f;
+    f.taskPatch.t0={source:'external',project_name:'news-collector',seq:1};
+    await page.evaluateOnNewDocument(()=>{
+      localStorage.setItem('agent-desk.columns.v2',JSON.stringify([{id:'all',title:'테스트 컬럼 이름이 긴 경우에도 마지막 글자를 표시합니다',filter:{taskIds:['t0']}}]));
+      localStorage.setItem('agent-desk.columnWidths',JSON.stringify({all:260}));
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('.post');
+    await page.keyboard.press('G');
+    await page.waitForFunction(()=>document.querySelector('.feed-head .count')?.textContent==='120 / 120');
+    const visibleTail=await page.$eval('.feed-head h2 .col-name > span:last-child',tail=>{
+      const box=tail.getBoundingClientRect(),walker=document.createTreeWalker(tail,NodeFilter.SHOW_TEXT);
+      const range=document.createRange();
+      let visible='';
+      for(let node=walker.nextNode();node;node=walker.nextNode()){
+        for(let i=0;i<node.length;i++){
+          range.setStart(node,i);range.setEnd(node,i+1);
+          const r=range.getBoundingClientRect();
+          if(r.top>=box.bottom || r.bottom<=box.top || r.right<=box.left || r.left>=box.right)continue;
+          if(r.left<box.left-1 || r.right>box.right+1)throw Error('제목 끝 글자가 일부만 보입니다');
+          visible+=node.data[i];
+        }
+      }
+      return visible;
+    });
+    assert.ok(visibleTail && '표시합니다'.endsWith(visibleTail));
+    await page.click('.feed-head h2',{count:2});
+    await page.waitForSelector('.col-rename');
   } finally {await f.close()}
 });
 
