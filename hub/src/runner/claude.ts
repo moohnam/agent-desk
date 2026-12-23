@@ -596,7 +596,12 @@ export const startClaude: StartEngine = (opts) => {
       commands.cancelUnread?.();
       await interrupted;
     },
-    setMode: (mode) => q.setPermissionMode(mode),
+    setMode: async (mode) => {
+      const applied = await q.setPermissionMode(mode);
+      if (applied?.mode && applied.mode !== mode) {
+        throw new Error(`Claude가 요청한 권한 모드 ${mode} 대신 ${applied.mode}을 적용했습니다.`);
+      }
+    },
     setModel: async (model, effort) => {
       await ready;
       if (closing) throw new Error('Claude 세션이 종료되었습니다');

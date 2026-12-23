@@ -332,3 +332,15 @@ test('dotted catalog IDs become tags only with inner dots, and skills stay dot-f
   const other=parseCompose('#foo.bar 확인',['foo'],true,tags);
   assert.deepEqual(other.skills,[]);assert.equal(other.body,'#foo.bar 확인');
 });
+
+test('Claude Opus 선택은 기본 모델이 이전 버전이어도 SDK의 opus 별칭을 따른다',()=>{
+  const list=catalog('claude',claudeCatalog([
+    {value:'default',resolvedModel:'claude-opus-5-5',displayName:'Default'},
+    {value:'opus',resolvedModel:'claude-opus-5-6',displayName:'Opus 5.6'},
+  ]));
+  assert.equal(list.models.find(m=>m.isDefault)?.id,'claude-opus-5-5');
+  assert.equal(catalogModel(list,'opus')?.id,'claude-opus-5-6');
+  const exact=catalogModelName('claude','claude-opus-5-6');
+  assert.equal(catalogModelTags([{claude:list}])['claude-opus-5-6'],exact);
+  assert.equal(catalogModel(list,exact)?.id,'claude-opus-5-6');
+});
