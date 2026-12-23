@@ -51,6 +51,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
   const [access, setAccess] = useState<AccessView | null>(null);
   const listeners = useRef(new Set<(e: HubEvent, task?: TaskView) => void>());
   const batchListeners = useRef(new Set<(batch: FeedEventBatch) => void>());
+  const [initialStateLoaded, setInitialStateLoaded] = useState(false);
   // Counts state reloads (each SSE (re)connect): feed columns reload their newest page with it.
   const [synced, setSynced] = useState(0);
   const [sourceSynced, setSourceSynced] = useState(new Map<string, number>());
@@ -178,7 +179,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
           const snapshot = await api.state(apply, scope);
           apply(snapshot);
           if (!subscribed.current) continue;
-          if (scope === undefined) setSynced((n) => n + 1);
+          if (scope === undefined) { setInitialStateLoaded(true); setSynced((n) => n + 1); }
           else if (snapshot.availableSources?.includes(scope))
             setSourceSynced(prev => new Map(prev).set(scope, (prev.get(scope) ?? 0) + 1));
           else throw new Error('작업공간 상태를 다시 불러오지 못했습니다');
@@ -378,7 +379,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
     channelListeners.current.add(fn);
     return () => { channelListeners.current.delete(fn); };
   }, []);
-  return { projects, updateProject, channels, onChannelEntry, tasks, updateTaskTitle, approvals, questions, events, connected, runnerConnected, runnerProblem, local, access, synced, sourceSynced, gone, availableSources, refresh, onEvent, onEventBatch };
+  return { projects, updateProject, channels, onChannelEntry, tasks, updateTaskTitle, approvals, questions, events, connected, runnerConnected, runnerProblem, local, access, initialStateLoaded, synced, sourceSynced, gone, availableSources, refresh, onEvent, onEventBatch };
 }
 
 /** The event kinds a post kind comes from (postKind in posts.ts). */

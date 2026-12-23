@@ -487,9 +487,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await push({type:'approval',approval:{id:'ap-local',task_id:'t0',status:'allowed'}});
       await page.waitForSelector('.queue-row',{hidden:true});
       await page.keyboard.press('y');
-      assert.equal(approvals,1,'an empty active queue must not send y to the underlying thread');
-      await page.keyboard.press('a');
-      await page.waitForSelector('.queue.focused',{hidden:true});
+      assert.equal(approvals,1,'automatic return must not repeat the approval');
+      await page.waitForSelector('.attn .wait:disabled');
     }));
 
     await t.test('new skill can be discarded without native dialogs and cancellation keeps its draft', () => withPage(async page => {

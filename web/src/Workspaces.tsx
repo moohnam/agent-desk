@@ -30,25 +30,29 @@ export async function workspaceCall<T>(path:string,method='GET',body?:unknown):P
 }
 export function useWorkspaceRequests(active: boolean) {
   const [requests,setRequests]=useState<WorkspaceConnectRequest[]>([]);
+  const [check,setCheck]=useState<'pending'|'ready'|'failed'>('pending');
   const sequence=useRef(0);
   const refresh=useCallback(async (signal?:AbortSignal)=>{
     const current=++sequence.current;
     try {
       const items=await requestWithTimeout(async requestSignal=>{const response=await fetch('/api/workspaces/ssh-requests',{signal:requestSignal});return response.ok?response.json():null;},signal);
-      if (items) {
-        if (current===sequence.current && !signal?.aborted && Array.isArray(items)) setRequests(before=>JSON.stringify(before)===JSON.stringify(items)?before:items);
-      }
-    } catch { /* retry on the next poll */ }
+      if (current!==sequence.current || signal?.aborted) return;
+      if (!Array.isArray(items)) { setCheck('failed'); return; }
+      setRequests(before=>JSON.stringify(before)===JSON.stringify(items)?before:items);
+      setCheck('ready');
+    } catch {
+      if (current===sequence.current && !signal?.aborted) setCheck('failed');
+    }
   },[]);
   useEffect(()=>{
-    if (!active) { sequence.current++; setRequests([]); return; }
+    if (!active) { sequence.current++; setCheck('pending'); setRequests([]); return; }
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>;
     const poll=async()=>{ await refresh(controller.signal); if(!controller.signal.aborted) timer=setTimeout(poll,6000); };
     void poll();
     return ()=>{sequence.current++;controller.abort();clearTimeout(timer);};
   },[active,refresh]);
-  return { requests, refresh };
+  return { requests, refresh, checked: !active || check !== 'pending', failed: active && check === 'failed' };
 }
 
 export function WorkspaceDialog({value,onChange,onClose,onCollaborate}:{onCollaborate?:()=>void;value:string;onChange:(value:string)=>void;onClose:()=>void}) {

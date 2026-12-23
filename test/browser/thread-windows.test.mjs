@@ -153,6 +153,20 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     await child.bringToFront();
     await child.waitForFunction(() => document.querySelector('.code-panel')?.textContent.includes('t9/sample.ts'));
     assert.equal(await main.$('.thread'), null);
+    const codeWidth = () => child.$eval('.code-panel', el => el.clientWidth);
+    const splitWidth = await codeWidth();
+    await child.click('[aria-label="코드뷰 전체 화면으로 확대"]');
+    await child.waitForSelector('[aria-label="코드뷰 원래 크기로"]');
+    assert.ok(await codeWidth() > splitWidth);
+    await child.keyboard.press('Escape');
+    await child.waitForSelector('[aria-label="코드뷰 전체 화면으로 확대"]');
+    assert.equal(await codeWidth(), splitWidth);
+    await child.focus('.thread-feed');
+    await pressF('Shift');
+    await child.waitForSelector('[aria-label="코드뷰 원래 크기로"]');
+    assert.ok(await child.evaluate(()=>document.activeElement?.matches('.code-panel')));
+    await pressF('Shift');
+    await child.waitForSelector('[aria-label="코드뷰 전체 화면으로 확대"]');
     await child.click('[aria-label="코드 창 닫기"]');
     await main.bringToFront();
     await main.click('.deck a[href*="guide.md"]');
@@ -163,7 +177,8 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     await child.click('[aria-label="고정한 글 창 닫기"]');
     await child.keyboard.press('a');
     await main.bringToFront();
-    await main.waitForSelector('.queue.focused');
+    await main.waitForFunction(() => document.querySelector('.toast')?.textContent === '응답 대기가 없습니다.');
+    assert.equal(await main.$('.queue-dock'), null);
     assert.equal(mainTargets.at(-1).queue,true);
     await main.keyboard.press('Escape');
     // In an editor "a" must still be ordinary text.

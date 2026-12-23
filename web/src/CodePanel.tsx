@@ -1,3 +1,4 @@
+import { PaneSizeButton } from './PaneSizeButton.tsx';
 import { Select } from './Select.tsx';
 import {CodeSourceButton,type SourceChoice} from './CodeSourcePicker.tsx';
 import { GithubCodeMenu } from './GithubCodeMenu.tsx';
@@ -24,7 +25,7 @@ const STATUS: Record<CodeViewResult['files'][number]['status'], [string, string]
 const branchLabel = (ref:string) => ref.startsWith('refs/remotes/')
   ? `${ref.slice('refs/remotes/'.length)} (원격 추적)`
   : `${ref.slice('refs/heads/'.length)} (로컬)`;
-type CodePanelProps={taskId:string;title:string;opening:ReturnType<typeof startCodeOpening>;onClose:()=>void;onDocument?:(href:string)=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>};
+type CodePanelProps={expanded?:boolean;onExpand?:()=>void;taskId:string;title:string;opening:ReturnType<typeof startCodeOpening>;onClose:()=>void;onDocument?:(href:string)=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>};
 export const CodePanel=memo(function CodePanel(props:CodePanelProps){
   const [requested,setRequested]=useState<{origin:number;opening:ReturnType<typeof startCodeOpening>}>();
   const active=requested?.origin===props.opening.id?requested.opening:props.opening;
@@ -33,10 +34,10 @@ export const CodePanel=memo(function CodePanel(props:CodePanelProps){
   useEffect(()=>{let alive=true;setFailure('');void active.ready.then(data=>{if(alive)setLoaded({id:active.id,data});},e=>{if(alive)setFailure(e.message);});return()=>{alive=false;};},[active]);
   useEffect(()=>()=>{requested?.opening.controller.abort();},[requested]);
   const recent=()=>setRequested({origin:props.opening.id,opening:startCodeOpening(props.taskId,undefined,undefined,true)});
-  if(loaded?.id!==active.id)return <aside className="code-panel" aria-label="코드뷰"><header><strong>코드뷰</strong><button aria-label="코드 창 닫기" onClick={props.onClose}><X size={16}/></button></header><p role="status">{failure||'마지막 작업 확인 중…'}</p>{failure&&<button onClick={recent}>다시 시도</button>}</aside>;
+  if(loaded?.id!==active.id)return <aside className="code-panel" aria-label="코드뷰"><header><strong>코드뷰</strong><PaneSizeButton name="코드뷰" expanded={props.expanded} onExpand={props.onExpand}/><button aria-label="코드 창 닫기" onClick={props.onClose}><X size={16}/></button></header><p role="status">{failure||'마지막 작업 확인 중…'}</p>{failure&&<button onClick={recent}>다시 시도</button>}</aside>;
   return <LoadedCodePanel key={active.id} {...props} opening={active} initial={loaded.data} onRecent={recent} onChoose={(handle,id)=>setRequested({origin:props.opening.id,opening:startCodeOpening(props.taskId,undefined,{handle,id})})}/>;
 });
-const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClose,onDocument,onQuote,onSend,initial,onRecent,onChoose}:CodePanelProps&{initial:CodeViewResult;onRecent:()=>void;onChoose:(handle:string,id:string)=>void}) {
+const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expanded,onExpand,onClose,onDocument,onQuote,onSend,initial,onRecent,onChoose}:CodePanelProps&{initial:CodeViewResult;onRecent:()=>void;onChoose:(handle:string,id:string)=>void}) {
   const [snapshot,setSnapshot]=useState<{data:CodeViewResult;revision:number;prefetched:boolean}>();
   const [browse,setBrowse]=useState(!opening.href&&(!initial.opening||initial.opening.mode==='folder'));
   const [directLink,setDirectLink]=useState(opening.href);
@@ -77,6 +78,11 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
   const [limit,setLimit]=useState(200);
   const refreshRevision=useRef(-1);
   const panel=useRef(null);
+  const root=useRef<HTMLElement>(null);
+  useLayoutEffect(()=>{
+    const pane=root.current;
+    if(expanded && pane && !pane.contains(document.activeElement) && !document.querySelector('[aria-modal=true]')) pane.focus({preventScroll:true});
+  },[expanded]);
   const wrap=useDiffWrap();
   const scroll=useRef<HTMLDivElement>(null);
   const keyOf=(file:CodeViewResult['files'][number])=>JSON.stringify([file.status==='untracked'?'untracked':'tracked',file.path]);
@@ -444,7 +450,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
   const contextNotice=(activityHandle||browse&&revision===0)?initial.opening?.notice:undefined;
   const openingWarning=openingReason||(contextNotice?.includes('러너 연결이 끊겨')?'러너 연결이 끊겼습니다. 다시 연결한 뒤 최근 작업을 눌러 주세요.':contextNotice?.includes('러너 업데이트')?'최근 작업을 열려면 러너를 업데이트하세요.':undefined);
   // tabIndex -1: a click on plain text in the panel keeps focus here, so its keys and Escape order still apply.
-  return <aside className="code-panel" aria-label="코드뷰" tabIndex={-1} onKeyDown={e=>{
+  return <aside ref={root} className="code-panel" aria-label="코드뷰" tabIndex={-1} onKeyDown={e=>{
     // Portalled dialogs retain their own Escape handler on document.
     if(!e.currentTarget.contains(e.target as Node))return;
     const typing=(e.target as Element).closest('input, textarea, select, [data-desk-input], [data-desk-select]')||(e.target as HTMLElement).isContentEditable;
@@ -463,6 +469,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
       return;
     }
     if(imeKey(e.nativeEvent)){e.stopPropagation();return;}
+    if(!typing && e.shiftKey && e.code==='KeyF')return;
     if(e.key!=='Escape'){
       const help=e.key==='?'&&!e.ctrlKey&&!e.metaKey&&!e.altKey;
       const references=e.code==='Semicolon'&&e.ctrlKey&&!e.shiftKey&&!e.metaKey&&!e.altKey;
@@ -485,7 +492,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,onClos
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>코드뷰</strong><button aria-label="최근 작업 열기" onClick={onRecent}>최근 작업</button><span className="code-task" title={title}>{title}</span><GithubCodeMenu taskId={taskId} onDocument={onDocument} pr={pr?.value??''} repositories={activityHandle?initial.opening?.prRepositories:undefined} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':browse?'현재 폴더와 선택한 파일 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={refreshCode}><RefreshCw size={16}/></button><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    <header><strong>코드뷰</strong><button aria-label="최근 작업 열기" onClick={onRecent}>최근 작업</button><span className="code-task" title={title}>{title}</span><GithubCodeMenu taskId={taskId} onDocument={onDocument} pr={pr?.value??''} repositories={activityHandle?initial.opening?.prRepositories:undefined} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':browse?'현재 폴더와 선택한 파일 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={refreshCode}><RefreshCw size={16}/></button><PaneSizeButton name="코드뷰" expanded={expanded} onExpand={onExpand}/><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
     {openingWarning&&<p className="code-opening-warning" role={openingReason?'alert':'status'}><span title={openingWarning}>{openingWarning}</span>{openingReason&&<button onClick={()=>{setWorktree(null);setDirectory('');selectLocal('','','',true);}}>작업 폴더 열기</button>}</p>}
     {initial.opening?.mode==='ambiguous'&&activityHandle&&<div role="group" aria-label="최근 작업 폴더 선택"><p>여러 작업 폴더를 수정했습니다. 열 작업을 선택해 주세요.</p>{initial.opening.choices?.map(choice=><button key={choice.id} onClick={()=>onChoose(activityHandle,choice.id)}>{choice.label}</button>)}</div>}
     <div className="code-scope-bar">
