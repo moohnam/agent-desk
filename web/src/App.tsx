@@ -2218,7 +2218,7 @@ export function App() {
           <HandoffPanel key={threadTaskView.id} task={threadTaskView} state={handoff} model={models.get(threadTaskView.id)?.model} events={threadEvents}
             onError={setToast} onDone={(message, taskId) => { setToast(message); if (taskId) { if (detached) void windows!.openMain({ taskId }).catch(fail); else openThread(taskId); } }} />
         ) : (
-          <ReplyBox key={threadTaskView.id} stopShortcutActive={i === activeIdx && !queueActive} task={threadTaskView} projects={hub.projects} tasks={taskList} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
+          <ReplyBox key={threadTaskView.id} stopShortcutActive={i === activeIdx && !queueActive && !menu && !help && !paneExpanded} task={threadTaskView} projects={hub.projects} tasks={taskList} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ))}
         {permissionContext?.taskId===threadTask&&threadTaskView&&<PermissionPanel key={permissionContext.opening} task={threadTaskView}
           approvalId={permissionContext.approvalId} approval={permissionContext.approvalId?hub.approvals.get(permissionContext.approvalId):undefined}

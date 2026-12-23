@@ -260,6 +260,14 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     assert.equal(await hint(),`대기열에 추가 ${key}`);
     await f.page.$eval(input,el=>el.blur());
     assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
+    await f.page.keyboard.down('Shift');
+    await f.page.keyboard.press('KeyR');
+    await f.page.keyboard.up('Shift');
+    await f.page.waitForSelector('.thread-title-input',{timeout:3000});
+    assert.equal(await hint(),`대기열에 추가 ${key}`);
+    await f.page.keyboard.press('Escape');
+    await f.page.waitForSelector('.thread-title-input',{hidden:true});
+    assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
     const initialTop=await f.page.$eval(input,el=>el.getBoundingClientRect().top);
     await f.page.type(input,'#');
     await f.page.waitForSelector('.reply-box .tag-strip .on');

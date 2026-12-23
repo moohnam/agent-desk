@@ -68,6 +68,7 @@ function hooks() {
   const slots: any[] = [];
   let cursor = 0, effects: (() => void)[] = [];
   const react = {
+    useSyncExternalStore<T>(_subscribe: unknown, snapshot: () => T, serverSnapshot = snapshot) { return serverSnapshot(); },
     useState(initial: any) {
       const i = cursor++;
       if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
