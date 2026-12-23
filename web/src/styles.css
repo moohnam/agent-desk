@@ -1184,6 +1184,8 @@ textarea.input { resize: none; }
 .inline-reply .cmp-field .attach { display:grid; place-items:center; width:32px; height:32px; border-radius:50%; opacity:1; color:var(--text); left:5px; right:auto; top:50%; transform:translateY(-50%); }
 .inline-reply .cmp-field:has(.attach) :is(textarea.input,.vim-host .cm-line) { padding-inline:39px 6px; }
 .inline-reply:has(.attachment-trigger) .cmp-field:not(.multiline) :is(textarea.input,.vim-host .cm-line) { padding-left:75px; }
+.inline-reply .cmp-field:not(.multiline):has(.attach) .editor-mode { margin-left:39px; }
+.inline-reply:has(.attachment-trigger) .cmp-field:not(.multiline) .editor-mode { margin-left:75px; }
 .inline-reply .reply-tools .attachment-trigger { position:absolute; top:50%; transform:translateY(-50%); left:39px; width:32px; height:32px; border-radius:50%;
   justify-content:center; padding:0; font-size:12px; color:var(--accent); background:var(--accent-soft); }
 

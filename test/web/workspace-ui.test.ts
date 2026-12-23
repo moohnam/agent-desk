@@ -2049,3 +2049,34 @@ test('워크스페이스 주소에서 명시한 프로젝트 이름과 SSH 계�
   assert.deepEqual(projectAddress.addressTarget('another',[link],[],true),{legacy:true});
   assert.equal(projectAddress.projectAddress('@보고서:/Users/test 질문'),undefined);
 });
+
+test('late aggregate counts preserve a newer workspace reconnect count', async () => {
+  const h = hooks(), defs = [{ id: 'column', filter: {} }];
+  const timers: (() => void)[] = [];
+  const counts = new Map<string | undefined, (value: any) => void>();
+  const module = load('useHub.ts', {
+    react: h.react, './api.ts': { api: {
+      feedPage: async () => ({ events: [], complete: true }),
+      feedCount: (_q: unknown, _signal: AbortSignal, scope?: string) =>
+        new Promise(resolve => counts.set(scope, resolve)),
+    }, FEED_PAGE: 1000 },
+    './federation.ts': { ...federation, getSources: () => [{ id: 'remote' }] },
+    './posts.ts': posts, './feedCache.ts': feedCache, './projects.ts': {},
+  }, { AbortController, window: { setTimeout: (fn: () => void) => timers.push(fn) }, setTimeout, clearTimeout });
+  const epochs = new Map<string, number>();
+  const render = () => h.render(() => module.useColumnFeeds(defs, () => defs, new Map(),
+    () => () => {}, 0, new Set(), undefined, new Map(epochs)));
+  try {
+    render();
+    timers.shift()!();
+    epochs.set('remote', 1);
+    render();
+    counts.get('remote')!({ bySource: new Map([['remote', { posts: 7, tasks: 2 }]]) });
+    await Promise.resolve();
+    counts.get(undefined)!({ bySource: new Map([['', { posts: 3, tasks: 1 }]]) });
+    await Promise.resolve();
+    const total = render().feeds.get('column').total;
+    assert.equal(total?.posts, 10);
+    assert.equal(total?.tasks, 3);
+  } finally { h.unmount(); }
+});
