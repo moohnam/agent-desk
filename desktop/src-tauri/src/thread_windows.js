@@ -13,6 +13,17 @@
       const style = document.createElement('style');
       style.textContent = 'html.mac-toolbar .topbar { padding-left: 88px; }';
       document.head.append(style);
+      // WKWebView reports outerWidth as zero. Compare CSS pixels with native points.
+      let revision = 0;
+      const fit = async () => {
+        const current = ++revision;
+        const width = await window.__TAURI__.core.invoke('desk_window_action', { action:'toolbarWidth', input:{} });
+        if (current !== revision || !(width > 0)) return;
+        const ratio = Math.max(1, window.innerWidth / width);
+        style.textContent = `html.mac-toolbar .topbar { padding-left: ${88 * ratio}px; min-height: ${44 * ratio}px; }`;
+      };
+      window.addEventListener('resize', fit);
+      void fit();
     };
     if (document.head) setup();
     else document.addEventListener('DOMContentLoaded', setup, { once: true });

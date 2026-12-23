@@ -239,6 +239,15 @@ mod preview_capability_tests {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn startup_drag_capability() -> tauri::ipc::CapabilityBuilder {
+    tauri::ipc::CapabilityBuilder::new("local-startup-drag")
+        .local(true)
+        .windows(["main"])
+        .permission("core:window:allow-start-dragging")
+        .permission("core:window:allow-internal-toggle-maximize")
+}
+
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
@@ -289,7 +298,7 @@ pub fn run() {
             app.manage(startup.clone());
             let mut native_capabilities = false;
             // App entry paths can show notifications or change this window's zoom.
-            // The local "hub not running" page gets zoom only, never notification permissions.
+            // The local connection page has separate permissions and cannot send notifications.
             // Tauri panics on a pattern it can't parse, and an IPv6 host ([::1]) is one: such a
             // hub gets no notifications rather than an app that won't start.
             if let Some(pattern) = notification_origin(&hub) {
@@ -316,6 +325,8 @@ pub fn run() {
                     .permission("allow-desk-startup")
                     .permission("core:webview:allow-set-webview-zoom"),
             )?;
+            #[cfg(target_os = "macos")]
+            app.add_capability(startup_drag_capability())?;
             app.manage(thread_windows::ThreadWindows::new(hub, native_capabilities));
             thread_windows::create_window(app.handle(), "main", true)?;
             startup.monitor();

@@ -360,6 +360,12 @@ pub(super) async fn desk_window_action(
     )?;
     match action.as_str() {
         #[cfg(target_os = "macos")]
+        "toolbarWidth" if window.label() == "main" => {
+            let size = window.inner_size().map_err(|e| e.to_string())?;
+            let scale = window.scale_factor().map_err(|e| e.to_string())?;
+            return Ok(json!(size.width as f64 / scale));
+        }
+        #[cfg(target_os = "macos")]
         "dragToolbar" if window.label() == "main" => {
             window.start_dragging().map_err(|error| error.to_string())?;
             return Ok(Value::Null);
