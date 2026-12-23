@@ -555,3 +555,30 @@ for(const shift of [false,true])test(`column finder checkbox focus accepts ${shi
   assert.equal(await f.page.$('.finder'),null);
  }finally{await f.close();}
 });
+
+test('async question shows choices once and keeps custom input beside submit', {timeout:30000},async()=>{
+  const f=await fixture({receipt:{answered:true}});
+  try {
+    const title='질의응답 화면에서 어떤 문제가 보이나요?';
+    const options=['질문이나 선택지가 잘리거나 겹침','입력창이나 전송 버튼 위치가 어색함','전송이 동작하지 않음'];
+    const text=title+'\n\n'+options.map(o=>'- '+o).join('\n');
+    f.special[44]={kind:'assistant',payload:{text,questions:[{title,options}]}};
+    f.special[43]={kind:'assistant',payload:{text:text+'\n- 추가 설명',questions:[{title,options}]}};
+    f.taskPatch.t0={status:'running',busy:true,pending_asks:[{event_id:44,text:title,ts:'2026-11-25T00:00:00Z'}]};
+    const post='.thread-content [data-post="44"]';
+    await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector(post+' .ask-opt');
+    assert.equal(await f.page.$eval(post+' .body',el=>el.innerText.trim()),title);
+    assert.match(await f.page.$eval('.thread-content [data-post="43"] .body',el=>el.innerText),/추가 설명/);
+    await f.page.click(post+' .ask-opt:last-child');
+    await f.page.type(post+' textarea','직접 답변');
+    assert.ok(await f.page.$eval(post,el=>{
+      const input=el.querySelector('textarea').getBoundingClientRect();
+      const action=el.querySelector('.yes').getBoundingClientRect();
+      return input.right<=action.left && input.bottom>action.top && action.bottom>input.top;
+    }));
+    await f.page.click(post+' .yes');
+    await f.page.waitForFunction(()=>!document.querySelector('.thread-content [data-post="44"] textarea'));
+    assert.deepEqual(f.sends.map(send=>send.text),['#now\n\n직접 답변']);
+  } finally { await f.close(); }
+});

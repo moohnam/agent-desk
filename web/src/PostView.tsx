@@ -152,7 +152,7 @@ function PostViewInner(props: Props) {
     // Pasted images travel as an appended path line; show them as thumbnails instead.
     const sent = failedImageText === text ? {text,paths:[]} : sentImages(text);
     return <><Markdown text={sent.text} emoji={!p.request} mentions taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} /><SentImages paths={sent.paths} onError={() => setFailedImageText(text)} /></>;
-  })() : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
+  })() : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={post.kind === 'assistant' ? questionBody(text, p.questions) : text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
     : richText(text), [post.kind, isNote, p, text, failedImageText, onLocalLink, props.onError]);
   const copyText = (post.kind === 'assistant' || post.kind === 'user' || post.kind === 'question') && typeof p.text === 'string' ? p.text : '';
   // Message links are copied from the card's right-click menu, so the header keeps a single copy button.
@@ -306,6 +306,18 @@ function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDe
   );
 }
 
+function questionBody(text: string, questions?: AsyncQuestion[]) {
+  if (questions?.length !== 1 || !questions[0].options.length) return text;
+  const { title, options } = questions[0];
+  const lines = text.trim().split(/\r?\n/);
+  const start = lines.length - options.length;
+  if (start < 1 || !title.trim() || lines.slice(0, start).join('\n').trim() !== title.trim()) return text;
+  return options.every((option, i) => {
+    const bullet = /^\s*[-*+•]\s+(.+)$/.exec(lines[start+i]);
+    return bullet && bullet[1].trim() === option.trim();
+  }) ? title : text;
+}
+
 /**
  * A Codex async question (request_user_input_async): its turn goes on, and answers target its event ID. Collect a batch's answers before sending; a single option still sends at once.
  */
@@ -378,15 +390,19 @@ function AsyncChoices({ post, running, pending, queued, open, onError }: { post:
               }}><span className="mark">{custom ? '●' : '○'}</span><span>기타</span></button>}
           </div>}
           {!locked && (inReply ? <button className="link" onClick={() => write(q.title)}>입력창에서 답하기</button>
-            : (!q.options.length || custom) && <textarea className="input" rows={2} aria-label={q.title} placeholder="답 입력…" value={picks[i] ?? ''}
+            : (!q.options.length || custom) && <div className="async-input"><textarea className="input" rows={questions.length === 1 ? 1 : 2} aria-label={q.title} placeholder="답 입력…" value={picks[i] ?? ''}
               ref={element => { if (element && focusOther.current === i) { focusOther.current = undefined; element.focus(); } }}
-              onChange={event => pick(i, event.target.value)} />)}
+              onChange={event => pick(i, event.target.value)} />
+              {questions.length === 1 && <div className="approve-actions">
+                <button className="yes" disabled={!text} onClick={submit}>답하기</button>
+              </div>}
+            </div>)}
         </div>
         );
       })}
-      {!locked && !inReply && (questions.length > 1 || questions.some(usesOther)) && (
+      {!locked && questions.length > 1 && (
         <div className="approve-actions">
-          {questions.length > 1 && <span className="muted small">질문마다 답한 뒤 한 번에 보냅니다</span>}<span className="spacer" />
+          <span className="muted small">질문마다 답한 뒤 한 번에 보냅니다</span><span className="spacer" />
           <button className="yes" disabled={!text} onClick={submit}>답하기</button>
         </div>
       )}

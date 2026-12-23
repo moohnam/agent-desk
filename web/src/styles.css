@@ -802,7 +802,14 @@ textarea.input { resize: none; }
 .search-field .input { width: 100%; padding: 5px 8px; font-size: 13px; }
 .search-meta { display: flex; gap: 10px; font-size: 12px; color: var(--muted); min-width: 0; }
 .search-meta .warn { color: var(--warn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ask-card.async { margin-top: 8px; }
+.ask-card.async { margin-top: 6px; }
+.ask-card.async .ask-opts { gap:2px; }
+.ask-card.async .ask-opt { padding:3px 6px; background:transparent; border-color:transparent; }
+.ask-card.async .ask-opt:hover:not(:disabled) { background:var(--hover); }
+.ask-card.async .ask-opt.on { background:var(--accent-soft); box-shadow:none; }
+.async-input { display:flex; align-items:flex-end; gap:8px; margin-top:5px; }
+.async-input textarea.input { flex:1; min-width:0; margin:0; min-height:34px; padding:6px 8px; field-sizing:content; max-height:25dvh; }
+.ask-card .async-input .approve-actions { margin:0; flex:none; }
 .ask-card.async .ask-opt:disabled { cursor: default; opacity: .65; }
 .ask-card.async .ask-opt.on:disabled { opacity: 1; }
 .ask-card.async > .resolution { margin-top: 6px; }
@@ -952,7 +959,8 @@ textarea.input { resize: none; }
 
 .deck.phone .thread-head .phone-thread-action { display: inline-flex; flex: none; }
 .mobile-thread-menu { max-height: 65dvh; overflow-y: auto; }
-.mobile-thread-menu .account-choices { position: static; width: 100%; }
+.scroll-menu { overflow-y:auto; }
+.scroll-menu .account-choices, .mobile-thread-menu .account-choices { position: static; width: 100%; }
 .mobile-thread-menu .item { min-height: 44px; }
 
 .account-menu { position:relative; }
@@ -1150,6 +1158,7 @@ textarea.input { resize: none; }
 .inline-reply .reply-tools { align-self:flex-end; margin:0 0 7px; white-space:nowrap; }
 .inline-reply .completion-slot { position:absolute; inset:0 0 auto; }
 .inline-reply .completion-slot > .ac, .inline-reply .cmp-field > .ac { top:auto; bottom:calc(100% + 8px); transform:none; margin:0; }
+.inline-reply .ac:not(.tag-strip) .opts { max-height:min(264px, 28dvh); }
 .inline-reply .upload-note { padding:0 6px 5px 34px; overflow-wrap:anywhere; }
 @container reply (max-width:540px) {
   .inline-reply .reply-tools > span:has(kbd) { display:none; }

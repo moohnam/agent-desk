@@ -320,7 +320,7 @@ function threadTitleHarness() {
   });
   const task = (id: string) => ({ id, title: `기존 ${id}`, project_id: 'project', project_name: 'project', seq: 1,
     status: 'done', engine: 'codex', source: 'app', live: false, runner_connected: true });
-  const render = (current: any, projects: any[] = [], events: HubEvent[] = [], observation?: {model?: string; effort?: string}) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, projects, model: observation?.model, defaultEffort: observation?.effort,
+  const render = (current: any, projects: any[] = [], events: HubEvent[] = [], observation?: {model?: string; effort?: string}) => h.render(() => layout.ThreadHeader(module.ThreadHead({ task: current, project: undefined, projects, menuOpen: true, accountMenuSlot: {}, model: observation?.model, defaultEffort: observation?.effort,
     events, now: 0, draft: false, handoff: null, onClose() {}, onPin() {}, onHandoff() {}, onMenu() {},
     onNotice: (message: string) => notices.push(message), onRenamed: (id: string, title: string, revision: number) => renamed.push({ id, title, revision }) }).props));
   const find = (node: any, match: (node: any) => boolean): any => {

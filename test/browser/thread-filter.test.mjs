@@ -29,7 +29,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       if(url.pathname==='/api/prompt-templates')body={revision:'initial',items:[]};
       if(url.pathname.endsWith('/account-profiles'))body={requestId:'profiles-test'};
       if(url.pathname==='/api/account-profiles/profiles-test')body={requestId:'profiles-test',view:{profiles:[],defaultId:null,selectedId:null}};
-      if(url.pathname==='/api/state') body={...body,projects:[...body.projects,{...body.projects[0],id:'second',name:'대상'}],tasks:body.tasks.map(t=>({...t,runner_id:'test-runner',runner_connected:false,source:'app'}))};
+      if(url.pathname==='/api/state') body={...body,projects:[...body.projects,...Array.from({length:20},(_,i)=>({...body.projects[0],id:"extra"+i,name:"extra"+i})),{...body.projects[0],id:'second',name:'대상'}],tasks:body.tasks.map(t=>({...t,runner_id:'test-runner',runner_connected:false,source:'app'}))};
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){const older=url.searchParams.has('before');if(older)earlierRequests++;body={events:older?earlier:data.data[9],more:hasHistory&&!older};
         if(long&&!older)body={events:Array.from({length:30},(_,i)=>({...data.data[9][0],id:901+i})),more:true};
         if(probe&&older){
@@ -81,6 +81,23 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     assert.ok(enlarged.bottom >= 0 && enlarged.bottom <= 10);
     await page.keyboard.press('Home');
     await page.click('.reply-box textarea');
+    await page.setViewport({width:1200,height:480});
+    await page.focus('.inline-reply .compose-height-grip');
+    for (let i=0; i<16; i++) await page.keyboard.press('ArrowUp');
+    await page.focus('.reply-box textarea');
+    await page.keyboard.type('@');
+    await page.waitForSelector('.inline-reply .opt.on');
+    assert.ok(await page.$eval('.inline-reply .opt.on',opt=>{
+      const r=opt.getBoundingClientRect();
+      return opt.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }));
+    await page.keyboard.press('Escape');
+    await page.focus('.reply-box textarea');
+    await page.keyboard.press('Backspace');
+    await page.focus('.inline-reply .compose-height-grip');
+    await page.keyboard.press('Home');
+    await page.setViewport({width:1200,height:900});
+    await page.click('.reply-box textarea');
     const bridge = await readFile(new URL('../../desktop/src-tauri/src/thread_windows.js',import.meta.url),'utf8');
     await page.evaluate(()=>{window.drags=0;window.__TAURI__={core:{invoke:async(_,args)=>{if(args.action==='dragToolbar') window.drags++;}}};});
     await page.addScriptTag({content:bridge.replace('__DESK_CONFIGURATION__',JSON.stringify({hub:page.url(),tasks:[],compactTitle:true}))});
@@ -95,6 +112,16 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       assert.ok(await page.$eval('.compact-thread',e=>e.scrollWidth<=e.clientWidth && e.offsetHeight<=44));
       assert.ok(await page.$eval('.topbar',bar=>bar.querySelector('button').getBoundingClientRect().left>=80 && bar.scrollWidth<=bar.clientWidth));
     }
+    await page.setViewport({width:1200,height:500});
+    await page.click('.thread-head [aria-label="컬럼 메뉴"]');
+    await page.waitForSelector('.menu [aria-label="프로젝트로 이동"]');
+    await page.waitForFunction(()=>{
+      const menu=document.querySelector('.menu');
+      menu.scrollTop=menu.scrollHeight;
+      return menu.lastElementChild.getBoundingClientRect().bottom <= innerHeight;
+    });
+    await page.keyboard.press('Escape');
+    await page.setViewport({width:1200,height:900});
     await page.evaluate(()=>document.documentElement.classList.remove('mac-toolbar'));
     assert.equal(await page.$('.thread-head [aria-label="프로젝트로 이동"]'),null);
     await page.click('.thread-head [aria-label="컬럼 메뉴"]');
