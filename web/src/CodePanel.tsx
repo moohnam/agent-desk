@@ -570,7 +570,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
               // A tap picks a line; a second tap extends to it, since a finger has no Shift.
               if(!onQuote||pointer.current!=='touch'||e.detail===0)return;
               const index=rowAt(e.target);
-              if(index>=0&&rows[index]?.kind!=='header'){pick(index,!!active);showMenu({x:e.clientX,y:e.clientY});}
+              if(index>=0&&rows[index]?.kind!=='header'){pick(index,!!active);showMenu({x:e.clientX,y:e.clientY,touch:true});}
             }}>
             {browse&&snapshot&&!file&&!loading&&!error&&!listError&&<p>{snapshot.data.files.length?'목록에서 읽을 파일을 선택해 주세요.':folder?.directories.length?'하위 폴더를 선택해 주세요.':'빈 폴더입니다.'}</p>}
             {!browse&&!loading&&!error&&!listError&&!snapshot?.data.files.length&&<p>{folder?'폴더를 선택해 파일을 찾아보세요.':base&&target?'두 브랜치 사이에 변경된 파일이 없습니다.':commit?'이 커밋에서 변경된 파일이 없습니다.':'미커밋 변경이 없습니다.'}</p>}

@@ -1510,7 +1510,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(await page.$eval('.code-diff',e=>e.scrollTop>0),'a finger drag scrolls the diff');
       assert.equal(await page.$('.code-line.quoted'),null,'scrolling picks nothing');
       const lines=await page.$$('.code-line.add');
-      await lines[30].tap();await lines[32].tap();
+      await lines[30].evaluate(line=>line.scrollIntoView({block:'center'}));
+      await lines[30].tap();
+      await page.waitForSelector('.code-view .selection-actions',{visible:true});
+      assert.ok(await lines[32].evaluate(line=>{
+        const r=line.getBoundingClientRect();
+        return line.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }),'the touch menu leaves adjacent lines available to extend the range');
+      await lines[32].tap();
       assert.equal(await page.$$eval('.code-line.quoted',n=>n.length),3,'a tap picks and a second tap extends');
     }));
 
