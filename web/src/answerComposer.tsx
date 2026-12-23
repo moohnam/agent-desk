@@ -3,6 +3,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 
 export const ANSWER_COMPOSE = 'desk-answer-compose';
+export const ANSWER_SENT = 'desk-answer-sent';
 interface Target { key: string; taskId: string; title: string }
 interface Handler { active: boolean; accept: (text: string) => Promise<MessageReceipt | void> }
 const handlers = new Map<string, Map<symbol, { current: Handler }>>();
@@ -10,10 +11,14 @@ const targets = new Map<string, Target>();
 const listeners = new Set<() => void>();
 const pending = new Set<string>();
 const operations = new Set<string>();
-export async function answerOperation<T>(key: string, action: () => Promise<T>) {
+export async function answerOperation<T>(key: string, action: () => Promise<T>, taskId?: string) {
   if (operations.has(key)) throw new Error('이 질문의 답변을 전송 중입니다.');
   operations.add(key); emit();
-  try { return await action(); } finally { operations.delete(key); emit(); }
+  try {
+    const result = await action();
+    if (taskId) window.dispatchEvent(new CustomEvent(ANSWER_SENT, { detail: { taskId } }));
+    return result;
+  } finally { operations.delete(key); emit(); }
 }
 export function useAnswerPending(key: string) {
   return useSyncExternalStore(subscribe, () => operations.has(key), () => false);

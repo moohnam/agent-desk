@@ -22,7 +22,7 @@ import { feedCursor } from './feedCache.ts';
 import { ThreadPrompt } from './ThreadPrompt.tsx';
 import { ThreadPosts, type ThreadPostActions } from './ThreadPosts.tsx';
 import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
-import { ANSWER_COMPOSE } from './answerComposer.tsx';
+import { ANSWER_COMPOSE, ANSWER_SENT } from './answerComposer.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
 import { compareEvents, splitId } from './federation.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
@@ -936,7 +936,7 @@ export function App() {
    * it (otherwise it stays where it is). `post`: start reading at that post's top; otherwise the
    * thread lands on its newest post. Reopening the open thread lands again.
    */
-  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean; main?: boolean } = {}) => {
+  const openThread = (taskId: string, at: { from?: string; post?: number; message?: boolean; main?: boolean; focus?: boolean } = {}) => {
     if (hub.gone.has(taskId)) return;
     if(taskId!==threadTask&&guardPermission(()=>openThread(taskId,at)))return;
     if (detached && taskId !== detached.taskId) {
@@ -961,7 +961,7 @@ export function App() {
     setThreadAfter(after);
     setThreadFocus(at.post ?? null);
     setSelection((s) => { const { [THREAD]: _, ...rest } = s; return rest; });
-    setActive(threadSlot(after));
+    if (at.focus !== false) setActive(threadSlot(after));
     // On a phone the thread fills the screen, so the system back gesture should close it.
     if (phone && !history.state?.thread) history.pushState({ thread: true }, '');
   };
@@ -1936,7 +1936,7 @@ export function App() {
   const menuDef = menu ? columns.findIndex((c) => c.id === menu.colId) : -1;
 
   // The global answer shortcut must open the thread using the latest App state.
-  const postActions = useRef({ openThread });
+  const postActions = useRef({ openThread, threadTask, collaborating });
   useEffect(() => {
     const openAnswer = (event: Event) => {
       const taskId = (event as CustomEvent).detail?.taskId;
@@ -1945,11 +1945,20 @@ export function App() {
       if (box) box.querySelector<HTMLElement>(deskInputSelector)?.focus();
       else postActions.current.openThread(taskId);
     };
+    const answered = (event: Event) => {
+      const taskId = (event as CustomEvent).detail?.taskId;
+      if (typeof taskId === 'string' && taskId === postActions.current.threadTask && !postActions.current.collaborating)
+        postActions.current.openThread(taskId, { focus: false });
+    };
     window.addEventListener(ANSWER_COMPOSE, openAnswer);
-    return () => window.removeEventListener(ANSWER_COMPOSE, openAnswer);
+    window.addEventListener(ANSWER_SENT, answered);
+    return () => {
+      window.removeEventListener(ANSWER_COMPOSE, openAnswer);
+      window.removeEventListener(ANSWER_SENT, answered);
+    };
   }, []);
 
-  postActions.current = { openThread };
+  postActions.current = { openThread, threadTask, collaborating };
   const threadActions = useRef<ThreadPostActions>(null!);
   threadActions.current = {
     select: p => { const k = deck.findIndex(c => c.id === THREAD); if (k >= 0) setActive(k); select(THREAD, p.id); },
