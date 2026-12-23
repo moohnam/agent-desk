@@ -10,6 +10,7 @@ import {HttpError} from '../errors.ts';
 import {agentPublicKeys,publicKey} from '../ssh-signature.ts';
 import {personalClient,requestMembership} from './client.ts';
 import {personalModel} from './runner.ts';
+import {aliasClient} from './aliases.ts';
 
 type Config=Pick<CollaborationLink,'id'|'address'|'port'|'workspace'>&{key:string};
 type Body=Record<string,unknown>;
@@ -64,6 +65,7 @@ class Link {
   readonly tunnel:Tunnel;
   private db:DatabaseSync;
   private client:ReturnType<typeof personalClient>;
+  private request:ReturnType<typeof aliasClient>;
   private pending?:Promise<void>;
   private stopped=false;
   private requests=0;
@@ -77,12 +79,13 @@ class Link {
     this.view={id,address,port,workspace,fingerprint:publicKey(key).fingerprint,admin:false,connected:false,projects:[]};
     this.tunnel=new Tunnel(this.view,()=>{this.view.connected=false;});
     this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},personalModel(join(dir,'model')));
+    this.request=aliasClient(this.db,input=>this.client.ui(input));
   }
   async refresh(){
     if(this.pending)return this.pending;
     this.pending=(async()=>{
       await this.tunnel.open();
-      const result=await this.client.ui({action:'catalog'});
+      const result=await this.request({action:'catalog'});
       if(!Array.isArray(result?.projects))throw new HttpError(502,'워크스페이스 서버를 업데이트하세요');
       this.view.projects=result.projects;
       this.view.admin=result.admin===true;
@@ -111,9 +114,9 @@ class Link {
     try{
       if(!this.view.connected)await this.refresh();
       if(input.action==='refresh'){await this.refresh();return this.view;}
-      const result=await this.client.ui(input);
-      if(input.action==='startProject'&&!this.view.projects.some(p=>p.id===result.id))
-        this.view.projects.push({id:result.id,name:result.name});
+      const result=await this.request(input);
+      if(input.action==='startProject')
+        this.view.projects=[...this.view.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}];
       if(input.action==='register')await this.refresh().catch(()=>{});
       return result;
     }finally{this.requests--;}

@@ -32,10 +32,11 @@ export function threadList(db:DatabaseSync,project:string){
   const result=new Map<string,Entry>();
   const members=new Set(db.prepare('SELECT user FROM members WHERE project=? AND role IS NOT NULL')
     .all(project).map(m=>String(m.user)));
-  const rows=db.prepare(`SELECT t.id,t.title,t.parent,a.creator,a.visibility,a.users,a.version
-    FROM threads t JOIN thread_access a ON a.thread=t.id WHERE t.project=? ORDER BY t.rowid`).all(project) as unknown as
+  const rows=db.prepare(`SELECT t.id,n.number,t.title,t.parent,a.creator,a.visibility,a.users,a.version
+    FROM threads t JOIN thread_access a ON a.thread=t.id JOIN thread_numbers n ON n.thread=t.id
+    WHERE t.project=? ORDER BY n.number`).all(project) as unknown as
     (SharedThread & {creator:string;visibility:ThreadVisibility;users:string;version:number})[];
-  for(const {id,title,parent,creator,visibility,users,version} of rows){
+  for(const {id,number,title,parent,creator,visibility,users,version} of rows){
     const source=parent?result.get(parent):undefined;
     if(parent&&!source)continue;
     let readers=visibility==='project'?null:new Set<string>([creator,...JSON.parse(users)].filter(u=>members.has(u)));
@@ -43,7 +44,7 @@ export function threadList(db:DatabaseSync,project:string){
       readers=new Set([...source.readers].filter(user=>!readers||readers.has(user)));
     }
     const others=readers?[...readers].filter(user=>user!==creator):[];
-    result.set(id,{id,title,parent,readers,access:{creator,version,restrictedFork:!!source?.readers,
+    result.set(id,{id,number,title,parent,readers,access:{creator,version,restrictedFork:!!source?.readers,
       users:others,visibility:!readers?'project':others.length?'selected':'private'}});
   }
   return result;

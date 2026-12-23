@@ -34,6 +34,18 @@ export class Collaboration {
     `);
     installQueue(db);
     installAccess(db);
+    atomic(db,()=>{
+      db.exec(`CREATE TABLE IF NOT EXISTS thread_numbers(
+        thread TEXT PRIMARY KEY,project TEXT NOT NULL,number INTEGER NOT NULL,
+        UNIQUE(project,number));`);
+      for(const row of db.prepare(`SELECT id,project FROM threads
+        WHERE id NOT IN (SELECT thread FROM thread_numbers) ORDER BY rowid`).all())
+        this.numberThread(String(row.id),String(row.project));
+    });
+  }
+  private numberThread(thread:string,project:string){
+    this.db.prepare(`INSERT INTO thread_numbers(thread,project,number)
+      SELECT ?,?,COALESCE(MAX(number),0)+1 FROM thread_numbers WHERE project=?`).run(thread,project,project);
   }
   private audit(project:string,actor:string,subject:string,action:string) {
     this.db.prepare('INSERT INTO changes(project,actor,subject,action,at) VALUES(?,?,?,?,?)').run(project,actor,subject,action,Date.now());
@@ -115,6 +127,7 @@ export class Collaboration {
       }
       const list=audience(this.db,project,actor.id,visibility,users);
       this.db.prepare('INSERT INTO threads VALUES(?,?,?,?)').run(id,project,field(title),parent??null);
+      this.numberThread(id,project);
       this.db.prepare('INSERT INTO thread_access(thread,creator,visibility,users) VALUES(?,?,?,?)').run(id,actor.id,visibility,list);
       if(parent)this.db.prepare(`INSERT INTO timeline(project,thread,seq,author,kind,text,reference)
         SELECT project,?,seq,author,kind,text,reference FROM timeline WHERE project=? AND thread=? ORDER BY id`).run(id,project,parent);

@@ -14,6 +14,7 @@ import {requestMembership} from '../../hub/src/collaboration/client.ts';
 import {WorkspaceAuth} from '../../hub/src/collaboration/auth.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {workspaceServer} from '../../hub/src/collaboration/server.ts';
+import {aliasClient} from '../../hub/src/collaboration/aliases.ts';
 
 async function listen(server){
   server.listen(0,'127.0.0.1');
@@ -26,6 +27,7 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   const key=join(root,'id'),dir=join(root,'project');
   mkdirSync(dir);
   const db=new DatabaseSync(':memory:');
+  const hubDb=new DatabaseSync(':memory:');
   const env={HOME:root,PATH:root+':/usr/bin:/bin',SSH_AUTH_SOCK:join(root,'agent')};
   execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',key],{env});
   const agent=execFileSync('ssh-agent',['-a',env.SSH_AUTH_SOCK,'-s'],{env,encoding:'utf8'});
@@ -35,7 +37,7 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
     await browser?.close();
     server?.close();server?.closeAllConnections();
     process.kill(Number(agent.match(/SSH_AGENT_PID=(\d+)/)[1]));
-    db.close();rmSync(root,{recursive:true,force:true});
+    db.close();hubDb.close();rmSync(root,{recursive:true,force:true});
   });
   execFileSync('ssh-add',['-q',key],{env});
   const auth=new WorkspaceAuth(db),s=new Collaboration(db);
@@ -46,6 +48,13 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   let leaked=false;
   let managed=false,failBrowse=false;
   const link={id:'test',workspace:auth.ssh.workspaceId,port,address:'test-server',connected:true,admin:true,projects:[{id:project,name:'테스트'}]};
+  const hubCall=aliasClient(hubDb,async input=>{
+    const result=await fetch('http://127.0.0.1:'+ui+'/rpc',{method:'POST',body:JSON.stringify(input),
+      headers:{'content-type':'application/json',authorization:'Bearer '+runnerSecret}});
+    const data=await result.json();
+    if(!result.ok)throw Object.assign(Error(data.error),{status:result.status});
+    return data;
+  });
   const desk=http(async(req,res)=>{
     if(req.headers.authorization||req.url==='/rpc')leaked=true;
     const url=new URL(req.url,'http://127.0.0.1');
@@ -54,9 +63,8 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
       let body='';
       for await(const part of req)body+=part;
       if(failBrowse&&JSON.parse(body).action==='browse')return res.writeHead(413).end(JSON.stringify({error:'목록 오류'}));
-      const result=await fetch('http://127.0.0.1:'+ui+'/rpc',{method:'POST',body,
-        headers:{'content-type':'application/json',authorization:'Bearer '+runnerSecret}});
-      return res.writeHead(result.status).end(await result.text());
+      try{return res.end(JSON.stringify(await hubCall(JSON.parse(body))));}
+      catch(error){return res.writeHead(error.status??500).end(JSON.stringify({error:error.message}));}
     }
     if(url.pathname==='/api/streams'){
       res.writeHead(200,{'content-type':'text/event-stream'});
@@ -234,7 +242,7 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   assert.equal(seesThread(viewer),true);
 
   const peerThread=s.fork(peer,project,'동료의 스레드');
-  await click('동료의 스레드');
+  await click(`#${s.state(peer,project).threads.find(t=>t.id===peerThread).number} · 동료의 스레드`);
   await page.waitForFunction(()=>document.querySelector('.ws-grid .thread-head')?.innerText.includes('동료의 스레드'));
   await page.click(scope);
   await page.waitForSelector(access+' input[type=radio]:disabled');
@@ -242,8 +250,8 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   assert.equal(await page.$eval(access,dialog=>Array.from(dialog.querySelectorAll('button')).some(b=>b.textContent==='저장')),false);
   await page.keyboard.press('Escape');
   await page.waitForSelector(access,{hidden:true});
-  s.fork({id:owner,device:'test'},project,'공개 범위 상속',peerThread);
-  await click('↳ 공개 범위 상속');
+  const inherited=s.fork({id:owner,device:'test'},project,'공개 범위 상속',peerThread);
+  await click(`↳ #${s.state(peer,project).threads.find(t=>t.id===inherited).number} · 공개 범위 상속`);
   await page.waitForFunction(()=>document.querySelector('.ws-grid .thread-head h2')?.textContent==='공개 범위 상속');
   await waitScope('프로젝트 전체');
   await page.click(scope);
@@ -280,11 +288,14 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
 
   await page.click(form+' button[type=button]');
   mkdirSync(join(root,'quick'));
-  await page.type('aside.compose textarea','test-server:~/quick #claude #auto **작업 시작**');
+  await page.type('aside.compose textarea','@보고서:test-server:~/quick #claude #auto **작업 시작**');
   await page.waitForSelector('.cmp-actions .primary:enabled',{timeout:5000});
   await page.click('.cmp-actions .primary');
   await page.waitForSelector('.ws-grid .thread-content .post.user .md strong',{timeout:8000});
   assert.equal(await page.$eval('.ws-grid .post.user strong',el=>el.textContent),'작업 시작');
+  assert.ok(await page.$eval('.ws-shell',el=>el.textContent.includes('보고서')));
+  assert.ok(await page.$eval('.ws-grid .ws-item',el=>el.textContent.includes('#1')));
+  assert.ok(s.projects({id:owner,device:'test'}).some(p=>p.name==='quick'),'서버 프로젝트 이름은 폴더명을 유지한다');
   assert.equal(await page.$('[aria-modal=true]'),null);
   assert.equal(await page.$eval('footer select[aria-label="엔진"]',el=>el.value),'claude');
   await click('멤버 및 권한');
@@ -346,4 +357,12 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   page.once('dialog',dialog=>dialog.accept());
   await page.keyboard.press('Escape');
   await page.waitForSelector('.ws-shell',{hidden:true});
+  await page.click('button[aria-label="새 작업"]');
+  await page.waitForSelector('aside.compose textarea',{visible:true});
+  await page.type('aside.compose textarea','test-server:~/quick #claude 두 번째 작업');
+  await page.waitForSelector('.cmp-actions .primary:enabled');
+  await page.click('.cmp-actions .primary');
+  await page.waitForFunction(()=>document.querySelector('.ws-grid .ws-item[aria-current=true]')?.textContent.includes('#2'));
+  assert.ok(await page.$eval('.ws-shell',el=>el.textContent.includes('보고서')),'이름 없는 주소 입력도 저장된 별칭을 유지한다');
+  assert.deepEqual(s.state({id:owner,device:'test'},quick.id).threads.map(t=>t.number),[1,2]);
 });

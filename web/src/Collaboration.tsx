@@ -226,7 +226,7 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
       {!current&&<button className="btn" onClick={()=>setMembers(true)}>멤버 및 권한</button>}
       <h3>공유 스레드</h3>
       {state.threads.map(t=><button key={t.id} className="ws-item" aria-current={thread===t.id} disabled={busy}
-        onClick={()=>{if(t.id!==thread&&mayLeave())go(t.id);}}>{t.parent?'↳ ':''}{t.title}</button>)}
+        onClick={()=>{if(t.id!==thread&&mayLeave())go(t.id);}}>{t.parent?'↳ ':''}{t.number!==undefined?`#${t.number} · `:''}{t.title}</button>)}
       <div className="ws-row">{['새 스레드','포크'].map((label,i)=><button className="btn" key={label} disabled={!!draft||busy||(i===1&&!current)}
         onClick={()=>{
           setError('');rename('');setDialog(i?'fork':'create');
