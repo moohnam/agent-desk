@@ -80,8 +80,8 @@ test('new-work compose creates a task instead of continuing the project latest t
   const { hub, runner, dir, taskId } = started();
   t.after(() => { hub.dispose(); hub.store.database.close(); rmSync(dir, { recursive: true }); });
   const before = hub.store.listEvents(taskId);
-  const result = workspaceApi(hub, 'POST', new URL('/compose', 'http://workspace'), {
-    text: '@web 새로 검토해 주세요', new_task: true,
+  const result = workspaceApi(hub, 'POST', new URL('/compose/new', 'http://workspace'), {
+    text: '@web 새로 검토해 주세요',
   }).body;
   assert.notEqual(result.id, taskId);
   assert.equal(result.project_id, hub.store.getTask(taskId)!.project_id);
@@ -89,8 +89,8 @@ test('new-work compose creates a task instead of continuing the project latest t
   assert.deepEqual(hub.store.listEvents(taskId), before);
   assert.equal(runner.last('start')!.sessionId, hub.store.latestSession(result.id)!.id);
   assert.equal(runner.last('start')!.prompt, '새로 검토해 주세요');
-  const addressed = workspaceApi(hub, 'POST', new URL('/compose', 'http://workspace'), {
-    text: '@web#1 기존 작업에 전송', new_task: true,
+  const addressed = workspaceApi(hub, 'POST', new URL('/compose/new', 'http://workspace'), {
+    text: '@web#1 기존 작업에 전송',
   }).body;
   assert.equal(addressed.id, taskId);
   const latest = hub.store.latestTaskOfProject(result.project_id)!.id;

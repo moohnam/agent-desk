@@ -58,7 +58,7 @@ test('composer completes project folders and body paths using the runner filesys
      body=shared?[{...runner('remote-test','worker','gpt-6.1-sol'),defaultForPaths:true},
       runner('remote-task','task-worker','gpt-6.4-sol')]:[runner('local-test','local','gpt-6.2-sol')];
     }
-    if(shared && req.method==='POST' && url.pathname==='/api/compose')body={shared_pending:true};
+    if(shared && req.method==='POST' && url.pathname==='/api/compose/new')body={shared_pending:true};
    }
    if(req.headers['x-probe']==='channel'){
     const channel={id:'news',name:'테스트 채널',source:'push',enabled:true,read_through_id:0,latest_entry_id:1,unread_count:1};
@@ -93,8 +93,8 @@ test('composer completes project folders and body paths using the runner filesys
     const editor=await context.newPage();editor.setDefaultTimeout(8000);
     await editor.setRequestInterception(true);
     editor.on('request',request=>{
-     if(new URL(request.url()).pathname==='/api/compose' && request.method()==='POST')
-      void request.respond({status:409,contentType:'application/json',body:JSON.stringify({error:'검증용 전송 중단'})});
+     if(new URL(request.url()).pathname==='/api/compose/new' && request.method()==='POST')
+      void request.respond({status:404,contentType:'application/json',body:JSON.stringify({error:'no route for POST /compose/new'})});
      else void request.continue();
     });
     await editor.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
@@ -105,9 +105,10 @@ test('composer completes project folders and body paths using the runner filesys
       el.dispatchEvent(new Event('input',{bubbles:true}));
      },text);
      await editor.waitForFunction(expected=>[...document.querySelectorAll('.compose .preview dt')].find(el=>el.textContent==='대상')?.nextElementSibling?.textContent===expected,{},expected);
-     const [posted]=await Promise.all([editor.waitForRequest(req=>new URL(req.url()).pathname==='/api/compose'),editor.click('.compose .cmp-actions .primary')]);
-     assert.equal(JSON.parse(posted.postData()).text,text);assert.equal(JSON.parse(posted.postData()).new_task,true);
-     await editor.waitForFunction(()=>!document.querySelector('.compose .cmp-actions .primary')?.disabled);
+     const [posted]=await Promise.all([editor.waitForRequest(req=>new URL(req.url()).pathname==='/api/compose/new'),editor.click('.compose .cmp-actions .primary')]);
+     assert.equal(JSON.parse(posted.postData()).text,text);assert.ok(new URL(posted.url()).pathname.endsWith('/compose/new'));
+     await editor.waitForFunction(()=>document.querySelector('.compose')?.textContent.includes('허브와 대상 러너를 업데이트'));
+     assert.equal(await editor.$eval('.compose textarea',el=>el.value),text);
     }
    }finally{await context.close();}
   });
@@ -138,12 +139,12 @@ test('composer completes project folders and body paths using the runner filesys
     await preview('할 일','#gpt-6.1-sol hello');await preview('엔진','Claude');
     await chooseSelect(editor,target,'shared');await preview('모델','gpt-6.1-sol (태그)');
     const [posted]=await Promise.all([
-     editor.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname.endsWith('/compose')),
+     editor.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname.endsWith('/compose/new')),
      editor.click('.compose .cmp-actions .primary'),
     ]);
-    assert.equal(new URL(posted.url()).pathname,'/api/workspaces/shared/compose');
+    assert.equal(new URL(posted.url()).pathname,'/api/workspaces/shared/compose/new');
     assert.equal(JSON.parse(posted.postData()).text,draft);
-    assert.equal(JSON.parse(posted.postData()).new_task,true);
+    assert.ok(new URL(posted.url()).pathname.endsWith('/compose/new'));
    }finally{await context.close();}
   });
   await t.test('a shared task reply completes and applies only models from its own runner',async()=>{
@@ -503,7 +504,7 @@ test('composer completes project folders and body paths using the runner filesys
    if(!initial.includes('hello world.ts'))await page.keyboard.press('Tab');
    assert.match(await selected(),/hello world[.]ts/);
    assert.equal(await page.$eval('.compose textarea',el=>el.value),'@측정 #new 수정 `./source/hello world.ts`');
-   const request=page.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname==='/api/compose');
+   const request=page.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname==='/api/compose/new');
    await page.keyboard.down('Meta');await page.keyboard.press('Enter');await page.keyboard.up('Meta');
    assert.equal(JSON.parse((await request).postData()).text.trimEnd(),'@측정 #new 수정 `./source/hello world.ts`');
   });

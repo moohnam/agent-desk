@@ -131,7 +131,9 @@ export function workspaceRoute(method:string,pathname:string):keyof typeof scope
   if (!pathname.startsWith('/') || pathname.startsWith('//')) return undefined;
   const url=new URL(pathname,'http://workspace');
   if(url.origin!=='http://workspace')return undefined;
-  return routes.find(r=>r.method===method && r.pattern.test(url.pathname))?.route;
+  // Same scope, checks and note handling as /compose; only the choice of an existing task differs.
+  const path=url.pathname==='/compose/new'?'/compose':url.pathname;
+  return routes.find(r=>r.method===method && r.pattern.test(path))?.route;
 }
 export function localAuthorityRoute(method:string,pathname:string) {
   const route=workspaceRoute(method,pathname);
@@ -221,7 +223,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         }
         case 'POST /compose': {
           const b = body;
-          return reply(201, hub.compose(b.text, inputContext(b), b.note_only === true, b.new_task === true));
+          return reply(201, hub.compose(b.text, inputContext(b), b.note_only === true, url.pathname === '/compose/new'));
         }
         case 'GET /feed': {
           // A column's events (feedFilter); tool payloads come cut (feedEvent).

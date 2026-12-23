@@ -98,6 +98,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
   const { res, data } = await send().catch(e=>{if(requestId&&!account&&!signal?.aborted&&!(e instanceof RequestTimeout))return send();throw e;});
   if (!res.ok) {
+    if (route === '/compose/new' && ((res.status === 404 && (typeof data.error !== 'string' || data.error.startsWith('no route') || data.error === '공유 작업공간에서 지원하지 않는 요청입니다')) || (res.status === 400 && data.error === '잘못된 공유 작업 명령입니다')))
+      throw new ApiError(res.status, '새 작업을 보내려면 허브와 대상 러너를 업데이트해 주세요. 입력은 전송하지 않았습니다.');
     if (codeReview && res.status >= 400 && res.status < 500 && ![408,425,429].includes(res.status) && typeof data.error === 'string')
       throw new CodeSendRejected(data.error);
     throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`);
@@ -109,7 +111,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     return mapTask(source,sourceIndex(source),data) as T;
   if(!source)return data as T;
   const index=sourceIndex(source);
-  if(route==='/compose'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
+  if(route==='/compose'||route==='/compose/new'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
   if(route==='/projects'&&method==='POST'||method==='PATCH'&&/^\/projects\/[^/]+$/.test(route))return {...data,id:scopeId(source,data.id)} as T;
   if(method==='PATCH'&&/^\/tasks\/[^/]+\/notes\/\d+$/.test(route))return mapEvent(source,index,data) as T;
   if(route.endsWith('/events') || /^\/tasks\/[^/]+\/subagents\/history$/.test(route)) {
@@ -416,7 +418,7 @@ export const api = {
   renameProject: (id: string, name: string) => call<Project>('PATCH', `/projects/${id}`, { name }),
   createProject: (name: string, root_path: string) => call<Project>('POST', '/projects', { name, root_path }),
   compose: (text: string, source?: string, noteContext?: NoteContext, noteOnly?: boolean, newTask?: boolean) =>
-    call<TaskView>('POST', '/compose', { text, note_context: noteContext, note_only: noteOnly, new_task: newTask }, undefined, composeSource(text, projects, source), undefined, source === ''),
+    call<TaskView>('POST', newTask ? '/compose/new' : '/compose', { text, note_context: noteContext, note_only: noteOnly }, undefined, composeSource(text, projects, source), undefined, source === ''),
   createTask: (project_id: string, title: string, prompt: string) =>
     call<TaskView>('POST', '/tasks', { project_id, title, prompt }),
   /** Returns the task that got the message: a new one for #new or #fork. */

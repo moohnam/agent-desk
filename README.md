@@ -766,7 +766,8 @@ curl -sS http://127.0.0.1:17641/api/connectors/jira/tools
 | GET | `/api/feed` | 전체 작업의 글 피드 |
 | POST | `/api/projects` | `{name, root_path}` |
 | POST | `/api/tasks` | 새 작업 |
-| POST | `/api/compose` | 작성창 문법(`@프로젝트#번호`, `#new` 등)을 해석해 보내기. 새 작업 창은 `new_task: true`로 전송하며, 작업 번호를 생략하면 새 작업을 만듭니다. 이 옵션을 생략한 기존 API 호출은 최근 작업을 이어갑니다. |
+| POST | `/api/compose/new` | 새 작업 창의 입력을 해석해 보내기. 프로젝트만 지정하면 새 작업을 만들고, 번호를 지정하면 해당 작업에 보냅니다. 구버전 서버에서는 지원하지 않는 요청으로 거부합니다. |
+| POST | `/api/compose` | 작성창 문법(`@프로젝트#번호`, `#new` 등)을 해석해 보내기. 기존 API 호출은 최근 작업을 이어갑니다. |
 | GET | `/api/tasks/:id/events` | 작업 타임라인 페이지 |
 | POST | `/api/tasks/:id/messages` | 후속 지시 (세션이 없으면 resume) |
 | PUT·DELETE | `/api/tasks/:id/queue/:id` | 대기 중인 메시지 수정·삭제 (`POST …/send`: 바로 전송) |

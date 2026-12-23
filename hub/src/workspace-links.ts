@@ -800,8 +800,8 @@ export class WorkspaceLinks {
       if(!literalNote)validatePromptInput(op.method,op.path,op.body);
       const text=typeof op.body.text==='string'?op.body.text:typeof op.body.prompt==='string'?op.body.prompt:undefined;
       const path = op.path.split('?')[0];
-      if (!literalNote && text && op.method === 'POST' && (path === '/compose' || path === '/tasks' || /^\/tasks\/[^/]+\/async-answers$/.test(path) || /^\/(?:tasks|channels)\/[^/]+\/messages$/.test(path))
-        && hasScheduledReply(path === '/compose' ? parseComposeTarget(text).text : text))
+      if (!literalNote && text && op.method === 'POST' && (path === '/compose' || path === '/compose/new' || path === '/tasks' || /^\/tasks\/[^/]+\/async-answers$/.test(path) || /^\/(?:tasks|channels)\/[^/]+\/messages$/.test(path))
+        && hasScheduledReply((path === '/compose' || path === '/compose/new') ? parseComposeTarget(text).text : text))
         throw new HttpError(400, scheduledReplyHint);
       const bundle=!literalNote&&text&&this.skills&&this.needsSkillSnapshot(text)
         ? collectSkillBundle(this.skills,text)??EMPTY_SKILL_BUNDLE:null;
