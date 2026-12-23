@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from 'react';
 import { Modal } from './Modal.tsx';
 
 /** A column the finder can jump to. `sub`: a second line (the column's note), also searched. */
-export interface FinderItem { id: string; title: string; sub?: string }
+export interface FinderItem { id: string; title: string; sub?: string; canOpenThread?: boolean }
 
 const START = /[\s#@/_.:\-›]/;
 
@@ -43,7 +43,8 @@ function Highlight({ text, hits }: { text: string; hits: number[] }) {
 }
 
 /** `;`: find a column of the current view by name and focus it. */
-export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; onPick: (id: string) => void; onClose: () => void }) {
+export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; onPick: (id: string, openThread: boolean) => void; onClose: () => void }) {
+  const [openThread, setOpenThread] = useState(() => { try { return localStorage.getItem('agent-desk.finder-open-thread') === '1'; } catch { return false; } });
   const [query, setQuery] = useState('');
   const [cur, setCur] = useState(0);
   // macOS WebKit dispatches both Ctrl+N/P and a translated arrow before keyup, in either order.
@@ -56,7 +57,7 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
       .map((x) => ({ item: x.item, hits: x.m.hits }));
   }, [items, query]);
   const at = Math.min(cur, Math.max(0, found.length - 1));
-  const pick = (i: number) => { const x = found[i]; if (x) { onPick(x.item.id); onClose(); } };
+  const pick = (i: number, forceThread = false) => { const x = found[i]; if (x) { onPick(x.item.id, !!x.item.canOpenThread && (openThread || forceThread)); onClose(); } };
   return (
     <Modal title="컬럼 찾기" onClose={onClose}>
       <div className="finder">
@@ -79,19 +80,24 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
               }
               e.preventDefault(); setCur(Math.max(0, Math.min(found.length - 1, at + (down ? 1 : -1))));
             }
-            else if (e.key === 'Enter') { e.preventDefault(); pick(at); }
+            else if (e.key === 'Enter') { e.preventDefault(); pick(at, e.shiftKey); }
           }} />
         <ul className="finder-list" role="listbox">
           {found.map((x, i) => (
             <li key={x.item.id} role="option" aria-selected={i === at} className={i === at ? 'on' : undefined}
-              onMouseEnter={() => setCur(i)} onMouseDown={(e) => { e.preventDefault(); pick(i); }}>
+              onMouseEnter={() => setCur(i)} onMouseDown={(e) => { e.preventDefault(); pick(i, e.shiftKey); }}>
               <span className="t"><Highlight text={x.item.title} hits={x.hits} /></span>
               {x.item.sub && <span className="s muted">{x.item.sub}</span>}
             </li>
           ))}
           {!found.length && <li className="muted empty">맞는 컬럼이 없습니다</li>}
         </ul>
-        <p className="muted small">↑↓ 또는 Ctrl+N/P로 고르고 Enter로 이동 · Esc 닫기</p>
+        <label><input type="checkbox" checked={openThread} onChange={e => {
+          setOpenThread(e.target.checked);
+          try { localStorage.setItem('agent-desk.finder-open-thread', e.target.checked ? '1' : '0'); } catch { /* optional preference */ }
+        }} /> 스레드도 바로 열기</label>
+        <p className="muted small">↑↓ 또는 Ctrl+N/P로 선택 · Enter로 이동 · Shift+Enter로 스레드 열기 · Esc 닫기</p>
+        <p className="muted small">작업 하나가 지정된 컬럼만 스레드를 열 수 있습니다.</p>
       </div>
     </Modal>
   );
