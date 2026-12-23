@@ -39,7 +39,7 @@ if (workspaces) importLegacyWorkspaceLinks(DB_PATH,store);
 if (workspaces) importRemoteManifests(DB_PATH,store,true);
 const localAuthorityId = authorityTokenFile ? await workspaces!.configureLocal(config.localAuthorityUrl,readFileSync(authorityTokenFile,'utf8').trim()) : undefined;
 const access = new Access(TOKEN_FILE, PORT, undefined, config.allowedHosts);
-const server = createHttpServer(hub, access, UPLOADS_DIR, {workspaces,localAuthorityId,instructions:new InstructionStore(config.instructionsFile)}).listen(PORT, HOST, () => {
+const server = createHttpServer(hub, access, UPLOADS_DIR, {libraryPath:DB_PATH,workspaces,localAuthorityId,instructions:new InstructionStore(config.instructionsFile)}).listen(PORT, HOST, () => {
   const urlHost = HOST.includes(':') ? `[${HOST}]` : HOST;
   console.log(`agent-desk hub listening on http://${urlHost}:${PORT} (db: ${authorityTokenFile?config.gatewayDbPath:DB_PATH}${authorityTokenFile?`, canonical: ${DB_PATH}`:''})`);
   const address = server.address();

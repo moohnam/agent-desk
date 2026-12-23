@@ -14,9 +14,9 @@ test('revision hints use the owning hub, skip unchanged revisions and refresh af
  const stop=context.exports.subscribePermissionRules(scopeId('owner','thread'),()=>revision,()=>refreshes++);
  assert.equal(opened,'owner');assert.notEqual(scopeId('owner','thread'),scopeId('other','thread'));
  stream.onopen();assert.equal(refreshes,0);
- for(const value of ['{','{}',JSON.stringify({type:'permission_rules',revision:'one'}),JSON.stringify({type:'permission_rules',revision:3})])stream.onmessage({data:value});
+ for(const value of [null,{}, {type:'permission_rules',revision:'one'},{type:'permission_rules',revision:3}])stream.onmessage({data:value});
  assert.equal(refreshes,0);
- stream.onmessage({data:JSON.stringify({type:'permission_rules',revision:'two'})});assert.equal(refreshes,1);
- revision='two';stream.onmessage({data:JSON.stringify({type:'permission_rules',revision:'two'})});assert.equal(refreshes,1);
+ stream.onmessage({data:{type:'permission_rules',revision:'two'}});assert.equal(refreshes,1);
+ revision='two';stream.onmessage({data:{type:'permission_rules',revision:'two'}});assert.equal(refreshes,1);
  stream.onerror();stream.onopen();stream.onopen();assert.equal(refreshes,2);stop();assert.equal(closed,true);
 });

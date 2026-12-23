@@ -79,6 +79,10 @@ function fixtureServer() {
         let body = (layout === 'grouped-deep' ? deepGroupedFeed : layout?.startsWith('grouped-') ? groupedFeed : fixture)(url);
         if (url.pathname === '/api/removals') body = [];
         if (url.pathname === '/api/prompt-templates') body = {revision:'initial',items:[]};
+        if (url.pathname === '/api/library-storage') {
+          const empty={bytes:0,partial:false,items:[]};
+          body={records:empty,documents:empty,uploads:empty,cache:{...empty,clearable:0},measured:new Date().toISOString(),generation:'empty'};
+        }
         if (url.pathname === '/api/updates') body = {
           ...body, targets: [],
           ...(request.headers['x-desk-settings-update'] && { current: 'old', latest: 'new' }),
@@ -231,7 +235,7 @@ function editorEvents(page, cdp) {
 
 // This shared-browser fixture runs many scenarios sequentially. Allow CI headroom
 // for their combined duration; keep the 5-second default and explicit wait limits.
-test('Vim replies obey mode boundaries and keep IME composition separate', { timeout: 180_000 }, async t => {
+async function withEditorServer(run) {
   const server = fixtureServer();
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -254,6 +258,15 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         await callback(page);
       } finally { await context.close(); }
     };
+    await run({origin,withPage});
+  } finally {
+    await browser?.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+test('Vim replies obey mode boundaries and keep IME composition separate', { timeout: 180_000 }, t => withEditorServer(async ({origin,withPage}) => {
     await t.test('DD only deletes the same focused F3 task after two distinct presses', () => withPage(async page => {
       const deleted = [];
       await page.setViewport({width:1440,height:900});
@@ -1002,49 +1015,6 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(await count()<=before+8,'the gap button constructs one additional batch');
     },false,'emacs'));
 
-
-    await t.test('column resize badges follow responsive caps and start from the visible edge',()=>withPage(async page=>{
-      await page.setViewport({width:800,height:900});
-      await page.goto(origin,{waitUntil:'networkidle2'});
-      const col=await page.waitForSelector('.deck .column');
-      const handle=await col.$('.col-resize');
-      const drag=async (delta,min,max=min)=>{
-        await handle.evaluate(e=>e.scrollIntoView({inline:'nearest',block:'nearest',behavior:'instant'}));
-        const bounds=await handle.boundingBox();
-        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
-        await page.mouse.move(bounds.x+bounds.width/2+delta,bounds.y+50,{steps:8});
-        await page.waitForFunction((col,min,max)=>{
-          const width=col.getBoundingClientRect().width;
-          return width>=min && width<=max && col.querySelector('.wbadge')?.textContent===`${width}px`;
-        },{},col,min,max);
-        const actual=await col.evaluate(col=>col.getBoundingClientRect().width);
-        await page.mouse.up();
-        return actual;
-      };
-      // Cover every remainder against the saved width's 10px rounding and the media boundary.
-      for(const viewport of [...Array.from({length:10},(_,i)=>790+i),800,900,901]){
-        await page.setViewport({width:viewport,height:900});
-        const cap=viewport<=900?viewport-32:900;
-        const actual=await drag(600,cap-10,cap);
-        await drag(-40,actual-45,actual-35);
-        await page.setViewport({width:1200,height:900});
-        await drag(600,900);
-        await page.setViewport({width:viewport,height:900});
-        await page.waitForFunction((col,cap)=>col.getBoundingClientRect().width===cap,{},col,cap);
-        await drag(-40,cap-45,cap-35);
-        await drag(-1000,260);
-        await handle.click({count:2});
-        await page.waitForFunction(col=>col.getBoundingClientRect().width===380,{},col);
-      }
-      await page.setViewport({width:800,height:900});
-      const bounds=await handle.boundingBox();
-      await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
-      await page.mouse.move(bounds.x+bounds.width/2+600,bounds.y+50,{steps:8});
-      await page.waitForFunction(col=>col.querySelector('.wbadge')?.textContent==='768px',{},col);
-      await page.setViewport({width:794,height:900});
-      await page.waitForFunction(col=>col.getBoundingClientRect().width===762 && col.querySelector('.wbadge')?.textContent==='762px',{},col);
-      await page.mouse.up();
-    }));
 
     await t.test('subagent columns follow concurrent lifecycles and retain isolated history across reconnect and reload',()=>withPage(async page=>{
       await page.setViewport({width:2400,height:1000});
@@ -2059,12 +2029,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector(`${pin}[aria-pressed="false"]`);
 
       await page.click('.settings-button');
-      const categories = ['화면','읽기 스타일','입력·편집','코드 뷰','모델·계정','기본 지침','외부 연동','러너·세션','업데이트'];
+      const categories = ['화면','읽기 스타일','입력·편집','코드 뷰','모델·계정','기본 지침','외부 연동','러너·세션','저장 공간','업데이트'];
       await page.waitForSelector('.settings-content[aria-label="화면"]:not([hidden])');
       assert.deepEqual(await page.$$eval('.settings-nav button', buttons => buttons.map(button => button.textContent.trim())), categories);
       await page.waitForSelector('.settings-nav button[data-update][aria-label="업데이트: 새 버전 있음"]');
-      for (const index of [1,2,3,4,5,6,7,8,0]) {
-        const refresh = index === 8 ? page.waitForRequest(request => request.url() === origin + '/api/updates?refresh=1') : undefined;
+      for (const index of [...categories.keys()].slice(1).concat(0)) {
+        const refresh = categories[index] === '업데이트' ? page.waitForRequest(request => request.url() === origin + '/api/updates?refresh=1') : undefined;
         await (await page.$$('.settings-nav button'))[index].click();
         await page.waitForSelector(`.settings-content[aria-label="${categories[index]}"]:not([hidden])`);
         await refresh;
@@ -2926,12 +2896,52 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await insert('글');
       assert.equal(await text(page), '첫째\n한글');
     }));
-  } finally {
-    await browser?.close();
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-  }
-});
+}));
+
+test('column resize badges follow responsive caps and start from the visible edge', { timeout: 180_000 }, () =>
+  withEditorServer(({origin,withPage}) => withPage(async page=>{
+      await page.setViewport({width:800,height:900});
+      await page.goto(origin,{waitUntil:'networkidle2'});
+      const col=await page.waitForSelector('.deck .column');
+      const handle=await col.$('.col-resize');
+      const drag=async (delta,min,max=min)=>{
+        await handle.evaluate(e=>e.scrollIntoView({inline:'nearest',block:'nearest',behavior:'instant'}));
+        const bounds=await handle.boundingBox();
+        await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+        await page.mouse.move(bounds.x+bounds.width/2+delta,bounds.y+50,{steps:8});
+        await page.waitForFunction((col,min,max)=>{
+          const width=col.getBoundingClientRect().width;
+          return width>=min && width<=max && col.querySelector('.wbadge')?.textContent===`${width}px`;
+        },{},col,min,max);
+        const actual=await col.evaluate(col=>col.getBoundingClientRect().width);
+        await page.mouse.up();
+        return actual;
+      };
+      // Cover every remainder against the saved width's 10px rounding and the media boundary.
+      for(const viewport of [...Array.from({length:10},(_,i)=>790+i),800,900,901]){
+        await page.setViewport({width:viewport,height:900});
+        const cap=viewport<=900?viewport-32:900;
+        const actual=await drag(600,cap-10,cap);
+        await drag(-40,actual-45,actual-35);
+        await page.setViewport({width:1200,height:900});
+        await drag(600,900);
+        await page.setViewport({width:viewport,height:900});
+        await page.waitForFunction((col,cap)=>col.getBoundingClientRect().width===cap,{},col,cap);
+        await drag(-40,cap-45,cap-35);
+        await drag(-1000,260);
+        await handle.click({count:2});
+        await page.waitForFunction(col=>col.getBoundingClientRect().width===380,{},col);
+      }
+      await page.setViewport({width:800,height:900});
+      const bounds=await handle.boundingBox();
+      await page.mouse.move(bounds.x+bounds.width/2,bounds.y+50);await page.mouse.down();
+      await page.mouse.move(bounds.x+bounds.width/2+600,bounds.y+50,{steps:8});
+      await page.waitForFunction(col=>col.querySelector('.wbadge')?.textContent==='768px',{},col);
+      await page.setViewport({width:794,height:900});
+      await page.waitForFunction(col=>col.getBoundingClientRect().width===762 && col.querySelector('.wbadge')?.textContent==='762px',{},col);
+      await page.mouse.up();
+    })));
+
 
 
 test('Enter sending is opt-in and preserves existing editor behavior', { timeout: 45000 }, async t => {

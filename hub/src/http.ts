@@ -1,3 +1,7 @@
+import { machineRoute } from './workspace-api.ts';
+import { libraryApi } from './library-api.ts';
+import { httpPermissions } from './http-policy.ts';
+import {createLibrary} from './library.ts';
 import {CollaborationLinks} from './collaboration/links.ts';
 import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff, githubPrRender } from './github-cli.ts';
 import { pipeline } from 'node:stream/promises';
@@ -111,7 +115,7 @@ $('send').onclick = async () => {
 </script></body></html>`;
 
 /** `uploadsDir`: where files sent from other devices (a phone) are saved. */
-export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { openTarget?: typeof openTarget; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
+export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
   const collaboration=new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'));
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
@@ -190,6 +194,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
     finally {await file.close();}
   };
   const previews = new DocumentPreviews(readPreview);
+  let library:ReturnType<typeof createLibrary>|undefined;
+  const getLibrary=()=>library??=createLibrary(hub.store,options.libraryPath??':memory:',localAuthorityId,uploadsDir,previews,workspaces);
   access.onChange = () => hub.bus.emit('message', { type: 'access', ...access.view() } satisfies HubMessage);
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -297,12 +303,13 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       return res.end();
     }
     const local = client.kind === 'local';
+    const permissions = httpPermissions(local, access.isLocal(req), req.headers.origin);
     const clientPrincipal = client.kind === 'device' ? `device/${client.device.id}` : client.kind;
 
     try {
       if (parts[0] === 'api' && parts[1] === 'connectors') {
         // Deliberately local-owner only until device ownership and task grants are implemented.
-        if (!local) throw new HttpError(403, '외부 서비스 연결은 현재 허브 머신에서만 사용할 수 있습니다');
+        permissions.require('connectors');
         const callback = req.method === 'GET' && parts.length === 4 && parts[3] === 'callback';
         if (!callback && !sameOrigin(req)) throw new HttpError(403, '다른 사이트에서 보낸 요청은 받지 않습니다');
         res.setHeader('cache-control', 'no-store');
@@ -330,8 +337,11 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         throw new HttpError(404, '외부 연결 요청을 찾을 수 없습니다');
       }
       if ((parts[0] === 'api' || url.pathname === '/mcp') && !sameOrigin(req)) throw new HttpError(403, '다른 사이트에서 보낸 요청은 받지 않습니다');
+      if(parts[0]==='api'&&['library','library-storage'].includes(parts[1])){
+        return await libraryApi(req,res,url,permissions,getLibrary,{readJson,send});
+      }
       if(parts[0]==='api'&&parts[1]==='collaboration'){
-        if(!local||!access.isLocal(req)||!localOrigin(req.headers.origin))throw new HttpError(403,'개인 허브에서만 사용할 수 있습니다');
+        permissions.require('personal');
         res.setHeader('cache-control','no-store');
         if(req.method==='GET'&&parts.length===2)return send(res,200,collaboration.list());
         if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json'))throw new HttpError(405,'JSON 요청이 필요합니다');
@@ -341,7 +351,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         throw new HttpError(404,'워크스페이스 서버를 찾을 수 없습니다');
       }
       if (parts[0] === 'api' && parts[1] === 'github') {
-        if (!local || !access.isLocal(req)) throw new HttpError(403, 'GitHub는 허브가 실행 중인 기기에서만 사용할 수 있습니다.');
+        permissions.require('github');
         res.setHeader('cache-control','no-store');
         if (req.method === 'GET' && url.pathname === '/api/github/accounts') return send(res,200,await githubAccounts());
         if (req.method === 'GET' && url.pathname === '/api/github/login') return send(res,200,githubLoginState());
@@ -365,7 +375,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         res.setHeader('cache-control', 'no-store');
         if (req.method === 'GET' && url.pathname === '/api/updates') return send(res, 200, await updates.view(url.searchParams.get('refresh') === '1'));
         if (req.method !== 'POST') throw new HttpError(405, '지원하지 않는 업데이트 요청입니다');
-        if (!access.isLocal(req)) throw new HttpError(403, '업데이트 확인과 승인은 이 머신에서만 할 수 있습니다.');
+        permissions.require('updates');
         if (url.pathname === '/api/updates/check') return send(res, 202, await updates.check());
         const body = await readJson(req);
         if (url.pathname === '/api/updates/approve') return send(res, 202, await updates.approve(body.commit, body.mode));
@@ -375,18 +385,21 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       if(parts[0]==='api'&&url.pathname.endsWith('/prompt-templates'))res.setHeader('cache-control','no-store');
       if (url.pathname === '/api/instructions') {
         res.setHeader('cache-control', 'no-store');
-        if (req.method === 'GET') return send(res, 200, { ...instructions.read(), editable: access.isLocal(req) });
+        if (req.method === 'GET') return send(res, 200, { ...instructions.read(), editable: permissions.allows('instructions') });
         if (req.method === 'PUT') {
-          if (!access.isLocal(req)) throw new HttpError(403, '기본 지침은 허브가 실행 중인 기기에서만 편집할 수 있습니다');
+          permissions.require('instructions');
           const body = await readJson(req);
           return send(res, 200, { ...instructions.save(body.text, body.revision), editable: true });
         }
         throw new HttpError(405, '지원하지 않는 기본 지침 요청입니다');
       }
       if (url.pathname === '/mcp') {
-        if(!localAuthorityId)return await handleMcp(hub,req,res);
+        const personal=permissions.allows('personal')?()=>{
+          const lib=getLibrary();lib.authorize(req.headers['x-desk-session']);return lib;
+        }:undefined;
+        if(!localAuthorityId)return await handleMcp(hub,req,res,undefined,false,personal);
         const body=await readMcpBody(req);
-        if(await handleBrokerMcp(workspaces,localAuthorityId,body,req,res))return;
+        if(await handleBrokerMcp(workspaces,localAuthorityId,body,req,res,personal))return;
         return await workspaces.proxyMcp(localAuthorityId,req,res,body);
       }
       if (parts[0] !== 'api') {
@@ -600,7 +613,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       if (parts[1] === 'workspaces') {
         if (parts.length === 2 && req.method === 'GET') return send(res,200,workspaces.list().filter(link=>link.id!==localAuthorityId));
         if (parts.length === 3 && ['ssh-keys','ssh-requests','ssh-outgoing'].includes(id)) {
-          if (!local || !localOrigin(req.headers.origin)) throw new HttpError(403,'허브 머신에서만 SSH 연결을 관리할 수 있습니다');
+          permissions.require('ssh');
           if (req.method==='GET' && id==='ssh-keys') return send(res,200,await agentPublicKeys());
           if (req.method==='GET' && id==='ssh-requests') return send(res,200,await workspaces.incomingSshRequests());
           if (req.method==='GET' && id==='ssh-outgoing') return send(res,200,workspaces.outgoingSshRequests());
@@ -608,7 +621,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           throw new HttpError(405,'지원하지 않는 연결 요청입니다');
         }
         if (parts.length===5 && parts[3]==='ssh-requests' && req.method==='POST') {
-          if (!local || !localOrigin(req.headers.origin) || id===localAuthorityId) throw new HttpError(403,'허브 머신에서만 승인할 수 있습니다');
+          if (id===localAuthorityId) throw new HttpError(403,'허브 머신에서만 승인할 수 있습니다');
+          permissions.require('sshApprove');
           const body=await readJson(req) as {approve?:unknown};
           if (typeof body?.approve!=='boolean') throw new HttpError(400,'승인 또는 거절을 선택하세요');
           const result=await workspaces.decideSshRequest(id,parts[4],body.approve);
@@ -616,21 +630,21 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           return send(res,result.status,result.body);
         }
         if (parts.length === 2 && req.method === 'POST') {
-          if (!local) throw new HttpError(403,'공유 러너 연결은 허브 머신에서만 등록할 수 있습니다');
+          permissions.require('attach');
           return send(res,201,await workspaces.attach(await readJson(req)));
         }
         if (parts.length === 3 && req.method === 'PUT') {
-          if (!local) throw new HttpError(403,'공유 러너 연결은 허브 머신에서만 변경할 수 있습니다');
+          permissions.require('editLink');
           if (id === localAuthorityId) throw new HttpError(403,'로컬 작업공간 연결은 서버 설정에서 관리합니다');
           return send(res,200,await workspaces.attach(await readJson(req),id));
         }
         if (parts.length === 3 && req.method === 'DELETE') {
-          if (!local) throw new HttpError(403,'공유 러너 연결은 허브 머신에서만 제거할 수 있습니다');
+          permissions.require('detach');
           if (id === localAuthorityId) throw new HttpError(403,'로컬 작업공간 연결은 서버 설정에서 관리합니다');
           workspaces.remove(id);return send(res,200,{ok:true});
         }
         if ((parts.length === 4 || parts.length === 5) && parts[3] === 'ssh-peers') {
-          if (!local) throw new HttpError(403,'허브 연결 승인은 허브 머신에서만 할 수 있습니다');
+          permissions.require('peer');
           if (id === localAuthorityId) throw new HttpError(403,'로컬 작업공간에는 공유 허브를 등록할 수 없습니다');
           if (!(parts.length===4 && (req.method==='GET'||req.method==='POST') || parts.length===5 && req.method==='DELETE')) throw new HttpError(405,'지원하지 않는 요청입니다');
           const result=await workspaces.manageSsh(id,req.method!,req.method==='POST'?await readJson(req):undefined,parts[4]);
@@ -643,7 +657,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           if (parts.length === 4 && parts[3] === 'runner-usage')
             throw new HttpError(404, '공유 러너 사용량은 데스크의 사용량 조회에서 확인하세요');
           if (req.method === 'POST' && path === '/open') {
-            if (!local || !localOrigin(req.headers.origin)) throw new HttpError(403, '이 기기에서는 열 수 없습니다. 허브 머신에서 열어 주세요.');
+            permissions.require('reveal');
             const b = await readJson(req);
             if (typeof b.href !== 'string' || !b.href || typeof b.task_id !== 'string' || !b.task_id) throw new HttpError(400, '파일 링크와 작업 ID가 필요합니다');
             const controller = new AbortController();
@@ -661,10 +675,11 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         throw new HttpError(404,'공유 작업공간 요청을 찾을 수 없습니다');
       }
       const workspaceUrl = new URL(url); workspaceUrl.pathname = url.pathname.slice(4);
-      if (workspaceRoute(req.method ?? '', workspaceUrl.pathname)) {
-        if (!local && (route === 'POST /runners' || route === 'POST /runners/:id/token'))
+      const matched = workspaceRoute(req.method ?? '', workspaceUrl.pathname);
+      if (matched) {
+        if (!local && machineRoute(matched))
           throw new HttpError(403, '러너 관리는 허브 머신에서만 할 수 있습니다');
-        const registration = route === 'POST /runners' ? await readJson(req) : undefined;
+        const registration = matched === 'POST /runners' ? await readJson(req) : undefined;
         if (typeof registration?.address === 'string') checkServerConflict(sshAddressKey(registration.address));
         if (localAuthorityId) {
           let owner:string|undefined;
@@ -748,12 +763,12 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         case 'GET /state':
           return send(res, 200, { ...hub.state(), client: { local }, ...(local && { access: access.view() }) });
         case 'GET /access': {
-          if (!local) throw new HttpError(403, '이 Mac에서만 볼 수 있습니다');
+          permissions.require('readAccess');
           const urls = access.urls();
           return send(res, 200, { urls: await Promise.all(urls.map(async (u) => ({ url: u, qr: await access.qrSvg(u) }))), ...access.view() });
         }
         case 'POST /access-requests/:id': {
-          if (!local) throw new HttpError(403, '이 Mac에서만 허용할 수 있습니다');
+          permissions.require('approveAccess');
           if (!access.answer(id, (await readJson(req)).allow === true)) {
             // Its card goes from every screen of this Mac.
             access.onChange();
@@ -762,17 +777,17 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           return send(res, 200, access.view());
         }
         case 'POST /access-token': {
-          if (!local) throw new HttpError(403, '이 Mac에서만 바꿀 수 있습니다');
+          permissions.require('token');
           access.rotateToken();
           return send(res, 200, { ok: true });
         }
         case 'PATCH /devices/:id': {
-          if (!local) throw new HttpError(403, '이 Mac에서만 바꿀 수 있습니다');
+          permissions.require('device');
           if (!access.renameDevice(id, (await readJson(req)).name)) throw new HttpError(404, '없는 기기입니다');
           return send(res, 200, access.view());
         }
         case 'DELETE /devices/:id': {
-          if (!local) throw new HttpError(403, '이 Mac에서만 끊을 수 있습니다');
+          permissions.require('removeDevice');
           if (!access.removeDevice(id)) throw new HttpError(404, '없는 기기입니다');
           return send(res, 200, access.view());
         }
@@ -845,7 +860,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           return void res.end(image.bytes);
         }
         case 'POST /open': {
-          if (!local) throw new HttpError(403, '이 기기에서는 열 수 없습니다. Mac에서 열어 주세요.');
+          permissions.require('open');
           if (!localOrigin(req.headers.origin)) throw new HttpError(403, 'forbidden');
           const b = await readJson(req);
           if (typeof b.href !== 'string' || !b.href) throw new HttpError(400, 'href is required');
@@ -881,6 +896,6 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       directTimer = setInterval(pollDirect, 100); directTimer.unref();
     }
   });
-  server.on('close', () => { collaboration.close(); updates.close(); closingConnectors = true; clearInterval(directTimer); directWorkspace?.connectorBroker?.close(); connectorAuthority.close(); connectors.close(); hub.channels.stop(); diagrams.close(); void diagramBrowser.close(); void previews.close(); void workspaces.close(); });
+  server.on('close', () => { library?.close(); collaboration.close(); updates.close(); closingConnectors = true; clearInterval(directTimer); directWorkspace?.connectorBroker?.close(); connectorAuthority.close(); connectors.close(); hub.channels.stop(); diagrams.close(); void diagramBrowser.close(); void previews.close(); void workspaces.close(); });
   return server;
 }

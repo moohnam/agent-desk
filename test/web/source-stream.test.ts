@@ -48,3 +48,20 @@ test('a transport the browser closed for good (an HTTP error) is reopened with b
   sockets[4].readyState=2;sockets[4].onerror();a.close();b.close();assert.equal(timers[0].cancelled,true);
   sockets[3].onerror();assert.equal(sockets.length,5);
 });
+
+test('the decoded packet is read-only and shared; an exception cannot starve subsequent subscribers',t=>{
+  const f=fixture(),first=f.open('a'),second=f.open('a');
+  const seen:unknown[]=[];
+  const logged=t.mock.method(console,'error',()=>{});
+  first.onmessage=({data})=>{seen.push(data);throw Error('first failed');};
+  second.onmessage=({data})=>seen.push(data);
+  f.sockets[0].onmessage({data:'not-json'});
+  f.send({source:'a',message:'invalid'});
+  f.send({source:'a',message:{type:'permission_rules',revision:'rev'}});
+  assert.equal(logged.mock.callCount(),1);
+  assert.equal(seen.length,2);
+  assert.equal(typeof seen[0],'object');
+  assert.equal(Object.isFrozen(seen[0]),true);
+  assert.equal(seen[0],seen[1]);
+  first.close();second.close();
+});

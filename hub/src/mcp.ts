@@ -1,3 +1,5 @@
+import {isLibraryTool,libraryTool,libraryTools} from './library-tools.ts';
+import type {Library} from './library.ts';
 import {codeActivities} from './code-activities.ts';
 import { readMessage, searchMessages } from './conversation-tools.ts';
 import { codeContext } from './code-context.ts';
@@ -36,6 +38,7 @@ const INSTRUCTIONS = `Agent Desk에 한국어로 작성하세요. 사용자가 �
 const str = (description: string) => ({ type: 'string', description });
 
 const TOOLS = [
+  ...libraryTools,
   {
     name:'desk_settings',
     description:'코드 검토 설정을 조회·변경합니다. section=code_context는 현재 작업의 Git worktree 연결(생성·삭제 아님), section=prompt_templates는 연결한 작업공간의 별도 프롬프트 템플릿입니다. 먼저 action=read로 revision을 읽고 action=save로 저장합니다. 코드 연결은 session_id 또는 데스크에 붙은 task_id가 필요합니다. worktree=null은 연결 해제입니다. 스크립트·외부 세션에서 파일 수정/커밋/PR 생성 후 action=report_work로 실제 작업 결과를 등록하세요. 먼저 read로 activity_revision을 읽고 expected_activity_revision에 넣으세요. report_version=1, operation_id, kind, worktree와 paths/commit/pr을 지정합니다. 템플릿 items는 전체 목록이며 삭제할 항목만 제외하고 기존 항목을 보존하세요. 모델·승인 모드는 변경하지 않습니다.',
@@ -192,7 +195,7 @@ function taskLine(t: TaskView) {
   return `- ${t.id} [${t.status}${t.source === 'external' ? ', 터미널' : ''}] @${t.project_name} › ${t.title} (갱신 ${t.updated_at})`;
 }
 
-async function callTool(hub: Hub, name: string, a: Record<string, any>, signal: AbortSignal, resumeToken?: unknown, authorize?:()=>void, shared=false) {
+async function callTool(hub: Hub, name: string, a: Record<string, any>, signal: AbortSignal, resumeToken?: unknown, authorize?:()=>void, shared=false,library?:()=>Library) {
   switch (name) {
     case 'desk_settings': {
       if(a.action!=='read'&&a.action!=='save'&&a.action!=='report_work')throw new HttpError(400,'action은 read 또는 save입니다');
@@ -296,7 +299,7 @@ function requestResult(hub: Hub, r: AgentRequest) {
   return text(`아직 답이 없습니다 (${REQUEST_WAITING[r.status] ?? r.status}). question_id: "${r.id}". ${hub.requests.resumeState(r.id) === 'waiting' ? '턴을 끝내도 결과가 오면 이 작업이 이어집니다.' : 'desk_wait_answer로 결과를 조회하세요.'}`);
 }
 
-async function dispatch(hub: Hub, req: RpcRequest, signal: AbortSignal, resumeToken?: unknown, authorize?:()=>void, shared=false): Promise<unknown> {
+async function dispatch(hub: Hub, req: RpcRequest, signal: AbortSignal, resumeToken?: unknown, authorize?:()=>void, shared=false,library?:()=>Library): Promise<unknown> {
   switch (req.method) {
     case 'initialize': {
       const asked = req.params?.protocolVersion;
@@ -310,10 +313,14 @@ async function dispatch(hub: Hub, req: RpcRequest, signal: AbortSignal, resumeTo
     case 'ping':
       return {};
     case 'tools/list':
-      return { tools: TOOLS };
+      return { tools: library||!shared&&authorize ? TOOLS : TOOLS.filter(t=>!isLibraryTool(t.name)) };
     case 'tools/call': {
       const { name, arguments: args = {} } = req.params ?? {};
       try {
+        if(isLibraryTool(name)){
+          if(!library||shared)throw new HttpError(403,'개인 허브에서만 사용할 수 있습니다');
+          return text(JSON.stringify(await libraryTool(library(),name,args)));
+        }
         return await callTool(hub, name, args, signal,resumeToken,authorize,shared);
       } catch (err) {
         if (err instanceof RpcError) throw err;
@@ -342,12 +349,12 @@ async function dispatch(hub: Hub, req: RpcRequest, signal: AbortSignal, resumeTo
   }
 }
 
-async function handleOne(hub: Hub, req: RpcRequest, signal: AbortSignal, resumeToken?: unknown, authorize?:()=>void, shared=false) {
+async function handleOne(hub: Hub, req: RpcRequest, signal: AbortSignal, resumeToken?: unknown, authorize?:()=>void, shared=false,library?:()=>Library) {
   // Notifications (no id) get no response.
   const isNotification = req.id === undefined;
   try {
     if (req?.jsonrpc !== '2.0' || typeof req.method !== 'string') throw new RpcError(-32600, 'invalid request');
-    const result = await dispatch(hub, req, signal,resumeToken,authorize,shared);
+    const result = await dispatch(hub, req, signal,resumeToken,authorize,shared,library);
     return isNotification ? null : { jsonrpc: '2.0', id: req.id, result };
   } catch (err) {
     if (isNotification) return null;
@@ -356,7 +363,7 @@ async function handleOne(hub: Hub, req: RpcRequest, signal: AbortSignal, resumeT
   }
 }
 
-export async function handleMcp(hub: Hub, req: IncomingMessage, res: ServerResponse, authorize?: () => void, shared=false) {
+export async function handleMcp(hub: Hub, req: IncomingMessage, res: ServerResponse, authorize?: () => void, shared=false,library?:()=>Library) {
   if (req.method !== 'POST') {
     // No server-initiated stream: every response comes back on its POST.
     res.writeHead(405, { allow: 'POST' }).end();
@@ -382,7 +389,7 @@ export async function handleMcp(hub: Hub, req: IncomingMessage, res: ServerRespo
   const replies = (await Promise.all((Array.isArray(body) ? body : [body]).map((r) => {
     const params = r?.params as {name?:string;arguments?:Record<string,unknown>} | undefined;
     const proof = signRequest(req.headers?.['x-desk-session'],toolFields(params?.name??'',params?.arguments??{})) ?? req.headers?.['x-desk-request-proof'];
-    return handleOne(hub,r,abort.signal,proof,authorize,shared);
+    return handleOne(hub,r,abort.signal,proof,authorize,shared,library);
   })))
     .filter((r) => r !== null);
   if (!replies.length) {

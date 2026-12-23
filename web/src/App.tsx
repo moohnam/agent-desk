@@ -1,3 +1,5 @@
+import { listenForDeckKeys, type DeckHandlers } from './keys.ts';
+import {LibraryResults} from './LibraryResults.tsx';
 import {SharedInvitation} from './SharedInvitation.tsx';
 import {SharedProjects} from './WorkspaceServer.tsx';
 import type {SharedTarget} from './collaborationLinks.ts';
@@ -239,6 +241,30 @@ export function App() {
   /** The floating search query; null closes the panel. Apply edits after a pause. */
   const [search, setSearch] = useState<string | null>(null);
   const [searchApplied, setSearchApplied] = useState('');
+  const [libraryMode,setLibraryMode]=useState<'live'|'archive'|'backup'>('live');
+  const [backupId,setBackupId]=useState('');
+  useEffect(()=>{
+    if(search==null||!hub.local){setLibraryMode('live');return;}
+    let version=0;
+    const refresh=()=>{
+      const revision=++version;
+      void fetch('/api/library/backup',{cache:'no-store'}).then(r=>r.ok?r.json():{selected:''})
+        .then(data=>{if(version===revision)setBackupId(data.selected??'');})
+        .catch(()=>{if(version===revision)setBackupId('');});
+    };
+    const invalidate=()=>{setBackupId('');refresh();};
+    invalidate();
+    window.addEventListener('desk-backup-change',invalidate);
+    window.addEventListener('focus',refresh);
+    window.addEventListener('storage',onStorage);
+    function onStorage(e:StorageEvent){if(e.key==='desk-backup-change')invalidate();}
+    return ()=>{
+      version++;
+      window.removeEventListener('desk-backup-change',invalidate);
+      window.removeEventListener('focus',refresh);
+      window.removeEventListener('storage',onStorage);
+    };
+  },[search!=null,hub.local]);
   const searchRef = useRef<HTMLInputElement>(null);
   const searchOrigin = useRef<string | undefined>(undefined);
   const searchReturn = useRef<{task: string | null; after: string | null; post: number | null; drawer: boolean; focus: HTMLElement | null} | null>(null);
@@ -1725,7 +1751,11 @@ export function App() {
       setDrawer(origin.drawer);
       closeSearch(true);
     }
+    const closingFocus = document.activeElement;
     requestAnimationFrame(() => {
+      // A new click or shortcut may already have moved focus into an editor.
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== closingFocus && !active.closest('[inert]')) return;
       const focus = origin?.focus;
       if (focus?.isConnected && !focus.closest('[inert]')) {
         (document.activeElement as HTMLElement | null)?.blur();
@@ -1863,7 +1893,8 @@ export function App() {
     window.addEventListener('focusin', clear);
     return () => { window.removeEventListener('pointerdown', clear); window.removeEventListener('focusin', clear); };
   }, [activeCol?.id, selectedPost?.id, threadTask]);
-  // Install the handler in the same commit as the rows it acts on.
+  // Publish only committed handlers. A discarded render must not change an approval target.
+  const deckHandlers=useRef<DeckHandlers|null>(null);
   useLayoutEffect(() => {
     const keys: DeckKeyContext = {
       previousFilteredPage:threadFilter !== 'all' && threadMore ? () => previousFilteredPage(true) : undefined,
@@ -1924,10 +1955,9 @@ export function App() {
       if (key === 'Escape' || key === '[' || key === ']')
         frame.dispatchEvent(new KeyboardEvent('keydown', {key, code: key === '[' ? 'BracketLeft' : key === ']' ? 'BracketRight' : 'Escape', bubbles: true, cancelable: true}));
     };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('message', onDocumentKey);
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('message', onDocumentKey); };
+    deckHandlers.current={onKey,onDocumentKey};
   });
+  useLayoutEffect(()=>listenForDeckKeys(window,deckHandlers),[]);
 
   const threadTaskView = threadTask ? hub.tasks.get(threadTask) : undefined;
   const runnerOk = hub.runnerConnected !== false;
@@ -2311,7 +2341,11 @@ export function App() {
           )}
         </ColumnDeck>
         {searchIdx >= 0 && <aside className="search-float" aria-label="검색" aria-hidden={searchCovered} inert={searchCovered}
-          style={{ width: widthOf(SEARCH) }}>{renderColumn(deck[searchIdx], searchIdx)}</aside>}
+          style={{ width: widthOf(SEARCH),flexDirection:'column' }}>
+          {hub.local&&<div className="library-tabs">{(['live','archive','backup'] as const).map(mode=>
+            <button key={mode} className="btn" aria-pressed={libraryMode===mode} onClick={()=>{setLibraryMode(mode);if(mode==='live')requestAnimationFrame(()=>searchRef.current?.focus());}}>
+            {{live:'대화',archive:'보관 문서',backup:'백업'}[mode]}</button>)}</div>}
+          {libraryMode==='live'||!hub.local?renderColumn(deck[searchIdx],searchIdx):<LibraryResults key={libraryMode==='backup'?libraryMode+backupId:libraryMode} copy={libraryMode==='backup'?backupId:''} mode={libraryMode} close={()=>closeSearch()}/>}</aside>}
         </div>
         {!collaborating && floatThread && threadIdx >= 0 && (
           // Covering the whole workspace, the thread steps aside (keeping its place) while the focus is in the deck.
@@ -2388,7 +2422,7 @@ export function App() {
             setFocusCol(id);
           }} />
       )}
-      {settingsOpen && <SettingsDialog onManagePeers={setWorkspaceApproval} local={hub.local} onClose={() => setSettingsOpen(false)}
+      {settingsOpen && <SettingsDialog onLibrary={()=>{openSearch();setLibraryMode('archive');}} onManagePeers={setWorkspaceApproval} local={hub.local} onClose={() => setSettingsOpen(false)}
         channels={[...hub.channels.values()]} onOpenChannel={openChannel} tasks={hub.tasks} onOpenSession={openThread}
         floatingThread={floatPref} onThreadLayoutChange={phone ? undefined : changeThreadLayout}
         onChanged={hub.refresh} manageChannels={!workspaceId} updates={updates} updateAvailable={newVersion} runnerProblem={hub.runnerProblem} />}

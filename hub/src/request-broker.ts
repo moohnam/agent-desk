@@ -1,3 +1,5 @@
+import {isLibraryTool,libraryTool} from './library-tools.ts';
+import type {Library} from './library.ts';
 import { crossGrantFields, signRequest, toolFields } from './request-proof.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -401,7 +403,7 @@ function result(row: BrokerRow) {
 
 /** Gateway MCP interception. Unrelated tools keep the existing owner MCP implementation. */
 export async function handleBrokerMcp(links: WorkspaceLinks, localAuthorityId: string, body: unknown,
-  req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  req: IncomingMessage, res: ServerResponse, library?:()=>Library): Promise<boolean> {
   if (req.method !== 'POST' || !body) return false;
   if (Array.isArray(body)) {
     if (!body.length || body.length > 32) return false;
@@ -415,7 +417,7 @@ export async function handleBrokerMcp(links: WorkspaceLinks, localAuthorityId: s
     res.on('close', abort);
     try {
       const replies = await Promise.all(body.map(async (one, index) => {
-        const handled = await handleBrokerMcp(links, localAuthorityId, one, req, captures[index]);
+        const handled = await handleBrokerMcp(links, localAuthorityId, one, req, captures[index],library);
         if (!handled) await links.proxyMcp(localAuthorityId, req, captures[index], one);
         return captures[index].output ? JSON.parse(captures[index].output!) : null;
       }));
@@ -429,6 +431,12 @@ export async function handleBrokerMcp(links: WorkspaceLinks, localAuthorityId: s
   const rpc = body as Rpc;
   if (rpc.method !== 'tools/call') return false;
   const name = rpc.params?.name;
+  if(isLibraryTool(name)){
+    if(!library||rpc.jsonrpc!=='2.0')mcpReply(res,rpc,'개인 허브에서만 사용할 수 있습니다',true);
+    else try{mcpReply(res,rpc,mcpText(JSON.stringify(await libraryTool(library(),name,rpc.params?.arguments??{}))));}
+    catch(error){mcpReply(res,rpc,error instanceof Error?error.message:'조회 실패',true);}
+    return true;
+  }
   if (!['desk_attach', 'desk_post', 'desk_checkpoint', 'desk_ask', 'desk_wait_answer',
     'desk_request', 'desk_reply', 'desk_finish', 'desk_handoff', 'desk_list_tasks', 'desk_settings'].includes(name)) return false;
   const args = rpc.params?.arguments ?? {};

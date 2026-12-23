@@ -158,6 +158,7 @@ export class RunnerClient implements RunnerPort {
     const socket = connect(this.options.port ?? RUNNER_PORT, this.options.host ?? RUNNER_HOST);
     this.socket = socket;
     let outputStream: string | undefined;
+    let receiptOwner: string | undefined;
     let problem: RunnerConnectionProblem = 'unreachable';
     const handshake = setTimeout(() => socket.destroy(), 6000);
     socket.on('connect', () => {
@@ -172,7 +173,7 @@ export class RunnerClient implements RunnerPort {
           const output = readOutput(raw);
           if (!output || !outputStream || !this.id) { socket.destroy(); return; }
           try {
-            this.onMessage(output.message, { runnerId: this.id, stream: outputStream, sequence: output.sequence });
+            this.onMessage(output.message, { runnerId: receiptOwner ?? this.id, stream: outputStream, sequence: output.sequence });
             writeLine(socket, { type: 'output_ack', sequence: output.sequence });
           } catch {
             // Reconnect without acknowledging. The runner will send the unconfirmed event again.
@@ -190,6 +191,15 @@ export class RunnerClient implements RunnerPort {
           this.connectionProblem = undefined;
           this.id = m.runnerId;
           outputStream = typeof m.outputStream === 'string' && m.outputStream.length === 36 ? m.outputStream : undefined;
+          // Receipt deduplication spans restarts. Session retry decisions must not.
+          const processId=(m as {processId?:unknown}).processId;
+          receiptOwner=undefined;
+          if(outputStream && typeof processId==='string' && processId.length===36){
+            // The runner's hostname may change between a committed output and its replay.
+            // Scope receipts to the durable journal, leaving session routing on the actual runner ID.
+            receiptOwner='journal:'+outputStream;
+            m.outputStream=processId;
+          }
           this.live = new Set(m.sessions.map((s) => s.sessionId));
           this.engines = new Set(m.capabilities.engines);
           this.supportsSkillSnapshot = !!m.capabilities.skillSnapshot;

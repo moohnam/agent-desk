@@ -1062,3 +1062,8 @@ textarea.input { resize: none; }
 .location-filter[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
 
 @media (max-width: 760px) { .search-float { inset: 6px; width: auto !important; max-width: none; } .search-float .col-resize { display: none; } .topbar { flex-wrap: wrap; height: auto; min-height: 44px; padding-block: 4px; } .top-actions { flex-wrap: wrap; } .workspace > .compose { position: absolute; top: 0; } }
+
+.library-tabs {display:flex;gap:4px;padding:7px 10px;background:var(--col-head);border-bottom:1px solid var(--line)}
+.library-tabs [aria-pressed=true] {color:var(--accent);background:var(--accent-soft)}
+.library-view .settings-row {width:100%;text-align:left;overflow-wrap:anywhere}
+.library-view .settings-row small {display:block;color:var(--muted)}
