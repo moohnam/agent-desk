@@ -1575,6 +1575,9 @@ test('pinned card menus move, reveal and unpin the clicked item and preserve fil
   await page.waitForSelector('.thread .post.assistant [aria-label="이 글 고정"]');
   await page.$eval('.thread .post.assistant [aria-label="이 글 고정"]',el=>el.click());
   await page.waitForSelector(post+' .reference-body');
+  await page.waitForSelector(post+' .reference-tools .reference-author');
+  assert.ok(await page.$eval('.pinned-pane .reference-head',head=>head.offsetHeight<=44 && head.scrollWidth<=head.clientWidth));
+  assert.ok(await page.$eval(post+' .reference-tools',row=>row.scrollWidth<=row.clientWidth && row.offsetHeight<=32));
   const id=await page.$eval(post,el=>el.dataset.reference);
   await open(post+' .reference-tools');
   assert.deepEqual(await disabled(),['위로 이동']);

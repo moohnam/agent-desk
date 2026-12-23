@@ -6,7 +6,7 @@ import { api } from './api.ts';
 import type { DeckColumn } from './FeedColumn.tsx';
 import { pickable, toggleHandoff, togglePick, type HandoffState } from './Handoff.tsx';
 import type { QueueItem } from './ApprovalQueue.tsx';
-import { imeKey, latinKey, nextMineIndex, nextTaskIndex, nextUserIndex, onResponseQueueKey, replyTaskId } from './keys.ts';
+import { imeKey, isEditingTarget, latinKey, nextMineIndex, nextTaskIndex, nextUserIndex, onResponseQueueKey, replyTaskId } from './keys.ts';
 import { SEARCH, THREAD } from './layout.ts';
 import { modalOpen } from './Modal.tsx';
 import { isNarrow } from './media.ts';
@@ -238,7 +238,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     // F1–F4: the deck's views, also while typing.
     const fv = !ev.ctrlKey && !ev.shiftKey && VIEWS.find((x) => x.key === ev.key);
     if (fv) { if (!phone) switchView(fv.id); ev.preventDefault(); return; }
-    if (ev.target instanceof Element && (ev.target.closest('input, textarea, select, [data-desk-input], [data-desk-select]') || (ev.target as HTMLElement).isContentEditable)) return;
+    if (isEditingTarget(ev.target)) return;
     if (detach) {
       if (!help && !queueActive && activeCol?.id === THREAD && c.detachThread) {
         ev.preventDefault();

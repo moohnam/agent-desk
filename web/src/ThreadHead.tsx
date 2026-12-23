@@ -1,9 +1,10 @@
+import { createPortal } from 'react-dom';
 import { taskColor } from './task-colors.ts';
 import { Select } from './Select.tsx';
 import {TaskAccountProfile} from './AccountProfiles.tsx';
 import { ThreadHeader } from './ThreadLayout.tsx';
 import { ThreadUsage } from './ThreadUsage.tsx';
-import { Bot, ShieldCheck, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft, Pin } from 'lucide-react';
+import { ChevronDown, Bot, ShieldCheck, Code2, ArrowLeft, Ellipsis, FolderInput, ListRestart, PanelLeft } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, modelMatches, effortNote, engineOf, modelTagsOf } from '../../shared/compose.ts';
 import { modelShort } from './projects.ts';
@@ -15,11 +16,11 @@ import { splitId } from './federation.ts';
 
 interface TitleEdit { taskId: string; value: string; error?: string; saving?: boolean }
 
-export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccountChosen, task, project, projects = [], onMoved, model, defaultEffort, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onPin, onHandoff, onMenu, onNotice, onRenamed }: {
+export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onCloseMenu, task, project, projects = [], onMoved, model, defaultEffort, events, now, draft, handoff, references, onReferences, subagents, onSubagents, permissionOpen, onPermissions, codeOpen, onCode, onClose, onHandoff, onMenu, onNotice, onRenamed }: {
   filter?: ReactNode; phone?: boolean; menuOpen?: boolean;
-  accountMenuSlot?:HTMLDivElement|null; onAccountChosen?:()=>void;
+  accountMenuSlot?:HTMLDivElement|null; onCloseMenu?:()=>void;
   task: TaskView | undefined; project: Project | undefined; model: string | undefined; defaultEffort?: string; events: HubEvent[];
-  now: number; draft: boolean; onClose: () => void; onPin: () => void; onMenu: (button: HTMLButtonElement) => void;
+  now: number; draft: boolean; onClose: () => void; onMenu: (button: HTMLButtonElement) => void;
   onNotice: (message: string) => void; onRenamed: (taskId: string, title: string, revision: number) => void;
   projects?: Project[]; onMoved?: () => void;
   /** Context reset: its panel is open, or closed with work kept; null: none. */
@@ -34,6 +35,33 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
   const profileKey=task&&JSON.stringify([task.id,task.reply_session_id,task.runner_id,task.engine]);
   const isNote = task?.kind === 'note';
   const workdir = task?.cwd ?? project?.root_path;
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const detailsOpen = expanded;
+  useEffect(() => { setExpanded(false); }, [task?.id, phone]);
+  useEffect(() => {
+    if (!detailsOpen) return;
+    const outside = (e: Event) => {
+      const header = toggle.current?.closest('.thread-head');
+      if (e.target instanceof Node && !toggle.current?.contains(e.target) && !header?.querySelector('.meta')?.contains(e.target)) setExpanded(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setExpanded(false);
+      toggle.current?.focus();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [detailsOpen]);
+  const usage = task && !isNote && (task.engine!=='claude'||task.source==='external'||profileSelection&&profileSelection.key===profileKey&&profileSelection.id!==undefined)&&<ThreadUsage task={task} model={model} profileId={task.engine==='claude' ? profileSelection?.id ?? undefined : undefined} />;
   const turns = events.filter((e) => e.kind === 'status' && e.payload.state === 'turn_done').length;
   const [titleEdit, setTitleEdit] = useState<TitleEdit>();
   const [move, setMove] = useState<{ projectId: string; saving?: boolean; error?: string }>();
@@ -120,7 +148,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
     } finally { if (moveAttempt.current === token) moving.current = false; }
   };
   return (
-    <ThreadHeader notice={<>
+    <ThreadHeader compact expanded={detailsOpen} notice={<>
       {editing?.error && <p className="thread-title-error" role="alert">{editing.error}</p>}
       {move && <form className="thread-move" onSubmit={e => { e.preventDefault(); void saveMove(); }}>
         <label>이동할 프로젝트 <Select aria-label="이동할 프로젝트" value={move.projectId} disabled={move.saving}
@@ -135,6 +163,8 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
       </form>}
     </>}
       meta={<>
+          {task && <span className="detail-task">{task.project_name}#{task.seq}</span>}
+          {detailsOpen && task && <span className="detail-status"><StatusBadge task={task} now={now} />{draft && <DraftBadge />}</span>}
           {workdir && <span className="workdir"><code dir="ltr">{workdir}</code></span>}
           {task && !isNote && <>
             <span title={`모델은 ${ENGINES.map((e) => `${modelTagsOf(e)}(${ENGINE_LABEL[e]})`).join(', ')}, effort는 #low … #max(${effortNote()}) 태그로 바꿉니다`}>
@@ -142,15 +172,13 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
               {/* Switched by a tag, but no turn has run on it yet. */}
               {task.model && !modelMatches(task.model,model) ? ` → ${modelLabel(task.model)} (다음 턴)` : ''}
               {task.effort ? ` · effort ${task.effort}` : defaultEffort ? ` · effort ${defaultEffort} (기본)` : ''}</span>
-            {(task.engine!=='claude'||task.source==='external'||profileSelection&&profileSelection.key===profileKey&&profileSelection.id!==undefined)&&<ThreadUsage task={task} model={model} profileId={task.engine==='claude' ? profileSelection?.id ?? undefined : undefined} />}
-            {task.source==='app'&&<TaskAccountProfile slot={accountMenuSlot} onChosen={onAccountChosen} task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({key:profileKey!,id})} />}
+            {task.source==='app'&&<TaskAccountProfile slot={accountMenuSlot} onChosen={onCloseMenu} task={task} onNotice={onNotice} onSelected={id=>setProfileSelection({key:profileKey!,id})} />}
             {turns > 0 && <span>턴 {turns}</span>}
             {task.permission_mode && task.source !== 'external' && <span>요청한 승인 모드 {MODE_LABEL[task.permission_mode]}</span>}
             {task.source === 'external' ? <span>외부 세션</span>
               : task.runner_id ? <span title={`러너 ID: ${task.runner_id}`}>러너 {task.runner_label ?? task.runner_id} · {task.runner_connected ? '연결됨' : '연결 대기 · 마지막 확인 상태'}</span>
               : <span>러너 {task.source === null ? '미지정' : '정보 없음'}</span>}
           </>}
-          {filter}
           {task && !isNote && <>
             {!!task.delivery_pending && <span>러너 미수신 {task.delivery_pending}개</span>}
             {!task.live && !task.delivery_pending && task.runner_connected !== false && task.source !== 'external' && <span title="세션이 닫혀 있습니다. 메시지를 전송하면 이어서 다시 시작합니다.">세션 닫힘</span>}
@@ -158,7 +186,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
       </>}>
         <button className="back" title="스레드 닫기 (q)" aria-label="스레드 닫기" onClick={onClose}><ArrowLeft /></button>
         {task && <span className="thread-chip" style={{ '--pc': taskColor(task.id) } as CSSProperties}
-          title={task.source === 'external' ? workdir : `@${task.project_name}#${task.seq}로 이 작업에 보낼 수 있습니다`}>{task.project_name}#{task.seq}</span>}
+          title={task.source === 'external' ? `${task.project_name}#${task.seq} · ${workdir ?? ''}` : `@${task.project_name}#${task.seq}로 이 작업에 보낼 수 있습니다`}><span>{task.project_name}</span>#{task.seq}</span>}
         <h2>
           {editing ? <input className="thread-title-input" aria-label="작업 제목" autoFocus disabled={editing.saving}
             value={editing.value} onChange={(e) => setTitleEdit({ ...editing, value: e.target.value, error: undefined })}
@@ -173,12 +201,29 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
               onClick={event => { if (event.detail === 0) beginTitleEdit(); }}>{task.title}</button>
               : '스레드'}
         </h2>
-        {task?.source === 'external' && <TerminalBadge />}
-        {task && <StatusBadge task={task} now={now} />}
-        {draft && <DraftBadge />}
-        {task && destinations.length > 0 && <button className="icon-btn" aria-label="프로젝트로 이동" title="프로젝트로 이동"
-          aria-expanded={!!move} onClick={() => { if (!moving.current) setMove(move ? undefined : { projectId: '' }); }}><FolderInput /></button>}
-        {task && onPermissions && <button className="icon-btn" aria-label="Whitelist" aria-pressed={!!permissionOpen} onClick={onPermissions}><ShieldCheck /></button>}
+        {!phone && task && !isNote && <>
+          <span className="thread-model" title={model || ENGINE_LABEL[engineOf(task.engine)]}>
+            {model ? modelShort(model) : ENGINE_LABEL[engineOf(task.engine)]}
+          </span>
+        </>}
+        {usage}
+        {task?.source === 'external' && <TerminalBadge iconOnly />}
+        {task && <StatusBadge iconOnly task={task} now={now} />}
+        {draft && <DraftBadge iconOnly />}
+        <button className="icon-btn thread-details-toggle phone-thread-action" type="button" ref={toggle}
+          aria-label="스레드 상세 정보" title="작업 경로 · 모델 · 승인 모드 · 러너" aria-expanded={detailsOpen}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+          onClick={() => setExpanded(value => !value)}><ChevronDown /></button>
+        {!phone && task && !isNote && ((task.runner_id && task.source !== 'external' && task.runner_connected === false) || !!task.delivery_pending) && <span className="thread-warning" title={task.delivery_pending ? `러너 미수신 ${task.delivery_pending}개` : "러너 연결 대기"}>!</span>}
+        <div className="thread-actions">
+        {filter}
+        {task && menuOpen && accountMenuSlot && createPortal(<>
+          {destinations.length > 0 && <button className="item" role="menuitem" aria-label="프로젝트로 이동" aria-expanded={!!move} disabled={move?.saving}
+            onClick={() => { if (!moving.current) { setMove(move ? undefined : { projectId: '' }); onCloseMenu?.(); } }}>
+            프로젝트로 이동<FolderInput aria-hidden="true" /></button>}
+          {onPermissions && <button className="item" role="menuitem" aria-label="Whitelist" aria-expanded={!!permissionOpen}
+            onClick={() => { onCloseMenu?.(); onPermissions(); }}>Whitelist<ShieldCheck aria-hidden="true" /></button>}
+        </>, accountMenuSlot)}
         {task && onCode && <button className="icon-btn code-view-toggle" title="코드뷰 열기 / 닫기" aria-label="코드뷰" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
         {task && subagents && <button className="icon-btn" aria-label="서브 에이전트 창" aria-pressed={subagents.open}
           title={`서브 에이전트·백그라운드 창 열기 / 닫기 (b)${subagents.running ? ` · 실행 중 ${subagents.running}개` : ''}`} onClick={onSubagents}>
@@ -190,7 +235,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onAccount
             title={handoff === 'kept' ? '컨텍스트 재구성 이어서 하기 (X) · 쓰던 정리본이 있습니다' : handoff === 'open' ? '컨텍스트 재구성 패널 닫기 (X)' : '컨텍스트 재구성: 글을 골라 정리본을 만들고 새 세션으로 넘기기 (X)'}
             aria-label={phone ? "컴팩션" : "컨텍스트 재구성"} onClick={onHandoff}><ListRestart /></button>
         )}
-        {task && <button className="icon-btn" title="컬럼으로 고정 (p)" aria-label="컬럼으로 고정" onClick={onPin}><Pin /></button>}
+        </div>
         <button className="icon-btn phone-thread-action" title={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-label={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-haspopup="menu" aria-expanded={menuOpen}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
           onClick={event => onMenu(event.currentTarget)}><Ellipsis /></button>

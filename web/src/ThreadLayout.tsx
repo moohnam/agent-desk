@@ -15,11 +15,11 @@ export function ThreadFrame({ className, width, focused, accent, ...props }: Fra
   return <section {...props} className={`column thread-surface ${className ?? ''}${focused ? ' focused' : ''}`} style={style} />;
 }
 
-export function ThreadHeader({ children, meta, notice }: { children: ReactNode; meta?: ReactNode; notice?: ReactNode }) {
-  return <header className="thread-head">
+export function ThreadHeader({ children, meta, notice, compact, expanded }: { compact?: boolean; expanded?: boolean; children: ReactNode; meta?: ReactNode; notice?: ReactNode }) {
+  return <header className={compact ? "thread-head compact-thread" : "thread-head"}>
     <div className="row1">{children}</div>
     {notice}
-    {meta && <div className="meta">{meta}</div>}
+    {meta && <div className="meta" hidden={compact && !expanded}>{meta}</div>}
   </header>;
 }
 

@@ -1486,8 +1486,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$$eval('.code-line.quoted',n=>n.length),5,'the release settles on the line under it');
     }));
 
-    await t.test('code panel picks lines by tap on touch and scrolls on a finger drag', () => withPage(async page => {
-      await page.setViewport({width:390,height:800,hasTouch:true,isMobile:true});
+    for(const height of [800,568]) await t.test(`code panel picks lines by tap on touch and scrolls on a finger drag (${height}px)`, () => withPage(async page => {
+      await page.setViewport({width:390,height,hasTouch:true,isMobile:true});
       const diff='@@ -1,80 +1,80 @@\n'+Array.from({length:80},(_,i)=>'+line'+i).join('\n')+'\n';
       await page.setRequestInterception(true);
       page.on('request',request=>{
@@ -1510,7 +1510,14 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.ok(await page.$eval('.code-diff',e=>e.scrollTop>0),'a finger drag scrolls the diff');
       assert.equal(await page.$('.code-line.quoted'),null,'scrolling picks nothing');
       const lines=await page.$$('.code-line.add');
-      await lines[30].tap();await lines[32].tap();
+      await lines[30].evaluate(line=>line.scrollIntoView({block:'center'}));
+      await lines[30].tap();
+      await page.waitForSelector('.code-view .selection-actions',{visible:true});
+      assert.ok(await lines[32].evaluate(line=>{
+        const r=line.getBoundingClientRect();
+        return line.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }),'the touch menu leaves adjacent lines available to extend the range');
+      await lines[32].tap();
       assert.equal(await page.$$eval('.code-line.quoted',n=>n.length),3,'a tap picks and a second tap extends');
     }));
 

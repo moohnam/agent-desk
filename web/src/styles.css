@@ -274,18 +274,50 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 
 .column { position: relative; flex: 0 0 var(--w, 380px); width: var(--w, 380px); display: flex; flex-direction: column; min-height: 0;
   background: transparent; border: 1px solid transparent; border-right-color: var(--border); border-radius: 0; scroll-snap-align: start; }
-.column.focused .col-head h2, .column.focused .thread-head h2 {
+.column.focused .col-head:not(.feed-head) h2, .column.focused .thread-head h2 {
   text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
 .col-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 18px 15px; border-bottom: 0; background: transparent; }
-.col-head-row { display: contents; }
-.col-head.has-workdir { flex-direction: column; align-items: stretch; gap: 3px; }
-.has-workdir .col-head-row { display: flex; align-items: center; gap: 8px; }
-.col-workdir { color: var(--muted); font-size: 11px; }
+.feed-head { position:relative; container:feed-head / inline-size; gap:5px; padding:6px 9px; min-height:42px; background:var(--col-head); border-bottom:1px solid var(--line); }
+.col-head.feed-head h2 { min-width:0; max-width:53%; font-size:16px; font-weight:600; letter-spacing:-.03em; }
+.feed-head:has(.task-key,.col-folder) { background:transparent; }
+.feed-head:has(.task-key) { gap:3px; }
+.feed-head .task-key { display:flex; align-items:center; max-width:50%; min-width:0; padding:3px 0; border:0; background:none; color:var(--text); font-size:14px; font-weight:600; cursor:pointer; }
+.task-key > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.task-key .seq { flex:none; }
+.feed-head .task-key:hover { color:var(--accent); }
+.col-head.feed-head .task-key + h2 { flex:1; min-width:44px; color:var(--muted); font-size:13px; font-weight:500; }
+.feed-head .badge { flex:none; }
+.feed-head > .icon-btn { margin-left:auto; flex:none; }
+.feed-head .col-folder { flex:0 1 40%; min-width:66px; max-width:max-content; }
+.feed-head:has(.col-folder) h2 { min-width:44px; max-width:42%; }
+.col-folder button { display:flex; align-items:center; gap:5px; max-width:100%; background:var(--bg); color:var(--muted); border:none; padding:4px 7px; border-radius:6px; font:12px/16px var(--mono); }
+.col-folder button:is(:hover,[aria-expanded=true]) { background:var(--accent-soft); color:var(--accent); }
+.col-folder svg { flex:none; }
+.col-name { display:flex; min-width:0; white-space:pre; }
+.col-name > span { flex:1 1 0; max-width:max-content; overflow:hidden; }
+.col-name > span:first-child { flex-grow:1.5; text-overflow:ellipsis; }
+.col-name > span:last-child { display:flex; flex-flow:row-reverse wrap; justify-content:flex-end; align-content:flex-start; height:1lh; }
+.col-name bdi { flex:none; }
+.feed-head h2 .col-name { width:fit-content; max-width:100%; padding-bottom:1px; align-items:center; }
+.column.focused .feed-head { background:color-mix(in srgb, var(--accent) 7%, var(--col-head)); }
+@container feed-head (max-width:300px) {
+  .col-folder button { gap:3px; padding-inline:4px; }
+  .feed-head > .icon-btn { padding-inline:3px; }
+  .col-head.feed-head .task-key .seq { margin-left:0; padding-inline:2px; }
+}
+.col-workdir { position:absolute; inset:calc(100% + 3px) 6px auto; z-index:12; padding:10px 12px; background:var(--col); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow); color:var(--text); font-size:12px; user-select:text; }
 .col-head h2 { font-size: 18px; font-weight: 550; letter-spacing: -.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
-.col-head .count { color: var(--secondary-text, var(--faint)); font-size: 11px; font-variant-numeric: tabular-nums; }
+.feed-head:not(:has(.filter,.col-folder)) h2 { max-width:none; }
+.col-head.feed-head .count { white-space:nowrap; max-width:clamp(56px, 100% - 152px, 44%); overflow:hidden; text-overflow:ellipsis; padding:4px 7px; color:var(--accent); background:var(--accent-soft); border-radius:10px; font:12px/16px var(--mono); }
+.col-head .count { flex:none; color: var(--secondary-text, var(--faint)); font-size: 11px; font-variant-numeric: tabular-nums; }
 .col-head .count .of { opacity: 0.7; }
+@container feed-head (max-width:300px) {
+  .col-head.feed-head .count { font-size:11px; padding-inline:4px; }
+}
 .col-head .filter { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
 .feed { flex: 1; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; overflow-anchor: none; }
+.deck > .column > .feed:not(.thread-feed) { scrollbar-width:none; scrollbar-gutter:auto; }
+.deck > .column > .feed:not(.thread-feed)::-webkit-scrollbar { display:none; }
 .new-posts { position: sticky; top: 0; height: 0; z-index: 4; display: flex; justify-content: center; }
 .new-posts button { margin-top: 8px; padding: 4px 12px; border: none; border-radius: 999px; background: var(--accent); color: #fff;
   font-size: 12px; font-weight: 600; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); cursor: pointer; }
@@ -553,8 +585,6 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .thread-content { display: flow-root; }
 .thread-feed .post:not(.chain-down) { border-bottom: 1px solid var(--border); }
 .reply-box { flex: none; border-top: 1px solid var(--border); padding: 10px 15px 12px; background: transparent; }
-.reply-box .to { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-.reply-box .to b { color: var(--accent); font-weight: 500; }
 textarea.input, input.input { width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: var(--col);
   line-height: 1.45; font-size: 13.5px; }
 textarea.input { resize: none; }
@@ -803,7 +833,14 @@ textarea.input { resize: none; }
 .search-field .input { width: 100%; padding: 5px 8px; font-size: 13px; }
 .search-meta { display: flex; gap: 10px; font-size: 12px; color: var(--muted); min-width: 0; }
 .search-meta .warn { color: var(--warn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ask-card.async { margin-top: 8px; }
+.ask-card.async { margin-top: 6px; }
+.ask-card.async .ask-opts { gap:2px; }
+.ask-card.async .ask-opt { padding:3px 6px; background:transparent; border-color:transparent; }
+.ask-card.async .ask-opt:hover:not(:disabled) { background:var(--hover); }
+.ask-card.async .ask-opt.on { background:var(--accent-soft); box-shadow:none; }
+.async-input { display:flex; align-items:flex-end; gap:8px; margin-top:5px; }
+.async-input textarea.input { flex:1; min-width:0; margin:0; min-height:34px; padding:6px 8px; field-sizing:content; max-height:25dvh; }
+.ask-card .async-input .approve-actions { margin:0; flex:none; }
 .ask-card.async .ask-opt:disabled { cursor: default; opacity: .65; }
 .ask-card.async .ask-opt.on:disabled { opacity: 1; }
 .ask-card.async > .resolution { margin-top: 6px; }
@@ -816,7 +853,7 @@ textarea.input { resize: none; }
 
 /* Tasks of one project: the project color, then a stripe turned by the task's hue (#1 keeps it). */
 .group { --tc: var(--pc, transparent); }
-.group .ctx .seq { margin-left: 4px; padding: 0 5px; border-radius: 4px; color: var(--text);
+.group .ctx .seq, .feed-head .task-key .seq { margin-left: 4px; padding: 0 5px; border-radius: 4px; color: var(--text);
   background: color-mix(in srgb, var(--tc) 28%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc) 60%, transparent); }
 
 /* ── 뷰 전환 (F1–F4) ── */
@@ -953,7 +990,8 @@ textarea.input { resize: none; }
 
 .deck.phone .thread-head .phone-thread-action { display: inline-flex; flex: none; }
 .mobile-thread-menu { max-height: 65dvh; overflow-y: auto; }
-.mobile-thread-menu .account-choices { position: static; width: 100%; }
+.scroll-menu { overflow-y:auto; }
+.scroll-menu .account-choices, .mobile-thread-menu .account-choices { position: static; width: 100%; }
 .mobile-thread-menu .item { min-height: 44px; }
 
 .account-menu { position:relative; }
@@ -1057,7 +1095,24 @@ textarea.input { resize: none; }
 .pin-find small {flex-basis:100%}
 ::highlight(pin-match) {background-color:#f6d578;color:#241b08}
 ::highlight(pin-current) {background-color:#fd944e;color:#211308}
-.thread-references:has(button[aria-label="고정창 검색"]) > .reference-head {flex-wrap:wrap;gap:4px}
+.pinned-pane { container: pinned / inline-size; }
+.pinned-pane > .reference-head { padding:6px 10px; min-height:40px; flex-wrap:wrap; gap:4px; }
+.pinned-pane > .reference-head > div { display:flex; align-items:center; gap:10px; }
+.pinned-pane .reference-head h2 { white-space:nowrap; flex:none; }
+.pinned-pane .reference-head p { margin:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.pinned-pane > .reference-feed { padding:8px; }
+.pinned-pane .reference-card { padding-block:6px 10px; }
+.pinned-pane .reference-author { flex:1; min-width:0; align-items:center; gap:6px; margin-left:4px; }
+.pinned-pane .reference-author time { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.pinned-pane .reference-author + .spacer { display:none; }
+.pinned-pane .reference-body:has(> .body) { min-height:0; }
+@container pinned (max-width:460px) {
+  .pinned-pane .reference-head p { display:none; }
+  .pinned-pane .reference-head > div { flex-basis:max-content; }
+  .pinned-pane .reference-author time { display:none; }
+  .pinned-pane .reference-author b { margin-right:auto; }
+  .pinned-pane .reference-tools { flex-wrap:wrap; }
+}
 
 .location-filter[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
 
@@ -1067,3 +1122,102 @@ textarea.input { resize: none; }
 .library-tabs [aria-pressed=true] {color:var(--accent);background:var(--accent-soft)}
 .library-view .settings-row {width:100%;text-align:left;overflow-wrap:anywhere}
 .library-view .settings-row small {display:block;color:var(--muted)}
+
+/* Only the macOS shell with the native title bar overlay sets this class. */
+.mac-toolbar .topbar { padding-left:88px; user-select:none; }
+.mac-toolbar .brand .word { display:none; }
+.mac-toolbar .topbar .attn { min-width:42px; }
+@media (max-width:1120px) {
+  .mac-toolbar .topbar { gap:7px; padding-right:8px; }
+  .mac-toolbar .views button span { display:none; }
+  .mac-toolbar .top-actions .btn { padding-inline:5px; }
+}
+
+/* Keep ordinary threads independent of the shared header in the agent pane. */
+.thread-actions { display:contents; }
+.thread-head.compact-thread { position:relative; container:thread-head / inline-size; padding:7px 10px; }
+.compact-thread .row1 { min-height:26px; gap:5px; flex-wrap:nowrap; }
+.compact-thread .row1 > :is(.badge,.draft-badge) { display:inline-flex; align-items:center; gap:2px; padding:0; border:0; box-shadow:none; background:none; }
+.compact-thread .row1 > :is(.badge,.draft-badge) svg { width:15px; height:15px; }
+.compact-thread .detail-task { display:none; }
+.compact-thread .detail-status { display:flex; align-items:center; gap:6px; }
+.thread-head .thread-chip { display:flex; max-width:22%; }
+.thread-head .thread-chip > span { overflow:hidden; text-overflow:ellipsis; }
+.compact-thread h2 { flex:1 0 64px; }
+.compact-thread .thread-model { font-size:12px; color:var(--muted); max-width:100px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.compact-thread .thread-usage { color:var(--muted); font-size:12px; white-space:nowrap; }
+.compact-thread .thread-details-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+.compact-thread .thread-warning { color:var(--warn); font-weight:700; }
+.compact-thread .thread-actions { display:flex; align-items:center; gap:4px; min-width:0; overflow-x:auto; scrollbar-width:none; }
+.compact-thread .thread-actions > * { flex:none; }
+.compact-thread .meta[hidden] { display:none; }
+.compact-thread .meta { position:absolute; inset:100% 6px auto auto; margin:0; padding:12px 14px; width:min(360px, calc(100% - 12px)); z-index:12; background:var(--col); border:1px solid var(--line); border-radius:9px; box-shadow:var(--shadow); max-height:45vh; overflow:auto; overflow-wrap:anywhere; gap:7px; flex-flow:column nowrap; align-items:stretch; }
+.compact-thread .meta > * { flex-shrink:0; }
+.compact-thread .workdir { flex-basis:auto; color:var(--text); }
+@container thread-head (max-width:640px) {
+  .compact-thread .row1, .compact-thread .thread-actions { gap:2px; }
+  .compact-thread .thread-model { display:none; }
+  .compact-thread .thread-chip { max-width:16%; }
+  .compact-thread .thread-usage-track { display:none; }
+}
+@container thread-head (max-width:480px) {
+  .compact-thread .thread-chip, .compact-thread .usage-suffix, .compact-thread .stalled .elapsed { display:none; }
+  .compact-thread .detail-task { display:block; }
+  .compact-thread h2 { flex-basis:42px; }
+}
+@container thread-head (max-width:340px) {
+  .compact-thread .row1 { gap:1px; }
+  .compact-thread .thread-filter .select-trigger { padding-inline:3px; }
+  .compact-thread .thread-filter .select-trigger > svg { display:none; }
+  .compact-thread .row1 > .icon-btn, .compact-thread .row1 > .back { min-width:30px; }
+}
+
+/* Thread replies share one outline. Controls have their own space even for multiline input. */
+.reply-box:has(> .inline-reply) { padding:8px 9px calc(9px + env(safe-area-inset-bottom)); container:reply / inline-size; }
+.inline-reply { position:relative; display:flex; align-items:center; gap:5px; padding-right:7px;
+  border-radius:20px; background:var(--col); box-shadow:inset 0 0 0 1px var(--border); }
+.inline-reply:focus-within { box-shadow:inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent); }
+.inline-reply .compose-editor { flex:1; min-width:0; }
+.inline-reply .compose-height-grip { position:absolute; top:-7px; left:32%; width:36%; z-index:1; }
+.inline-reply .cmp-field:not(.drop-over) :is(textarea.input,.vim-host > .cm-editor) {
+  background:transparent; border-color:transparent; box-shadow:none; }
+.inline-reply .cmp-field .attach { display:grid; place-items:center; width:32px; height:32px; border-radius:50%; opacity:1; color:var(--text); left:5px; right:auto; top:50%; transform:translateY(-50%); }
+.inline-reply .cmp-field:has(.attach) :is(textarea.input,.vim-host .cm-line) { padding-inline:39px 6px; }
+.inline-reply:has(.attachment-trigger) .cmp-field:not(.multiline) :is(textarea.input,.vim-host .cm-line) { padding-left:75px; }
+.inline-reply .reply-tools .attachment-trigger { position:absolute; top:50%; transform:translateY(-50%); left:39px; width:32px; height:32px; border-radius:50%;
+  justify-content:center; padding:0; font-size:12px; color:var(--accent); background:var(--accent-soft); }
+
+.inline-reply .reply-tools { align-self:flex-end; margin:0 0 7px; white-space:nowrap; }
+.inline-reply .reply-tools .btn:is(.stop-btn,.primary) { display:inline-flex; align-items:center; justify-content:center; min-width:34px; min-height:34px; padding:4px 10px; border-radius:999px; }
+.inline-reply .reply-tools .btn:has(> svg:only-child) { padding:0; }
+.inline-reply .reply-tools .stop-btn { background:var(--hover); border-color:transparent; color:var(--text); }
+.inline-reply .reply-tools .stop-btn:hover { background:var(--bad-bg); color:var(--bad); }
+.inline-reply :is(.attach,.primary) svg.lucide { width:19px; height:19px; stroke-width:2; }
+.inline-reply:has(.multiline) { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; padding-right:0; }
+.inline-reply .cmp-field.multiline { position:static; }
+.inline-reply .cmp-field.multiline:has(.attach) :is(textarea.input,.vim-host .cm-line) { padding-inline:14px; }
+.inline-reply .cmp-field.multiline .attach { top:auto; bottom:8px; transform:none; }
+.inline-reply:has(.multiline) .reply-tools { justify-self:end; margin-right:7px; min-height:36px; align-items:flex-end; }
+.inline-reply:has(.multiline) .reply-tools .attachment-trigger { top:auto; transform:none; bottom:8px; }
+.inline-reply .reply-tools .primary { height:34px; }
+.inline-reply .reply-tools .primary:has(> svg) { width:34px; padding:0; }
+.inline-reply .primary svg.lucide { width:20px; height:20px; }
+/* Keep the scrollport to one line. Padding inside a scrolling textarea exposes adjacent lines. */
+.inline-reply .cmp-field:not(.multiline) { display:grid; grid-template-columns:minmax(0,1fr); align-items:center; min-height:48px; }
+.inline-reply .cmp-field:not(.multiline) :is(textarea.input,.vim-host > .cm-editor) {
+  min-height:0; height:calc(1lh + 2px); padding-block:0;
+}
+
+.inline-reply .completion-slot { position:absolute; inset:0 0 auto; }
+.inline-reply .completion-slot > .ac, .inline-reply .cmp-field > .ac { top:auto; bottom:calc(100% + 8px); transform:none; margin:0; }
+.inline-reply .ac:not(.tag-strip) .opts { max-height:min(264px, var(--available-height, 100dvh)); }
+.inline-reply .upload-note { padding:0 6px 5px 34px; overflow-wrap:anywhere; }
+@container reply (max-width:540px) {
+  .inline-reply .reply-tools { gap:3px; }
+  .inline-reply .btn { padding-inline:6px; }
+}
+@media (pointer:coarse) {
+  .inline-reply .compose-height-grip { top:-12px; }
+  .inline-reply .cmp-field .attach { left:1px; min-height:36px; }
+  .inline-reply .cmp-field.multiline .attach, .inline-reply:has(.multiline) .reply-tools .attachment-trigger { bottom:6px; }
+}

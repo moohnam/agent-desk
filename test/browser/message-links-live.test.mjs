@@ -22,7 +22,7 @@ after(async()=>{
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function fixture(opts={}){
-  const data=interactionData(4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[];
+  const data=interactionData(opts.feedSize??4,'short'),dist=resolve(import.meta.dirname,'../../web/dist'),streams=[];
   const all=Array.from({length:50},(_,i)=>i+1);
   const text={};
   const special={},sends=[],taskPatch={};
@@ -35,7 +35,7 @@ async function fixture(opts={}){
     if(req.method==='POST'&&/\/tasks\/[^/]+\/(?:messages|async-answers)$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));if(ctl.answerWait)await ctl.answerWait;res.writeHead(opts.answerStatus??200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
-      if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks,...Array.from({length:opts.extraTasks??0},(_,i)=>({...body.tasks[0],id:`t${10+i}`,seq:11+i,title:`숨은 작업 ${i}`,last_event:undefined,created_at:'2020-01-01T00:00:00Z',updated_at:new Date(Date.UTC(2020,0,1-i)).toISOString()}))].map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
+      if(url.pathname==='/api/state')body={...body,projects:opts.projects??body.projects,tasks:[...body.tasks,...Array.from({length:opts.extraTasks??0},(_,i)=>({...body.tasks[0],id:`t${10+i}`,seq:11+i,title:`숨은 작업 ${i}`,last_event:undefined,created_at:'2020-01-01T00:00:00Z',updated_at:new Date(Date.UTC(2020,0,1-i)).toISOString()}))].map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
       if(/^\/api\/tasks\/[^/]+$/.test(url.pathname))body=(data(new URL('/api/state',url)).tasks.find(task=>task.id===url.pathname.split('/').at(-1)))??null;
       if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
@@ -66,7 +66,7 @@ async function fixture(opts={}){
   const origin=`http://127.0.0.1:${server.address().port}`;
   const buttons=()=>page.$$eval('.thread-content .older-posts button',n=>n.map(x=>x.textContent));
   const close=async()=>{try{await context.close();}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}};
-  return {page,origin,push,ctl,all,text,special,sends,taskPatch,streams,buttons,close,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
+  return {page,origin,push,ctl,all,text,special,sends,taskPatch,streams,buttons,close,data,link:id=>`${origin}/?message=1&source=local-workspace&task=t0&event=${id}`};
 }
 
 test('an event that arrives while the first message window loads is still offered', {timeout:30000}, async()=>{
@@ -197,31 +197,88 @@ test('a follow-up waiting for an unanswered question shows its reason', {timeout
  try {
   f.taskPatch.t0={status:'done',request_wait:'pending',request_wait_reason:'question'};
   await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
-  await f.page.waitForFunction(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기'));
+  await f.page.waitForSelector('.thread-head .badge[aria-label="미답 질문으로 후속 작업 대기"]');
+  await f.page.click('.thread-details-toggle');
+  await f.page.waitForFunction(()=>document.querySelector('.detail-status')?.innerText.includes('미답 질문으로 후속 작업 대기'));
   f.taskPatch.t0={status:'done',request_wait:'pending'};
   const task=(await (await fetch(f.origin+'/api/state')).json()).tasks.find(t=>t.id==='t0');
   for(const stream of f.streams)stream.write(`data: ${JSON.stringify({source:'',message:{type:'task',task}})}\n\n`);
-  await f.page.waitForFunction(()=>document.body.textContent.includes('문의 후속 작업 대기'));
+  await f.page.waitForFunction(()=>document.querySelector('.detail-status')?.innerText.includes('문의 후속 작업 대기'));
   assert.equal(await f.page.evaluate(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기')),false);
  } finally {await f.close();}
 });
 
 
-test('running replies keep stop beside queue and offer delivery tags below the input', {timeout:30000}, async()=>{
+test('inline thread composer keeps controls beside text, including at phone widths', async()=>{
+  const f=await fixture();
+  f.taskPatch.t0={status:'running'};
+  try {
+    await f.page.evaluateOnNewDocument(()=>{window.__AGENT_DESK_APP__=true;});
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.inline-reply textarea');
+    if(await f.page.$('.cmp-head [aria-label="닫기"]')) await f.page.click('.cmp-head [aria-label="닫기"]');
+    for(const width of [1200,390,320]){
+      await f.page.setViewport({width,height:850});
+      await f.page.waitForSelector('.inline-reply textarea',{visible:true});
+      await f.page.waitForFunction(phone=>!!document.querySelector('.deck.phone')===phone,{},width<500);
+      const layout=await f.page.$eval('.inline-reply',box=>{
+        const rect=s=>box.querySelector(s).getBoundingClientRect();
+        const field=rect('textarea'), attach=rect('.attach'), stop=rect('.stop-btn'), send=rect('.primary');
+        const start=field.left+parseFloat(getComputedStyle(box.querySelector('textarea')).paddingLeft);
+        return {
+          fits:box.scrollWidth<=box.clientWidth && box.parentElement.offsetHeight<=70 && box.offsetHeight===48,
+          order:attach.right<=start && field.right<=stop.left && stop.right<=send.left,
+          aligned:Math.abs(send.top+send.bottom-field.top-field.bottom)<1,
+        };
+      });
+      assert.deepEqual(layout,{fits:true,order:true,aligned:true},String(width));
+      await f.page.focus('.inline-reply .compose-height-grip');
+      await f.page.keyboard.press('ArrowUp');
+      assert.ok(await f.page.$eval('.inline-reply',box=>{
+        const rect=s=>box.querySelector(s).getBoundingClientRect();
+        const field=rect('textarea'),attach=rect('.attach'),stop=rect('.stop-btn'),send=rect('.primary');
+        return field.bottom<=attach.top && field.bottom<=stop.top && attach.right<=stop.left &&
+          stop.right<=send.left && send.right<=box.getBoundingClientRect().right;
+      }),String(width));
+      await f.page.keyboard.press('Home');
+    }
+  } finally {await f.close();}
+});
+
+test('running replies keep stop beside queue and offer delivery tags above the input', {timeout:30000}, async()=>{
   const f=await fixture();
   f.taskPatch.t0={status:'running'};
   try {
     await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
     const input='.reply-box textarea';
     await f.page.waitForSelector(input);
-    assert.equal(await f.page.$('.reply-box .reply-note'),null,'an empty running reply has no delivery hint');
+    assert.equal(await f.page.$('.reply-box .reply-note'),null,'no extra row for delivery hints');
+    const key=await f.page.evaluate(()=>/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ + ↩':'Ctrl + Enter');
+    const hint=()=>f.page.$eval(input,el=>el.placeholder);
+    assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
+    await f.page.focus(input);
+    assert.equal(await hint(),`대기열에 추가 ${key}`);
+    await f.page.$eval(input,el=>el.blur());
+    assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
+    await f.page.keyboard.down('Shift');
+    await f.page.keyboard.press('KeyR');
+    await f.page.keyboard.up('Shift');
+    await f.page.waitForSelector('.thread-title-input',{timeout:3000});
+    assert.equal(await hint(),`대기열에 추가 ${key}`);
+    await f.page.keyboard.press('Escape');
+    await f.page.waitForSelector('.thread-title-input',{hidden:true});
+    assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
     const initialTop=await f.page.$eval(input,el=>el.getBoundingClientRect().top);
     await f.page.type(input,'#');
     await f.page.waitForSelector('.reply-box .tag-strip .on');
     assert.equal(await f.page.$eval(input,el=>el.getBoundingClientRect().top),initialTop);
     await f.page.keyboard.press('Backspace');
     await f.page.type(input,'다음 작업');
-    assert.equal(await f.page.$eval('.reply-tools .stop-btn + .primary',button=>button.textContent),'대기');
+    await f.page.waitForSelector('.thread-head .draft-badge[aria-label="작성 중"]');
+    assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
+    assert.ok(await f.page.$('.reply-tools .stop-btn + .primary[aria-label="대기"] svg.lucide-arrow-up-to-line'));
+    assert.equal(await f.page.$('.inline-reply .primary kbd'),null);
+    assert.equal(await hint(),`대기열에 추가 ${key}`);
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
     const before=await editorTop();
@@ -250,7 +307,7 @@ test('running replies keep stop beside queue and offer delivery tags below the i
     assert.equal(await f.page.$eval('.tag-strip .on .k',el=>el.textContent),last);
     await f.page.keyboard.type('no');
     await f.page.waitForSelector('.reply-box .tag-strip [role="option"]');
-    assert.ok(await f.page.$eval('.reply-box .tag-strip',strip=>strip.getBoundingClientRect().top>=document.querySelector('.reply-box textarea').getBoundingClientRect().bottom));
+    assert.ok(await f.page.$eval('.reply-box .tag-strip',strip=>strip.getBoundingClientRect().bottom<=document.querySelector('.reply-box textarea').getBoundingClientRect().top));
     await f.page.keyboard.press('Tab');
     assert.equal(await f.page.$eval(input,field=>field.value),'다음 작업 #now');
     await f.page.keyboard.press('Enter');
@@ -493,12 +550,175 @@ for(const scenario of [
 });
 
 
+test('column position follows selection and counts grouped tasks separately', async()=>{
+  const f=await fixture();
+  try {
+    const {page}=f;
+    await page.setViewport({width:1400,height:900});
+    await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([
+      {id:'all',title:'전체',filter:{}},{id:'grouped',title:'작업별',filter:{},byTask:true},
+      {id:'empty',title:'빈 컬럼',filter:{taskIds:['missing']}}
+    ])));
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    const check=(id,value)=>page.waitForFunction((id,value)=>
+      document.querySelector(`[data-col="${id}"] .feed-head .count`)?.textContent===value,{},id,value);
+    await page.waitForSelector('[data-col="all"] .post');
+    await page.keyboard.type('gg');
+    await check('all','1 / 40');
+    await page.keyboard.press('j');
+    await check('all','2 / 40');
+    await page.keyboard.press('k');
+    await check('all','1 / 40');
+    await page.keyboard.press('l'); await page.keyboard.type('gg');
+    await page.keyboard.press('j');
+    await check('grouped','2 / 10');
+    await check('all','40');
+    await check('empty','0');
+  } finally {await f.close()}
+});
+
+test('selection position stays stable while older posts load',async()=>{
+  const f=await fixture({feedSize:25});
+  try {
+    const {page}=f;
+    await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([
+      {id:'all',title:'전체',filter:{}}
+    ])));
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    const badge='[data-col="all"] .feed-head .count';
+    await page.waitForFunction(s=>document.querySelector(s)?.title.includes('불러온 글 200개 / 전체 250개'),{},badge);
+    await page.keyboard.press('G');
+    await page.waitForFunction(s=>document.querySelector(s)?.title.includes('불러온 글 250개'),{},badge);
+    assert.equal(await page.$eval(badge,el=>el.textContent),'200 / 250');
+    await page.keyboard.press('j');
+    await page.waitForFunction(s=>document.querySelector(s).textContent==='201 / 250',{},badge);
+  } finally {await f.close()}
+});
+
+test('only the active column header is tinted in both themes',async()=>{
+  const f=await fixture();
+  try {
+    const {page}=f;
+    await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify(
+      ['left','right'].map(id=>({id,title:id,filter:{taskIds:['t0']}})))));
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('.feed-head h2 .col-name');
+    const read=()=>page.$$eval('.feed-head',headers=>headers.map(el=>{
+      const name=el.querySelector('h2 .col-name');
+      return [getComputedStyle(el).backgroundColor,getComputedStyle(name).boxShadow,getComputedStyle(el.querySelector('h2')).textDecorationLine];
+    }));
+    for(const theme of ['light','dark']){
+      await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+      const [a,b]=await read();
+      assert.notEqual(a[0],b[0]);
+      assert.deepEqual(a.slice(1),['none','none']);
+      await page.keyboard.press('l');
+      await page.waitForSelector('[data-col="right"].focused');
+      assert.deepEqual(await read(),[b,a]);
+      await page.keyboard.press('h');
+      await page.waitForSelector('[data-col="left"].focused');
+    }
+  } finally {await f.close()}
+});
+
+test('a failed count never turns a partial page into the total',async()=>{
+  const f=await fixture({feedSize:25});
+  try {
+    const {page}=f;
+    await page.setRequestInterception(true);
+    page.on('request',r=>new URL(r.url()).pathname==='/api/feed/count'
+      ? r.respond({status:503,body:'{}'}) : r.continue());
+    await page.goto(f.origin,{waitUntil:'networkidle2'});
+    await page.keyboard.type('gg');
+    await page.waitForSelector('.post.selected');
+    assert.equal(await page.$eval('.column.focused .feed-head .count',el=>el.textContent),'1 / …');
+  } finally {await f.close()}
+});
+
+test('a failed recount after a live post does not reuse the previous total',async()=>{
+  const f=await fixture({feedSize:25});
+  try {
+    const {page}=f;
+    await page.goto(f.origin,{waitUntil:'networkidle2'});
+    await page.keyboard.type('gg');
+    const badge='.column.focused .feed-head .count';
+    await page.waitForFunction(s=>document.querySelector(s)?.textContent==='1 / 250',{},badge);
+    await page.setRequestInterception(true);
+    page.on('request',r=>new URL(r.url()).pathname==='/api/feed/count'
+      ? r.respond({status:503,body:'{}'}) : r.continue());
+    const failed=page.waitForResponse(r=>r.status()===503);
+    for(const message of f.data.next())for(const stream of f.streams)
+      stream.write(`data: ${JSON.stringify({source:'',message})}\n\n`);
+    await failed;
+    await page.waitForFunction(s=>document.querySelector(s)?.textContent==='2 / …',{},badge);
+  } finally {await f.close()}
+});
+
+test('task column title stays editable beside a long position at minimum width',async()=>{
+  const f=await fixture({feedSize:120});
+  try {
+    const {page}=f;
+    f.taskPatch.t0={source:'external',project_name:'news-collector',seq:1};
+    await page.evaluateOnNewDocument(()=>{
+      localStorage.setItem('agent-desk.columns.v2',JSON.stringify([{id:'all',title:'테스트 컬럼 이름이 긴 경우에도 마지막 글자를 표시합니다',filter:{taskIds:['t0']}}]));
+      localStorage.setItem('agent-desk.columnWidths',JSON.stringify({all:260}));
+    });
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('.post');
+    await page.keyboard.press('G');
+    await page.waitForFunction(()=>document.querySelector('.feed-head .count')?.textContent==='120 / 120');
+    const visibleTail=await page.$eval('.feed-head h2 .col-name > span:last-child',tail=>{
+      const box=tail.getBoundingClientRect(),walker=document.createTreeWalker(tail,NodeFilter.SHOW_TEXT);
+      const range=document.createRange();
+      let visible='';
+      for(let node=walker.nextNode();node;node=walker.nextNode()){
+        for(let i=0;i<node.length;i++){
+          range.setStart(node,i);range.setEnd(node,i+1);
+          const r=range.getBoundingClientRect();
+          if(r.top>=box.bottom || r.bottom<=box.top || r.right<=box.left || r.left>=box.right)continue;
+          if(r.left<box.left-1 || r.right>box.right+1)throw Error('제목 끝 글자가 일부만 보입니다');
+          visible+=node.data[i];
+        }
+      }
+      return visible;
+    });
+    assert.ok(visibleTail && '표시합니다'.endsWith(visibleTail));
+    await page.click('.feed-head h2',{count:2});
+    await page.waitForSelector('.col-rename');
+  } finally {await f.close()}
+});
+
+test('column scrollbars stay hidden while wheel scrolling still works', {timeout:20000}, async()=>{
+  const f=await fixture();
+  try {
+    const page=f.page;
+    await page.setViewport({width:1200,height:500});
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    const feed='.deck > .column > .feed:not(.thread-feed)';
+    await page.waitForFunction(s=>{const el=document.querySelector(s);return el && el.scrollHeight>el.clientHeight}, {}, feed);
+    await page.hover(feed);
+    await page.mouse.wheel({deltaY:220});
+    await page.waitForFunction(s=>document.querySelector(s).scrollTop>0,{},feed);
+    assert.equal(await page.$eval(feed,el=>getComputedStyle(el).scrollbarWidth),'none');
+    await page.click(feed+' .ctx');
+    await page.waitForSelector('.thread-feed');
+    assert.notEqual(await page.$eval('.thread-feed',el=>getComputedStyle(el).scrollbarWidth),'none');
+  } finally {await f.close()}
+});
+
 test('column finder opens a task beyond the visible column limit',{timeout:30000},async()=>{
  const f=await fixture({extraTasks:15});
  try{
   await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.view','task'));
   await f.page.goto(f.origin,{waitUntil:'domcontentloaded'});
   await f.page.waitForSelector('[data-col="v:t:t0"]');
+  const taskColumn = '[data-col="v:t:t0"]';
+  await f.page.waitForSelector(taskColumn+' .feed-head .task-key .seq');
+  assert.ok(await f.page.$eval(taskColumn+' .task-key',el=>el.title.includes(el.nextElementSibling.textContent)));
+  assert.equal(await f.page.$eval(taskColumn+' .feed-head',el=>getComputedStyle(el).boxShadow),'none');
+  assert.notEqual(await f.page.$eval(taskColumn+' .task-key .seq',el=>getComputedStyle(el).boxShadow),'none');
+  assert.equal(await f.page.$(taskColumn+' .group .ctx'),null);
+  await f.page.waitForFunction(s=>document.querySelector(s+' .col-head .count')?.title.includes('전체 4개'),{},taskColumn);
   assert.equal(await f.page.$('[data-col="v:t:t24"]'),null);
   await f.page.keyboard.press(';');
   await f.page.waitForSelector('.finder input.input');
@@ -525,4 +745,63 @@ for(const shift of [false,true])test(`column finder checkbox focus accepts ${shi
   await f.page.waitForSelector('[data-task="t0"] .thread-content');
   assert.equal(await f.page.$('.finder'),null);
  }finally{await f.close();}
+});
+
+test('async question shows choices once and keeps custom input beside submit', {timeout:30000},async()=>{
+  const f=await fixture({receipt:{answered:true}});
+  try {
+    const title='질의응답 화면에서 어떤 문제가 보이나요?';
+    const options=['질문이나 선택지가 잘리거나 겹침','입력창이나 전송 버튼 위치가 어색함','전송이 동작하지 않음'];
+    const text=title+'\n\n'+options.map(o=>'- '+o).join('\n');
+    f.special[44]={kind:'assistant',payload:{text,questions:[{title,options}]}};
+    f.special[43]={kind:'assistant',payload:{text:text+'\n- 추가 설명',questions:[{title,options}]}};
+    f.taskPatch.t0={status:'running',busy:true,pending_asks:[{event_id:44,text:title,ts:'2026-11-25T00:00:00Z'}]};
+    const post='.thread-content [data-post="44"]';
+    await f.page.goto(f.link(44),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector(post+' .ask-opt');
+    assert.equal(await f.page.$eval(post+' .body',el=>el.innerText.trim()),title);
+    assert.match(await f.page.$eval('.thread-content [data-post="43"] .body',el=>el.innerText),/추가 설명/);
+    await f.page.click(post+' .ask-opt:last-child');
+    await f.page.type(post+' textarea','직접 답변');
+    assert.ok(await f.page.$eval(post,el=>{
+      const input=el.querySelector('textarea').getBoundingClientRect();
+      const action=el.querySelector('.yes').getBoundingClientRect();
+      return input.right<=action.left && input.bottom>action.top && action.bottom>input.top;
+    }));
+    await f.page.click(post+' .yes');
+    await f.page.waitForFunction(()=>!document.querySelector('.thread-content [data-post="44"] textarea'));
+    assert.deepEqual(f.sends.map(send=>send.text),['#now\n\n직접 답변']);
+  } finally { await f.close(); }
+});
+
+test('project column shows the folder and reveals its full path without shifting the feed', {timeout:30000},async()=>{
+  const folder='작업 폴더 '+ 'agent-orchestration-review-branch-2026-12-23'.repeat(3);
+  const path='/Users/me/Projects/'+folder;
+  const f=await fixture({projects:[{id:'p',name:'업무',root_path:path,created_at:'2026-01-01T00:00:00Z'}]});
+  try {
+    const page=f.page;
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('[data-post]');
+    await page.keyboard.press('F2');
+    const button='.feed-head .col-folder button';
+    await page.waitForSelector(button);
+    assert.equal(await page.$eval(button,b=>b.textContent.trim()),folder);
+    assert.ok(await page.$eval('.feed-head',el=>{
+      el.closest('.column').style.setProperty('--w','260px');
+      const title=el.querySelector('h2');
+      return title.clientWidth===title.scrollWidth && el.scrollWidth<=el.clientWidth;
+    }));
+    const height=()=>page.$eval('.feed-head',el=>el.offsetHeight);
+    const before=await height();
+    assert.ok(before<=44);
+    await page.click(button);
+    assert.equal(await page.$eval('.col-workdir',el=>el.textContent),path);
+    assert.equal(await height(),before);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$('.col-workdir'),null);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.col-workdir');
+    await page.click('.feed-head h2');
+    assert.equal(await page.$('.col-workdir'),null);
+  } finally { await f.close(); }
 });

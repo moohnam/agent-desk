@@ -1,6 +1,6 @@
 import { ColumnHeader } from './ColumnHeader.tsx';
 import { imeKey } from './keys.ts';
-import { ArrowDown, Ellipsis } from 'lucide-react';
+import { ArrowDown, Ellipsis, Folder } from 'lucide-react';
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { PostView } from './PostView.tsx';
 import { taskColor } from './task-colors.ts';
@@ -157,11 +157,16 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
     if (top >= 40) return;
     if (floor != null) shrink.current = window.setTimeout(() => setFloor(null), SHRINK_MS);
   };
+  const def = col.def;
+  const filter = def?.filter;
+  const single = !head && !def?.note && !def?.channelId && !def?.byTask && filter?.taskIds?.length === 1 &&
+    !filter.projectIds?.length && !filter.kinds?.length && !filter.statuses?.length && !filter.query
+    ? ctx.tasks.get(filter.taskIds[0]) : undefined;
   return (
     <section ref={sectionRef} data-col={id} className={`column${active ? ' focused' : ''}`} style={{ '--w': `${width}px` } as CSSProperties}
       onMouseDown={() => act.current.press(id)}>
       {head ?? (
-        <ColumnHead def={col.def!} loaded={col.posts.length} total={total} projects={projects} tasks={ctx.tasks}
+        <ColumnHead single={single} onOpen={taskId => act.current.openThread(taskId, id)} def={col.def!} loaded={placed.length} selectedAt={selectedAt} total={total} projects={projects} tasks={ctx.tasks}
           renaming={renaming} onRenaming={(on) => act.current.renaming(id, on)}
           onRename={(title) => act.current.rename(id, title)} onMenu={(r) => act.current.menu(id, r)} />
       )}
@@ -179,7 +184,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
           return (
             <div key={key} className={`group${pending ? ' has-approval' : ''}`}
               style={task ? { '--pc': taskColor(task.id) } as CSSProperties : undefined}>
-              {task && <GroupContext task={task} now={now} onOpen={() => act.current.openThread(task.id, id)} />}
+              {task && task.id !== single?.id && <GroupContext task={task} now={now} onOpen={() => act.current.openThread(task.id, id)} />}
               {group.map(({ post: p, up, down }) => (
                 <PostView key={p.id} post={p} task={ctx.tasks.get(p.taskId)} model={ctx.models.get(p.taskId)} up={up} down={down}
                   approval={p.kind === 'approval' ? ctx.approvals.get(p.event.payload.approvalId) : undefined}
@@ -230,17 +235,72 @@ export function ExternalNote({ pending, onAnswer }: { pending: boolean; onAnswer
   );
 }
 
+const segments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined;
+
+const ColumnName = memo(function ColumnName({ text }: { text: string }) {
+  const chars = segments ? Array.from(segments.segment(text), part => part.segment) : Array.from(text);
+  const cut = Math.max(Math.ceil(chars.length / 2), chars.length - 6);
+  return <span className="col-name">
+    <span>{chars.slice(0, cut).join('')}</span>
+    <span>{chars.slice(cut).map((char, i) => <bdi key={i} style={{ order: -i }}>{char}</bdi>)}</span>
+  </span>;
+});
+
+function ProjectFolder({ path }: { path: string }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      root.current?.querySelector('button')?.focus();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [open]);
+  return <div className="col-folder" ref={root}>
+    <button type="button" title={path} aria-label={`프로젝트 경로: ${path}`} aria-expanded={open}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+      onClick={() => setOpen(value => !value)}>
+      <Folder aria-hidden="true" size={14} /><ColumnName text={path.split(/[\\/]/).filter(Boolean).at(-1) ?? path} />
+    </button>
+    {open && <code className="col-workdir" dir="ltr">{path}</code>}
+  </div>;
+}
+
 /** `loaded`: the posts the column has loaded; `total`: all it has in the hub, when counted. */
-export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRenaming, onRename, onMenu }: {
-  def: ColumnDef; loaded: number; total?: number; projects: Map<string, Project>; tasks: Map<string, TaskView>;
+export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, projects, tasks, renaming, onRenaming, onRename, onMenu }: {
+  single?: TaskView; onOpen:(id:string)=>void;
+  def: ColumnDef; loaded: number; selectedAt: number; total?: number; projects: Map<string, Project>; tasks: Map<string, TaskView>;
   renaming: boolean; onRenaming: (on: boolean) => void; onRename: (title: string) => void; onMenu: (r: DOMRect) => void;
 }) {
   const label = filterLabel(def, projects, tasks);
   const f = def.filter;
   const project = f.projectIds?.length === 1 && !def.note && !f.taskIds?.length && !f.kinds?.length && !f.statuses?.length && !f.query
     ? projects.get(f.projectIds[0]) : undefined;
+  const key = single && `${single.project_name}#${single.seq}`;
+  const name = key && def.title.startsWith(key+' ') ? def.title.slice(key.length+1) : def.title;
+  const unit = def.byTask ? '작업' : '글';
+  const size = total == null ? undefined : Math.max(total, loaded);
+  const count = `불러온 ${unit} ${loaded}개` + (size == null ? '' : ` / 전체 ${size}개`);
+  const position = selectedAt >= 0 ? selectedAt + 1 : undefined;
   return (
-    <ColumnHeader footer={project && <code className="col-workdir" dir="ltr">{project.root_path}</code>}>
+    <ColumnHeader>
+        {single && !renaming && <button className="task-key" style={{ '--tc':taskColor(single.id) } as CSSProperties} title={`${key} · ${single.title} · 스레드 열기 · ${count}`} onClick={()=>onOpen(single.id)}>
+          <span>{single.project_name}</span><span className="seq">#{single.seq}</span>
+        </button>}
         {renaming ? (
           <input className="input col-rename" defaultValue={def.title} aria-label="컬럼 이름" autoFocus
             onFocus={(e) => e.currentTarget.select()}
@@ -251,14 +311,17 @@ export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRe
             }}
             onBlur={(e) => { const t = e.currentTarget.value.trim(); if (t && t !== def.title) onRename(t); onRenaming(false); }} />
         ) : (
-          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}>{def.title}</h2>
+          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={name} /></h2>
         )}
-        {total == null ? <span className="count" title="불러온 글">{loaded}</span> : (
-          <span className="count" title={`불러온 글 ${loaded}개 / 전체 ${Math.max(total, loaded)}개`}>
-            {loaded}<span className="of"> / {Math.max(total, loaded).toLocaleString()}</span>
-          </span>
-        )}
-        <span className="filter" title={label}>{label}</span>
+        {single && <>
+          {single.source === 'external' && <TerminalBadge />}
+          <StatusBadge task={single} now={Date.now()} iconOnly />
+        </>}
+        <span className="count" title={position ? `위에서 ${position}번째 · ${count}` : count}>
+          {position?.toLocaleString()}<span className="of">{position && ' / '}{size?.toLocaleString() ?? '…'}</span>
+        </span>
+        {project && <ProjectFolder key={project.id} path={project.root_path} />}
+        {!single && label && <span className="filter" title={label}>{label}</span>}
         <button className="icon-btn" title="컬럼 메뉴" aria-label="컬럼 메뉴" onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}><Ellipsis /></button>
     </ColumnHeader>
   );

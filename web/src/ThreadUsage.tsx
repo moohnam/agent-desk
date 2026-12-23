@@ -139,7 +139,7 @@ export function ThreadUsage({ task, model, profileId }: { task: TaskView; model:
 
     <button type="button" aria-label={`사용량 한도 ${remaining}% 남음${stale ? ' · 마지막 조회값' : ''}`} aria-expanded={open || hovered}
       onClick={() => { place(); setOpen(v => !v); }}>
-      <span className="thread-usage-track" aria-hidden="true"><i style={{width: `${remaining}%`}} /></span>{remaining}% 남음
+      <span className="thread-usage-track" aria-hidden="true"><i style={{width: `${remaining}%`}} /></span>{remaining}%<span className="usage-suffix"> 남음</span>
     </button>
     {(open || hovered) && createPortal(<span ref={details} className="thread-usage-detail"
       onPointerEnter={e => { if (e.pointerType === 'mouse') { clearTimeout(leaveTimer.current); setHovered(true); } }}

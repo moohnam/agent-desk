@@ -510,24 +510,23 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
   };
   // Counts waiting to be fetched, by query key.
   const counting = useRef(new Map<string, number>());
-  const applyCounts = (key: string, total: FeedTotal & { bySource?: Map<string, FeedTotal> }) => set(key, entry => {
+  const applyCounts = (key: string, total: FeedTotal & { bySource?: Map<string, FeedTotal> }, sourceId?: string) => set(key, entry => {
     if (!total.bySource) return { ...entry, total };
     const configured = new Set(['', ...getSources().map(source => source.id)]);
-    const sourceTotals = new Map([...(entry.sourceTotals ?? []), ...total.bySource]);
+    const sourceTotals = new Map(sourceId === undefined ? total.bySource : [...(entry.sourceTotals ?? []), ...total.bySource]);
     let posts = 0, tasks = 0;
     for (const [source, counts] of sourceTotals) {
       if (!configured.has(source)) { sourceTotals.delete(source); continue; }
       posts += counts.posts;
       tasks += counts.tasks;
     }
-    return { ...entry, sourceTotals, total: { posts, tasks } };
+    return { ...entry, sourceTotals, total: sourceTotals.size === configured.size ? { posts, tasks } : undefined };
   });
   const count = (key: string, delay = 0) => {
     if (counting.current.has(key)) return;
     counting.current.set(key, window.setTimeout(() => {
       counting.current.delete(key);
       const e = cache.current.get(key);
-      // A hub not yet restarted has no count: the column shows only what it loaded.
       if (e) request(key, signal => api.feedCount(e.q, signal, undefined, true), total => applyCounts(key,total));
     }, delay));
   };
@@ -715,7 +714,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
           });
           recheckNotes(key, notes);
         });
-        request(key, signal => api.feedCount(entry.q, signal, source, true), total => applyCounts(key,total));
+        request(key, signal => api.feedCount(entry.q, signal, source, true), total => applyCounts(key,total,source));
       }
     }
   }, [sourceSynced]);
