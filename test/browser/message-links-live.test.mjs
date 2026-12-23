@@ -498,3 +498,21 @@ test('column finder opens a task beyond the visible column limit',{timeout:30000
   await f.page.waitForSelector('[data-task="t24"] .thread-content');
  }finally{await f.close();}
 });
+
+for(const shift of [false,true])test(`column finder checkbox focus accepts ${shift?'Shift Enter':'Enter'}`,{timeout:30000},async()=>{
+ const f=await fixture();
+ try{
+  await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([{id:'single',title:'단일 작업',filter:{taskIds:['t0']}}])));
+  await f.page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
+  await f.page.keyboard.press(';');await f.page.waitForSelector('.finder input.input');
+  if(shift){await f.page.keyboard.press('Tab');await f.page.keyboard.press('Space');}
+  else await f.page.click('.finder input[type="checkbox"]');
+  assert.equal(await f.page.evaluate(()=>document.activeElement?.getAttribute('type')),'checkbox');
+  if(shift)await f.page.keyboard.down('Shift');
+  await f.page.keyboard.press('Enter');
+  if(shift)await f.page.keyboard.up('Shift');
+  await f.page.waitForSelector('[data-task="t0"] .thread-content');
+  assert.equal(await f.page.$('.finder'),null);
+ }finally{await f.close();}
+});

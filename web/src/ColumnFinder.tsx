@@ -42,7 +42,6 @@ function Highlight({ text, hits }: { text: string; hits: number[] }) {
   return <>{[...text].map((ch, i) => (on.has(i) ? <b key={i}>{ch}</b> : ch))}</>;
 }
 
-/** `;`: find a column of the current view by name and focus it. */
 export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; onPick: (id: string, openThread: boolean) => void; onClose: () => void }) {
   const [openThread, setOpenThread] = useState(() => { try { return localStorage.getItem('agent-desk.finder-open-thread') === '1'; } catch { return false; } });
   const [query, setQuery] = useState('');
@@ -60,7 +59,11 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
   const pick = (i: number, forceThread = false) => { const x = found[i]; if (x) { onPick(x.item.id, !!x.item.canOpenThread && (openThread || forceThread)); onClose(); } };
   return (
     <Modal title="컬럼 찾기" onClose={onClose}>
-      <div className="finder">
+      <div className="finder" onKeyDown={e => {
+        if (e.key !== 'Enter' || imeKey(e.nativeEvent) || e.defaultPrevented || e.repeat) return;
+        e.preventDefault();
+        pick(at, e.shiftKey);
+      }}>
         <input className="input" autoFocus value={query} placeholder="컬럼 이름 (글자 일부만 써도 됩니다)"
           onChange={(e) => { setQuery(e.target.value); setCur(0); }}
           onKeyUp={() => { navigationKey.current = null; }}
@@ -80,7 +83,6 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
               }
               e.preventDefault(); setCur(Math.max(0, Math.min(found.length - 1, at + (down ? 1 : -1))));
             }
-            else if (e.key === 'Enter') { e.preventDefault(); pick(at, e.shiftKey); }
           }} />
         <ul className="finder-list" role="listbox">
           {found.map((x, i) => (
