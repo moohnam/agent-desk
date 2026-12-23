@@ -6,6 +6,23 @@
   if (here.origin !== hub.origin || !['http:', 'https:'].includes(here.protocol) ||
       (here.pathname !== hub.pathname && !(hub.pathname === '/' && here.pathname === '/index.html')) ||
       here.username || here.password) return;
+  if (config.compactTitle) {
+    const setup = () => {
+      document.documentElement.classList.add('mac-toolbar');
+      // Reserve space for native window controls even with an older hub frontend.
+      const style = document.createElement('style');
+      style.textContent = 'html.mac-toolbar .topbar { padding-left: 88px; }';
+      document.head.append(style);
+    };
+    if (document.head) setup();
+    else document.addEventListener('DOMContentLoaded', setup, { once: true });
+    document.addEventListener('mousedown', event => {
+      if (!event.isTrusted || event.button !== 0 || event.ctrlKey ||
+          !event.target.matches('.topbar, .topbar > .attn, .topbar > .top-actions')) return;
+      event.preventDefault();
+      void window.__TAURI__.core.invoke('desk_window_action', { action:'dragToolbar', input:{} });
+    });
+  }
   window.__AGENT_DESK_DETACHED_TASKS__ = config.tasks;
   const initialThread = config.thread;
   if (initialThread) window.__AGENT_DESK_THREAD_WINDOW__ = initialThread;

@@ -61,17 +61,22 @@ export function visibleFeedGroups(placed: PlacedPost[], count: number): { key: n
 
 export function filterLabel(def: ColumnDef, projects: Map<string, Project>, tasks: Map<string, TaskView>): string {
   const f = def.filter;
+  const project = f.projectIds?.length === 1 ? projects.get(f.projectIds[0]) : undefined;
+  const namedProject = project && (def.title === project.name || def.title === `@${project.name}`);
   const text = def.note ?? ([
     f.taskIds?.length ? f.taskIds.map((id) => {
       const t = tasks.get(id);
-      return t ? `${t.project_name}#${t.seq} · ${STATUS_LABEL[t.status]}` : '삭제된 작업';
+      if (!t) return '삭제된 작업';
+      const key = `${t.project_name}#${t.seq}`;
+      if (f.taskIds?.length === 1 && (def.title === key || def.title.startsWith(key + ' '))) return STATUS_LABEL[t.status];
+      return `${key} · ${STATUS_LABEL[t.status]}`;
     }).join(', ') : null,
-    f.projectIds?.length ? projectListLabel(f.projectIds.map((id) => projects.get(id)?.name ?? '?')) : null,
+    !namedProject && f.projectIds?.length ? projectListLabel(f.projectIds.map((id) => projects.get(id)?.name ?? '?')) : null,
     f.kinds?.length ? f.kinds.map((k) => KIND_LABEL[k]).join('·') : null,
     f.statuses?.length ? f.statuses.map((s) => STATUS_LABEL[s]).join('·') : null,
     f.query ? `“${f.query}”` : null,
-  ].filter(Boolean).join(' · ') || '모든 글');
-  return def.byTask ? `${text} · 작업별` : text;
+  ].filter(Boolean).join(' · ') || (namedProject || (def.title === '전체' && isAllFilter(f)) ? '' : '모든 글'));
+  return [text, def.byTask && '작업별'].filter(Boolean).join(' · ');
 }
 
 /**

@@ -255,7 +255,7 @@ export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRe
         )}
         {total == null ? <span className="count" title="불러온 글">{loaded}</span> : (
           <span className="count" title={`불러온 글 ${loaded}개 / 전체 ${Math.max(total, loaded)}개`}>
-            {loaded}<span className="of"> / {Math.max(total, loaded).toLocaleString()}</span>
+            {loaded}{total > loaded && <span className="of"> / {total.toLocaleString()}</span>}
           </span>
         )}
         <span className="filter" title={label}>{label}</span>

@@ -2141,10 +2141,10 @@ export function App() {
               threadFilter !== 'all' && <span role="status" title="불러온 대화 기준">{visibleThreadPosts.length}/{threadPosts.length}</span>
             }
           </div>
-        } phone={phone} menuOpen={menu?.colId === col.id} accountMenuSlot={accountMenuSlot} onAccountChosen={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
+        } phone={phone} menuOpen={menu?.colId === col.id} accountMenuSlot={accountMenuSlot} onCloseMenu={()=>setMenu(null)} task={threadTaskView} project={threadTaskView && projectsById.get(threadTaskView.project_id)} projects={hub.projects}
           onMoved={() => { if (threadTaskView) void hub.refresh(true, splitId(threadTaskView.id)[0]).catch(e => setToast(String(e))); }}
           model={threadTask ? models.get(threadTask)?.model : undefined} defaultEffort={threadTask ? models.get(threadTask)?.effort : undefined} events={threadEvents} now={now} draft={!!threadTask && drafts.has(threadTask)}
-          onClose={closeThread} onPin={() => threadTask && pinTask(threadTask)}
+          onClose={closeThread}
           handoff={handoff ? (handoff.open ? 'open' : 'kept') : null} onHandoff={() => threadTask && toggleHandoff(threadTask)}
           references={canRead ? { open: referencesVisible, count: references.ids.length+(references.files?.length??0) } : undefined}
           onReferences={toggleReferences}

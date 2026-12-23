@@ -197,17 +197,44 @@ test('a follow-up waiting for an unanswered question shows its reason', {timeout
  try {
   f.taskPatch.t0={status:'done',request_wait:'pending',request_wait_reason:'question'};
   await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
-  await f.page.waitForFunction(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기'));
+  await f.page.waitForSelector('.thread-head .badge[aria-label="미답 질문으로 후속 작업 대기"]');
+  await f.page.click('.thread-details-toggle');
+  await f.page.waitForFunction(()=>document.querySelector('.detail-status')?.innerText.includes('미답 질문으로 후속 작업 대기'));
   f.taskPatch.t0={status:'done',request_wait:'pending'};
   const task=(await (await fetch(f.origin+'/api/state')).json()).tasks.find(t=>t.id==='t0');
   for(const stream of f.streams)stream.write(`data: ${JSON.stringify({source:'',message:{type:'task',task}})}\n\n`);
-  await f.page.waitForFunction(()=>document.body.textContent.includes('문의 후속 작업 대기'));
+  await f.page.waitForFunction(()=>document.querySelector('.detail-status')?.innerText.includes('문의 후속 작업 대기'));
   assert.equal(await f.page.evaluate(()=>document.body.textContent.includes('미답 질문으로 후속 작업 대기')),false);
  } finally {await f.close();}
 });
 
 
-test('running replies keep stop beside queue and offer delivery tags below the input', {timeout:30000}, async()=>{
+test('inline thread composer keeps controls beside text, including at phone widths', async()=>{
+  const f=await fixture();
+  f.taskPatch.t0={status:'running'};
+  try {
+    await f.page.evaluateOnNewDocument(()=>{window.__AGENT_DESK_APP__=true;});
+    await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    for(const width of [1200,390,320]){
+      await f.page.setViewport({width,height:850});
+      await f.page.waitForSelector('.inline-reply textarea',{visible:true});
+      await f.page.waitForFunction(phone=>!!document.querySelector('.deck.phone')===phone,{},width<500);
+      const layout=await f.page.$eval('.inline-reply',box=>{
+        const rect=s=>box.querySelector(s).getBoundingClientRect();
+        const field=rect('textarea'), attach=rect('.attach'), stop=rect('.stop-btn'), send=rect('.primary');
+        const start=field.left+parseFloat(getComputedStyle(box.querySelector('textarea')).paddingLeft);
+        return {
+          fits:box.scrollWidth<=box.clientWidth && box.parentElement.offsetHeight<=field.height+22,
+          order:attach.right<=start && field.right<=stop.left && stop.right<=send.left,
+          aligned:send.top>=field.top && send.bottom<=field.bottom,
+        };
+      });
+      assert.deepEqual(layout,{fits:true,order:true,aligned:true},String(width));
+    }
+  } finally {await f.close();}
+});
+
+test('running replies keep stop beside queue and offer delivery tags above the input', {timeout:30000}, async()=>{
   const f=await fixture();
   f.taskPatch.t0={status:'running'};
   try {
@@ -221,6 +248,8 @@ test('running replies keep stop beside queue and offer delivery tags below the i
     assert.equal(await f.page.$eval(input,el=>el.getBoundingClientRect().top),initialTop);
     await f.page.keyboard.press('Backspace');
     await f.page.type(input,'다음 작업');
+    await f.page.waitForSelector('.thread-head .draft-badge[aria-label="작성 중"]');
+    assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
     assert.equal(await f.page.$eval('.reply-tools .stop-btn + .primary',button=>button.textContent),'대기');
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
@@ -250,7 +279,7 @@ test('running replies keep stop beside queue and offer delivery tags below the i
     assert.equal(await f.page.$eval('.tag-strip .on .k',el=>el.textContent),last);
     await f.page.keyboard.type('no');
     await f.page.waitForSelector('.reply-box .tag-strip [role="option"]');
-    assert.ok(await f.page.$eval('.reply-box .tag-strip',strip=>strip.getBoundingClientRect().top>=document.querySelector('.reply-box textarea').getBoundingClientRect().bottom));
+    assert.ok(await f.page.$eval('.reply-box .tag-strip',strip=>strip.getBoundingClientRect().bottom<=document.querySelector('.reply-box textarea').getBoundingClientRect().top));
     await f.page.keyboard.press('Tab');
     assert.equal(await f.page.$eval(input,field=>field.value),'다음 작업 #now');
     await f.page.keyboard.press('Enter');

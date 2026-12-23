@@ -29,6 +29,31 @@ fn desk_window_probe(
     probe: tauri::State<'_, Arc<Mutex<Probe>>>,
 ) -> Result<Value, String> {
     match action.as_str() {
+        "buttonCenters" => {
+            use objc2_app_kit::{NSWindow, NSWindowButton};
+            let _main = objc2::MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
+            // The command runs synchronously on the main thread while its window is alive.
+            let native = unsafe {
+                &*window
+                    .ns_window()
+                    .map_err(|e| e.to_string())?
+                    .cast::<NSWindow>()
+            };
+            let mut centers = Vec::new();
+            for kind in [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ] {
+                let button = native
+                    .standardWindowButton(kind)
+                    .ok_or("missing window button")?;
+                let rect = button.convertRect_toView(button.bounds(), None);
+                centers.push(native.frame().size.height - rect.origin.y - rect.size.height / 2.0);
+            }
+            println!("Native window button centers: {centers:?}");
+            Ok(json!(centers))
+        }
         "inspect" => {
             let p = probe.lock().unwrap();
             let windows: Vec<_> = app
@@ -125,6 +150,9 @@ const wait = async (predicate,label) => { for(let i=0;i<200;i++){const state=awa
     window.addEventListener('desk-thread-open',event=>void probe('childEvent',event.detail));
     await bridge.sync();await probe('childReady');return;
   }
+  await new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const centers=await probe('buttonCenters');
+  assert(centers.every(y=>Math.abs(y-22)<=1),'native toolbar alignment '+centers);
   const opened=[];
   window.addEventListener('desk-main-open',event=>opened.push(event.detail));
   await bridge.sync();
@@ -155,6 +183,8 @@ const wait = async (predicate,label) => { for(let i=0;i<200;i++){const state=awa
   await bridge.detach({taskId:'w:source:task',postId:42,codeVisible:true,referencesVisible:true});
   await wait(s=>s.ready.length===2,'recreated detached window ready');
   await probe('childPreview');await wait(s=>s.previewDenied,'untrusted preview denied');
+  const restoredCenters=await probe('buttonCenters');
+  assert(restoredCenters.every(y=>Math.abs(y-22)<=1),'restored toolbar alignment '+restoredCenters);
   await probe('passed');
 })().catch(error=>void probe('failed',String(error.stack||error)));
 </script>"#;
