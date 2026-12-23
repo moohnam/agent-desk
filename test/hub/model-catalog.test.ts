@@ -250,7 +250,12 @@ test('Claude aliases normalize to canonical exact selections and never drift aft
   assert.equal(chosen,'model:claude:claude-fable-5-1');
   assert.equal(catalogProblem('claude',chosen,'high',before),null);
   const after=catalog('claude',claudeCatalog([{value:'fable',resolvedModel:'claude-fable-5-2',displayName:'Fable',supportedEffortLevels:['high']} ]));
-  assert.match(catalogProblem('claude',chosen,'high',after)!,/목록에/);
+  const problem=catalogProblem('claude',chosen,'high',after)!;
+  assert.match(problem,/목록에.*claude-fable-5-1/);
+  assert.match(problem,/스레드.*#.*모델 태그/);
+  assert.match(problem,/설정 → 모델·계정 → 기본 모델·사용량/);
+  assert.equal(catalogModel(after,chosen),undefined);
+  assert.equal(catalogProblem('claude',catalogModelTags([{claude:after}]).fable,'high',after),null);
   const opus=claudeCatalog([{value:'default',resolvedModel:'claude-opus-5-5',displayName:'Default'}, {value:'opus',resolvedModel:'claude-opus-5-5',displayName:'Opus'}]);
   assert.equal(opus.length,1);assert.equal(opus[0].isDefault,true);
   assert.equal(catalogModel(catalog('claude',opus),'opus')?.id,'claude-opus-5-5');

@@ -69,6 +69,9 @@ export function catalogProblem(engine: EngineName, choice: ModelName | undefined
   if (choice && modelEngine(choice) !== engine) return `${ENGINE_LABEL[engine]} 모델이 아닙니다: ${choice}`;
   if (!catalog?.updatedAt) return choice && modelReference(choice) ? `${ENGINE_LABEL[engine]} 모델 목록을 아직 확인하지 못했습니다` : null;
   const model = catalogModel(catalog, choice, effort);
+  if (choice && !model && engine === 'claude' && modelReference(choice)) {
+    return `Claude 모델 목록에 ${modelReference(choice)!.id} 모델이 없습니다. 기존 스레드에서는 입력창에 #을 입력해 사용 가능한 모델 태그를 선택한 뒤 다시 전송하세요. 새 작업의 기본 모델은 설정 → 모델·계정 → 기본 모델·사용량에서 변경하세요.`;
+  }
   if (choice && !model) return `${ENGINE_LABEL[engine]} 모델 목록에 ${modelReference(choice)?.id ?? `#${choice}`}이 없습니다`;
   // Family tags retain their documented nearest-level compatibility. Exact IDs never change silently.
   if (effort && choice && modelReference(choice) && model?.efforts && !model.efforts.includes(effort))
