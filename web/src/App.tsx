@@ -1599,6 +1599,12 @@ export function App() {
    * Shows a task as its own feed column (`p`), right of the column it is viewed from, or focuses
    * the column that already shows it.
    */
+  const [finderThread, setFinderThread] = useState<{ column: string; task: string } | null>(null);
+  useEffect(() => {
+    if (!finderThread || !deck.some(c => c.id === finderThread.column)) return;
+    setFinderThread(null);
+    openThread(finderThread.task, { from: finderThread.column });
+  }, [deck, finderThread]);
   const [focusCol, setFocusCol] = useState<string | null>(null);
   useEffect(() => {
     const k = deck.findIndex((c) => c.id === focusCol);
@@ -2412,14 +2418,16 @@ export function App() {
       {help && <Help onClose={() => setHelp(false)} />}
       {finder && (
         <ColumnFinder onClose={() => setFinder(false)}
-          items={finderColumns.map((c) => ({ id: c.id, title: c.title, sub: c.note }))}
-          onPick={(id) => {
+          items={finderColumns.map((c) => ({ id: c.id, title: c.title, sub: c.note, canOpenThread: !c.channelId && !c.note && c.filter.taskIds?.length === 1 && hub.tasks.has(c.filter.taskIds[0]) && !hub.gone.has(c.filter.taskIds[0]) }))}
+          onPick={(id, withThread) => {
+            const column = finderColumns.find(c => c.id === id);
+            const task = withThread && !column?.channelId && !column?.note && column?.filter.taskIds?.length === 1 ? column.filter.taskIds[0] : undefined;
             const at = deck.findIndex((c) => c.id === id);
-            if (at >= 0) { focusColumn(at); return; }
+            if (at >= 0) { if (task) openThread(task, { from: id }); else focusColumn(at); return; }
             const limit = viewColumnLimit(view, id, hub.tasks, hub.projects, viewLimit);
             if (limit == null) return;
             setViewLimit(limit);
-            setFocusCol(id);
+            if (task) setFinderThread({ column: id, task }); else setFocusCol(id);
           }} />
       )}
       {settingsOpen && <SettingsDialog onLibrary={()=>{openSearch();setLibraryMode('archive');}} onManagePeers={setWorkspaceApproval} local={hub.local} onClose={() => setSettingsOpen(false)}

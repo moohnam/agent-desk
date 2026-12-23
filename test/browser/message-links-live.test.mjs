@@ -35,7 +35,8 @@ async function fixture(opts={}){
     if(req.method==='POST'&&/\/tasks\/[^/]+\/(?:messages|async-answers)$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));if(ctl.answerWait)await ctl.answerWait;res.writeHead(opts.answerStatus??200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
-      if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
+      if(url.pathname==='/api/state')body={...body,tasks:[...body.tasks,...Array.from({length:opts.extraTasks??0},(_,i)=>({...body.tasks[0],id:`t${10+i}`,seq:11+i,title:`숨은 작업 ${i}`,last_event:undefined,created_at:'2020-01-01T00:00:00Z',updated_at:new Date(Date.UTC(2020,0,1-i)).toISOString()}))].map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
+      if(/^\/api\/tasks\/[^/]+$/.test(url.pathname))body=(data(new URL('/api/state',url)).tasks.find(task=>task.id===url.pathname.split('/').at(-1)))??null;
       if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'local-workspace'}];
       if(/\/tasks\/[^/]+\/events$/.test(url.pathname)){
         if(url.searchParams.has('around')){
@@ -440,4 +441,78 @@ test('a delayed answer preserves collaboration', {timeout:30000},async()=>{
   await f.page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   assert.equal(await f.page.$eval('.deck-space[style]',el=>el.style.display),'none');
  }finally{release();await f.close();}
+});
+
+for(const scenario of [
+ {name:'default Enter',enabled:false,shift:false,multi:false,opens:false},
+ {name:'Shift Enter',enabled:false,shift:true,multi:false,opens:true},
+ {name:'remembered Enter',enabled:true,shift:false,multi:false,opens:true},
+ {name:'multi-task Shift Enter',enabled:true,shift:true,multi:true,opens:false},
+])test(`column finder ${scenario.name}`,{timeout:30000},async()=>{
+ const f=await fixture();
+ try{
+  await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([
+   {id:'all',title:'전체',filter:{}},
+   {id:'single',title:'단일 작업',filter:{taskIds:['t0']}},
+   {id:'multiple',title:'여러 작업',filter:{taskIds:['t0','t1']}},
+  ])));
+  await f.page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
+  await f.page.keyboard.press(';');
+  await f.page.waitForSelector('.finder input.input');
+  assert.equal(await f.page.$eval('.finder input[type="checkbox"]',el=>el.checked),false);
+  if(scenario.enabled){
+   await f.page.click('.finder input[type="checkbox"]');
+   await f.page.reload({waitUntil:'domcontentloaded'});
+   await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
+   await f.page.keyboard.press(';');
+   await f.page.waitForSelector('.finder input.input');
+   assert.equal(await f.page.$eval('.finder input[type="checkbox"]',el=>el.checked),true);
+  }
+  await f.page.type('.finder input.input',scenario.multi?'여러 작업':'단일 작업');
+  if(scenario.shift)await f.page.keyboard.down('Shift');
+  await f.page.keyboard.press('Enter');
+  if(scenario.shift)await f.page.keyboard.up('Shift');
+  await f.page.waitForSelector('.finder',{hidden:true});
+  if(scenario.opens){await f.page.waitForSelector('[data-task="t0"] .thread-content');}
+  else {
+   assert.equal(await f.page.$('.thread-content'),null);
+   assert.equal(await f.page.$eval('section.column.focused',el=>el.dataset.col),scenario.multi?'multiple':'single');
+  }
+ }finally{await f.close();}
+});
+
+
+test('column finder opens a task beyond the visible column limit',{timeout:30000},async()=>{
+ const f=await fixture({extraTasks:15});
+ try{
+  await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.view','task'));
+  await f.page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await f.page.waitForSelector('[data-col="v:t:t0"]');
+  assert.equal(await f.page.$('[data-col="v:t:t24"]'),null);
+  await f.page.keyboard.press(';');
+  await f.page.waitForSelector('.finder input.input');
+  await f.page.type('.finder input.input','측정#25');
+  await f.page.keyboard.down('Shift');await f.page.keyboard.press('Enter');await f.page.keyboard.up('Shift');
+  await f.page.waitForSelector('[data-col="v:t:t24"]');
+  await f.page.waitForSelector('[data-task="t24"] .thread-content');
+ }finally{await f.close();}
+});
+
+for(const shift of [false,true])test(`column finder checkbox focus accepts ${shift?'Shift Enter':'Enter'}`,{timeout:30000},async()=>{
+ const f=await fixture();
+ try{
+  await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify([{id:'single',title:'단일 작업',filter:{taskIds:['t0']}}])));
+  await f.page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
+  await f.page.keyboard.press(';');await f.page.waitForSelector('.finder input.input');
+  if(shift){await f.page.keyboard.press('Tab');await f.page.keyboard.press('Space');}
+  else await f.page.click('.finder input[type="checkbox"]');
+  assert.equal(await f.page.evaluate(()=>document.activeElement?.getAttribute('type')),'checkbox');
+  if(shift)await f.page.keyboard.down('Shift');
+  await f.page.keyboard.press('Enter');
+  if(shift)await f.page.keyboard.up('Shift');
+  await f.page.waitForSelector('[data-task="t0"] .thread-content');
+  assert.equal(await f.page.$('.finder'),null);
+ }finally{await f.close();}
 });
