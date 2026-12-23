@@ -13,7 +13,7 @@ import { EditorInput, editorText, inputElement, type DeskInput } from './EditorI
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
-import { ArrowDown, ArrowUp, Paperclip, Plus, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Paperclip, Square, X } from 'lucide-react';
 import { createPortal, flushSync } from 'react-dom';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from 'react';
 import {
@@ -458,7 +458,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       {(!app || inlineReply) && (
         <>
           <button type="button" className="attach" title={imageDraft ? "파일 첨부: 이미지는 첨부 목록에, 일반 파일은 경로로 넣습니다" : "파일 첨부: 허브에 올리고 경로를 넣습니다"}
-            aria-label="파일 첨부" onClick={() => picker.current?.click()}>{inlineReply ? <Plus aria-hidden="true" /> : <Paperclip />}</button>
+            aria-label="파일 첨부" onClick={() => picker.current?.click()}><Paperclip aria-hidden="true" /></button>
           <input ref={picker} type="file" multiple hidden
             onChange={(e) => { void files.upload([...(e.target.files ?? [])]); e.target.value = ''; }} />
         </>
