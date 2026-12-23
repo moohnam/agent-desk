@@ -842,13 +842,8 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
 
 // ── 스레드 입력창 ──
 
-function SubmitShortcut({ className, compact }: { className?: string; compact?: boolean }) {
+function SubmitShortcut({ className }: { className?: string }) {
   const enterSends = useEnterSends();
-  if (compact) {
-    const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
-    const hint = enterSends ? 'Enter로 전송 · Shift+Enter로 줄바꿈' : modifier + ' Enter로 전송';
-    return <span className="reply-shortcut" title={hint} aria-label={hint}><kbd>{!enterSends && modifier}↵</kbd></span>;
-  }
   return <span className={className} aria-label={enterSends ? 'Enter로 전송 · Shift+Enter로 줄바꿈' : 'Command 또는 Control Enter로 전송'}>
     {!enterSends && <kbd>⌘</kbd>}<kbd>↵</kbd>{enterSends && <> · <kbd>⇧</kbd><kbd>↵</kbd> 줄바꿈</>}
   </span>;
@@ -867,7 +862,7 @@ export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
-      <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}{input.inlineReply && <SubmitShortcut compact />}</button>
+      <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}</button>
       {!input.inlineReply && <SubmitShortcut />}
     </div>;
   if (!input.inlineReply) return <>{editor}{children}{tools}</>;
@@ -897,6 +892,9 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   // Mounted per task (keyed by its id): the box restores the task's unsent reply and keeps it as a
   // draft until it is sent, across other threads and reloads.
   const answerTarget = useAnswerTarget(task.id);
+  const enterSends = useEnterSends();
+  const sendKey = enterSends ? 'Enter' : /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + Return' : 'Ctrl + Enter';
+  const sendHint = enterSends ? 'Enter: 보내기 · Shift + Enter: 줄바꿈' : sendKey + ': 보내기';
   useEffect(() => {
     if (answerTarget) inputRef.current?.focus();
     const focus = (event: Event) => { if ((event as CustomEvent).detail?.taskId === task.id) inputRef.current?.focus(); };
@@ -1078,7 +1076,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       <AnswerDestination taskId={task.id} />
       <ReplyComposer inlineReply attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
-        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : running ? '실행 중… 현재 턴이 끝나면 메시지를 전송합니다  (#now 끼워넣기 · #new 새 작업 · #fork 포크)' : '메시지 입력…  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)'}
+        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : running ? `${sendKey}: 대기열에 추가 · 현재 턴이 끝나면 전송  (#now 끼워넣기 · #new 새 작업 · #fork 포크)` : `${sendHint}  (#auto 자동 승인 · #ask 도구 실행 확인 · #스킬 · #new 새 작업 · #fork 포크)`}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>

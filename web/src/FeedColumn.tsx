@@ -3,7 +3,6 @@ import { imeKey } from './keys.ts';
 import { ArrowDown, Ellipsis, Folder } from 'lucide-react';
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { PostView } from './PostView.tsx';
-import { projectColor } from './projects.ts';
 import { taskColor } from './task-colors.ts';
 import type { Approval, ColumnDef, PlacedPost, Post, Project, Question, TaskView } from './types.ts';
 import { visibleFeedGroups, filterLabel } from './layout.ts';
@@ -292,8 +291,8 @@ export function ColumnHead({ single, onOpen, def, loaded, total, projects, tasks
   const name = key && def.title.startsWith(key+' ') ? def.title.slice(key.length+1) : def.title;
   const count = total == null ? `불러온 글 ${loaded}개` : `불러온 글 ${loaded}개 / 전체 ${Math.max(total,loaded)}개`;
   return (
-    <ColumnHeader color={single ? taskColor(single.id) : project ? projectColor(project.id) : undefined}>
-        {single && !renaming && <button className="task-key" title={`${key} · ${single.title} · 스레드 열기 · ${count}`} onClick={()=>onOpen(single.id)}>
+    <ColumnHeader>
+        {single && !renaming && <button className="task-key" style={{ '--tc':taskColor(single.id) } as CSSProperties} title={`${key} · ${single.title} · 스레드 열기 · ${count}`} onClick={()=>onOpen(single.id)}>
           <span>{single.project_name}</span><span className="seq">#{single.seq}</span>
         </button>}
         {renaming ? (

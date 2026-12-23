@@ -262,10 +262,8 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     await f.page.waitForSelector('.thread-head .draft-badge[aria-label="작성 중"]');
     assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
     assert.ok(await f.page.$('.reply-tools .stop-btn + .primary[aria-label="대기"] svg.lucide-arrow-up-to-line'));
-    assert.ok(await f.page.$eval('.inline-reply .reply-shortcut',el=>{
-      const hint=el.getBoundingClientRect(),button=el.closest("button").getBoundingClientRect();
-      return hint.width>0 && hint.top>=button.top && hint.bottom<=button.bottom && Math.abs(hint.left+hint.right-button.left-button.right)<1;
-    }));
+    assert.equal(await f.page.$('.inline-reply .primary kbd'),null);
+    assert.match(await f.page.$eval(input,el=>el.placeholder),/대기열에 추가/);
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
     const before=await editorTop();
@@ -537,6 +535,24 @@ for(const scenario of [
 });
 
 
+test('column scrollbars stay hidden while wheel scrolling still works', {timeout:20000}, async()=>{
+  const f=await fixture();
+  try {
+    const page=f.page;
+    await page.setViewport({width:1200,height:500});
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    const feed='.deck > .column > .feed:not(.thread-feed)';
+    await page.waitForFunction(s=>{const el=document.querySelector(s);return el && el.scrollHeight>el.clientHeight}, {}, feed);
+    await page.hover(feed);
+    await page.mouse.wheel({deltaY:220});
+    await page.waitForFunction(s=>document.querySelector(s).scrollTop>0,{},feed);
+    assert.equal(await page.$eval(feed,el=>getComputedStyle(el).scrollbarWidth),'none');
+    await page.click(feed+' .ctx');
+    await page.waitForSelector('.thread-feed');
+    assert.notEqual(await page.$eval('.thread-feed',el=>getComputedStyle(el).scrollbarWidth),'none');
+  } finally {await f.close()}
+});
+
 test('column finder opens a task beyond the visible column limit',{timeout:30000},async()=>{
  const f=await fixture({extraTasks:15});
  try{
@@ -544,8 +560,10 @@ test('column finder opens a task beyond the visible column limit',{timeout:30000
   await f.page.goto(f.origin,{waitUntil:'domcontentloaded'});
   await f.page.waitForSelector('[data-col="v:t:t0"]');
   const taskColumn = '[data-col="v:t:t0"]';
-  await f.page.waitForSelector(taskColumn+' .feed-head.tinted .task-key .seq');
+  await f.page.waitForSelector(taskColumn+' .feed-head .task-key .seq');
   assert.ok(await f.page.$eval(taskColumn+' .task-key',el=>el.title.includes(el.nextElementSibling.textContent)));
+  assert.equal(await f.page.$eval(taskColumn+' .feed-head',el=>getComputedStyle(el).boxShadow),'none');
+  assert.notEqual(await f.page.$eval(taskColumn+' .task-key .seq',el=>getComputedStyle(el).boxShadow),'none');
   assert.equal(await f.page.$(taskColumn+' .group .ctx'),null);
   assert.equal(await f.page.$(taskColumn+' .col-head .count'),null);
   assert.equal(await f.page.$('[data-col="v:t:t24"]'),null);
