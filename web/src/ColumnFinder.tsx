@@ -84,6 +84,10 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
               e.preventDefault(); setCur(Math.max(0, Math.min(found.length - 1, at + (down ? 1 : -1))));
             }
           }} />
+        <label><input type="checkbox" checked={openThread} onChange={e => {
+          setOpenThread(e.target.checked);
+          try { localStorage.setItem('agent-desk.finder-open-thread', e.target.checked ? '1' : '0'); } catch { /* optional preference */ }
+        }} /> 스레드도 바로 열기</label>
         <ul className="finder-list" role="listbox">
           {found.map((x, i) => (
             <li key={x.item.id} role="option" aria-selected={i === at} className={i === at ? 'on' : undefined}
@@ -94,12 +98,7 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
           ))}
           {!found.length && <li className="muted empty">맞는 컬럼이 없습니다</li>}
         </ul>
-        <label><input type="checkbox" checked={openThread} onChange={e => {
-          setOpenThread(e.target.checked);
-          try { localStorage.setItem('agent-desk.finder-open-thread', e.target.checked ? '1' : '0'); } catch { /* optional preference */ }
-        }} /> 스레드도 바로 열기</label>
         <p className="muted small">↑↓ 또는 Ctrl+N/P로 선택 · Enter로 이동 · Shift+Enter로 스레드 열기 · Esc 닫기</p>
-        <p className="muted small">작업 하나가 지정된 컬럼만 스레드를 열 수 있습니다.</p>
       </div>
     </Modal>
   );

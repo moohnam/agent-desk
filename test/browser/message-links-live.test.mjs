@@ -460,6 +460,13 @@ for(const scenario of [
   await f.page.waitForFunction(()=>document.querySelector('[data-col="single"]')?.textContent.includes('#1'));
   await f.page.keyboard.press(';');
   await f.page.waitForSelector('.finder input.input');
+  await f.page.waitForSelector('.finder input[type="checkbox"]',{visible:true});
+  assert.equal(await f.page.$eval('.finder',el=>{
+   const box=el.querySelector('input[type="checkbox"]').getBoundingClientRect();
+   return el.querySelector('input.input').getBoundingClientRect().bottom<=box.top &&
+     box.bottom<=el.querySelector('.finder-list').getBoundingClientRect().top;
+  }),true);
+  assert.doesNotMatch(await f.page.$eval('.finder',el=>el.textContent),/작업 하나가 지정된 컬럼만/);
   assert.equal(await f.page.$eval('.finder input[type="checkbox"]',el=>el.checked),false);
   if(scenario.enabled){
    await f.page.click('.finder input[type="checkbox"]');
