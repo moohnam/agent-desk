@@ -64,7 +64,7 @@ export function ColumnFinder({ items, onPick, onClose }: { items: FinderItem[]; 
   };
   return (
     <Modal title="컬럼 찾기" onClose={onClose} headerActions={
-      <label className="finder-thread-option">
+      <label className="finder-thread-option" style={{ display: "inline-flex", alignItems: "center", gap: 5, margin: "0 10px", fontSize: 13, cursor: "pointer" }}>
         <input type="checkbox" checked={openThread} onKeyDown={handleEnter} onChange={e => {
           setOpenThread(e.target.checked);
           try { localStorage.setItem('agent-desk.finder-open-thread', e.target.checked ? '1' : '0'); } catch { /* optional preference */ }
