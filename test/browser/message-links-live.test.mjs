@@ -10,7 +10,15 @@ import { interactionData } from '../../perf-bench/interaction-data.mjs';
 let browser;
 // Browser startup has its own budget; individual interactions keep their existing limits.
 before(async()=>{browser=await puppeteer.launch({timeout:45000,executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:process.platform==='linux'?['--no-sandbox']:[]});},{timeout:60000});
-after(async()=>{await browser?.close();});
+after(async()=>{
+  const child=browser?.process();
+  try{
+    await browser?.close();
+    if(child)assert.equal(child.exitCode,0,'test browser must exit normally');
+  }finally{
+    if(child&&(child.exitCode!==null||child.signalCode!==null))for(const stream of child.stdio)stream?.destroy();
+  }
+});
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function fixture(opts={}){
@@ -24,7 +32,7 @@ async function fixture(opts={}){
   const server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(url.pathname==='/api/streams'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('retry: 200\n\ndata: {"source":"","connected":true}\n\n');streams.push(res);req.on('close',()=>streams.splice(streams.indexOf(res),1));return;}
-    if(req.method==='POST'&&/\/tasks\/[^/]+\/(?:messages|async-answers)$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));res.writeHead(opts.answerStatus??200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
+    if(req.method==='POST'&&/\/tasks\/[^/]+\/(?:messages|async-answers)$/.test(url.pathname)){let raw='';for await(const chunk of req)raw+=chunk;sends.push(JSON.parse(raw));if(ctl.answerWait)await ctl.answerWait;res.writeHead(opts.answerStatus??200,{'content-type':'application/json'}).end(JSON.stringify({task_id:'t0',...opts.receipt}));return;}
     if(url.pathname.startsWith('/api/')){
       let body=data(url)??[];
       if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(task=>({...task,pending_asks:[],...taskPatch[task.id]}))};
@@ -395,4 +403,41 @@ for(const failure of ['rejected','unconfirmed'])test(`${failure} answer and anot
   assert.ok(await f.page.$('.thread-content [data-post="10"] .ask-card:not(.resolved)'));
   assert.equal(f.sends.length,1);
  }finally{await f.close();}
+});
+
+test('a delayed answer does not take focus back from another column', {timeout:30000},async()=>{
+ const f=await fixture({receipt:{answered:true}});let release;
+ f.ctl.answerWait=new Promise(resolve=>{release=resolve;});
+ try{
+  f.special[10]={kind:'assistant',payload:{text:'진행할까요?',questions:[{title:'방향',options:['진행']}]}};
+  f.taskPatch.t0={pending_asks:[{event_id:10,text:'질문',ts:'2026-11-25T00:00:00Z'}]};
+  await f.page.goto(f.link(10),{waitUntil:'domcontentloaded'});
+  await f.page.waitForSelector('.thread-content [data-post="10"] .ask-opt');
+  await f.page.click('.thread-content [data-post="10"] .ask-opt');
+  await f.page.focus('.thread-feed');await f.page.keyboard.press('h');
+  await f.page.waitForFunction(()=>document.querySelector('section.column.focused')&&!document.querySelector('.thread-surface.focused'));
+  const selected=await f.page.$eval('section.column.focused',el=>el.getAttribute('data-col'));
+  release();
+  await f.page.waitForFunction(()=>!document.querySelector('.thread-content .older-posts'));
+  assert.equal(await f.page.$eval('section.column.focused',el=>el.getAttribute('data-col')),selected);
+ }finally{release();await f.close();}
+});
+
+test('a delayed answer preserves collaboration', {timeout:30000},async()=>{
+ const f=await fixture({receipt:{answered:true}});let release;
+ f.ctl.answerWait=new Promise(resolve=>{release=resolve;});
+ try{
+  f.special[10]={kind:'assistant',payload:{text:'진행할까요?',questions:[{title:'방향',options:['진행']}]}};
+  f.taskPatch.t0={pending_asks:[{event_id:10,text:'질문',ts:'2026-11-25T00:00:00Z'}]};
+  await f.page.goto(f.link(10),{waitUntil:'domcontentloaded'});
+  await f.page.waitForSelector('.thread-content [data-post="10"] .ask-opt');
+  await f.page.evaluate(()=>window.addEventListener('desk-answer-sent',()=>{window.answerCompleted=true;},{once:true}));
+  await f.page.click('.thread-content [data-post="10"] .ask-opt');
+  await f.page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-open-collaboration',{detail:'manual'})));
+  await f.page.waitForFunction(()=>document.querySelector('.deck-space[style*="display: none"]'));
+  release();
+  await f.page.waitForFunction(()=>window.answerCompleted===true);
+  await f.page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await f.page.$eval('.deck-space[style]',el=>el.style.display),'none');
+ }finally{release();await f.close();}
 });
