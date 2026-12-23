@@ -8,7 +8,7 @@ export function subscribePermissionRules(taskId:string,revision:()=>string|undef
   stream.onerror=()=>{disconnected=true;};
   stream.onopen=()=>{if(disconnected){disconnected=false;refresh();}};
   stream.onmessage=event=>{
-    let message;try{message=JSON.parse(event.data);}catch{return;}
+    const message=event.data;
     if(message?.type==='permission_rules'&&typeof message.revision==='string'&&message.revision!==revision())refresh();
   };
   return ()=>stream.close();

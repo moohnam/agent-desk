@@ -1,6 +1,8 @@
 import type { RunnerToHub } from '../../../shared/protocol.ts';
 import { isRunnerOutput } from './wire.ts';
 
+import type {LocalOutputJournal} from './local-output-journal.ts';
+
 interface Entry {
   sequence: number;
   line: string;
@@ -19,9 +21,33 @@ export class LocalRunnerOutbox {
   private readonly maxCount: number;
   private readonly maxBytes: number;
 
-  constructor(maxCount = 20_000, maxBytes = 64 * 1024 * 1024) {
+  private journal?:LocalOutputJournal;
+  private pending:Entry[]=[];
+  private ack=0;
+  private stagedBytes=0;
+  get pendingBytes(){return this.stagedBytes;}
+  get hasChanges(){return !!(this.ack||this.pending.length);}
+  get full(){return this.entries.size>=this.maxCount||this.bytes>=this.maxBytes;}
+
+  constructor(maxCount = 20_000, maxBytes = 64 * 1024 * 1024, journal?:LocalOutputJournal) {
+    this.journal=journal;
+    if(journal){
+      this.next=journal.next;
+      for(const row of journal.recover()){
+        const entry={...row,bytes:Buffer.byteLength(row.line)+1,event:true,subagent:false,output:true};
+        this.entries.set(entry.sequence,entry);
+        this.bytes+=entry.bytes;
+      }
+    }
     this.maxCount = maxCount;
     this.maxBytes = maxBytes;
+  }
+
+  commit() {
+    if(!this.journal || !this.hasChanges)return;
+    this.journal.commit(this.pending,this.ack);
+    this.pending=[];
+    this.stagedBytes=this.ack=0;
   }
 
   hasUnconfirmedOutput() {
@@ -34,6 +60,11 @@ export class LocalRunnerOutbox {
     const entry = { sequence: ++this.next, line, bytes: Buffer.byteLength(line) + 1,
       event: message.type === 'event', subagent: message.type === 'subagent_event', output: isRunnerOutput(message) };
     if (entry.bytes > this.maxBytes || this.maxCount < 1) return { entry, dropped: true };
+    // In durable mode never evict an unconfirmed output to make room for newer traffic.
+    if(this.journal){
+      if(this.entries.size>=this.maxCount||this.bytes+entry.bytes>this.maxBytes)return {entry,dropped:true};
+      if(entry.output){this.pending.push(entry);this.stagedBytes+=entry.bytes;}
+    }
     this.entries.set(entry.sequence, entry);
     this.bytes += entry.bytes;
     let dropped = false;
@@ -52,6 +83,8 @@ export class LocalRunnerOutbox {
 
   /** A legacy receiver gets the original packet; only negotiated output stays after writing. */
   send(entry: Entry, confirmOutput: boolean, write: (line: string) => boolean): boolean {
+    if(this.journal && entry.output && !confirmOutput)throw new Error('저장 확인을 지원하는 허브가 필요합니다.');
+    if(this.pending.length)this.commit();
     if (confirmOutput && entry.output) {
       return write(`{"type":"output","sequence":${entry.sequence},"message":${entry.line}}\n`);
     }
@@ -61,6 +94,7 @@ export class LocalRunnerOutbox {
   }
 
   flush(confirmOutput: boolean, write: (line: string) => boolean, sentThrough = 0): number {
+    this.commit();
     for (const entry of this.entries.values()) {
       if (entry.sequence <= sentThrough) continue;
       sentThrough = entry.sequence;
@@ -72,6 +106,7 @@ export class LocalRunnerOutbox {
   acknowledge(sequence: number) {
     for (const entry of this.entries.values()) {
       if (entry.sequence > sequence) break;
+      if(this.journal&&entry.output)this.ack=Math.max(this.ack,entry.sequence);
       this.remove(entry);
     }
   }

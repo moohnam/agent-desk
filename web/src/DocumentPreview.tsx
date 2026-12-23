@@ -1,3 +1,4 @@
+import { archiveDocument } from './saveArchive.ts';
 import { useDocumentHeight } from './useDocumentHeight.ts';
 import { useReadingClass } from './reading.ts';
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -138,7 +139,10 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     setScriptApproval({scope,version});
   };
   const scriptLabel=scriptEnabled?'이 문서의 JS 실행 허용 취소':'이 문서에서 JS 실행';
-  const actions={first,last,onMove:(direction:-1|1)=>onMove(href,direction),refresh,loading,onRemove:remove};
+  const archive=!snapshot&&preview&&preview.request===request?()=>{
+    void archiveDocument(taskId,href,preview.url.split('/')[2]).then(onError,error=>onError(error instanceof Error?error.message:String(error)));
+  }:undefined;
+  const actions={archive,first,last,onMove:(direction:-1|1)=>onMove(href,direction),refresh,loading,onRemove:remove};
   return <ReferenceSection visible={visible} actions={actions} data-selection-task={taskId} data-selection-source={href} ref={ref} className="reference-card document-card">
     <div className="reference-tools"><FileText/>{snapshot?<strong>{preview?.name??decodeURIComponent(href.split('/').at(-1)??'')}</strong>:<DocumentLink extraMenu={close=>pinMenu(actions,close)} path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink>}<span className="spacer"/>
       {preview?.kind === 'markdown' && typeof preview.text === 'string' && <CopyButton text={preview.text} label="문서 Markdown 원문 복사" onNotice={onError} />}

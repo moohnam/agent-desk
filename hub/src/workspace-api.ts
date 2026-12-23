@@ -51,95 +51,94 @@ function noteEventId(input: string): number {
 
 export const NOTE_CUT_ROUTE = 'POST /tasks/:id/notes/:id/cut';
 
-const routes = [
-  'GET /tasks/:id/permission-rules',
-  'GET /tasks/:id/mcp-consents',
-  'POST /tasks/:id/mcp-consents',
-  'PUT /tasks/:id/permission-rules',
-  'GET /prompt-templates',
-  'PUT /prompt-templates',
-  'GET /settings',
-  'GET /models',
-  'POST /path-completions',
-  'GET /path-completions/:id',
-  'POST /account-profiles',
-  'GET /account-profiles/:id',
-  'POST /tasks/:id/account-profiles',
-  'PUT /settings',
-  'POST /projects',
-  'PATCH /projects/:id',
-  'POST /tasks',
-  'POST /compose',
-  'GET /feed',
-  'GET /feed/:id',
-  'GET /tasks/:id/events',
-  'GET /tasks/:id/subagents',
-  'GET /tasks/:id/subagents/history',
-  'GET /tasks/:id/subagents/:id/events',
-  'PATCH /tasks/:id',
-  'POST /tasks/:id/move',
-  'POST /tasks/:id/messages',
-  'POST /tasks/:id/async-answers',
-  'POST /tasks/:id/scheduled-replies',
-  'PATCH /tasks/:id/notes/:id',
-  'DELETE /tasks/:id/notes/:id',
-  NOTE_CUT_ROUTE,
-  'DELETE /tasks/:id/queue/:id',
-  'POST /tasks/:id/queue/:id/send',
-  'PUT /tasks/:id/queue/:id',
-  'POST /tasks/:id/handoff',
-  'POST /tasks/:id/reset',
-  'POST /tasks/:id/context-fork',
-  'DELETE /tasks/:id',
-  'DELETE /projects/:id',
-  'POST /tasks/:id/interrupt',
-  'POST /tasks/:id/close',
-  'POST /approvals/:id',
-  'GET /tasks/:id/request-grants',
-  'POST /tasks/:id/request-grants',
-  'PATCH /tasks/:id/request-grants/:id',
-  'DELETE /tasks/:id/request-grants/:id',
-  'GET /approvals/:id/mcp-consent',
-  'POST /approvals/:id/mcp-consent',
-  'POST /questions/:id',
-  'GET /runners',
-  'POST /runners',
-  'POST /runners/:id/token',
-  'GET /channels',
-  'POST /channels',
-  'PATCH /channels/:id',
-  'DELETE /channels/:id',
-  'POST /channels/:id/token',
-  'GET /channels/:id/entries',
-  'POST /channels/:id/read',
-  'POST /channels/:id/messages',
-  'GET /skills',
-  'POST /skills',
-  'GET /skills/:id',
-  'DELETE /skills/:id',
-  'GET /skills/:id/file',
-  'PUT /skills/:id/file',
-  'DELETE /skills/:id/file',
-];
-export function workspaceRoute(method: string, pathname: string) {
+// workspace: shared peers too; authority: personal workspace only;
+// machine: personal workspace and a local HTTP client. Every route declares its scope.
+const scopes = {
+  'GET /tasks/:id/permission-rules': 'workspace',
+  'GET /tasks/:id/mcp-consents': 'workspace',
+  'POST /tasks/:id/mcp-consents': 'workspace',
+  'PUT /tasks/:id/permission-rules': 'workspace',
+  'GET /prompt-templates': 'workspace',
+  'PUT /prompt-templates': 'workspace',
+  'GET /settings': 'workspace',
+  'GET /models': 'workspace',
+  'POST /path-completions': 'workspace',
+  'GET /path-completions/:id': 'workspace',
+  'POST /account-profiles': 'workspace',
+  'GET /account-profiles/:id': 'workspace',
+  'POST /tasks/:id/account-profiles': 'workspace',
+  'PUT /settings': 'workspace',
+  'POST /projects': 'workspace',
+  'PATCH /projects/:id': 'workspace',
+  'POST /tasks': 'workspace',
+  'POST /compose': 'workspace',
+  'GET /feed': 'workspace',
+  'GET /feed/:id': 'workspace',
+  'GET /tasks/:id/events': 'workspace',
+  'GET /tasks/:id/subagents': 'workspace',
+  'GET /tasks/:id/subagents/history': 'workspace',
+  'GET /tasks/:id/subagents/:id/events': 'workspace',
+  'PATCH /tasks/:id': 'workspace',
+  'POST /tasks/:id/move': 'workspace',
+  'POST /tasks/:id/messages': 'workspace',
+  'POST /tasks/:id/async-answers': 'workspace',
+  'POST /tasks/:id/scheduled-replies': 'workspace',
+  'PATCH /tasks/:id/notes/:id': 'workspace',
+  'DELETE /tasks/:id/notes/:id': 'workspace',
+  [NOTE_CUT_ROUTE]: 'workspace',
+  'DELETE /tasks/:id/queue/:id': 'workspace',
+  'POST /tasks/:id/queue/:id/send': 'workspace',
+  'PUT /tasks/:id/queue/:id': 'workspace',
+  'POST /tasks/:id/handoff': 'workspace',
+  'POST /tasks/:id/reset': 'workspace',
+  'POST /tasks/:id/context-fork': 'workspace',
+  'DELETE /tasks/:id': 'workspace',
+  'DELETE /projects/:id': 'workspace',
+  'POST /tasks/:id/interrupt': 'workspace',
+  'POST /tasks/:id/close': 'workspace',
+  'POST /approvals/:id': 'workspace',
+  'GET /tasks/:id/request-grants': 'workspace',
+  'POST /tasks/:id/request-grants': 'workspace',
+  'PATCH /tasks/:id/request-grants/:id': 'workspace',
+  'DELETE /tasks/:id/request-grants/:id': 'workspace',
+  'GET /approvals/:id/mcp-consent': 'workspace',
+  'POST /approvals/:id/mcp-consent': 'workspace',
+  'POST /questions/:id': 'workspace',
+  'GET /runners': 'workspace',
+  'POST /runners': 'machine',
+  'POST /runners/:id/token': 'machine',
+  'GET /channels': 'workspace',
+  'POST /channels': 'authority',
+  'PATCH /channels/:id': 'authority',
+  'DELETE /channels/:id': 'authority',
+  'POST /channels/:id/token': 'authority',
+  'GET /channels/:id/entries': 'authority',
+  'POST /channels/:id/read': 'authority',
+  'POST /channels/:id/messages': 'authority',
+  'GET /skills': 'workspace',
+  'POST /skills': 'authority',
+  'GET /skills/:id': 'authority',
+  'DELETE /skills/:id': 'authority',
+  'GET /skills/:id/file': 'authority',
+  'PUT /skills/:id/file': 'authority',
+  'DELETE /skills/:id/file': 'authority',
+} as const satisfies Record<string,'machine'|'authority'|'workspace'>;
+const routes = (Object.keys(scopes) as (keyof typeof scopes)[]).map(route=>{
+  const [method,path]=route.split(' ');
+  return {route,method,pattern:new RegExp('^'+path.replaceAll(':id','[^/]+')+'$')} as const;
+});
+export function workspaceRoute(method:string,pathname:string):keyof typeof scopes|undefined {
   if (!pathname.startsWith('/') || pathname.startsWith('//')) return undefined;
   const url=new URL(pathname,'http://workspace');
   if(url.origin!=='http://workspace')return undefined;
-  pathname = url.pathname;
-  return routes.find(route => {
-    const [m, path] = route.split(' ');
-    return m === method && new RegExp('^' + path.replaceAll(':id', '[^/]+') + '$').test(pathname);
-  });
+  return routes.find(r=>r.method===method && r.pattern.test(url.pathname))?.route;
 }
-const localAuthorityRoutes = new Set([
-  'POST /runners','POST /runners/:id/token',
-  'POST /channels','PATCH /channels/:id','DELETE /channels/:id','POST /channels/:id/token',
-  'GET /channels/:id/entries','POST /channels/:id/read','POST /channels/:id/messages',
-  'POST /skills','GET /skills/:id','DELETE /skills/:id',
-  'GET /skills/:id/file','PUT /skills/:id/file','DELETE /skills/:id/file',
-]);
 export function localAuthorityRoute(method:string,pathname:string) {
-  return localAuthorityRoutes.has(workspaceRoute(method,pathname) ?? '');
+  const route=workspaceRoute(method,pathname);
+  return !!route && scopes[route]!=='workspace';
+}
+export function machineRoute(route:keyof typeof scopes) {
+  return scopes[route]==='machine';
 }
 /** Note writes do not participate in connector, skill snapshot or instruction selection. */
 export function isNoteInput(method: string, path: string, body: Record<string, unknown>, hub?: Hub): boolean {

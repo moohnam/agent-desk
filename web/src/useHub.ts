@@ -336,7 +336,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
           else {setConnected(false);fetch('/api/state',{method:'HEAD'}).then(r=>{if(r.status===401)location.reload();},()=>{});}
         };
         es.onmessage=msg=>{
-          const mapped=mapMessage(source.id,source.view_index,JSON.parse(msg.data));
+          const mapped=mapMessage(source.id,source.view_index,msg.data);
           if (!mapped) return;
           api.remember(source.id,mapped);
           batch.push(mapped);

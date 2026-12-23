@@ -99,7 +99,9 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
     await page.waitForSelector('[data-post]');await page.keyboard.press('r');
     await page.waitForSelector('.thread-content > article[data-post="901"]');
-    await page.tap('.thread-filter [data-desk-select]');await page.tap('[role=option][data-value=user]');
+    await page.tap('.thread-filter [data-desk-select]');
+    await page.waitForSelector('[role=option][data-value=user]',{visible:true});
+    await page.tap('[role=option][data-value=user]');
     await page.waitForFunction(()=>document.querySelectorAll('.thread-content > article').length===1);
     await page.screenshot({path:resolve(import.meta.dirname,'../../tmp/thread-filter-mobile.png')});
     probe=true;

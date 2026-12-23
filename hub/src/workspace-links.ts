@@ -77,6 +77,7 @@ export class WorkspaceLinks {
   private requests = new Map<AbortController,string>();
   private usageCache = new Map<string, { targets?: UsageTarget[]; values: Map<string, EngineUsage>; requests: Map<string, object> }>();
   private files = new TemporaryFiles();
+  temporaryUsage(){return this.files.usage();}
   removalRevision = randomUUID();
   private removalCache?: {local?:string;items:WorkspaceRemoval[]};
   private invalidateRemovals() { this.removalCache=undefined;this.removalRevision=randomUUID(); }

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from
 import { createPortal } from 'react-dom';
 import { splitId } from './federation.ts';
 import { api } from './api.ts';
-import { documentHref } from './documentLinks.ts';
+import { documentHref, isDocumentLink } from './documentLinks.ts';
 import { writeClipboardText } from './clipboard.ts';
+import { archiveDocument } from './saveArchive.ts';
 import { ContextMenu } from './ContextMenu.tsx';
 
 type ExtraMenu = (close: (focus?: boolean) => void) => ReactNode;
@@ -37,7 +38,12 @@ export function DocumentLink({ path, taskId, previewId, onPreview, extraMenu, ..
         setNotice(''); setMenu({x:event.clientX || box.left,y:event.clientY || box.bottom});
       }} />
     {notice && <span className="muted small" role="status"> {notice}</span>}
-    {menu && createPortal(<PathMenu extraMenu={extraMenu} key={scope} {...menu} path={path} taskId={taskId} previewId={previewId}
+    {menu && createPortal(<PathMenu extraMenu={extraMenu??(!isDocumentLink(path)||path.startsWith('/_code_snapshot/')?undefined:hide=><button className="item" role="menuitem" onClick={()=>{
+      hide(true);
+      // A Markdown link inherits the enclosing document’s preview ID, not the target’s.
+      void archiveDocument(taskId,path).then(message=>{if(current.current===scope)setNotice(message);},
+        error=>{if(current.current===scope)setNotice(error instanceof Error?error.message:String(error));});
+    }}>보관</button>)} key={scope} {...menu} path={path} taskId={taskId} previewId={previewId}
       onClose={close} onCopied={() => { setNotice('원본 경로를 복사했습니다.'); close(true); }} />,document.body)}
   </>;
 }
@@ -92,7 +98,7 @@ function PathMenu({extraMenu,x,y,path,taskId,previewId,onClose,onCopied}:{extraM
       if (active.current) onClose(true);
     } catch (error) { if (active.current) setError(error instanceof Error ? error.message : String(error)); }
   };
-  return <ContextMenu x={x} y={y} label="파일 링크" width={344} height={extraMenu ? 354 : 192} rootRef={root} navigation={!fallback} onClose={onClose}>
+  return <ContextMenu x={x} y={y} label="파일 링크" width={344} height={extraMenu ? 396 : 192} rootRef={root} navigation={!fallback} onClose={onClose}>
     <button ref={button} className="item" role="menuitem" disabled={!resolved} onClick={()=>{void copy();}}>원본 파일 경로 복사</button>
     {documentPath?.canReveal === true && <button className="item" role="menuitem" disabled={revealing} onClick={()=>{void reveal();}}>Finder에서 보기</button>}
     <button className="item" role="menuitem" disabled={!resolved} onClick={()=>{void openOriginal();}}>{documentPath?.canReveal || native ? '기본 앱으로 열기' : '원본 파일 다운로드'}</button>

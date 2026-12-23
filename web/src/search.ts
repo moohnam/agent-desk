@@ -32,6 +32,37 @@ function tokens(text: string): string[] {
 const unquote = (value: string) => value.startsWith('"')
   ? value.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1') : value;
 
+export interface LibraryOrigin {
+  project: string; projectId: string; seq: number; title: string;
+}
+
+/** Archive labels outlive their projects. Match the saved origin, never the current project list. */
+export function parseLibrarySearch(text: string) {
+  const names = new Set<string>(), ids = new Set<string>(), tasks = new Set<string>(), taskIds = new Set<string>();
+  const words: string[] = [];
+  for (const token of tokens(text)) {
+    const match = /^#([^\s:]+):(.*)$/.exec(token);
+    const raw = match?.[1].toLowerCase();
+    const key = raw === 'project-id' || raw === 'task-id' ? raw : raw && keyOf(raw);
+    if (!match || (key !== 'project-id' && key !== 'task-id' && key !== 'project' && key !== 'task')) {
+      words.push(token);
+      continue;
+    }
+    const value = unquote(match[2]);
+    if (!value) continue;
+    if (key === 'task-id') taskIds.add(value);
+    else if (key === 'project-id') ids.add(value);
+    else if (key === 'project') names.add(value.toLowerCase());
+    else tasks.add(value.toLowerCase().replace(/#(\d+)$/, (_, n) => '#' + Number(n)));
+  }
+  const matches = (origin: LibraryOrigin) => {
+    const project = origin.project.toLowerCase();
+    return ((!names.size && !ids.size) || names.has(project) || ids.has(origin.projectId))
+      && ((!tasks.size && !taskIds.size) || tasks.has(project + '#' + origin.seq) || taskIds.has(origin.projectId + '#' + origin.seq));
+  };
+  return { query: words.join(' '), matches };
+}
+
 export interface ParsedSearch { filter: ColumnFilter; unknown: string[] }
 
 export function parseSearch(text: string, projects: Project[], tasks: Iterable<TaskView>): ParsedSearch {
@@ -88,7 +119,7 @@ export const taskSearchQuery = (task: Pick<TaskView, 'project_name' | 'seq'>) =>
 const MAX = 30;
 
 /** Completions for the `#key:value` being typed at the caret. `more`: picking it keeps completing. */
-export function suggestSearch(text: string, caret: number, projects: Project[], tasks: TaskView[]): Suggestions | null {
+export function suggestSearch(text: string, caret: number, projects: Project[], tasks: TaskView[], library?: LibraryOrigin[]): Suggestions | null {
   const start = text.slice(0, caret).search(/\S*$/);
   const rest = /^\S*/.exec(text.slice(caret))![0];
   const word = text.slice(start, caret);
@@ -97,7 +128,7 @@ export function suggestSearch(text: string, caret: number, projects: Project[], 
   const colon = word.indexOf(':');
   if (colon < 0) {
     const q = word.slice(1).toLowerCase();
-    const items = KEYS.filter((k) => k.key.startsWith(q) || k.aliases.some((a) => a.startsWith(q)))
+    const items = KEYS.filter(k => !library || k.key === 'project' || k.key === 'task').filter((k) => k.key.startsWith(q) || k.aliases.some((a) => a.startsWith(q)))
       .map((k) => ({ key: k.key, insert: `#${k.key}:`, label: `#${k.key}:`, desc: k.label, more: true }));
     return items.length ? { start, end, items } : null;
   }
@@ -106,7 +137,28 @@ export function suggestSearch(text: string, caret: number, projects: Project[], 
   const q = word.slice(colon + 1).replace(/^"/, '').toLowerCase();
   const head = `#${key}:`;
   let items: SearchOption[] = [];
-  if (key === 'project') {
+  if (library) {
+    if (key !== 'project' && key !== 'task') return null;
+    // Results can expand when a search word is removed. Always bind selections by ID.
+    const labelOf = (o: LibraryOrigin) => key === 'project' ? o.project : o.project + '#' + o.seq;
+    const owners = new Map<string, string | null>();
+    for (const origin of library) {
+      const name = labelOf(origin).toLowerCase();
+      if (!owners.has(name)) owners.set(name, origin.projectId);
+      else if (owners.get(name) !== origin.projectId) owners.set(name, null);
+    }
+    const seen = new Set<string>();
+    for (const origin of library) {
+      const label = labelOf(origin), name = label.toLowerCase();
+      const id = key === 'project' ? origin.projectId : origin.projectId + '#' + origin.seq;
+      if (seen.has(id) || !(name.includes(q) || key === 'task' && origin.title.toLowerCase().includes(q))) continue;
+      seen.add(id);
+      const ambiguous = owners.get(name) === null;
+      items.push({key:id, label, insert: '#' + key + '-id:' + quote(id),
+        desc:key === 'task' ? origin.title : undefined, workdir: ambiguous ? origin.projectId : undefined});
+      if (items.length >= MAX) break;
+    }
+  } else if (key === 'project') {
     const names = new Map<string, number>(), paths = new Map<string, number>();
     for (const project of projects) {
       const name = project.name.toLowerCase(), path = project.root_path;

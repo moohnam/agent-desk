@@ -124,20 +124,65 @@ export class DocumentPreviews {
   private expireGrants() {
     for(const [id,grant] of this.grants)if(Date.now()>=grant.until||!grant.allowed())this.grants.delete(id);
   }
-  private collect(size?:number, entryRoom=false) {
+  async archiveSource(id:string,owner:string) {
+    this.expireGrants();
+    const grant=this.grants.get(id);
+    if(!grant || grant.owner!==owner || grant.entry.snapshot || grant.scripts)
+      throw new HttpError(403,'원본 문서를 다시 열어 주세요');
+    const entry=grant.entry;
+    const copy=entry.files.get(entry.name);
+    if(!copy)throw new HttpError(404,'보관할 미리보기가 없습니다');
+    entry.busy++;
+    try {
+      const bytes=await readFile(await copy);
+      this.expireGrants();
+      if(this.grants.get(id)!==grant)throw new HttpError(403,'문서 접근 권한이 만료됐습니다');
+      return {source:entry.source,task:entry.task,name:entry.name,href:entry.href,approvedPath:entry.approvedPath,bytes};
+    } finally {entry.busy--;}
+  }
+  private protectedEntry(entry:Entry) {
+    return entry.busy>0 || [...this.grants.values()].some(g=>g.entry===entry);
+  }
+  private readRevision=new WeakMap<Entry,number>();
+  async usage() {
+    this.expireGrants();
+    const sizes=this.files.usage();
+    const eligible=new WeakMap<Entry,number>();
+    let clearable=0;
+    for(const entry of [...this.versions]){
+      if(this.protectedEntry(entry)||entry.snapshot)continue;
+      const paths=await Promise.allSettled(entry.files.values());
+      if(!this.versions.has(entry)||this.protectedEntry(entry))continue;
+      eligible.set(entry,this.readRevision.get(entry)??0);
+      for(const p of paths)if(p.status==='fulfilled')clearable+=sizes.get(p.value)??0;
+    }
+    return {bytes:[...sizes.values()].reduce((a,b)=>a+b,0),clearable,clear:()=>this.clearIdle(eligible)};
+  }
+  async clearIdle(eligible?:WeakMap<Entry,number>) {
+    const result={removed:0,failed:0};
+    await this.collect(undefined,false,result,eligible);
+    return result;
+  }
+  private collect(size?:number, entryRoom=false,manual?:{removed:number;failed:number},eligible?:WeakMap<Entry,number>) {
     const run=this.maintenance.then(async()=>{
       this.expireGrants();
       const current=new Set(this.entries.values());
       for(const entry of [...this.versions].sort((a,b)=>a.at-b.at)) {
-        if(entry.busy||[...this.grants.values()].some(g=>g.entry===entry))continue;
-        if(current.has(entry)&&Date.now()-entry.at<TTL
+        if(this.protectedEntry(entry)||(manual&&entry.snapshot))continue;
+        if(eligible&&eligible.get(entry)!==(this.readRevision.get(entry)??0))continue;
+        if(!manual&&current.has(entry)&&Date.now()-entry.at<TTL
           && !(entryRoom&&this.entries.size>=100)&&!(size!==undefined&&!this.files.canReceive(size)))continue;
         // Remove the index and the whole version together; no cached promise may point at a deleted file.
         for(const [key,value] of this.entries)if(value===entry)this.entries.delete(key);
-        await Promise.all([...entry.files.values()].map(async work=>{
-          const path=await work.catch(()=>null);if(path)await this.files.discard(path);
+        const results=await Promise.allSettled([...entry.files.values()].map(async work=>{
+          const path=await work.catch(()=>null);if(!path)return;
+          const bytes=manual?this.files.usage().get(path)??0:0;
+          try {await this.files.discard(path);if(manual)manual.removed+=bytes;}
+          catch(error){if(!manual)throw error;manual.failed+=bytes;throw error;}
         }));
         // Keep failed deletions in the retired set so a later cleanup can reclaim their quota.
+        const failure=results.find(r=>r.status==="rejected");
+        if(failure){if(!manual)throw failure.reason;continue;}
         this.versions.delete(entry);
       }
     });
@@ -255,6 +300,7 @@ export class DocumentPreviews {
       entry={source,task,href,approvedPath,name:posix.basename(href),at:Date.now(),busy:0,files:new Map()};
       this.entries.set(key,entry);this.versions.add(entry);
     }
+    this.readRevision.set(entry,(this.readRevision.get(entry)??0)+1);
     entry.busy++;entry.at=Date.now();
     try {
       const path=await this.file(entry,entry.name);

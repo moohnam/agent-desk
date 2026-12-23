@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { PROTOCOL_VERSION, checkHubToRunner, checkRunnerToHub } from '../../shared/protocol.ts';
+import { LocalOutputJournal } from '../../hub/src/runner/local-output-journal.ts';
+import { RunnerClient } from '../../hub/src/runner/client.ts';
 import { runnerToken } from '../../hub/src/runner/wire.ts';
 
 // A real runner daemon on a spare port with its own token and pid files, so the handshake is tested
@@ -155,4 +157,52 @@ test('malformed commands and runner messages are named, not passed on', () => {
   assert.equal(typeof checkRunnerToHub({ type: 'busy', sessionId: 's', busy: 'yes' }), 'string');
   assert.equal(typeof checkRunnerToHub({ type: 'hello', runnerId: 'r', sessions: [], capabilities: {} }), 'string');
   assert.equal(typeof checkRunnerToHub({ type: 'event', sessionId: 's', event: { kind: 'assistant', text: 'hi' } }), 'object');
+});
+
+test('restart preserves journal identity but not the process identity for request retries', async t => {
+  const auth={ type:'auth',token:runnerToken(tokenFile),protocolVersion:PROTOCOL_VERSION,confirmOutput:true };
+  const before=session(auth);
+  await before.wait();
+  const previous=before.lines[0];
+  before.socket.destroy();
+  const exit=once(daemon,'exit');
+  daemon.kill('SIGKILL');
+  await exit;
+  const file=pidFile+'.output.db';
+  const journal=new LocalOutputJournal(file);
+  assert.equal(journal.stream,previous.outputStream);
+  journal.commit([{sequence:1,line:JSON.stringify({type:'event',sessionId:'test',event:{kind:'assistant',text:'saved'}})}],0);
+  journal.close();
+  port=await unusedPort();
+  assert(await startDaemon());
+  const old=session({...auth,confirmOutput:false});
+  await old.wait();
+  assert.equal(old.closed,true);
+  assert.deepEqual(old.lines,[]);
+  const delivered=Promise.withResolvers<void>();
+  let processId:string|undefined;
+  const client=new RunnerClient((message,receipt)=>{
+    if(message.type==='hello')processId=message.outputStream;
+    if(!receipt)return;
+    try {
+      assert.equal(receipt.stream,previous.outputStream);
+      assert.equal(receipt.sequence,1);
+      assert.ok(processId);
+      assert.notEqual(processId,previous.processId);
+      assert.notEqual(processId,receipt.stream);
+      delivered.resolve();
+    } catch(error) { delivered.reject(error); }
+  },()=>{}, {spawnIfMissing:false,host:'127.0.0.1',port,token:()=>auth.token});
+  t.after(()=>client.close());
+  const timer=setTimeout(()=>delivered.reject(new Error('no output replay')),5000);
+  try {await delivered.promise;}finally{clearTimeout(timer);}
+  const deadline=Date.now()+3000;
+  for(;;){
+    const read=new LocalOutputJournal(file);
+    const size=[...read.recover()].length;
+    read.close();
+    if(!size)break;
+    assert(Date.now()<deadline,'ACK not persisted');
+    await old.wait(30);
+  }
 });

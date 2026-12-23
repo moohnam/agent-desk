@@ -197,7 +197,7 @@ export function TaskAccountProfile({slot,onChosen,task,onNotice,onSelected}:{slo
   stream.onerror=()=>{disconnected=true;setResult(undefined);onSelected(undefined);if(selecting.current===undefined){version.current++;setBusy(false);}};
   stream.onopen=()=>{if(disconnected){disconnected=false;refresh();}};
   stream.onmessage=message=>{
-   let value;try{value=JSON.parse(message.data);}catch{return;}
+   const value=message.data;
    const event=value?.type==='event'?value.event:undefined;
    if(event?.task_id===id&&(!task.reply_session_id||event.session_id===task.reply_session_id)&&event.kind==='status'&&event.payload?.state==='account_changed')refresh();
   };
