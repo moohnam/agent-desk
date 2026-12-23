@@ -271,6 +271,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .compose { position: relative; flex: none; width: var(--compose-width); border-right: 1px solid var(--border); background: var(--col); display: flex; flex-direction: column; min-height: 0; }
 /* Wide screens: no snapping, so the deck glides to opened columns without a snap-back afterwards. */
 .deck, .sa-cols { position: relative; flex: 1; min-width: 0; display: flex; gap: 8px; padding: 8px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+.deck { gap: 4px; }
 
 .column { position: relative; flex: 0 0 var(--w, 380px); width: var(--w, 380px); display: flex; flex-direction: column; min-height: 0;
   background: transparent; border: 1px solid transparent; border-right-color: var(--border); border-radius: 0; scroll-snap-align: start; }
