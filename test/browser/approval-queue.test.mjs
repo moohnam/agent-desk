@@ -522,16 +522,124 @@ test('response queue always sends shortcuts to its global first request and keep
       assert.equal(await page.$('.reply-box'), null);
       assert.deepEqual(await selected(), before);
     });
-    for (const exit of ['a','chip']) await scenario(`an emptied active queue can be closed with ${exit}, then its chip is disabled`, async page => {
+    for (const pending of [true, false, 'workspace', 'failed']) await t.test(`native queue navigation waits for initial state (pending=${pending})`, async () => {
+      mutations.length = 0;
+      snapshotApprovals = pending === true ? approvals : [];
+      const context = await browser.createBrowserContext();
+      try {
+        const page = await context.newPage();
+        page.setDefaultTimeout(5000);
+        if (pending === 'workspace') await page.setExtraHTTPHeaders({'x-desk-workspace':'1'});
+        await page.evaluateOnNewDocument((workspace, fail) => {
+          const fetch = window.fetch.bind(window);
+          const gate = Promise.withResolvers();
+          window.fetch = async (input, init) => {
+            if (fail && String(input).includes('/api/workspaces/ssh-requests')) return new Response(null,{status:500});
+            if (String(input).includes(workspace ? '/api/workspaces/ssh-requests' : '/api/state')) await gate.promise;
+            return fetch(input, init);
+          };
+          window.__AGENT_DESK_WINDOWS__ = {
+            sync: async () => {
+              window.dispatchEvent(new CustomEvent('desk-main-open', {detail:{queue:true}}));
+              if (!workspace) gate.resolve();
+              else window.releaseWorkspace = gate.resolve;
+            }
+          };
+        }, pending === 'workspace', pending === 'failed');
+        await page.goto(`http://127.0.0.1:${server.address().port}`);
+        if (pending === 'workspace') {
+          await page.waitForSelector('.post');
+          await page.evaluate(() => window.releaseWorkspace());
+          await active(page);
+          await page.waitForSelector('.queue-row.workspace');
+        } else if (pending === 'failed') {
+          await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('목록을 확인하지 못했습니다'));
+          await leftQueue(page);
+        } else if (pending) {
+          await active(page);
+          await page.keyboard.press('y');
+          await resolved([allow('apA')]);
+        } else {
+          await page.waitForFunction(() => document.querySelector('.toast')?.textContent === '응답 대기가 없습니다.');
+          await push(page,{type:'approval',approval:approvals[0]});
+          await page.waitForSelector('.queue-row');
+          await leftQueue(page);
+        }
+      } finally { snapshotApprovals = approvals; mutations.length = 0; await context.close(); }
+    });
+    for (const dialog of [false,true]) await scenario(`empty queue restores thread focus without taking it from a dialog (dialog=${dialog})`, async page => {
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.thread-feed .post.selected');
+      await page.focus('.thread-feed');
+      const selected = () => page.$eval('.thread-feed .post.selected', el => el.dataset.post);
+      const before = await selected();
       await page.keyboard.press('a');
-      for (const id of ['apA','apB']) await push(page,{type:'approval',approval:{id,task_id:id==='apA'?'t2':'t9',status:'allowed'}});
-      await page.waitForSelector('.queue-row',{hidden:true});
-      await active(page);
-      assert.equal(await page.$eval('.attn .wait',el=>el.disabled),false);
-      if (exit === 'chip') await page.click('.attn .wait'); else await page.keyboard.press(exit);
-      await page.waitForSelector('.queue-dock',{hidden:true});
+      await page.waitForSelector('.queue-row.detail:focus');
+      const draft = denyDialog + ' textarea';
+      if (dialog) {
+        await page.keyboard.press('n');
+        await page.waitForSelector(draft);
+        await page.type(draft, '거절 초안');
+      }
+      for (const item of approvals) await push(page,{type:'approval',approval:{...item,status:'allowed'}});
       await page.waitForSelector('.attn .wait:disabled');
+      await leftQueue(page);
+      const focus = dialog ? draft : '.thread-feed';
+      assert.ok(await page.$(focus + ':focus'));
+      await push(page,{type:'approval',approval:approvals[0]});
+      await page.waitForSelector('.queue-row');
+      assert.ok(await page.$(focus + ':focus'));
+      assert.equal(await selected(),before);
+      if (dialog) assert.equal(await page.$eval(draft, el => el.value),'거절 초안');
+      else {
+        await page.keyboard.press('k');
+        await page.waitForFunction(id => {
+          const next = document.querySelector('.thread-feed .post.selected')?.dataset.post;
+          return next && next !== id;
+        }, {}, before);
+      }
       await resolved([]);
+    });
+    await scenario('the last removal restores the selected deck post and new arrivals do not reclaim focus', async page => {
+      const selected = () => page.$eval('.post.selected', el => el.dataset.post);
+      const original = await selected();
+      await page.keyboard.press('a');
+      await active(page);
+      await push(page,{type:'approval',approval:{...approvals[0],status:'allowed'}});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===1);
+      await active(page);
+      await push(page,{type:'approval',approval:{...approvals[1],status:'allowed'}});
+      await page.waitForSelector('.attn .wait:disabled');
+      await leftQueue(page);
+      assert.equal(await selected(),original);
+      for (const item of approvals) await push(page,{type:'approval',approval:item});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===2);
+      await leftQueue(page);
+      await page.keyboard.press('y');
+      await resolved([allow('apB')]);
+    });
+    await scenario('automatic return protects deck y/n for the remainder of 450ms', async page => {
+      await page.keyboard.press('a');
+      await push(page,{type:'approval',approval:{...approvals[1],status:'allowed'}});
+      await page.waitForFunction(()=>document.querySelectorAll('.queue-row').length===1);
+      await freezeClock(page);
+      await page.keyboard.press('y');
+      await resolved([allow('apA')]);
+      await advanceClock(page,100);
+      await push(page,{type:'approval',approval:{...approvals[0],status:'allowed'}});
+      await page.waitForSelector('.attn .wait:disabled');
+      const fresh=approval('apFreshB','t9','echo fresh B','2026-02-01T00:00:00Z');
+      await push(page,{type:'approval',approval:fresh});
+      await page.waitForSelector('.queue-row');
+      await leftQueue(page);
+      await advanceClock(page,349);
+      await page.keyboard.press('n');
+      assert.equal(await page.$(denyDialog),null);
+      await page.keyboard.press('y');
+      await resolved([allow('apA')]);
+      await advanceClock(page,1);
+      await page.keyboard.press('y');
+      await resolved([allow('apA'),allow('apFreshB')]);
     });
     for (const open of ['Enter','mouse']) for (const close of ['Escape','close-button']) {
       await scenario(`${open} opens the oldest connection request; ${close} restores deck B`, async page => {

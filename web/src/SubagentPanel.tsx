@@ -1,3 +1,4 @@
+import { PaneSizeButton } from './PaneSizeButton.tsx';
 import { ThreadFeed, ThreadFrame, ThreadHeader } from './ThreadLayout.tsx';
 // The subagent pane: in the place of the pinned posts and the code view, beside the thread. A column
 // for each of the task's subagents with what it was told, said and did, like a thread, and one column
@@ -36,7 +37,8 @@ export interface SubagentPaneKeys { focused(): boolean; enter(): boolean; key(k:
 
 interface ColumnHandle { step(dir: 1 | -1): void; edge(dir: 1 | -1): void; toggle(): void }
 
-export function SubagentPanel({ task, subagents, reload, reveal, keys, projectColor, onClose, onError }: {
+export function SubagentPanel({ task, subagents, reload, reveal, keys, projectColor, onClose, onError, expanded, onExpand }: {
+  expanded?: boolean; onExpand?: () => void;
   task: TaskView; subagents: Subagent[]; reload: number;
   /** A subagent to show and focus (a chip was pressed); `n` tells a repeated press apart. */
   reveal?: { key: string; n: number };
@@ -56,7 +58,7 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, projectCo
   const on = all;
   // The focused column by key, so a column coming in ahead of it does not move the focus.
   const [focusKey, setFocusKey] = useState<string | null>(null);
-  const focus = focusKey && on.includes(focusKey) ? on.indexOf(focusKey) : null;
+  const focus = focusKey && on.includes(focusKey) ? on.indexOf(focusKey) : expanded && on.length ? 0 : null;
   const [widths, setWidths] = useState<Record<string, number>>({});
   const handles = useRef(new Map<string, ColumnHandle>());
   const colsRef = useRef<HTMLDivElement>(null);
@@ -89,7 +91,7 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, projectCo
       const handle = handles.current.get(on[focus]);
       switch (k) {
         case 'h': case 'ArrowLeft': if (focus > 0) moveFocus(on[focus - 1]); return true;
-        case 'l': case 'ArrowRight': moveFocus(on[focus + 1] ?? null); return true;
+        case 'l': case 'ArrowRight': moveFocus(on[focus + 1] ?? (expanded ? on[focus] : null)); return true;
         case 'j': case 'ArrowDown': handle?.step(1); return true;
         case 'k': case 'ArrowUp': handle?.step(-1); return true;
         case 'G': handle?.edge(1); return true;
@@ -122,6 +124,7 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, projectCo
     <aside className="thread-references subagent-panel" aria-label="서브 에이전트·백그라운드" ref={paneRef} style={{'--pc':projectColor} as CSSProperties}>
       <header className="reference-head">
         <div><h2><Bot /> 서브 에이전트·백그라운드 <span>{running ? `실행 중 ${running} · ` : ''}{visibleCount}</span></h2><p>{task.project_name}#{task.seq}</p></div>
+        <PaneSizeButton name="서브 에이전트 창" expanded={expanded} onExpand={onExpand} />
         <button className="icon-btn" title="서브 에이전트 창 닫기 (b)" aria-label="서브 에이전트 창 닫기" onClick={onClose}><PanelLeftClose /></button>
       </header>
       <div className="sa-cols" ref={colsRef}>

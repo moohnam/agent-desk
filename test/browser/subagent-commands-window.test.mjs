@@ -41,6 +41,18 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
     await page.waitForSelector('[data-post]');await page.click('section[data-col="c0"] [data-post]');
     await page.waitForSelector('.sa-chip');await page.keyboard.press('b');
+    await page.waitForSelector('.subagent-panel');
+    const panelWidth = () => page.$eval('.subagent-panel', el => el.clientWidth);
+    const splitWidth = await panelWidth();
+    await page.click('[aria-label="서브 에이전트 창 전체 화면으로 확대"]');
+    await page.waitForSelector('[aria-label="서브 에이전트 창 원래 크기로"]');
+    assert.ok(await panelWidth() > splitWidth);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[aria-label="서브 에이전트 창 전체 화면으로 확대"]');
+    assert.equal(await panelWidth(), splitWidth);
+    await page.keyboard.down('Shift'); await page.keyboard.press('KeyF'); await page.keyboard.up('Shift');
+    await page.click('[aria-label="서브 에이전트 창 원래 크기로"]');
+    assert.equal(await panelWidth(), splitWidth);
     const column='[data-column="commands"]', cards=`${column} [data-command]`, feed=`${column} .feed`;
     // Read after the requested bodies are painted and resize/scroll restoration
     // has left both the viewport and its cards in the same place across frames.

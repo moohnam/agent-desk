@@ -144,7 +144,7 @@ export function App() {
   const resolvingApprovals = useRef(new Map<string, { operation: Promise<void>; status: 'sending' | 'sent' }>());
   const pendingQueueIds = useRef(new Set<string>());
   const [queueDecisionStates, setQueueDecisionStates] = useState<ReadonlyMap<string, 'sending' | 'sent' | 'failed'>>(new Map());
-  const queueGuardDeadlines = useRef(new Map<string, number>());
+  const queueGuards = useRef(new Map<string, { until: number; protectDeck: boolean }>());
   const [permissionContext,setPermissionContext]=useState<{taskId:string;approvalId?:string;opening:string}>();
   const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
   const guardPermission=(action:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}});return true};
@@ -155,7 +155,7 @@ export function App() {
   const [attachmentImage,setAttachmentImage] = useState<{image:AttachmentImage;fullscreen:boolean} | null>(null);
   useEffect(() => { setAttachmentImage(null); }, [threadTask]);
   const referencedIds = useMemo(() => new Set(references.ids), [references.ids]);
-  const [expandedReferenceTask, setExpandedReferenceTask] = useState<string | null>(null);
+  const [expandedPane, setExpandedPane] = useState<{task:string;kind:'pins'|'code'|'agents'} | null>(null);
   const [referenceTask, setReferenceTask] = useState<string | null>(null);
   /** The thread column sits right of this column (or last, when unset or deleted). */
   const [threadAfter, setThreadAfter] = useState<string | null>(null);
@@ -339,7 +339,7 @@ export function App() {
 
   const setDrawer = (open: boolean) => {
     if (detached) return;
-    if (open) setExpandedReferenceTask(null);
+    if (open) setExpandedPane(null);
     if (!open) focusDrawer.current = false;
     setDrawerState(open);
     try { localStorage.setItem(DRAWER_KEY, open ? '1' : '0'); } catch { /* ignore */ }
@@ -672,11 +672,27 @@ export function App() {
       return new Map([...previous].filter(([id]) => keep(id)));
     });
   }, [queue]);
-  // Mode owns the keys until explicitly left, even if a refresh temporarily empties the queue.
+  const threadFeedRef = useRef<HTMLDivElement>(null);
+  const queueReturnTask = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!queueActive || queueReturnTask.current !== threadTask) queueReturnTask.current = null;
+    if (!queueActive || queue.length) return;
+    for (const guard of queueGuards.current.values()) guard.protectDeck = true;
+    setQueueActive(false);
+    if (queueReturnTask.current && activeCol?.id === THREAD && document.activeElement === document.body
+      && !document.querySelector('[role="dialog"]')) {
+      threadFeedRef.current?.focus({ preventScroll: true });
+    }
+  }, [queueActive, queue.length, threadTask, activeCol?.id]);
+  const enterResponseQueue = () => {
+    if (queueActive) return;
+    queueReturnTask.current = document.activeElement === threadFeedRef.current ? threadTask : null;
+    setQueueActive(true);
+  };
   const openResponseQueue = () => {
     if (detached) { void windows!.openMain({ queue: true }).catch(fail); return; }
     if (queueActive) setQueueActive(false);
-    else if (queue.length) setQueueActive(true);
+    else if (queue.length) enterResponseQueue();
     else setToast('응답 대기가 없습니다.');
   };
   const sources = useSources();
@@ -730,14 +746,15 @@ export function App() {
   const documentOverlay = !canReference && (!!detached || phone || !!references.files?.length || codeVisible);
   const canRead = canReference || documentOverlay;
   const referencesVisible = !attachmentImage && !codeVisible && canRead && references.open && !!threadTask && hub.tasks.has(threadTask);
-  const referencesExpanded = referencesVisible && canReference && expandedReferenceTask === threadTask;
-  const overlayReading = referencesExpanded || (documentOverlay && (referencesVisible || codeVisible));
-  useLayoutEffect(() => {
-    if (!referencesExpanded && expandedReferenceTask) setExpandedReferenceTask(null);
-  }, [referencesExpanded, expandedReferenceTask]);
   // The subagent pane takes the same place: opening the pinned posts or the code view closes it.
   const subagentsVisible = !attachmentImage && !!subagentTask && subagentTask === threadTask && canReference && !codeVisible && !referencesVisible
     && hub.tasks.has(subagentTask);
+  const paneKind = codeVisible ? 'code' : subagentsVisible ? 'agents' : referencesVisible ? 'pins' : null;
+  const paneExpanded = canReference && !!paneKind && expandedPane?.task === threadTask && expandedPane?.kind === paneKind;
+  const overlayReading = paneExpanded || (documentOverlay && (referencesVisible || codeVisible));
+  useLayoutEffect(() => {
+    if (!paneExpanded && expandedPane) setExpandedPane(null);
+  }, [paneExpanded, expandedPane]);
   useEffect(() => { if (codeVisible || referencesVisible) setSubagentTask(null); }, [codeVisible, referencesVisible]);
   useLayoutEffect(() => { window.dispatchEvent(new Event(PANE_VISIBILITY_EVENT)); }, [referencesVisible,codeVisible,subagentsVisible]);
   useEffect(() => {
@@ -992,20 +1009,29 @@ export function App() {
     if (phone && !history.state?.thread) history.pushState({ thread: true }, '');
   };
   const [pendingFile, setPendingFile] = useState<{ taskId: string; href: string } | null>(() => detached?.fileHref ? { taskId: detached.taskId, href: detached.fileHref } : null);
+  const queueReady = queue.length > 0 || (hub.initialStateLoaded && workspaceRequests.checked);
+  const pendingQueueOpen = useRef(false);
   const nativeOpen = useRef<(target: MainWindowTarget) => void>(() => {});
   nativeOpen.current = target => {
     if (detached && target.taskId !== detached.taskId) return;
+    pendingQueueOpen.current = false;
     if (target.taskId && target.fileHref) {
       setPendingFile({ taskId: target.taskId, href: target.fileHref });
       return;
     }
     if (detached && target.postId == null) return;
     if (target.queue) {
-      setQueueActive(true);
+      if (!queueReady) pendingQueueOpen.current = true;
+      else if (queue.length) enterResponseQueue();
+      else if (workspaceRequests.failed || !hub.availableSources.has('')) setToast('응답 대기 목록을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      else setToast('응답 대기가 없습니다.');
     } else if (target.taskId) {
       openThread(target.taskId, { post: target.postId, main: true });
     }
   };
+  useLayoutEffect(() => {
+    if (queueReady && pendingQueueOpen.current) nativeOpen.current({ queue: true });
+  }, [queueReady]);
   useEffect(() => {
     if (!windows) return;
     const receive = (event: Event) => nativeOpen.current((event as CustomEvent<MainWindowTarget>).detail);
@@ -1154,7 +1180,6 @@ export function App() {
   const followThread = autoScroll || threadIsNote;
   const threadAtBottom = useRef(true);
   const sentFrom = useRef<number | null>(null);
-  const threadFeedRef = useRef<HTMLDivElement>(null);
   const threadFeed = () => threadFeedRef.current;
   const leaveReply = () => {
     if (!detached && (editorMode !== 'emacs' || document.activeElement !== inputElement(replyRef.current))) {
@@ -1415,7 +1440,7 @@ export function App() {
    * `from`: the column the post was picked in, so the thread opens beside it.
    */
   const replyTo = (taskId: string, from?: string) => {
-    if (referencesExpanded) flushSync(() => setExpandedReferenceTask(null));
+    if (paneExpanded) flushSync(() => setExpandedPane(null));
     if (hub.tasks.get(taskId)?.source === 'external') {
       const q = questionOf(taskId);
       if (q) answerQuestion(taskId, q);
@@ -1441,9 +1466,9 @@ export function App() {
     setToast('요청을 처리하고 있습니다. 결과가 반영될 때까지 기다려 주세요.');
     return false;
   };
-  const queueDecisionReady = () => {
+  const queueDecisionReady = (deck = false) => {
     const now = performance.now();
-    if (![...queueGuardDeadlines.current.values()].some(until => until > now)) return true;
+    if (![...queueGuards.current.values()].some(guard => guard.until > now && (!deck || guard.protectDeck))) return true;
     setToast('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.');
     return false;
   };
@@ -1456,10 +1481,10 @@ export function App() {
     if (fromQueue && !queueDecisionReady()) return Promise.reject(new Error('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.'));
     // Only a submission from this screen starts the guard. Queue changes never reset it.
     const started = performance.now();
-    for (const [key, until] of queueGuardDeadlines.current) {
-      if (until <= started) queueGuardDeadlines.current.delete(key);
+    for (const [key, { until }] of queueGuards.current) {
+      if (until <= started) queueGuards.current.delete(key);
     }
-    queueGuardDeadlines.current.set(id, started + 450);
+    queueGuards.current.set(id, { until: started + 450, protectDeck: false });
     setQueueDecisionStates(previous => new Map(previous).set(id, 'sending'));
     const operation = Promise.resolve().then(action).catch(error => {
       // A shared workspace can acknowledge durable receipt before the runner reconnects.
@@ -1481,7 +1506,7 @@ export function App() {
       // A failed submission can be retried; a successful HTTP response still awaits hub state.
       if (resolvingApprovals.current.get(id)?.operation === operation) {
         resolvingApprovals.current.delete(id);
-        queueGuardDeadlines.current.delete(id);
+        queueGuards.current.delete(id);
         setQueueDecisionStates(previous => {
           const next = new Map(previous);
           if (pendingQueueIds.current.has(id)) next.set(id, 'failed');
@@ -1794,19 +1819,19 @@ export function App() {
     setToast('검색을 컬럼으로 저장했습니다.');
   };
 
-  const toggleReferenceSize = () => {
+  const togglePaneSize = () => {
     if (!canReference || !threadTask) return;
-    if (referencesExpanded) { setExpandedReferenceTask(null); return; }
-    if (!references.ids.length && !references.files?.length) {
+    if (paneExpanded) { setExpandedPane(null); return; }
+    if (!paneKind && !references.ids.length && !references.files?.length) {
       setToast('고정한 항목이 없습니다. 글을 고정하거나 파일 링크를 여세요.');
       return;
     }
     if (drawer) setDrawer(false);
-    if (!referencesVisible) {
+    if (!paneKind) {
       setActive(threadSlot(threadAfter));
       references.show(true);
     }
-    setExpandedReferenceTask(threadTask);
+    setExpandedPane({task:threadTask,kind:paneKind ?? 'pins'});
   };
   const toggleReferences = () => {
     if (attachmentImage) { setAttachmentImage(null); references.show(true); return; }
@@ -1919,16 +1944,18 @@ export function App() {
         if (!button?.getClientRects().length || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return;
         button.click();
       },
-      switchView, setHelp, setQueueActive, openResponseQueue, allow, setDenying: beginDeny, setToast, fail, openQueueItem, select, stepColumn, edgeColumn,
+      switchView, setHelp, setQueueActive, openResponseQueue, setToast, fail, openQueueItem, select, stepColumn, edgeColumn,
+      allow: a => { if (queueDecisionReady(true)) allow(a); },
+      setDenying: a => { if (queueDecisionReady(true)) beginDeny(a); },
       queueAllow: a => allow(a, true), queueDeny: a => beginDeny(a, true),
       moveColumn, focusColumn, openThread, closeThread, toggleThreadFocus, openSearch, closeSearch, setDrawer,
       openDrawer, toggleExpanded, replyTo, approvalFor, setColumnDialog, pinTask, toggleByTask, setFinder, deleteColumn,
-      closeCode: codeVisible ? closeFilePane : subagentsVisible ? closeSubagents : undefined,
+      closeCode: paneExpanded ? () => setExpandedPane(null) : codeVisible ? closeFilePane : subagentsVisible ? closeSubagents : undefined,
       stepReference: referencesVisible && !drawerOverlays ? referenceNavigation.current ?? undefined : undefined,
-      referencesExpanded,
-      toggleReferenceSize: canReference && !attachmentImage && !codeVisible && !subagentsVisible && !drawerOverlays &&
-        (referencesVisible || activeCol?.id === THREAD) ? toggleReferenceSize : undefined,
-      closeReferences: referencesExpanded ? () => setExpandedReferenceTask(null) : referencesVisible ? closeFilePane : undefined,
+      paneExpanded,
+      togglePaneSize: canReference && !attachmentImage && !drawerOverlays &&
+        (paneKind || activeCol?.id === THREAD) ? togglePaneSize : undefined,
+      closeReferences: referencesVisible ? closeFilePane : undefined,
       toggleSubagents: subagentsShown ? toggleSubagents : undefined,
       subagentPane: subagentsVisible ? subagentKeys : undefined,
       setWidth, widthOf, toggleReferences: codeVisible ? closeFilePane : canRead ? toggleReferences : undefined,
@@ -2238,7 +2265,7 @@ export function App() {
           </nav>
         )}
         <nav className="attn" aria-label="주의가 필요한 작업">
-          <Chip kind="wait" n={visibleQueue.length} disabled={!queue.length && !queueActive}
+          <Chip kind="wait" n={visibleQueue.length} disabled={!queue.length}
             detail={queue.length > visibleQueue.length ? `다른 위치 ${queue.length - visibleQueue.length}개` : undefined} label="응답 대기" hint="a"
             title="응답 대기열 키보드 모드 켜기 / 끄기 (a)" onMouseDown={e => { if (queueActive) e.preventDefault(); }} onClick={openResponseQueue} />
           <Chip kind="run" n={counts.running} label="실행 중" title="실행 중인 작업을 차례로 보기" onClick={() => jumpTo('running')} />
@@ -2308,17 +2335,17 @@ export function App() {
         <div className="deck-space" style={collaborating?{display:'none'}:undefined} inert={!!collaborating || (drawerOverlays && !attachmentImage)}>
         {attachmentImage && <AttachmentImagePane key={attachmentImage.image.id} image={attachmentImage.image} fullscreen={attachmentImage.fullscreen || phone} onClose={() => setAttachmentImage(null)} />}
         {canRead && threadTaskView && (referencesVisible || (referenceTask === threadTask && (references.ids.length > 0 || !!references.files?.length))) && <ThreadReferences navigation={referenceNavigation} key={threadTaskView.id} task={threadTaskView}
-          visible={referencesVisible} expanded={referencesExpanded}
-          onExpand={canReference ? toggleReferenceSize : undefined}
+          visible={referencesVisible} expanded={paneExpanded && referencesVisible}
+          onExpand={canReference ? togglePaneSize : undefined}
           ids={references.ids} files={references.files} order={references.order} fileFocus={references.fileFocus} onMove={references.move} onResolveFile={references.resolveFile}
           onRemoveFile={references.removeFile} events={threadEvents} reload={hub.synced} onRemove={references.toggle} onClear={references.clear}
           onClose={closeFilePane} onReveal={(id) => {
-            setExpandedReferenceTask(null);
+            setExpandedPane(null);
             if (documentOverlay) references.show(false);
             openThread(threadTaskView.id, { post: id });
           }} onError={setToast} />}
         {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeFilePane}>
-          <DeferredCodePanel key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
+          <DeferredCodePanel expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
             onDocument={href=>{closeCode();references.addFile(codeTask,href);}}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{
@@ -2327,10 +2354,11 @@ export function App() {
               const text=(draft?.text ? draft.text+'\n\n' : '')+quote+'\n';
               setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:codeTask,empty:false});
               if(documentOverlay)closeCode();
+              if(paneExpanded)setExpandedPane(null);
               requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
             }:undefined} />
         </CodePanelBoundary>}
-        {subagentsVisible && threadTaskView && <SubagentPanel key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}
+        {subagentsVisible && threadTaskView && <SubagentPanel expanded={paneExpanded} onExpand={togglePaneSize} key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}
           projectColor={taskColor(threadTaskView.id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
         <ColumnDeck inactive={!!attachmentImage || referencesVisible || codeVisible || subagentsVisible} phone={phone} elementRef={deckRef}>
           {deck.map((col, i) => (col.id === SEARCH || (floatThread && col.id === THREAD) ? null : renderColumn(col, i)))}

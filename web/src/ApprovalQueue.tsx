@@ -46,7 +46,6 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
   onOpen: (item: QueueItem) => void; onFocus: (active: boolean) => void;
 }) {
   const panelId = useId();
-  const header = useRef<HTMLElement>(null);
   const firstRow = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLElement>(null);
   const [folded, setFolded] = useState(false);
@@ -73,11 +72,11 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
     if (active?.closest('[role="dialog"], input, textarea, select, [contenteditable="true"]')) return;
     // Keep native Tab focus unless its former first row has just become mouse-only.
     if (dock.current?.contains(active) && !(firstChanged && active?.closest('.queue-row.compact'))) return;
-    const target = firstRow.current ?? header.current;
+    const target = firstRow.current;
     target?.focus({ preventScroll: true });
     if (entering) target?.scrollIntoView({ block: 'nearest' });
   }, [queueActive, firstId]);
-  if (!items.length && !queueActive) return null;
+  if (!items.length) return null;
   const otherCount = items.length - visibleCount;
   const otherLabel = otherCount > 0 && <span className="muted small">다른 위치 {otherCount}개</span>;
   const first = items[0];
@@ -161,7 +160,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
         }
       }}>
       {open && <section id={panelId} className={`queue${queueActive ? ' focused' : ''}`} aria-label="승인·질문 목록">
-        <header className="queue-head" ref={header} tabIndex={-1} role="group" aria-label="응답 대기 목록 제목">
+        <header className="queue-head" role="group" aria-label="응답 대기 목록 제목">
           <MessageCircleQuestion aria-hidden="true" /><b>응답 대기</b><span className="count">{visibleCount}</span>{otherLabel}
           <span className="spacer" />
           <button className="icon-btn" aria-label="응답 대기 접기" title="접기" onClick={() => { setFolded(true); onFocus(false); }}><ChevronDown /></button>
@@ -171,7 +170,6 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
           {items.slice(1).map((item, index) => renderRow(item, index + 1))}
         </div>
         <p className="queue-hint" aria-live={queueActive ? 'polite' : undefined} id={panelId + '-hint'}>{!queueActive ? 'a 키로 첫 요청 선택 · 다른 요청은 버튼으로 바로 처리'
-          : !first ? '대기 중인 요청이 없습니다. a 또는 Esc로 목록 선택을 끝냅니다.'
           : first.kind === 'workspace' ? '첫 요청: Enter 연결 요청 확인 · Esc 목록 선택 끝내기'
           : firstIsQuestion ? '첫 요청: Enter 스레드에서 답하기 · Esc 목록 선택 끝내기'
           : '첫 요청: y 승인 · n 거절 · Enter 스레드 · Esc 목록 선택 끝내기'}</p>

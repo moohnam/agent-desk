@@ -1,10 +1,11 @@
+import { PaneSizeButton } from './PaneSizeButton.tsx';
 import { useReadingClass } from './reading.ts';
 import { ReadingPane, markReferenceScroll } from './ReadingPane.tsx';
 import { DocumentPreview } from './DocumentPreview.tsx';
 import { documentLinkKey, openLink } from './documentLinks.ts';
 import { ReferenceMoveButtons, ReferenceSection } from './ReferenceMoveButtons.tsx';
 import { ReferenceSearch } from './ReferenceSearch.tsx';
-import { Search, ChevronUp, ChevronDown, ArrowUpRight, Bookmark, Maximize2, Minimize2, PanelLeftClose, X } from 'lucide-react';
+import { Search, ChevronUp, ChevronDown, ArrowUpRight, Bookmark, PanelLeftClose, X } from 'lucide-react';
 import { type RefObject, useImperativeHandle, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_LABEL, engineOf } from '../../shared/compose.ts';
 import { api } from './api.ts';
@@ -193,12 +194,7 @@ function ThreadReferencesInner({ navigation, visible, expanded, onExpand, task, 
         <button className="icon-btn" aria-label="다음 고정 항목" aria-keyshortcuts="]" title="다음 고정 항목 (])" onClick={()=>step(1)}><ChevronDown/></button>
       </span>}
       {(ids.length > 0 || !!files?.length) && <button className="link" onClick={onClear}>모두 해제</button>}
-      {onExpand && <button className="icon-btn" onClick={onExpand}
-        aria-keyshortcuts="Shift+F"
-        title={expanded ? '고정창 원래 크기로 (Shift+F 또는 Esc)' : '고정창 전체 화면으로 확대 (Shift+F)'}
-        aria-label={expanded ? '고정창 원래 크기로' : '고정창 전체 화면으로 확대'}>
-        {expanded ? <Minimize2 /> : <Maximize2 />}
-      </button>}
+      <PaneSizeButton name="고정창" expanded={expanded} onExpand={onExpand} />
       <button className="icon-btn" title="고정한 글 창 닫기 · 선택은 유지" aria-label="고정한 글 창 닫기" onClick={onClose}><PanelLeftClose /></button>
     </>}>
       {error && <p className="error" role="alert">글을 불러오지 못했습니다. <button className="link" onClick={() => setRetry(n => n + 1)}>다시 시도</button></p>}
