@@ -1486,8 +1486,8 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$$eval('.code-line.quoted',n=>n.length),5,'the release settles on the line under it');
     }));
 
-    await t.test('code panel picks lines by tap on touch and scrolls on a finger drag', () => withPage(async page => {
-      await page.setViewport({width:390,height:800,hasTouch:true,isMobile:true});
+    for(const height of [800,568]) await t.test(`code panel picks lines by tap on touch and scrolls on a finger drag (${height}px)`, () => withPage(async page => {
+      await page.setViewport({width:390,height,hasTouch:true,isMobile:true});
       const diff='@@ -1,80 +1,80 @@\n'+Array.from({length:80},(_,i)=>'+line'+i).join('\n')+'\n';
       await page.setRequestInterception(true);
       page.on('request',request=>{

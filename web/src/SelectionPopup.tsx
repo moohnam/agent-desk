@@ -18,7 +18,7 @@ export function SelectionPopup({point,withinPanel=false,children}:{point?:Select
       node.style.width=popupWidth+'px';
       const needed=node.scrollHeight+node.offsetHeight-node.clientHeight;
       const beside=withinPanel&&(width-x-gap-edge>=popupWidth||x-gap-edge>=popupWidth);
-      const verticalGap=point.touch ? Math.max(gap,Math.min(48,Math.max(y,height-y)-edge-needed)) : gap;
+      const verticalGap=point.touch ? Math.max(gap,Math.min(48,height/4)) : gap;
       const below=Math.max(0,height-y-verticalGap-edge),above=Math.max(0,y-verticalGap-edge);
       const down=needed<=below||below>=above;
       const maxHeight=beside?height-edge*2:down?below:above;
