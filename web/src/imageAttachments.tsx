@@ -177,7 +177,7 @@ export function ImageAttachments({draft,images,disabled=false,onEdit}: {draft:st
   }, [open,images.length,compact]);
   if (!images.length) return null;
   return <>
-    <button ref={trigger} type="button" className="btn attachment-trigger" aria-label={`첨부 이미지 ${images.length}개`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(value => !value)}><Images aria-hidden="true" /><span>{images.length}</span></button>
+    <button ref={trigger} type="button" className="btn attachment-trigger" title="첨부 이미지 목록" aria-label={`첨부 이미지 ${images.length}개`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(value => !value)}><Images aria-hidden="true" /></button>
     {open && createPortal(<div ref={bubble} id={id} className={`attachment-bubble ${compact ? 'compact' : `side-${side}`}`} role="dialog" aria-modal={compact || undefined} aria-label="첨부 이미지 목록" style={position}>
     <header><strong>첨부 이미지 {images.length}개</strong><button type="button" className="icon-btn" aria-label="첨부 이미지 목록 닫기" onClick={() => {setOpen(false);trigger.current?.focus();}}><X /></button></header>
     <ul className="image-attachments" aria-label="첨부 이미지" aria-live="polite">

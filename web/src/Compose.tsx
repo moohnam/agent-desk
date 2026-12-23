@@ -13,7 +13,7 @@ import { EditorInput, editorText, inputElement, type DeskInput } from './EditorI
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
-import { ArrowDown, ArrowUp, Paperclip, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Paperclip, Plus, Square, X } from 'lucide-react';
 import { createPortal, flushSync } from 'react-dom';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from 'react';
 import {
@@ -394,7 +394,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
   return (
     <ResizableEditor inputRef={inputRef} rows={rows} resizeFrom={resizeFrom} heightKind={mentions === 'route' ? 'compose' : 'reply'} onBeforeResize={onBeforeResize}>{({ id, rows }) => (
-    <div className={`cmp-field${files.over ? ' drop-over' : ''}`} {...browserDrop} onPasteCapture={event => {
+    <div className={`cmp-field${inlineReply && (rows > 2 || value.includes('\n')) ? ' multiline' : ''}${files.over ? ' drop-over' : ''}`} {...browserDrop} onPasteCapture={event => {
       if (!imageDraft) return;
       const data = event.clipboardData;
       const itemFiles = [...data.items].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => !!file);
@@ -458,7 +458,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       {(!app || inlineReply) && (
         <>
           <button type="button" className="attach" title={imageDraft ? "파일 첨부: 이미지는 첨부 목록에, 일반 파일은 경로로 넣습니다" : "파일 첨부: 허브에 올리고 경로를 넣습니다"}
-            aria-label="파일 첨부" onClick={() => picker.current?.click()}><Paperclip /></button>
+            aria-label="파일 첨부" onClick={() => picker.current?.click()}>{inlineReply ? <Plus aria-hidden="true" /> : <Paperclip />}</button>
           <input ref={picker} type="file" multiple hidden
             onChange={(e) => { void files.upload([...(e.target.files ?? [])]); e.target.value = ''; }} />
         </>
@@ -855,11 +855,12 @@ export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const fileUploads = useFileUploadBlock();
   const editor = <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={queuedShortcut => { if (!fileUploads.blocked()) input.onSubmit(queuedShortcut); }} completionSlot={completionSlot} mentions="refer" rows={2} />;
+  const iconSend = input.inlineReply && submitLabel === '전송';
   const tools = <div className="reply-tools">
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
-      {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" onClick={onStop}><Square /> <kbd>s</kbd></button>}
-      <button className="btn primary" disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{submitLabel}</button>
+      {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
+      <button className="btn primary" title={submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{iconSend ? <ArrowUp aria-hidden="true" /> : submitLabel}</button>
       <SubmitShortcut />
     </div>;
   if (!input.inlineReply) return <>{editor}{children}{tools}</>;

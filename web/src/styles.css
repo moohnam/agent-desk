@@ -1160,19 +1160,32 @@ textarea.input { resize: none; }
 /* Thread replies share one outline. Controls have their own space even for multiline input. */
 .reply-box:has(> .inline-reply) { padding:8px 9px calc(9px + env(safe-area-inset-bottom)); container:reply / inline-size; }
 .inline-reply { position:relative; display:flex; align-items:center; gap:5px; padding-right:7px;
-  border-radius:10px; background:var(--col); box-shadow:inset 0 0 0 1px var(--border); }
+  border-radius:20px; background:var(--col); box-shadow:inset 0 0 0 1px var(--border); }
 .inline-reply:focus-within { box-shadow:inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent); }
 .inline-reply .compose-editor { flex:1; min-width:0; }
 .inline-reply .compose-height-grip { position:absolute; top:-7px; left:32%; width:36%; z-index:1; }
 .inline-reply .cmp-field:not(.drop-over) :is(textarea.input,.vim-host > .cm-editor) {
   background:transparent; border-color:transparent; box-shadow:none; }
-.inline-reply .cmp-field .attach { left:5px; right:auto; top:50%; transform:translateY(-50%); }
-.inline-reply .cmp-field:has(.attach) :is(textarea.input,.vim-host .cm-line) { padding-inline:34px 6px; }
-.inline-reply:has(.attachment-trigger) .attach { top:2px; transform:none; min-height:24px; height:24px; }
-.inline-reply .reply-tools .attachment-trigger { position:absolute; bottom:2px; left:4px; width:26px; height:24px;
+.inline-reply .cmp-field .attach { display:grid; place-items:center; width:32px; height:32px; border-radius:50%; opacity:1; color:var(--text); left:5px; right:auto; top:50%; transform:translateY(-50%); }
+.inline-reply .cmp-field:has(.attach) :is(textarea.input,.vim-host .cm-line) { padding-inline:39px 6px; }
+.inline-reply:has(.attachment-trigger) .cmp-field:not(.multiline) :is(textarea.input,.vim-host .cm-line) { padding-left:75px; }
+.inline-reply .reply-tools .attachment-trigger { position:absolute; top:50%; transform:translateY(-50%); left:39px; width:32px; height:32px; border-radius:50%;
   justify-content:center; padding:0; font-size:12px; color:var(--accent); background:var(--accent-soft); }
-.inline-reply .attachment-trigger svg { display:none; }
+
 .inline-reply .reply-tools { align-self:flex-end; margin:0 0 7px; white-space:nowrap; }
+.inline-reply .reply-tools .btn:is(.stop-btn,.primary) { display:inline-flex; align-items:center; justify-content:center; min-width:34px; min-height:34px; padding:4px 10px; border-radius:999px; }
+.inline-reply .reply-tools .btn:has(> svg:only-child) { padding:0; }
+.inline-reply .reply-tools .btn.primary[aria-label="대기"] { width:34px; padding:0; font-size:12px; }
+.inline-reply .reply-tools .stop-btn { background:var(--hover); border-color:transparent; color:var(--text); }
+.inline-reply .reply-tools .stop-btn:hover { background:var(--bad-bg); color:var(--bad); }
+.inline-reply :is(.attach,.primary) svg.lucide { width:19px; height:19px; stroke-width:2; }
+.inline-reply:has(.multiline) { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; padding-right:0; }
+.inline-reply .cmp-field.multiline { position:static; }
+.inline-reply .cmp-field.multiline:has(.attach) :is(textarea.input,.vim-host .cm-line) { padding-inline:14px; }
+.inline-reply .cmp-field.multiline .attach { top:auto; bottom:7px; left:7px; transform:none; width:34px; height:34px; }
+.inline-reply:has(.multiline) .reply-tools { justify-self:end; margin-right:7px; min-height:36px; align-items:flex-end; }
+.inline-reply:has(.multiline) .reply-tools .attachment-trigger { left:44px; top:auto; transform:none; bottom:7px; }
+.inline-reply:has(.multiline) .reply-tools > span:has(kbd) { align-self:center; }
 .inline-reply .completion-slot { position:absolute; inset:0 0 auto; }
 .inline-reply .completion-slot > .ac, .inline-reply .cmp-field > .ac { top:auto; bottom:calc(100% + 8px); transform:none; margin:0; }
 .inline-reply .ac:not(.tag-strip) .opts { max-height:min(264px, var(--available-height, 100dvh)); }

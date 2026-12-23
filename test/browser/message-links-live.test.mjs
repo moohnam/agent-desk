@@ -215,6 +215,8 @@ test('inline thread composer keeps controls beside text, including at phone widt
   try {
     await f.page.evaluateOnNewDocument(()=>{window.__AGENT_DESK_APP__=true;});
     await f.page.goto(f.link(48),{waitUntil:'domcontentloaded'});
+    await f.page.waitForSelector('.inline-reply textarea');
+    if(await f.page.$('.cmp-head [aria-label="닫기"]')) await f.page.click('.cmp-head [aria-label="닫기"]');
     for(const width of [1200,390,320]){
       await f.page.setViewport({width,height:850});
       await f.page.waitForSelector('.inline-reply textarea',{visible:true});
@@ -230,6 +232,15 @@ test('inline thread composer keeps controls beside text, including at phone widt
         };
       });
       assert.deepEqual(layout,{fits:true,order:true,aligned:true},String(width));
+      await f.page.focus('.inline-reply .compose-height-grip');
+      await f.page.keyboard.press('ArrowUp');
+      assert.ok(await f.page.$eval('.inline-reply',box=>{
+        const rect=s=>box.querySelector(s).getBoundingClientRect();
+        const field=rect('textarea'),attach=rect('.attach'),stop=rect('.stop-btn'),send=rect('.primary');
+        return field.bottom<=attach.top && field.bottom<=stop.top && attach.right<=stop.left &&
+          stop.right<=send.left && send.right<=box.getBoundingClientRect().right;
+      }),String(width));
+      await f.page.keyboard.press('Home');
     }
   } finally {await f.close();}
 });

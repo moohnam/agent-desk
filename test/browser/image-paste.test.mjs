@@ -255,6 +255,12 @@ test('reply attachment control belongs to the existing toolbar',{timeout:30000},
     await f.page.waitForSelector(f.field);await f.page.focus(f.field);
     await paste(f,'설명');await wait(()=>f.uploads.length===1);
     await f.page.waitForSelector('.reply-tools .attachment-trigger');
+    assert.equal(await f.page.$eval('.attachment-trigger',el=>el.innerText.trim()),'');
+    assert.equal(await f.page.$eval('.attachment-bubble header strong',el=>el.innerText),'첨부 이미지 1개');
+    assert.ok(await f.page.$eval('.inline-reply',box=>{
+      const rect=s=>box.querySelector(s).getBoundingClientRect();
+      return rect('.attach').right<=rect('.attachment-trigger').left;
+    }));
     assert.equal(await f.page.$('.reply-box > .image-attachments'),null);
     assert.ok(await f.page.$('.attachment-bubble .image-attachments'));
   }finally{await f.close();}
