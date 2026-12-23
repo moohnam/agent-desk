@@ -893,9 +893,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
   // draft until it is sent, across other threads and reloads.
   const answerTarget = useAnswerTarget(task.id);
   const enterSends = useEnterSends();
-  const tagExamples = '#new · #fork · #later {+5m} · #repeat {now+1d}';
   const sendKey = enterSends ? 'Enter' : /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter';
-  const sendHint = enterSends ? 'Enter: 보내기 · Shift + Enter: 줄바꿈' : sendKey + ': 보내기';
   useEffect(() => {
     if (answerTarget) inputRef.current?.focus();
     const focus = (event: Event) => { if ((event as CustomEvent).detail?.taskId === task.id) inputRef.current?.focus(); };
@@ -1077,7 +1075,7 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
       <AnswerDestination taskId={task.id} />
       <ReplyComposer inlineReply attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
-        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : running ? `${sendKey}: 대기열에 추가 · 현재 턴이 끝나면 전송  (#now 끼워넣기 · ${tagExamples})` : `${sendHint}  (${tagExamples})`}
+        placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : sendKey}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>

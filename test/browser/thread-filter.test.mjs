@@ -87,8 +87,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     const field = '.inline-reply textarea';
     const key = await page.evaluate(()=> /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter');
     const placeholder = await page.$eval(field,el=>el.placeholder);
-    assert.ok(placeholder.startsWith(key+': '));
-    assert.ok(placeholder.includes('#new · #fork · #later {+5m} · #repeat {now+1d}'));
+    assert.equal(placeholder,key);
     assert.equal(await page.$('.inline-reply .primary kbd'),null);
     for (const value of ['on','off']) {
       await page.evaluate(newValue=>{
@@ -96,7 +95,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
         localStorage.setItem(key,newValue);
         window.dispatchEvent(new StorageEvent('storage',{key,newValue}));
       },value);
-      await page.waitForFunction((s,v)=>document.querySelector(s)?.placeholder.startsWith(v),{},field,(value==='on'?'Enter':key)+': ');
+      await page.waitForFunction((s,v)=>document.querySelector(s)?.placeholder===v,{},field,value==='on'?'Enter':key);
     }
     await page.type('.reply-box textarea','#later {+5m} test');
     await page.waitForSelector('.inline-reply .primary[aria-label="예약"]');
