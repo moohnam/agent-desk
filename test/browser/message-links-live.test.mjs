@@ -226,9 +226,9 @@ test('inline thread composer keeps controls beside text, including at phone widt
         const field=rect('textarea'), attach=rect('.attach'), stop=rect('.stop-btn'), send=rect('.primary');
         const start=field.left+parseFloat(getComputedStyle(box.querySelector('textarea')).paddingLeft);
         return {
-          fits:box.scrollWidth<=box.clientWidth && box.parentElement.offsetHeight<=field.height+22,
+          fits:box.scrollWidth<=box.clientWidth && box.parentElement.offsetHeight<=70 && box.offsetHeight===48,
           order:attach.right<=start && field.right<=stop.left && stop.right<=send.left,
-          aligned:send.top>=field.top && send.bottom<=field.bottom,
+          aligned:Math.abs(send.top+send.bottom-field.top-field.bottom)<1,
         };
       });
       assert.deepEqual(layout,{fits:true,order:true,aligned:true},String(width));
@@ -263,8 +263,8 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
     assert.ok(await f.page.$('.reply-tools .stop-btn + .primary[aria-label="대기"] svg.lucide-arrow-up-to-line'));
     assert.ok(await f.page.$eval('.inline-reply .reply-shortcut',el=>{
-      const hint=el.getBoundingClientRect(),button=el.previousElementSibling.getBoundingClientRect();
-      return hint.width>0 && hint.top>=button.bottom && Math.abs(hint.left+hint.right-button.left-button.right)<1;
+      const hint=el.getBoundingClientRect(),button=el.closest("button").getBoundingClientRect();
+      return hint.width>0 && hint.top>=button.top && hint.bottom<=button.bottom && Math.abs(hint.left+hint.right-button.left-button.right)<1;
     }));
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
@@ -543,6 +543,11 @@ test('column finder opens a task beyond the visible column limit',{timeout:30000
   await f.page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.view','task'));
   await f.page.goto(f.origin,{waitUntil:'domcontentloaded'});
   await f.page.waitForSelector('[data-col="v:t:t0"]');
+  const taskColumn = '[data-col="v:t:t0"]';
+  await f.page.waitForSelector(taskColumn+' .feed-head.tinted .task-key .seq');
+  assert.ok(await f.page.$eval(taskColumn+' .task-key',el=>el.title.includes(el.nextElementSibling.textContent)));
+  assert.equal(await f.page.$(taskColumn+' .group .ctx'),null);
+  assert.equal(await f.page.$(taskColumn+' .col-head .count'),null);
   assert.equal(await f.page.$('[data-col="v:t:t24"]'),null);
   await f.page.keyboard.press(';');
   await f.page.waitForSelector('.finder input.input');

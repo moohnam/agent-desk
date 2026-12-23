@@ -449,6 +449,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
   }
   const contextNotice=(activityHandle||browse&&revision===0)?initial.opening?.notice:undefined;
   const openingWarning=openingReason||(contextNotice?.includes('러너 연결이 끊겨')?'러너 연결이 끊겼습니다. 다시 연결한 뒤 최근 작업을 눌러 주세요.':contextNotice?.includes('러너 업데이트')?'최근 작업을 열려면 러너를 업데이트하세요.':undefined);
+  const comparisonLabel=pr?pr.value.replace('https://github.com/',''):browse?(folder?.path||'작업 폴더'):snapshot?.data.git===false?'Git 없는 작업 폴더':base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`;
   // tabIndex -1: a click on plain text in the panel keeps focus here, so its keys and Escape order still apply.
   return <aside ref={root} className="code-panel" aria-label="코드뷰" tabIndex={-1} onKeyDown={e=>{
     // Portalled dialogs retain their own Escape handler on document.
@@ -503,10 +504,11 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
       </Select></label>}
       {!!worktrees.length&&<Select searchable aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path} data-description={item.path}>{item.branch?item.branch.replace('refs/heads/',''):item.path}</option>)}</Select>}
       {!pr&&stats&&snapshot?.data.files.some(file=>file.status!=='unchanged')&&<span className="code-stats" aria-label="비교 범위 변경량">{snapshot!.data.files.filter(file=>file.status!=='unchanged').length}개 변경 파일 <b className="add">+{stats.added}</b> <b className="del">−{stats.deleted}</b>{stats.binary>0&&` · 바이너리 ${stats.binary}개`}{stats.unknown>0&&` · 미집계 ${stats.unknown}개 (합계 제외)`}</span>}
+      <div className="code-scope">
+        <span className="code-root" title={snapshot?.data.root}>{snapshot?.data.root??'작업 폴더 확인 중…'}</span>
+        <small title={comparisonLabel}>{comparisonLabel} · 읽기 전용</small>
+      </div>
     </div>
-    <div className="code-scope"><span className="code-root" title={snapshot?.data.root}>{snapshot?.data.root??'작업 폴더 확인 중…'}</span>
-
-      <small>{pr?pr.value.replace('https://github.com/',''):browse?(folder?.path||'작업 폴더'):snapshot?.data.git===false?'Git 없는 작업 폴더':base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`} · 읽기 전용</small></div>
     {pr?<section className={wrap?"code-pr-pane wrap":"code-pr-pane"} ref={setOutlet}/>:<>
     {pickerError&&<p role="alert">커밋·브랜치 목록 갱신 실패: {pickerError}</p>}
     {listError&&<p role="alert">목록 갱신 실패: {listError}{snapshot?' · 마지막으로 읽은 목록입니다.':''}</p>}

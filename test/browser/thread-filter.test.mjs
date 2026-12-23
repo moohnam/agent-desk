@@ -70,10 +70,17 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       const button = box.querySelector('.reply-tools .primary').getBoundingClientRect();
       const rect = box.getBoundingClientRect();
       const hint = box.querySelector('.reply-shortcut').getBoundingClientRect();
-      return { height:rect.height, bottom:rect.bottom-(hint.width ? hint.bottom : button.bottom), right:rect.right-button.right,
-        positioned:hint.width > 0 && hint.top >= button.bottom && Math.abs(hint.left+hint.right-button.left-button.right)<1 };
+      return { height:rect.height, bottom:rect.bottom-button.bottom, clip:box.querySelector(".attach").getBoundingClientRect().bottom, right:rect.right-button.right,
+        positioned:hint.width > 0 && hint.top >= button.top && hint.bottom <= button.bottom && Math.abs(hint.left+hint.right-button.left-button.right)<1 };
     });
     const initial = await buttonPosition();
+    assert.equal(await page.$eval('.inline-reply textarea',el=>el.rows),1);
+    await page.keyboard.type('first');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('second');
+    assert.deepEqual(await buttonPosition(),initial);
+    await page.$eval('.reply-box textarea',el=>el.select());
+    await page.keyboard.press('Backspace');
     const shortcut = '.inline-reply .reply-shortcut';
     const expected = await page.evaluate(()=> /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘↵' : 'Ctrl↵');
     assert.equal(await page.$eval(shortcut,el=>el.textContent),expected);
@@ -85,6 +92,8 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
       },value);
       await page.waitForFunction((s,v)=>document.querySelector(s)?.textContent===v,{},shortcut,value==='on'?'↵':expected);
     }
+    await page.hover(shortcut);
+    assert.ok(await page.$eval(shortcut,el=>el.matches(':hover') && el.title.includes('전송')));
     await page.type('.reply-box textarea','#later {+5m} test');
     await page.waitForSelector('.inline-reply .primary[aria-label="예약"]');
     assert.ok((await buttonPosition()).positioned);
@@ -97,6 +106,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     assert.ok(enlarged.height > initial.height);
     assert.ok(initial.positioned && enlarged.positioned);
     assert.equal(enlarged.bottom,initial.bottom);
+    assert.equal(enlarged.clip,initial.clip);
     assert.equal(enlarged.right,initial.right);
     assert.ok(enlarged.bottom >= 0 && enlarged.bottom <= 10);
     await page.keyboard.press('Home');

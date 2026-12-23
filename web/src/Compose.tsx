@@ -167,13 +167,13 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
     const style = getComputedStyle(input), line = parseFloat(style.lineHeight);
     if (!Number.isFinite(line) || line <= 0) return;
     const inset = [style.paddingTop, style.paddingBottom, style.borderTopWidth, style.borderBottomWidth].reduce((total, value) => total + parseFloat(value), 0);
-    const visible = Math.max(2, Math.round((input.offsetHeight - inset) / line));
+    const visible = Math.max(Math.min(2,defaultRows), Math.round((input.offsetHeight - inset) / line));
     const maxRows = Math.max(2, Math.floor((Math.min(620, window.innerHeight / 2) - inset) / line));
     return { visible, maxRows, line };
   };
   const drag = useRef<{ pointer: number; x: number; y: number; size: NonNullable<ReturnType<typeof measure>>; moved: boolean } | null>(null);
   const lastTap = useRef<{ time: number; pointerType: string } | null>(null);
-  const resize = (next: number, max: number) => changeRows(Math.max(2, Math.min(next, max)));
+  const resize = (next: number, max: number) => changeRows(defaultRows === 1 && next <= 1 ? undefined : Math.max(2, Math.min(next, max)));
   const resizeBy = ({ visible, maxRows, line }: NonNullable<ReturnType<typeof measure>>, dy: number) =>
     resize(visible + Math.round(dy / line * (resizeFrom === 'top' ? -1 : 1)), maxRows);
   const grip = <button type="button" className="compose-height-grip" aria-controls={id}
@@ -394,7 +394,9 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
   return (
     <ResizableEditor inputRef={inputRef} rows={rows} resizeFrom={resizeFrom} heightKind={mentions === 'route' ? 'compose' : 'reply'} onBeforeResize={onBeforeResize}>{({ id, rows }) => (
-    <div className={`cmp-field${inlineReply && (rows > 2 || value.includes('\n')) ? ' multiline' : ''}${files.over ? ' drop-over' : ''}`} {...browserDrop} onPasteCapture={event => {
+    <div className={`cmp-field${inlineReply && rows > 1 ? ' multiline' : ''}${files.over ? ' drop-over' : ''}`} {...browserDrop}
+      onClick={e => { if (inlineReply && e.target === e.currentTarget) inputRef.current?.focus(); }}
+      onPasteCapture={event => {
       if (!imageDraft) return;
       const data = event.clipboardData;
       const itemFiles = [...data.items].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => !!file);
@@ -859,14 +861,14 @@ export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop
   }) {
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const fileUploads = useFileUploadBlock();
-  const editor = <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={queuedShortcut => { if (!fileUploads.blocked()) input.onSubmit(queuedShortcut); }} completionSlot={completionSlot} mentions="refer" rows={2} />;
+  const editor = <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={queuedShortcut => { if (!fileUploads.blocked()) input.onSubmit(queuedShortcut); }} completionSlot={completionSlot} mentions="refer" rows={input.inlineReply ? 1 : 2} />;
   const SubmitIcon = input.inlineReply && (submitLabel === '전송' ? ArrowUp : submitLabel === '대기' ? ArrowUpToLine : null);
   const tools = <div className="reply-tools">
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
-      <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}</button>
-      <SubmitShortcut compact={input.inlineReply} />
+      <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}{input.inlineReply && <SubmitShortcut compact />}</button>
+      {!input.inlineReply && <SubmitShortcut />}
     </div>;
   if (!input.inlineReply) return <>{editor}{children}{tools}</>;
   return <>

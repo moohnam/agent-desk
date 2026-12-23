@@ -3,6 +3,7 @@ import { imeKey } from './keys.ts';
 import { ArrowDown, Ellipsis, Folder } from 'lucide-react';
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { PostView } from './PostView.tsx';
+import { projectColor } from './projects.ts';
 import { taskColor } from './task-colors.ts';
 import type { Approval, ColumnDef, PlacedPost, Post, Project, Question, TaskView } from './types.ts';
 import { visibleFeedGroups, filterLabel } from './layout.ts';
@@ -157,11 +158,16 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
     if (top >= 40) return;
     if (floor != null) shrink.current = window.setTimeout(() => setFloor(null), SHRINK_MS);
   };
+  const def = col.def;
+  const filter = def?.filter;
+  const single = !head && !def?.note && !def?.channelId && !def?.byTask && filter?.taskIds?.length === 1 &&
+    !filter.projectIds?.length && !filter.kinds?.length && !filter.statuses?.length && !filter.query
+    ? ctx.tasks.get(filter.taskIds[0]) : undefined;
   return (
     <section ref={sectionRef} data-col={id} className={`column${active ? ' focused' : ''}`} style={{ '--w': `${width}px` } as CSSProperties}
       onMouseDown={() => act.current.press(id)}>
       {head ?? (
-        <ColumnHead def={col.def!} loaded={col.posts.length} total={total} projects={projects} tasks={ctx.tasks}
+        <ColumnHead single={single} onOpen={taskId => act.current.openThread(taskId, id)} def={col.def!} loaded={col.posts.length} total={total} projects={projects} tasks={ctx.tasks}
           renaming={renaming} onRenaming={(on) => act.current.renaming(id, on)}
           onRename={(title) => act.current.rename(id, title)} onMenu={(r) => act.current.menu(id, r)} />
       )}
@@ -179,7 +185,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
           return (
             <div key={key} className={`group${pending ? ' has-approval' : ''}`}
               style={task ? { '--pc': taskColor(task.id) } as CSSProperties : undefined}>
-              {task && <GroupContext task={task} now={now} onOpen={() => act.current.openThread(task.id, id)} />}
+              {task && task.id !== single?.id && <GroupContext task={task} now={now} onOpen={() => act.current.openThread(task.id, id)} />}
               {group.map(({ post: p, up, down }) => (
                 <PostView key={p.id} post={p} task={ctx.tasks.get(p.taskId)} model={ctx.models.get(p.taskId)} up={up} down={down}
                   approval={p.kind === 'approval' ? ctx.approvals.get(p.event.payload.approvalId) : undefined}
@@ -273,7 +279,8 @@ function ProjectFolder({ path }: { path: string }) {
 }
 
 /** `loaded`: the posts the column has loaded; `total`: all it has in the hub, when counted. */
-export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRenaming, onRename, onMenu }: {
+export function ColumnHead({ single, onOpen, def, loaded, total, projects, tasks, renaming, onRenaming, onRename, onMenu }: {
+  single?: TaskView; onOpen:(id:string)=>void;
   def: ColumnDef; loaded: number; total?: number; projects: Map<string, Project>; tasks: Map<string, TaskView>;
   renaming: boolean; onRenaming: (on: boolean) => void; onRename: (title: string) => void; onMenu: (r: DOMRect) => void;
 }) {
@@ -281,8 +288,14 @@ export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRe
   const f = def.filter;
   const project = f.projectIds?.length === 1 && !def.note && !f.taskIds?.length && !f.kinds?.length && !f.statuses?.length && !f.query
     ? projects.get(f.projectIds[0]) : undefined;
+  const key = single && `${single.project_name}#${single.seq}`;
+  const name = key && def.title.startsWith(key+' ') ? def.title.slice(key.length+1) : def.title;
+  const count = total == null ? `불러온 글 ${loaded}개` : `불러온 글 ${loaded}개 / 전체 ${Math.max(total,loaded)}개`;
   return (
-    <ColumnHeader>
+    <ColumnHeader color={single ? taskColor(single.id) : project ? projectColor(project.id) : undefined}>
+        {single && !renaming && <button className="task-key" title={`${key} · ${single.title} · 스레드 열기 · ${count}`} onClick={()=>onOpen(single.id)}>
+          <span>{single.project_name}</span><span className="seq">#{single.seq}</span>
+        </button>}
         {renaming ? (
           <input className="input col-rename" defaultValue={def.title} aria-label="컬럼 이름" autoFocus
             onFocus={(e) => e.currentTarget.select()}
@@ -293,15 +306,18 @@ export function ColumnHead({ def, loaded, total, projects, tasks, renaming, onRe
             }}
             onBlur={(e) => { const t = e.currentTarget.value.trim(); if (t && t !== def.title) onRename(t); onRenaming(false); }} />
         ) : (
-          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={def.title} /></h2>
+          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={name} /></h2>
         )}
-        {total == null ? <span className="count" title="불러온 글">{loaded}</span> : (
+        {single ? <>
+          {single.source === 'external' && <TerminalBadge />}
+          <StatusBadge task={single} now={Date.now()} iconOnly />
+        </> : total == null ? <span className="count" title="불러온 글">{loaded}</span> : (
           <span className="count" title={`불러온 글 ${loaded}개 / 전체 ${Math.max(total, loaded)}개`}>
             {loaded}{total > loaded && <span className="of"> / {total.toLocaleString()}</span>}
           </span>
         )}
         {project && <ProjectFolder key={project.id} path={project.root_path} />}
-        {label && <span className="filter" title={label}>{label}</span>}
+        {!single && label && <span className="filter" title={label}>{label}</span>}
         <button className="icon-btn" title="컬럼 메뉴" aria-label="컬럼 메뉴" onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}><Ellipsis /></button>
     </ColumnHeader>
   );

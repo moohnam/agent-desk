@@ -279,6 +279,16 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .col-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 18px 15px; border-bottom: 0; background: transparent; }
 .feed-head { position:relative; container:feed-head / inline-size; gap:5px; padding:6px 9px; min-height:42px; background:var(--col-head); border-bottom:1px solid var(--line); }
 .col-head.feed-head h2 { min-width:0; max-width:53%; font-size:16px; font-weight:600; letter-spacing:-.03em; }
+.feed-head.tinted {
+  background:linear-gradient(100deg,color-mix(in srgb,var(--stripe) 16%,var(--col-head)),color-mix(in srgb,var(--text) 6%,var(--col-head)) 80%);
+  box-shadow:inset 0 3px var(--stripe);
+}
+.feed-head .task-key { display:flex; align-items:center; max-width:50%; min-width:0; padding:3px 0; border:0; background:none; color:var(--text); font-size:14px; font-weight:600; cursor:pointer; --tc:var(--stripe); }
+.task-key > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.task-key .seq { flex:none; }
+.feed-head .task-key:hover { color:var(--accent); }
+.col-head.feed-head .task-key + h2 { flex:1; color:var(--muted); font-size:13px; font-weight:500; }
+.feed-head .badge { flex:none; }
 .feed-head > .icon-btn { margin-left:auto; flex:none; }
 .feed-head .col-folder { flex:0 1 40%; min-width:66px; max-width:max-content; }
 .feed-head:has(.col-folder) h2 { min-width:44px; max-width:42%; }
@@ -839,7 +849,7 @@ textarea.input { resize: none; }
 
 /* Tasks of one project: the project color, then a stripe turned by the task's hue (#1 keeps it). */
 .group { --tc: var(--pc, transparent); }
-.group .ctx .seq { margin-left: 4px; padding: 0 5px; border-radius: 4px; color: var(--text);
+.group .ctx .seq, .feed-head .task-key .seq { margin-left: 4px; padding: 0 5px; border-radius: 4px; color: var(--text);
   background: color-mix(in srgb, var(--tc) 28%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc) 60%, transparent); }
 
 /* ── 뷰 전환 (F1–F4) ── */
@@ -1181,30 +1191,31 @@ textarea.input { resize: none; }
 .inline-reply:has(.multiline) { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; padding-right:0; }
 .inline-reply .cmp-field.multiline { position:static; }
 .inline-reply .cmp-field.multiline:has(.attach) :is(textarea.input,.vim-host .cm-line) { padding-inline:14px; }
-.inline-reply .cmp-field.multiline .attach { top:auto; bottom:7px; left:7px; transform:none; width:34px; height:34px; }
+.inline-reply .cmp-field.multiline .attach { top:auto; bottom:8px; transform:none; }
 .inline-reply:has(.multiline) .reply-tools { justify-self:end; margin-right:7px; min-height:36px; align-items:flex-end; }
-.inline-reply:has(.multiline) .reply-tools .attachment-trigger { left:44px; top:auto; transform:none; bottom:7px; }
-.inline-reply .reply-shortcut { line-height:11px; }
-.inline-reply .reply-shortcut kbd { font:600 10px/11px system-ui,sans-serif; background:none; padding:0; border:0; }
-@media (width > 760px) {
-  @container reply (width > 540px) {
-    .inline-reply .reply-tools { display:grid; grid-template-columns:auto; margin-bottom:17px; }
-    .inline-reply .stop-btn { grid-area:1 / -3; }
-    .inline-reply :is(.primary,.reply-shortcut) { grid-area:1 / 1; }
-    .inline-reply .reply-shortcut { place-self:end center; transform:translateY(13px); }
-    .inline-reply .cmp-field.multiline .attach, .inline-reply:has(.multiline) .reply-tools .attachment-trigger { bottom:17px; }
-  }
+.inline-reply:has(.multiline) .reply-tools .attachment-trigger { top:auto; transform:none; bottom:8px; }
+.inline-reply .reply-tools .primary { flex-direction:column; gap:0; height:34px; }
+.inline-reply .reply-tools .primary:has(> svg) { width:34px; padding:0; }
+.inline-reply .primary svg.lucide { width:16px; height:16px; }
+.inline-reply .reply-shortcut { display:flex; }
+.inline-reply .reply-shortcut kbd { color:inherit; opacity:1; font:600 9px/10px system-ui,sans-serif; background:none; padding:0; border:0; }
+/* Keep the scrollport to one line. Padding inside a scrolling textarea exposes adjacent lines. */
+.inline-reply .cmp-field:not(.multiline) { display:grid; grid-template-columns:minmax(0,1fr); align-items:center; min-height:48px; }
+.inline-reply .cmp-field:not(.multiline) :is(textarea.input,.vim-host > .cm-editor) {
+  min-height:0; height:calc(1lh + 2px); padding-block:0;
 }
+
 .inline-reply .completion-slot { position:absolute; inset:0 0 auto; }
 .inline-reply .completion-slot > .ac, .inline-reply .cmp-field > .ac { top:auto; bottom:calc(100% + 8px); transform:none; margin:0; }
 .inline-reply .ac:not(.tag-strip) .opts { max-height:min(264px, var(--available-height, 100dvh)); }
 .inline-reply .upload-note { padding:0 6px 5px 34px; overflow-wrap:anywhere; }
 @container reply (max-width:540px) {
-  .inline-reply .reply-tools > span:has(kbd) { display:none; }
+  .inline-reply .reply-shortcut { display:none; }
   .inline-reply .reply-tools { gap:3px; }
   .inline-reply .btn { padding-inline:6px; }
 }
 @media (pointer:coarse) {
   .inline-reply .compose-height-grip { top:-12px; }
   .inline-reply .cmp-field .attach { left:1px; min-height:36px; }
+  .inline-reply .cmp-field.multiline .attach, .inline-reply:has(.multiline) .reply-tools .attachment-trigger { bottom:6px; }
 }
