@@ -101,9 +101,9 @@ export function SettingsDialog({ onLibrary, local, onClose, onManagePeers, chann
   const entries: Record<Section, [string,string][]> = {
     appearance: [['스레드 자동 스크롤','새 메시지 최신 대화 따라가기 읽는 위치'],['화면 테마','시스템 다크 라이트 모드'],...(onThreadLayoutChange ? [['스레드 보기','컬럼 오른쪽 나눠 보기'] as [string,string]] : [])],
     reading: [
-      ['스레드 대화 스타일','문서형 소프트 카드형 개발자형 기존 스타일'],
-      ['고정창 스타일','Markdown 파일 고정 메시지 문서형 소프트 카드형 개발자형 기존 스타일'],
-      ['컬럼 목록 스타일','문서형 소프트 카드형 개발자형 기존 스타일'],
+      ['스레드 대화 스타일','문서형 강조형 카드형 밀집형 기본형'],
+      ['고정창 스타일','Markdown 파일 고정 메시지 문서형 강조형 카드형 밀집형 기본형'],
+      ['컬럼 목록 스타일','문서형 강조형 카드형 밀집형 기본형'],
       ['읽기 글자 크기','폰트 작게 크게'],['읽기 컬러 스킴','세부 색상 편집 테마 '+colorKeywords],
     ],
     input: [['Markdown 편집 보조','마크다운 목록 서식 코드 인용 체크리스트'],['Enter로 전송','메시지 전송 줄바꿈 Shift Return'],['조절한 입력창 높이 기억','크기 고정'],['대화·메모 편집 키','Vim Emacs']],
