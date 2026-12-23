@@ -62,7 +62,7 @@ export interface ThreadAccess {
   version:number;
   restrictedFork:boolean;
 }
-export interface SharedThread { id:string; title:string; parent:string|null; access?:ThreadAccess }
+export interface SharedThread { id:string; number?:number; title:string; parent:string|null; access?:ThreadAccess }
 export interface ProjectMember { id:string; name:string; role:MemberRole }
 export interface MemberChange { id:number; actor:string; subject:string; action:string; at:number }
 export interface ProjectState {

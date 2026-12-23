@@ -11,6 +11,28 @@ import {claudeResult,PersonalRunner,prompt} from '../../hub/src/collaboration/ru
 import {Commands} from '../../hub/src/collaboration/commands.ts';
 
 const a={id:'a',device:'one'},b={id:'b',device:'two'};
+test('공유 스레드 번호는 참여자와 공개 범위에 관계없이 프로젝트에서 한 번 부여한다',t=>{
+  const {s,p,db}=fixture(t);
+  const privateId=s.fork(a,p,'비공개',undefined,'private');
+  const next=s.fork(b,p,'두 번째 참여자');
+  assert.deepEqual(s.state(a,p).threads.map(t=>t.number),[1,2,3]);
+  assert.deepEqual(s.state(b,p).threads.map(t=>t.number),[1,3]);
+  assert.equal(s.state(b,p).threads.find(t=>t.id===next)?.number,3);
+  new Collaboration(db);
+  assert.equal(s.state(a,p).threads.find(t=>t.id===privateId)?.number,2);
+});
+
+test('기존 스레드는 생성 순서대로 번호를 받고 재시작과 삭제 이후에도 번호를 재사용하지 않는다',t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  db.exec(`CREATE TABLE threads(id TEXT PRIMARY KEY,project TEXT,title TEXT,parent TEXT);
+    INSERT INTO threads VALUES('old-z','p','first',NULL),('old-a','p','second',NULL),('other','q','other',NULL);`);
+  new Collaboration(db);
+  assert.deepEqual(db.prepare('SELECT thread,number FROM thread_numbers ORDER BY rowid').all().map(r=>[r.thread,r.number]),
+    [['old-z',1],['old-a',2],['other',1]]);
+  db.exec("DELETE FROM threads WHERE id='old-a'; INSERT INTO threads VALUES('new','p','third',NULL)");
+  new Collaboration(db);
+  assert.equal(db.prepare("SELECT number FROM thread_numbers WHERE thread='new'").get()?.number,3);
+});
 function fixture(t:TestContext){
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-test-')));
   const db=new DatabaseSync(':memory:');

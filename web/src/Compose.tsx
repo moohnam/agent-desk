@@ -601,8 +601,8 @@ function useFileUploadBlock() {
   return {uploading, changed, blocked: () => pending.current > 0};
 }
 
-function useAddressTarget(address?: string) {
-  const [result, setResult] = useState<{address: string; target: AddressTarget}>();
+function useAddressTarget(address?: string, named=false) {
+  const [result, setResult] = useState<{address: string; named:boolean; target: AddressTarget}>();
   useEffect(() => {
     setResult(undefined);
     if (!address) return;
@@ -612,16 +612,16 @@ function useAddressTarget(address?: string) {
       clearTimeout(timer);
       const current = ++generation;
       void Promise.all([linkRequest<CollaborationLink[]>(), api.runners()]).then(([links, runners]) => {
-        if (generation === current) setResult({ address, target: addressTarget(address, links, runners) });
+        if (generation === current) setResult({ address, named, target: addressTarget(address, links, runners, named) });
       }).catch(() => {
-        if (generation === current) setResult({ address, target: {error: '서버와 러너 목록을 확인하지 못했습니다'} });
+        if (generation === current) setResult({ address, named, target: {error: '서버와 러너 목록을 확인하지 못했습니다'} });
       }).finally(()=>{if(generation===current)timer=setTimeout(load,5000);});
     };
     load();
     window.addEventListener('desk-collaboration-links', load);
     return () => { generation++; clearTimeout(timer); window.removeEventListener('desk-collaboration-links', load); };
-  }, [address]);
-  return result?.address === address ? result?.target : undefined;
+  }, [address,named]);
+  return result?.address === address && result?.named === named ? result?.target : undefined;
 }
 
 /** Left drawer for new work: `@project` continues its last task, `@name:/path` starts a project. */
@@ -650,8 +650,9 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sending = useRef(false);
-  const location = useMemo(() => projectAddress(text), [text]);
-  const selected = useAddressTarget(location?.address);
+  const address = useMemo(() => projectAddress(text), [text]);
+  const selected = useAddressTarget(address?.address,!!address?.explicitName);
+  const location = selected && 'legacy' in selected ? undefined : address;
   const link = selected && 'link' in selected ? selected.link : undefined;
   const composeText = location && selected && 'runner' in selected
     ? `@${location.name}:${selected.runner.address}:${location.path} ${location.message}` : text;
@@ -679,7 +680,8 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
         if (engine === 'agy' || command.model || command.effort || command.delivery || command.mode === 'default')
           return blocked('워크스페이스 서버에서는 #claude 또는 #codex로 엔진을 선택하세요. 모델, 추론 수준, 전달 방식과 승인 모드는 지정할 수 없습니다');
         return {ok: !!command.body, rows: [
-          {label:'대상', value:`${link.address}:${location.path} · 워크스페이스 서버`},
+          {label:'대상', value:`${location.explicitName ? location.explicitName+' · ' : ''}${link.address}:${location.path} · 워크스페이스 서버`},
+          ...(location.explicitName ? [{label:'이름',value:'이 허브에서만 사용하는 프로젝트 별칭'}] : []),
           {label:'실행', value:`${ENGINE_LABEL[engine]} · 이 허브에서 실행`},
           {label:'권한', value:command.mode === 'auto' ? '#auto는 권한을 부여하지 않습니다. 서버의 프로젝트 권한을 따릅니다' : '서버의 프로젝트 권한을 따릅니다'},
           {label:'할 일', value:command.body || '내용을 입력하세요'},
@@ -715,7 +717,8 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
         const key = previous?.payload === payload ? previous.key : workspaceOperationId();
         setDraft('drawer-start', {payload, key}, {empty:false});
         const result = await linkRequest<{id:string; name:string; thread:string}>(link.id, {
-          action:'startProject', path:location.path, engine, text:command.body, key
+          action:'startProject', path:location.path, engine, text:command.body, key,
+          ...(location.explicitName && {alias:location.explicitName})
         });
         if (getDraft<{key:string}>('drawer-start')?.key === key) setDraft('drawer-start', null, {empty:true});
         linksChanged();
@@ -760,7 +763,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
       <div className="cmp-body">
 
         <div className="drawer-editor">
-          <ComposeField imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || !!location || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
+          <ComposeField imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || (!!location && !location.explicitName) || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
             projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote} onFileUploadingChange={fileUploads.changed}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
               : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일\n워크스페이스는 사용자@서버:~/경로 #claude 할 일'} />

@@ -2034,3 +2034,16 @@ test('answer completion notifies only after acceptance and keeps the destination
  await module.answerOperation('skip',async()=>{});
  assert.equal(events.length,1);
 });
+
+test('워크스페이스 주소에서 명시한 프로젝트 이름과 SSH 계정을 구분한다',()=>{
+  assert.deepEqual(projectAddress.projectAddress('@주간보고:srv51:~/workspace-test #claude 확인'),{address:'srv51',path:'~/workspace-test',name:'주간보고',explicitName:'주간보고',message:'#claude 확인'});
+  assert.equal(projectAddress.projectAddress('@보고서:mhnam@srv51:~/workspace-test 질문')?.name,'보고서');
+  assert.equal(projectAddress.projectAddress('srv51:~/workspace-test 질문')?.explicitName,undefined);
+  assert.equal(projectAddress.projectAddress('@보고서:~/workspace-test 질문'),undefined);
+  assert.deepEqual(projectAddress.addressTarget('srv51',[],[],true),{legacy:true});
+  assert.ok('error' in projectAddress.addressTarget('srv51',[],[]));
+  const link={id:'workspace',address:'srv51',workspace:'server',fingerprint:'key',port:4450,connected:true,admin:true,projects:[]};
+  assert.deepEqual(projectAddress.addressTarget('srv51',[link],[],true),{link});
+  assert.deepEqual(projectAddress.addressTarget('another',[link],[],true),{legacy:true});
+  assert.equal(projectAddress.projectAddress('@보고서:/Users/test 질문'),undefined);
+});
