@@ -261,7 +261,11 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     await f.page.type(input,'다음 작업');
     await f.page.waitForSelector('.thread-head .draft-badge[aria-label="작성 중"]');
     assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
-    assert.equal(await f.page.$eval('.reply-tools .stop-btn + .primary',button=>button.textContent),'대기');
+    assert.ok(await f.page.$('.reply-tools .stop-btn + .primary[aria-label="대기"] svg.lucide-arrow-up-to-line'));
+    assert.ok(await f.page.$eval('.inline-reply .reply-shortcut',el=>{
+      const hint=el.getBoundingClientRect(),button=el.previousElementSibling.getBoundingClientRect();
+      return hint.width>0 && hint.top>=button.bottom && Math.abs(hint.left+hint.right-button.left-button.right)<1;
+    }));
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
     const before=await editorTop();

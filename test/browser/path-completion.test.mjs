@@ -133,7 +133,7 @@ test('composer completes project folders and body paths using the runner filesys
     // A model change alone is immediate on a running task. Ordinary text is queued.
     await editor.waitForSelector(button+'[aria-label="전송"] svg',{visible:true});
     await editor.keyboard.type('hello');
-    await editor.waitForFunction(selector=>document.querySelector(selector)?.textContent==='대기',{},button);
+    await editor.waitForSelector(button+'[aria-label="대기"] svg.lucide-arrow-up-to-line',{visible:true});
     const [posted]=await Promise.all([
      editor.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname.endsWith('/messages')),
      editor.click(button),

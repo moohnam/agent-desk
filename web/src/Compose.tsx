@@ -13,7 +13,7 @@ import { EditorInput, editorText, inputElement, type DeskInput } from './EditorI
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
-import { ArrowDown, ArrowUp, Paperclip, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpToLine, Paperclip, Square, X } from 'lucide-react';
 import { createPortal, flushSync } from 'react-dom';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from 'react';
 import {
@@ -840,8 +840,13 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
 
 // ── 스레드 입력창 ──
 
-function SubmitShortcut({ className }: { className?: string }) {
+function SubmitShortcut({ className, compact }: { className?: string; compact?: boolean }) {
   const enterSends = useEnterSends();
+  if (compact) {
+    const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+    const hint = enterSends ? 'Enter로 전송 · Shift+Enter로 줄바꿈' : modifier + ' Enter로 전송';
+    return <span className="reply-shortcut" title={hint} aria-label={hint}><kbd>{!enterSends && modifier}↵</kbd></span>;
+  }
   return <span className={className} aria-label={enterSends ? 'Enter로 전송 · Shift+Enter로 줄바꿈' : 'Command 또는 Control Enter로 전송'}>
     {!enterSends && <kbd>⌘</kbd>}<kbd>↵</kbd>{enterSends && <> · <kbd>⇧</kbd><kbd>↵</kbd> 줄바꿈</>}
   </span>;
@@ -855,13 +860,13 @@ export function ReplyComposer({ submitLabel, submitDisabled, onSendClick, onStop
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const fileUploads = useFileUploadBlock();
   const editor = <ComposeField {...input} onFileUploadingChange={fileUploads.changed} onSubmit={queuedShortcut => { if (!fileUploads.blocked()) input.onSubmit(queuedShortcut); }} completionSlot={completionSlot} mentions="refer" rows={2} />;
-  const iconSend = input.inlineReply && submitLabel === '전송';
+  const SubmitIcon = input.inlineReply && (submitLabel === '전송' ? ArrowUp : submitLabel === '대기' ? ArrowUpToLine : null);
   const tools = <div className="reply-tools">
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
-      <button className="btn primary" title={submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{iconSend ? <ArrowUp aria-hidden="true" /> : submitLabel}</button>
-      <SubmitShortcut />
+      <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}</button>
+      <SubmitShortcut compact={input.inlineReply} />
     </div>;
   if (!input.inlineReply) return <>{editor}{children}{tools}</>;
   return <>
