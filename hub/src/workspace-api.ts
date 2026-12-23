@@ -221,7 +221,7 @@ export function workspaceApi(hub: Hub, method: string, url: URL, body: Record<st
         }
         case 'POST /compose': {
           const b = body;
-          return reply(201, hub.compose(b.text, inputContext(b), b.note_only === true));
+          return reply(201, hub.compose(b.text, inputContext(b), b.note_only === true, b.new_task === true));
         }
         case 'GET /feed': {
           // A column's events (feedFilter); tool payloads come cut (feedEvent).

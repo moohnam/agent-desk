@@ -2080,3 +2080,28 @@ test('late aggregate counts preserve a newer workspace reconnect count', async (
     assert.equal(total?.tasks, 3);
   } finally { h.unmount(); }
 });
+
+test('new-work drawer previews and submits fresh work while preserving explicit task numbers', async()=>{
+ const h=hooks(), jsx=(type:any,props:any)=>({type,props});
+ let draft='@demo 새 요청';const sent:any[][]=[];
+ const projects=[{id:'p',name:'demo',root_path:'/tmp/demo'}];
+ const tasks=[{id:'old',project_id:'p',seq:1,title:'기존 작업',engine:'codex',status:'running',updated_at:'2026-12-23',permission_mode:'auto'}];
+ const settings={claude:{model:null,effort:null},codex:{model:null,effort:null},agy:{model:null,effort:null}};
+ const module=load('Compose.tsx',{
+  react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
+  './api.ts':{api:{compose:async(...args:any[])=>{sent.push(args);return{id:'new'};}}},'./workspace.ts':{},
+  './drafts.ts':{getDraft:(key:string)=>key==='drawer'?draft:undefined,setDraft:(key:string,value:string)=>{if(key==='drawer')draft=value;},useDraftSync(){}},
+  './files.ts':{},'./projects.ts':{rankProjects:()=>[]},'./skills.ts':{useSkills:()=>[]},'./settings.ts':{useSettings:()=>settings},'./Modal.tsx':{},'./queuedShortcut.ts':{},
+ },{},'\nexport {interpretNew};');
+ const preview=(text:string)=>module.interpretNew(text,projects,tasks,[],settings,[]);
+ const row=(view:any,label:string)=>view.rows.find((r:any)=>r.label===label)?.value??'';
+ assert.equal(row(preview(draft),'대상'),'@demo · 새 작업');
+ assert.match(row(preview(draft),'엔진'),/Claude.*기본/);
+ assert.match(row(preview('@demo#1 이어서'),'대상'),/@demo#1.*이어가기/);
+ assert.match(row(preview('@demo#1 이어서'),'엔진'),/Codex.*작업 유지/);
+ assert.equal(preview('@demo#2 없는 작업').ok,false);
+ const tree=h.render(()=>module.ComposeDrawer({projects,tasks,inputRef:{current:null},onClose(){},onSent(){}}));
+ await findField(tree).onSubmit();
+ assert.equal(sent.length,1);assert.equal(sent[0][0],'@demo 새 요청');assert.equal(sent[0][4],true);
+ h.unmount();
+});

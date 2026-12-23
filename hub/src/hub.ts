@@ -504,14 +504,14 @@ export class Hub extends DeskCore {
   }
 
   /**
-   * Handles the compose box: `@name` continues that project's latest task, `@name#N` its task N,
+   * With newTask, `@name` starts fresh; legacy callers continue the latest task. `@name#N` targets task N.
    * `@name:/path` defines the project and starts a new task there, `#new` starts a new task in the
    * project, `#auto`/`#ask` switch the permission mode from then on.
    * `#claude`/`#codex` picks the engine of a new task; naming another engine than the latest task's
    * starts a new task with it instead of continuing.
    */
-  compose(text: string, context: MessageContext = {}, noteOnly = false): TaskView {
-    return this.atomic(() => this.composeInner(text, context, noteOnly));
+  compose(text: string, context: MessageContext = {}, noteOnly = false, newTask = false): TaskView {
+    return this.atomic(() => this.composeInner(text, context, noteOnly, newTask));
   }
   noteReplyTarget(text: string) {
     if (/^\s*#note(?=\s|$)/.test(text)) return undefined;
@@ -521,7 +521,7 @@ export class Hub extends DeskCore {
     const task = project && this.store.taskBySeq(project.id, mention.no);
     if (task?.kind === 'note') return { task, text: target.text.replace(/^[ \t]/, '') };
   }
-  private composeInner(text: string, context: MessageContext, noteOnly: boolean): TaskView {
+  private composeInner(text: string, context: MessageContext, noteOnly: boolean, newTask: boolean): TaskView {
     const target = this.noteReplyTarget(text);
     if (target) return this.taskView(this.store.getTask(this.sendMessage(target.task.id, target.text, false, undefined, context, {noteOnly}))!);
     if (noteOnly) throw new HttpError(409, '메모 작업을 선택해 주세요');
@@ -568,7 +568,7 @@ export class Hub extends DeskCore {
       return view;
     }
     if (!project) throw new HttpError(404, `등록되지 않은 프로젝트입니다: @${mention.name}. @${mention.name}:/경로로 정의하세요`);
-    if (c.delivery === 'new') return this.createTask(project.id, '', text, c.mode, undefined, true, context);
+    if (c.delivery === 'new' || (newTask && !mention.no)) return this.createTask(project.id, '', text, c.mode, undefined, true, context);
     if (mention.no) {
       const task = this.store.taskBySeq(project.id, mention.no);
       if (!task) throw new HttpError(404, `@${project.name}#${mention.no} 작업이 없습니다`);

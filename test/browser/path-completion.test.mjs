@@ -87,6 +87,30 @@ test('composer completes project folders and body paths using the runner filesys
    assert.equal(await draft(),'@측정#1 ');
    await fill('');
   });
+  await t.test('i opens fresh work for a project and preserves an explicit task destination',async()=>{
+   const context=await browser.createBrowserContext();
+   try{
+    const editor=await context.newPage();editor.setDefaultTimeout(8000);
+    await editor.setRequestInterception(true);
+    editor.on('request',request=>{
+     if(new URL(request.url()).pathname==='/api/compose' && request.method()==='POST')
+      void request.respond({status:409,contentType:'application/json',body:JSON.stringify({error:'검증용 전송 중단'})});
+     else void request.continue();
+    });
+    await editor.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+    await editor.waitForSelector('[data-post]');await editor.keyboard.press('i');await editor.waitForSelector('.compose textarea');
+    for(const [text,expected] of [['@측정 새 요청','@측정 · 새 작업'],['@측정#1 이어서','@측정#1 › “측정 작업 0” 이어가기']]){
+     await editor.$eval('.compose textarea',(el,text)=>{
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,text);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+     },text);
+     await editor.waitForFunction(expected=>[...document.querySelectorAll('.compose .preview dt')].find(el=>el.textContent==='대상')?.nextElementSibling?.textContent===expected,{},expected);
+     const [posted]=await Promise.all([editor.waitForRequest(req=>new URL(req.url()).pathname==='/api/compose'),editor.click('.compose .cmp-actions .primary')]);
+     assert.equal(JSON.parse(posted.postData()).text,text);assert.equal(JSON.parse(posted.postData()).new_task,true);
+     await editor.waitForFunction(()=>!document.querySelector('.compose .cmp-actions .primary')?.disabled);
+    }
+   }finally{await context.close();}
+  });
   await t.test('the selected shared workspace supplies model tags for a new project with an unqualified path',async()=>{
    const context=await browser.createBrowserContext();
    try{
@@ -119,6 +143,7 @@ test('composer completes project folders and body paths using the runner filesys
     ]);
     assert.equal(new URL(posted.url()).pathname,'/api/workspaces/shared/compose');
     assert.equal(JSON.parse(posted.postData()).text,draft);
+    assert.equal(JSON.parse(posted.postData()).new_task,true);
    }finally{await context.close();}
   });
   await t.test('a shared task reply completes and applies only models from its own runner',async()=>{

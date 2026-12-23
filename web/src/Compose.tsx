@@ -607,11 +607,7 @@ function interpretNew(text: string, projects: Project[], tasks: TaskView[], skil
     rows.push(continuing ? { label: '대상', value: `@${project.name}#${continuing.seq} › “${continuing.title}” 이어가기` }
       : { label: '대상', value: `@${project.name}#${c.mention.no} 작업이 없습니다`, tone: 'bad' });
   } else {
-    continuing = tasks.filter((t) => t.project_id === project.id && t.kind !== 'note').sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-    // Naming another engine than the latest task's starts a new task (hub.compose).
-    const want = wantedEngine(c);
-    if (continuing && want && want !== (continuing.engine ?? DEFAULT_ENGINE)) continuing = undefined;
-    rows.push({ label: '대상', value: continuing ? `@${project.name}#${continuing.seq} › “${continuing.title}” 이어가기` : `@${project.name} · 새 작업` });
+    rows.push({ label: '대상', value: `@${project.name} · 새 작업` });
   }
   rows.push({ label: '엔진', value: continuing ? `${engineName(continuing.engine)} (작업 유지)`
     : c.engine ? `${ENGINE_LABEL[c.engine]} (태그)` : c.model ? `${ENGINE_LABEL[modelEngine(c.model)]} (#${c.model} 모델)`
@@ -675,7 +671,7 @@ function useAddressTarget(address?: string, named=false) {
   return result?.address === address && result?.named === named ? result?.target : undefined;
 }
 
-/** Left drawer for new work: `@project` continues its last task, `@name:/path` starts a project. */
+/** New work starts a fresh task unless an existing task number is addressed explicitly. */
 export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: allTasks, inputRef, onClose, onSent, noteAttachment, onClearNoteAttachment }: {
   sharedProjects?:import('react').ReactNode; projects: Project[]; tasks: TaskView[]; inputRef: RefObject<DeskInput | null>;
   onClose: () => void; onSent: (task: TaskView) => void;
@@ -780,7 +776,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
         return;
       }
       const task = await api.compose(withImages(composeText,attached), source,
-        noteAttachment ? [noteAttachment] : undefined, hint.noteOnly);
+        noteAttachment ? [noteAttachment] : undefined, hint.noteOnly, true);
       removeImages('drawer',attached.map(image => image.id));
       if (noteAttachment) onClearNoteAttachment?.(noteAttachment);
       // onSent closes the drawer in the same render, before the effect would see the empty text.
@@ -843,14 +839,14 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
         </div>
         <div className="examples">
           <span className="lbl">예시 넣기</span>
-          {recent && <button onClick={() => example(`@${recent} 이어서 테스트를 돌리고 결과를 정리해줘`)}>@{recent} 이어서 테스트를 돌리고…</button>}
+          {recent && <button onClick={() => example(`@${recent} 테스트를 돌리고 결과를 정리해줘`)}>@{recent} 테스트를 돌리고…</button>}
           <button onClick={() => example('@demo:/tmp/demo 간단한 README를 써줘')}>@demo:/tmp/demo 간단한 README를…</button>
           {recent && <button onClick={() => example(`@${recent} #auto 린트 오류를 모두 고쳐줘`)}>@{recent} #auto 린트 오류를…</button>}
           {recent && !noteAttachment && <button onClick={() => example(`@${recent} #note 회의 메모`)}>@{recent} #note 회의 메모</button>}
         </div>
         <div className="syntax">
           <span className="lbl">문법</span>
-          <code>@프로젝트</code><span>그 프로젝트의 최근 에이전트 작업 이어가기</span>
+          <code>@프로젝트</code><span>그 프로젝트에서 새 작업 시작</span>
           <code>@프로젝트#2</code><span>그 프로젝트의 2번 작업 이어가기</span>
           <code>@프로젝트 #note 제목</code><span>프로젝트에 메모 만들기</span>
           <code>#new</code><span>같은 프로젝트에서 새 작업 시작 (이전 대화 없이)</span>

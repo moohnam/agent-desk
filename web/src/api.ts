@@ -415,8 +415,8 @@ export const api = {
   },
   renameProject: (id: string, name: string) => call<Project>('PATCH', `/projects/${id}`, { name }),
   createProject: (name: string, root_path: string) => call<Project>('POST', '/projects', { name, root_path }),
-  compose: (text: string, source?: string, noteContext?: NoteContext, noteOnly?: boolean) =>
-    call<TaskView>('POST', '/compose', { text, note_context: noteContext, note_only: noteOnly }, undefined, composeSource(text, projects, source), undefined, source === ''),
+  compose: (text: string, source?: string, noteContext?: NoteContext, noteOnly?: boolean, newTask?: boolean) =>
+    call<TaskView>('POST', '/compose', { text, note_context: noteContext, note_only: noteOnly, new_task: newTask }, undefined, composeSource(text, projects, source), undefined, source === ''),
   createTask: (project_id: string, title: string, prompt: string) =>
     call<TaskView>('POST', '/tasks', { project_id, title, prompt }),
   /** Returns the task that got the message: a new one for #new or #fork. */
