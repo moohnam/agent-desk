@@ -57,6 +57,10 @@ async function fixture(message){
      if(req.method==='PUT'){cache.renew(input.id);body={ok:true}}
      if(req.method==='DELETE'){state.released.push(input.id);await cache.release(input.id);body={ok:true}}
     }
+    if(url.pathname==='/api/library/archive' && req.method==='POST'){
+     const {bytes,name}=await cache.archiveSource(input.id,'fixture');
+     state.archived={name,text:bytes.toString()};body={id:7};
+    }
     if(url.pathname==='/api/preview/text')body=await cache.textPage(input.id,input.before,'fixture');
     if(url.pathname==='/api/preview/interactive'){state.activations++;body=await cache.interactive(input.id,input.version,'fixture')}
     if(url.pathname==="/api/updates")body={...body,targets:[]};
@@ -150,11 +154,21 @@ test('HTML execution stops displaying offscreen and requires renewed consent aft
   await page.waitForSelector('.document-interactive iframe');
   frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
   const tab=await browser.newPage();await tab.goto(f.origin,{waitUntil:'domcontentloaded'});
-  await page.waitForFunction(()=>document.hidden&&!document.querySelector('.document-interactive iframe'));
+  // Headless Shell has no tab strip. Exercise Chrome's real visibility transition
+  // via its page lifecycle, without overriding document.hidden or DOM events.
+  const shell=process.env.CHROME_BIN?.includes('chrome-headless-shell');
+  if(shell && !await page.evaluate(()=>document.hidden)){
+    const client=await page.createCDPSession();
+    await client.send('Page.setWebLifecycleState',{state:'frozen'});
+    await client.send('Page.setWebLifecycleState',{state:'active'});
+    await client.detach();
+  }
+  await page.waitForFunction(()=>document.hidden&&!document.querySelector('.document-interactive iframe'),{polling:100});
   await tab.evaluate(()=>localStorage.removeItem('agent-desk.document-script.v2:'+JSON.stringify(['t0','report.html'])));
   await page.waitForSelector('.document-card > iframe');
   assert.equal(await page.$('.document-interactive'),null);
   await page.bringToFront();
+  if(shell)await page.emulateFocusedPage(true);
   await page.click('[aria-label="이 문서에서 JS 실행"]');await page.click('[aria-label="문서 JS 실행 확인"] .primary');
   await page.waitForSelector('.document-interactive iframe');
   frame=await frameOf(page);await frame.waitForFunction(()=>window.inlineRan===true);
@@ -1444,9 +1458,26 @@ test('pinned pane expands in place and restores the split on Escape', async()=>{
   };
   await checkComposer();
   await page.waitForSelector(expand,{visible:true});
+  // Open the composer before the pending return-to-feed frame can run.
+  await page.evaluate(()=>{
+    const raf=window.requestAnimationFrame.bind(window),pending=[];
+    window.requestAnimationFrame=callback=>-pending.push(callback);
+    window.releaseFrames=()=>new Promise(resolve=>{
+      window.requestAnimationFrame=raf;
+      pending.forEach(fn=>raf(fn));
+      raf(()=>raf(resolve));
+    });
+  });
   await page.keyboard.press('Escape');
-  await page.waitForSelector('.thread-references',{hidden:true});
-  await checkComposer();
+  await page.waitForFunction(()=>!document.querySelector('.thread-references')?.checkVisibility({visibilityProperty:true}),{polling:20});
+  await page.keyboard.press('i');
+  await page.waitForFunction(()=>document.activeElement.closest('.compose'),{polling:20});
+  await page.evaluate(()=>window.releaseFrames());
+  assert.ok(await page.evaluate(()=>{
+    const el=document.activeElement,r=el.getBoundingClientRect();
+    return !!el.closest('.compose') && !!document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.compose');
+  }));
+  await page.keyboard.press('Escape');
  }finally{await browser?.close();await f.close()}
 });
 
@@ -1478,6 +1509,26 @@ test('pinned documents follow content overflow and navigate in card order', asyn
  }finally{await browser?.close();await f.close()}
 });
 
+test('archiving a nested Markdown link saves the target, not the pinned parent',async()=>{
+ const f=await fixture();let browser;
+ try {
+  f.state.texts['docs/parent.md']='[대상](child.md)';
+  f.state.texts['docs/child.md']='링크 대상 원문';
+  f.state.filePath={path:'/tmp/docs/child.md',canReveal:true};
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'docs/parent.md'}})));
+  await page.locator('.document-card .md a.local-link').click({button:'right'});
+  await Promise.all([
+    page.waitForResponse(r=>r.url().endsWith('/api/library/archive')),
+    page.locator('[role=menuitem]::-p-text(보관)').click()
+  ]);
+  assert.deepEqual(f.state.archived,{name:'child.md',text:'링크 대상 원문'});
+ }finally{await browser?.close();await f.close()}
+});
+
 test('pinned card menus move, reveal and unpin the clicked item and preserve file actions',async()=>{
  const f=await fixture('테스트 대화');let browser;
  try {
@@ -1505,11 +1556,14 @@ test('pinned card menus move, reveal and unpin the clicked item and preserve fil
   await page.waitForSelector(file+' .md');
   await open(file+' .md');
   assert.deepEqual(await disabled(),['위로 이동','아래로 이동']);
-  await page.keyboard.press('Escape');await page.waitForSelector(menu,{hidden:true});
+  f.state.texts['read.md']='아직 열지 않은 최신 버전';
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/library/archive')),pick('보관')]);
+  assert.deepEqual(f.state.archived,{name:'read.md',text:'문서 내용'});
   f.state.filePath={path:'/tmp/read.md',canReveal:true};
   const pathMenu='[role=menu][aria-label="파일 링크"]';
   await open(file+' .reference-tools a',pathMenu);
   await page.waitForFunction(sel=>document.querySelector(sel)?.textContent.includes('Finder에서 보기'),{},pathMenu);
+  assert.match(await page.$eval(pathMenu,el=>el.textContent),/보관/);
   await page.keyboard.press('End');
   await page.waitForFunction(sel=>{
    const menu=document.querySelector(sel), item=document.activeElement;

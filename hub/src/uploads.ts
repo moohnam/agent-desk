@@ -17,6 +17,9 @@ function safeName(raw: string): string {
   return (name || 'file').slice(-120);
 }
 
+const inFlight=new Set<string>();
+export const uploading=(path:string)=>inFlight.has(path);
+
 /** Writes `source` to `dir/YYYY-MM-DD/<random>-<name>`, at most MAX_UPLOAD bytes; returns the path. */
 async function store(source: AsyncIterable<Uint8Array>, dir: string, rawName: string, onTooBig?: () => void): Promise<string> {
   const day = new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD, local time
@@ -24,6 +27,7 @@ async function store(source: AsyncIterable<Uint8Array>, dir: string, rawName: st
   await mkdir(folder, { recursive: true });
   const path = join(folder, `${randomBytes(4).toString('hex')}-${safeName(rawName)}`);
   let size = 0;
+  inFlight.add(path);
   try {
     await pipeline(source, async function* (chunks) {
       for await (const c of chunks) {
@@ -36,7 +40,7 @@ async function store(source: AsyncIterable<Uint8Array>, dir: string, rawName: st
     await unlink(path).catch(() => {});
     if (size > MAX_UPLOAD) onTooBig?.();
     throw err;
-  }
+  } finally { inFlight.delete(path); }
   if (size === 0) {
     await unlink(path).catch(() => {});
     throw new HttpError(400, '빈 파일입니다');

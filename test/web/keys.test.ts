@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { holdsImeEscape, nextMineIndex, nextTaskIndex, nextUserIndex, onResponseQueueKey, releaseImeEscape, replyTaskId, startEscapeStroke } from '../../web/src/keys.ts';
+import { listenForDeckKeys, type DeckHandlers, holdsImeEscape, nextMineIndex, nextTaskIndex, nextUserIndex, onResponseQueueKey, releaseImeEscape, replyTaskId, startEscapeStroke } from '../../web/src/keys.ts';
 import type { Approval, Post } from '../../web/src/types.ts';
 
 /** Posts from a spec like 'a:u a:x b:x b:u': task letter and kind (u: the user's, else the agent's). */
@@ -104,4 +104,19 @@ test('queue y/n never approve questions or workspace requests, while Enter opens
     assert.ok(hints.every(message => message.includes('Enter')));
     assert.deepEqual(opened, [item]);
   }
+});
+
+test('deck listeners act on the last committed target and detach cleanly on remount',()=>{
+  const target=new EventTarget();
+  const seen:string[]=[];
+  const state=(id:string)=>({onKey:()=>seen.push(id),onDocumentKey:()=>seen.push('doc-'+id)});
+  const handlers:{current:DeckHandlers|null}={current:state('A')};
+  const mount=()=>listenForDeckKeys(target as Window,handlers);
+  const send=()=>{target.dispatchEvent(new Event('keydown'));target.dispatchEvent(new Event('message'));};
+  const stop=mount();
+  const next=state('B');
+  send();handlers.current=next;send();
+  stop();send();
+  handlers.current=state('C');const cleanup=mount();send();cleanup();
+  assert.deepEqual(seen,['A','doc-A','B','doc-B','C','doc-C']);
 });

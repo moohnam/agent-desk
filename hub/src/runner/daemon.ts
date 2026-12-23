@@ -8,6 +8,7 @@ import { hostname } from 'node:os';
 import { config, recordDeskPortDefaults } from '../config.ts';
 import { registerRuntimeControl, sessionBlockers } from '../runtime-control.ts';
 import { PROTOCOL_VERSION, checkHubToRunner, type RunnerToHub } from '../../../shared/protocol.ts';
+import { LocalOutputJournal } from './local-output-journal.ts';
 import { LocalRunnerOutbox } from './local-outbox.ts';
 import { Runner } from './runner.ts';
 import { RUNNER_HOST, RUNNER_PORT, isRunnerOutput, readLines, runnerToken, sameToken, wireSequence, writeLine } from './wire.ts';
@@ -17,28 +18,55 @@ const PID_FILE = config.runner.pidFile;
 interface HubLink { socket: Socket; confirmOutput: boolean; sentThrough: number; refreshHelloPending: boolean }
 let hub: HubLink | null = null;
 let stopping = false;
-const outbox = new LocalRunnerOutbox();
-const outputStream = randomUUID();
+let drainedSessions=false;
+let outbox = new LocalRunnerOutbox();
+let journal: LocalOutputJournal;
+const processId=randomUUID();
+let saveTimer:NodeJS.Timeout|undefined;
+let saveFailed=false;
+function schedule(delay=20){
+  saveTimer??=setTimeout(()=>{saveTimer=undefined;persist();},delay);
+}
+function persist(){
+  clearTimeout(saveTimer);saveTimer=undefined;
+  try {
+    outbox.commit();
+    saveFailed=false;
+  }catch{
+    if(!saveFailed) console.error('로컬 러너 출력을 디스크에 기록하지 못했습니다. 저장 공간과 권한을 확인하세요.');
+    saveFailed=true;
+    schedule(1000);
+    return false;
+  }
+  if(hub)flush(hub);
+  return true;
+}
 let lastDropWarning = -Infinity;
 
 const runner = new Runner(`local-${hostname()}`, emit, { mcp: { url: `http://127.0.0.1:${config.port}/mcp` } });
 
 function emit(m: RunnerToHub) {
   const link = hub?.socket.destroyed ? null : hub;
-  if (link && !link.socket.writableNeedDrain && (!link.confirmOutput || !isRunnerOutput(m))) {
+  const output=isRunnerOutput(m);
+  if (!link && m.type === 'usage') return;
+  // Neither an end-of-turn signal nor an approval may overtake a staged answer.
+  if(!output && outbox.pendingBytes)persist();
+  if (link && !saveFailed && !link.socket.writableNeedDrain && (!link.confirmOutput || !output)) {
     writeLine(link.socket, m);
     return;
   }
-  if (!link && m.type === 'usage') return;
-  const { entry, dropped } = outbox.enqueue(m);
-  if (dropped && Date.now() - lastDropWarning >= 60_000) {
-    lastDropWarning = Date.now();
-    console.warn('로컬 러너 전송 대기열이 가득 차 일부 메시지를 보관하지 못했습니다.');
+  const { dropped } = outbox.enqueue(m);
+  if(dropped){
+    if(output && link && !link.socket.writableNeedDrain)
+      writeLine(link.socket,{type:'event',sessionId:m.sessionId,event:{kind:'status',state:'warning',detail:{message:'러너 저장 한도를 넘어 출력 일부를 보관하지 못했습니다.'}}});
+    if(Date.now()-lastDropWarning>=60_000){
+      lastDropWarning=Date.now();
+      console.error('로컬 러너 출력 저장 한도를 넘어 새 기록을 보존하지 못했습니다.');
+    }
+    return;
   }
-  if (link && !link.socket.writableNeedDrain) {
-    outbox.send(entry, link.confirmOutput, line => link.socket.write(line));
-    link.sentThrough = entry.sequence;
-  }
+  if(output && m.type==='event' && m.event.kind!=='status' && outbox.pendingBytes<256*1024)schedule();
+  else persist();
 }
 
 runner.startModelRefresh(() => {
@@ -82,44 +110,58 @@ const server = createServer((socket) => {
     const ack = m as { type?: string; sequence?: unknown } | null;
     if (ack?.type === 'output_ack') {
       if (hub?.socket === socket && hub.confirmOutput && wireSequence(ack.sequence) && ack.sequence <= hub.sentThrough)
-        outbox.acknowledge(ack.sequence);
+        { outbox.acknowledge(ack.sequence); schedule(); }
       return;
     }
-    if (stopping) return;
+    if (stopping || hub?.socket !== socket) return;
     const cmd = checkHubToRunner(m);
     if (typeof cmd === 'string') { console.error('허브 명령의 형식이 잘못되었습니다.'); return; }
+    if((saveFailed||outbox.full)&&(cmd.type==='start'||cmd.type==='send')){
+      writeLine(socket,{type:'event',sessionId:cmd.sessionId,event:{kind:'status',state:'error',detail:{message:'러너 출력 기록이 밀려 실행을 보류했습니다. 저장 공간과 연결을 확인한 뒤 다시 보내세요.'}}});
+      return;
+    }
     runner.handle(cmd, cmd.type === 'start' && cmd.ipv6DeskMcpUrl ? { url: cmd.ipv6DeskMcpUrl } : undefined);
   });
   const drop = () => { clearTimeout(timer); if (hub?.socket === socket) hub = null; };
   socket.on('close', drop);
   socket.on('error', drop);
-  socket.on('drain', () => { if (hub?.socket === socket) flush(hub); });
+  socket.on('drain', () => { if (hub?.socket === socket) persist(); });
 });
 
 /** Makes `socket` the hub's connection: one hub at a time, so it replaces a stale one. */
 function adopt(socket: Socket, confirmOutput: boolean) {
+  if(!confirmOutput && outbox.hasUnconfirmedOutput()){
+    console.error('미전달 출력이 남아 있습니다. 저장 확인을 지원하는 허브로 연결하세요.');
+    socket.destroy();return;
+  }
   hub?.socket.destroy();
   const link = hub = { socket, confirmOutput, sentThrough: 0, refreshHelloPending: false };
   writeLine(socket, hello(link));
-  flush(link);
+  persist();
 }
 
-function hello(link: HubLink): RunnerToHub {
+function hello(link: HubLink): RunnerToHub & {processId:string} {
   return {
     type: 'hello', runnerId: runner.id, host: hostname(), capabilities: { ...runner.capabilities, ipv6Mcp: true }, sessions: runner.snapshot(),
-    protocolVersion: PROTOCOL_VERSION, ...(link.confirmOutput && { outputStream }),
+    protocolVersion: PROTOCOL_VERSION, processId, ...(link.confirmOutput && { outputStream:journal.stream }),
   };
 }
 
 function flush(link: HubLink) {
   const { socket } = link;
-  if (socket.destroyed || socket.writableNeedDrain) return;
+  if (socket.destroyed || socket.writableNeedDrain || saveFailed) return;
+  // A legacy socket can have become backpressured since adopt(). Once an output
+  // is journalled it cannot be delivered over that connection without an ACK.
+  if(!link.confirmOutput && outbox.hasUnconfirmedOutput()){
+    socket.destroy();
+    return;
+  }
   link.sentThrough = outbox.flush(link.confirmOutput, line => socket.write(line), link.sentThrough);
   if (!socket.writableNeedDrain && !stopping && link.refreshHelloPending) {
     link.refreshHelloPending = false;
     writeLine(socket, hello(link));
   }
-  if (stopping && !socket.writableNeedDrain && !socket.writableEnded) socket.end(() => socket.destroy());
+  if (drainedSessions && !socket.writableNeedDrain && !socket.writableEnded) socket.end(() => socket.destroy());
 }
 
 server.on('error', (err: NodeJS.ErrnoException) => {
@@ -128,6 +170,8 @@ server.on('error', (err: NodeJS.ErrnoException) => {
   process.exit(err.code === 'EADDRINUSE' ? 0 : 1);
 });
 server.listen(RUNNER_PORT, RUNNER_HOST, () => {
+  journal=new LocalOutputJournal(PID_FILE+'.output.db');
+  outbox=new LocalRunnerOutbox(undefined,undefined,journal);
   writeFileSync(PID_FILE, String(process.pid));
   console.log(`agent-desk runner ${runner.id} listening on ${RUNNER_HOST}:${RUNNER_PORT} (pid ${process.pid})`);
 });
@@ -135,9 +179,14 @@ function stop() {
   if (stopping) return;
   stopping = true;
   runner.shutdown();
+  drainedSessions=true;
   // Let the hub receive queued shutdown events before closing its connection.
-  if (hub) flush(hub);
-  server.close(() => process.exit(0));
+  if(!persist())hub?.socket.destroy();
+  server.close(() => {
+    try{outbox.commit();}catch{console.error('종료 전에 일부 출력을 저장하지 못했습니다.');}
+    journal?.close();
+    process.exit(0);
+  });
 }
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);

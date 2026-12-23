@@ -972,10 +972,13 @@ export function ReplyBox({ task, projects, tasks, inputRef, onError, onSend, onE
     const r = reservation ? await send(withImages(reservation.text,attached), attempt) : await send(withImages(text,attached));
     if (!r) { if (request !== null) shortcut.current.finish(request); return; }
     removeImages(draftKey,attached.map(image => image.id));
-    // Clearing a delivered attachment is not a new edit: preserve the repeat-to-send shortcut.
-    lastImageSet.current = draftImages(draftKey).map(image => image.id).join(',');
+    // A second window may add an image without blurring this editor. Only a
+    // genuinely empty remainder can repeat the previous queue shortcut.
+    const remaining = draftImages(draftKey);
+    if (remaining.length) edited();
+    lastImageSet.current = remaining.map(image => image.id).join(',');
     // A closed box can clear its own draft, but must not erase one written after re-entering it.
-    if (!draftImages(draftKey).length && revision.current === unchanged && (mounted.current || getDraft(draftKey) === submittedDraft)) {
+    if (!remaining.length && revision.current === unchanged && (mounted.current || getDraft(draftKey) === submittedDraft)) {
       setDraft(draftKey, null, { empty: true });
       scheduledAttempt.current = undefined;
       setText('');

@@ -1,7 +1,7 @@
 import { imeKey } from './keys.ts';
 import { Save, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { suggestSearch, type SearchOption } from './search.ts';
+import { suggestSearch, type LibraryOrigin, type SearchOption } from './search.ts';
 import type { Project, TaskView } from './types.ts';
 
 /** The text query's syntax (shared/search-query.ts), shown on the field. */
@@ -11,17 +11,17 @@ const SEARCH_SYNTAX = "본문 검색 (fzf 문법) · abc 또는 \"a b\": 그대�
  * The search panel's head: a query field with `#key:value` completion, the match count, and
  * buttons to keep the search as a column or close it.
  */
-export function SearchHead({ value, onChange, inputRef, projects, tasks, count, unknown, onDone, onClose, onSave, plain }: {
+export function SearchHead({ value, onChange, inputRef, projects, tasks, count, unknown, onDone, onClose, onSave, plain, library }: {
   value: string; onChange: (v: string) => void; inputRef: RefObject<HTMLInputElement | null>;
   projects: Project[]; tasks: TaskView[]; count: string; unknown: string[];
   /** Enter with no completion open: leave the field for the results. */
-  onDone: () => void; onClose: () => void; onSave?: () => void; plain?: boolean;
+  onDone: () => void; onClose: () => void; onSave?: () => void; plain?: boolean; library?: LibraryOrigin[];
 }) {
   const [caret, setCaret] = useState(value.length);
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const list = useRef<HTMLDivElement>(null);
-  const sug = useMemo(() => plain ? null : suggestSearch(value, caret, projects, tasks), [value, caret, projects, tasks, plain]);
+  const sug = useMemo(() => plain ? null : suggestSearch(value, caret, projects, tasks, library), [value, caret, projects, tasks, plain, library]);
   const open = !dismissed && !!sug?.items.length;
   const cur = Math.min(index, (sug?.items.length ?? 1) - 1);
 
@@ -46,7 +46,7 @@ export function SearchHead({ value, onChange, inputRef, projects, tasks, count, 
         <span className="search-icon" aria-hidden>⌕</span>
         <div className="search-field">
           <input ref={inputRef} className="input" value={value} spellCheck={false} autoComplete="off"
-            aria-label={plain ? '채널 검색' : '검색어'} placeholder={plain ? '이 채널의 제목·본문 검색' : '검색어 · #project: #status: #kind: #task:'}
+            aria-label={plain ? '채널 검색' : '검색어'} placeholder={plain ? '이 채널의 제목·본문 검색' : library ? '검색어 · #project: #task:' : '검색어 · #project: #status: #kind: #task:'}
             title={plain ? undefined : SEARCH_SYNTAX}
             onChange={(e) => { onChange(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); setDismissed(false); }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}

@@ -94,3 +94,21 @@ export function nextMineIndex(posts: Post[], cur: number, dir: 1 | -1): number |
   while (i >= 0 && i < posts.length && !landing(i)) i += dir;
   return i >= 0 && i < posts.length ? i : null;
 }
+
+export type DeckHandlers = {
+  onKey: (event: KeyboardEvent) => void;
+  onDocumentKey: (event: MessageEvent) => void;
+};
+
+/** Subscribe once per mount. Layout effects publish the latest committed selection. */
+export function listenForDeckKeys(target:Window, handlers:{current:DeckHandlers|null}) {
+  const key=(event:KeyboardEvent)=>handlers.current?.onKey(event);
+  const message=(event:MessageEvent)=>handlers.current?.onDocumentKey(event);
+  target.addEventListener('keydown',key);
+  target.addEventListener('message',message);
+  return ()=>{
+    handlers.current=null;
+    target.removeEventListener('keydown',key);
+    target.removeEventListener('message',message);
+  };
+}

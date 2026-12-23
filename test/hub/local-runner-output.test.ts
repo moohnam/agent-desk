@@ -117,3 +117,38 @@ test('local output and its receipt roll back together and survive an authority r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('durable output replay after a hostname change keeps the same deduplication key', {timeout:5000}, async t=>{
+  const {RunnerClient}=await import('../../hub/src/runner/client.ts');
+  const {createServer}=await import('node:net');
+  const {once}=await import('node:events');
+  const {randomUUID}=await import('node:crypto');
+  const {PROTOCOL_VERSION}=await import('../../shared/protocol.ts');
+  const stream=randomUUID();
+  const store=new Store(':memory:');
+  const accepted:boolean[]=[];
+  const server=createServer(socket=>{
+    socket.on('error',()=>{});
+    socket.once('data',()=>{
+      for(const host of ['old','new']){
+        socket.write(JSON.stringify({type:'hello',runnerId:'local-'+host,host,capabilities:{engines:[]},sessions:[],protocolVersion:PROTOCOL_VERSION,outputStream:stream,processId:randomUUID()})+'\n');
+        socket.write(JSON.stringify({type:'output',sequence:1,message:output('retained')})+'\n');
+      }
+    });
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const address=server.address();
+  assert.ok(address&&typeof address==='object');
+  const done=Promise.withResolvers<void>();
+  const client=new RunnerClient((_m,r)=>{
+    if(r){
+      accepted.push(store.rememberLocalOutput(r.runnerId,r.stream,r.sequence));
+      if(accepted.length===2)done.resolve();
+    }
+  },undefined,{host:'127.0.0.1',port:address.port,token:()=>'local',spawnIfMissing:false});
+  t.after(()=>{client.close();server.close();store.database.close();});
+  await done.promise;
+  assert.equal(client.id,'local-new');
+  assert.deepEqual(accepted,[true,false]);
+});

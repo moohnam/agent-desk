@@ -479,7 +479,7 @@ test('a late rename response preserves SSE metadata and cannot reverse an ABA ti
   const render = () => h.render(() => module.useHub());
   await render().refresh();
   const latest = { ...task, status: 'waiting', updated_at: 'newer', pending_questions: 1 };
-  streams[0].onmessage({ data: JSON.stringify({ type: 'task', task: latest }) });
+  streams[0].onmessage({ data: { type: 'task', task: latest } });
   await new Promise(resolve => setTimeout(resolve, 70));
   render().updateTaskTitle('task', '바꾼 제목', 1);
   const updated = render().tasks.get('task');
@@ -490,7 +490,7 @@ test('a late rename response preserves SSE metadata and cannot reverse an ABA ti
   assert.equal(remembered.at(-1).task.status, 'waiting');
   assert.equal(remembered.at(-1).task.title, '바꾼 제목');
   const otherHub = { ...latest, title: '기존 제목', title_revision: 2, updated_at: 'newest' };
-  streams[0].onmessage({ data: JSON.stringify({ type: 'task', task: otherHub }) });
+  streams[0].onmessage({ data: { type: 'task', task: otherHub } });
   await new Promise(resolve => setTimeout(resolve, 70));
   const cacheCount = remembered.length;
   render().updateTaskTitle('task', '바꾼 제목', 1);
@@ -808,8 +808,8 @@ test('approval and question SSE updates survive delayed workspace snapshots',asy
    setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},
  });
  h.render(()=>module.useHub());streams[0].onopen();await new Promise(r=>setTimeout(r,0));
- streams[0].onmessage({data:JSON.stringify({type:'runner',connected:true})});
- for(const [type,value] of [['approval',request('old','allowed')],['approval',request('new','pending')],['question',request('old','answered')],['question',request('new','pending')]] as const)streams[0].onmessage({data:JSON.stringify({type,[type]:value})});
+ streams[0].onmessage({data:{type:'runner',connected:true}});
+ for(const [type,value] of [['approval',request('old','allowed')],['approval',request('new','pending')],['question',request('old','answered')],['question',request('new','pending')]] as const)streams[0].onmessage({data:{type,[type]:value}});
  await new Promise(r=>setTimeout(r,0));let result=h.render(()=>module.useHub());assert.deepEqual([...result.approvals.keys()],['new']);assert.deepEqual([...result.questions.keys()],['new']);
  finish([]);await new Promise(r=>setTimeout(r,0));result=h.render(()=>module.useHub());assert.deepEqual([...result.approvals.keys()],['new']);assert.deepEqual([...result.questions.keys()],['new']);h.unmount();
 });
@@ -832,7 +832,7 @@ test('an empty shared project deleted during a delayed workspace read does not r
   try {
     h.render(() => module.useHub()); streams[0].onopen();
     await new Promise(resolve => setTimeout(resolve, 0));
-    streams[0].onmessage({ data: JSON.stringify({ type: 'removed', taskIds: [], projectIds: [project.id] }) });
+    streams[0].onmessage({ data: { type: 'removed', taskIds: [], projectIds: [project.id] } });
     await new Promise(resolve => setTimeout(resolve, 65));
     finish([]); await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(h.render(() => module.useHub()).projects.length, 0);
@@ -871,11 +871,11 @@ test('a project column receives the first event of a task created in the same SS
     render();
     await Promise.resolve();
     batches.length = 0;
-    streams[0].onmessage({ data: JSON.stringify({ type: 'event', event }) });
+    streams[0].onmessage({ data: { type: 'event', event } });
     const whole = { ...event, id: 13002, payload: { text: 'whole' } };
-    streams[0].onmessage({ data: JSON.stringify({ type: 'event', event: { ...whole, payload: { text: 'cut', clipped: true } } }) });
-    streams[0].onmessage({ data: JSON.stringify({ type: 'event', event: whole }) });
-    streams[0].onmessage({ data: JSON.stringify({ type: 'task', task }) });
+    streams[0].onmessage({ data: { type: 'event', event: { ...whole, payload: { text: 'cut', clipped: true } } } });
+    streams[0].onmessage({ data: { type: 'event', event: whole } });
+    streams[0].onmessage({ data: { type: 'task', task } });
     await new Promise(resolve => setTimeout(resolve, 65));
     const result = render();
     assert.equal(result.hub.tasks.has(task.id), true);
@@ -883,7 +883,7 @@ test('a project column receives the first event of a task created in the same SS
     assert.equal(result.columns.feeds.get('project-column')?.events[1].payload.text, 'whole');
     assert.deepEqual(batches, [3, 3], 'one global merge and one query merge, not one merge per event');
     assert.equal(result.columns.feeds.get('same-query'), result.columns.feeds.get('project-column'));
-    const send = (message: unknown) => streams[0].onmessage({ data: JSON.stringify(message) });
+    const send = (message: unknown) => streams[0].onmessage({ data: message });
     const note = { ...event, id: 13003, payload: { text: 'before', revision: 1 } };
     send({ type: 'event', event: note });
     send({ type: 'event_updated', event: { ...note, payload: { text: 'edited', revision: 2 } } });
@@ -930,7 +930,7 @@ test('a task changing projects reloads project history even without a new event'
   try {
     await render().refresh();render();await settleTitle();render();pages.length=0;
     const epoch=render().synced;
-    streams[0].onmessage({data:JSON.stringify({type:'task',task:{...task,project_id:'destination'}})});
+    streams[0].onmessage({data:{type:'task',task:{...task,project_id:'destination'}}});
     await new Promise(resolve=>setTimeout(resolve,65));
     assert.equal(render().synced,epoch+1);
     await settleTitle();
@@ -1699,7 +1699,7 @@ test('project SSE renames update all task labels and survive an in-flight snapsh
   const render = () => h.render(() => module.useHub());
   await render().refresh(); block = true;
   const pending = render().refresh();
-  streams[0].onmessage({ data: JSON.stringify({ type: 'project', project: { ...project, name: 'after' } }) });
+  streams[0].onmessage({ data: { type: 'project', project: { ...project, name: 'after' } } });
   await new Promise(resolve => setTimeout(resolve, 70));
   assert.equal(render().projects[0].name, 'after');
   assert.equal(render().tasks.get(task.id).project_name, 'after');
@@ -1730,7 +1730,7 @@ test('a partial workspace refresh keeps a concurrent local project rename exactl
   try {
     await render().refresh();
     const pending = render().refresh(true, 'shared-a');await started.promise;
-    streams[0].onmessage({data:JSON.stringify({type:'project',project:{...local,name:'after'}})});
+    streams[0].onmessage({data:{type:'project',project:{...local,name:'after'}}});
     await new Promise(resolve => setTimeout(resolve,70));
     assert.equal(render().projects.find((p:any)=>p.id===local.id).name,'after');
     release.resolve();await pending;
@@ -1823,7 +1823,7 @@ test('another window account change refreshes the same session and invalidates i
  const x=taskProfileHarness();x.render('same-session');x.reply(0,null);await settleTitle();
  assert.equal(x.label(x.render('same-session')),'기존 CLI 로그인');
  assert.equal(x.streams.length,1,'account changes subscribe to the shared source stream');
- x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'same-session',kind:'status',payload:{state:'account_changed'}}})});
+ x.streams[0].onmessage({data:{type:'event',event:{task_id:'same-task',session_id:'same-session',kind:'status',payload:{state:'account_changed'}}}});
  assert.equal(x.selected.at(-1),undefined,'the previous CLI usage is no longer authoritative');
  assert.equal(x.requests.length,2);x.reply(1,'personal');await settleTitle();
  assert.equal(x.label(x.render('same-session')),'개인');x.h.unmount();
@@ -1841,14 +1841,14 @@ test('reconnecting revalidates an account change missed while disconnected',asyn
 test('account stream ignores unrelated updates and does not duplicate the initial query',async()=>{
  const x=taskProfileHarness();x.render('session');x.streams[0].onopen();assert.equal(x.requests.length,1);
  for(const [task,session,state] of [['other','session','account_changed'],['same-task','old','account_changed'],['same-task','session','turn_done']])
-  x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:task,session_id:session,kind:'status',payload:{state}}})});
+  x.streams[0].onmessage({data:{type:'event',event:{task_id:task,session_id:session,kind:'status',payload:{state}}}});
  assert.equal(x.requests.length,1);x.reply(0,'work');await settleTitle();x.h.unmount();
 });
 
 test('the selecting window retains its completion notice when its own change arrives over SSE',async()=>{
  const x=taskProfileHarness();x.render('session');x.reply(0,'work');await settleTitle();
  x.selectPersonal('session');
- x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}})});
+ x.streams[0].onmessage({data:{type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}}});
  assert.equal(x.requests.length,2,'the in-flight selection is not replaced by a read');
  x.reply(1,'personal');await settleTitle();assert.equal(x.notices.length,1);assert.equal(x.requests.length,3);
  x.reply(2,'personal');await settleTitle();assert.equal(x.label(x.render('session')),'개인');x.h.unmount();
@@ -1870,7 +1870,7 @@ test('an uncertain account selection hides the old account and retains an explic
 test('closing a thread cancels the refresh queued behind its account selection',async()=>{
  const x=taskProfileHarness();x.render('session');x.reply(0,'work');await settleTitle();
  x.selectPersonal('session');
- x.streams[0].onmessage({data:JSON.stringify({type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}})});
+ x.streams[0].onmessage({data:{type:'event',event:{task_id:'same-task',session_id:'session',kind:'status',payload:{state:'account_changed'}}}});
  x.h.unmount();const callbacks=x.selected.length;
  x.reply(1,'personal');await settleTitle();
  assert.equal(x.requests.length,2,'a closed thread must not start another account query');
@@ -1996,9 +1996,9 @@ test('open thread posts expedite the whole pending SSE batch without reconnectin
     const hub = h.render(()=>module.useHub(active));
     const received:number[]=[];
     hub.onEvent((e:HubEvent)=>received.push(e.id));
-    const send=(id:number,task_id:string,kind:string)=>streams[0].onmessage({data:JSON.stringify({
+    const send=(id:number,task_id:string,kind:string)=>streams[0].onmessage({data:{
       type:'event',event:{id,task_id,kind,ts:'2026-01-01T00:00:00Z',payload:{text:'post'}}
-    })});
+    }});
     const flush=(delay:number)=>{
       assert.equal(timers.size,1);
       const [timer]=timers.values();

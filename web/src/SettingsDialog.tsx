@@ -1,3 +1,5 @@
+import {StorageSettings} from './StorageSettings.tsx';
+import {BackupSettings} from './BackupSettings.tsx';
 import { setRememberEditorHeight, useEditorHeight } from './editorHeight.ts';
 import { ReadingSettings } from './ReadingSettings.tsx';
 import { Select } from './Select.tsx';
@@ -36,6 +38,7 @@ const SECTIONS = [
   { group:'에이전트', id:'instructions', label:'기본 지침', description:'이 허브에서 시작하는 실행에 전달할 공통 지침' },
   { group:'시스템', id:'connections', label:'외부 연동', description:'외부 서비스와 알림 채널' },
   { group:'시스템', id:'runners', label:'러너·세션', description:'연결 상태와 실행 내역' },
+  { group:'시스템', id:'storage', label:'저장 공간', description:'자료별 사용량 및 읽기 전용 백업' },
   { group:'시스템', id:'version', label:'업데이트', description:'설치 버전과 업데이트 관리' },
 ] as const;
 type Section = typeof SECTIONS[number]['id'];
@@ -65,8 +68,8 @@ function SettingSection({title, description, visible, register, children, open, 
 }
 
 /** Editors stay mounted after first expansion so folding or changing sections preserves drafts. */
-export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpenChannel, tasks, onOpenSession, floatingThread, onThreadLayoutChange, onChanged, manageChannels=true, updates, updateAvailable, runnerProblem }: {
-  local:boolean; onClose:()=>void; channels:Channel[]; onOpenChannel:(channel:Channel)=>void;
+export function SettingsDialog({ onLibrary, local, onClose, onManagePeers, channels, onOpenChannel, tasks, onOpenSession, floatingThread, onThreadLayoutChange, onChanged, manageChannels=true, updates, updateAvailable, runnerProblem }: {
+  onLibrary?:()=>void; local:boolean; onClose:()=>void; channels:Channel[]; onOpenChannel:(channel:Channel)=>void;
   tasks:ReadonlyMap<string,TaskView>; onOpenSession:(taskId:string)=>void;
   floatingThread:boolean; onThreadLayoutChange?:(floating:boolean)=>void;
   onManagePeers:(id:string)=>void; onChanged:()=>Promise<unknown>; manageChannels?:boolean; updates:UpdatesState; updateAvailable:boolean; runnerProblem?:RunnerConnectionProblem;
@@ -109,6 +112,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
     instructions: [['기본 지침','공통 지침 편집']],
     connections: [['외부 서비스','Slack Jira Confluence'],...(manageChannels ? [['RSS·Atom / 봇 알림','구독 수신 채널'] as [string,string]] : [])],
     runners: [['예약 메시지','반복 예약 전송 repeat later 일시정지 취소'],['열린 세션','터미널 전송 권한 일정 기간 전송 허용 기간 연장'],['러너 연결 관리','공유 원격 머신 등록 워크스페이스 서버 관리 SSH 프로젝트 추가'],['공유 러너 전달 내역','실패 대기']],
+    storage:local?[['사용량','보관 문서 캐시 비우기 첨부 이미지'],['백업','복원 암호 잠금']]:[],
     version: [['업데이트','버전 설치 예약']],
   };
   const results=searching ? SECTIONS.flatMap(({id,label,group})=>entries[id].filter(([title,keywords])=>{
@@ -152,7 +156,7 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
       <nav className="settings-nav" aria-label="설정 항목">
         {['환경설정','에이전트','시스템'].map(group=><div key={group} role="group" aria-label={group}>
           <div className="settings-group-title">{group}</div>
-          {SECTIONS.filter(item=>item.group===group).map(({id,label})=>{
+          {SECTIONS.filter(item=>item.group===group&&(local||item.id!=='storage')).map(({id,label})=>{
             const showUpdate=id==='version'&&updateAvailable;
             return <button key={id} className="btn" data-section={id} aria-pressed={!searching&&section===id} aria-label={showUpdate ? `${label}: 새 버전 있음` : undefined}
               data-update={showUpdate ? '' : undefined} onClick={()=>navigate(id)}>{label}</button>;
@@ -226,6 +230,12 @@ export function SettingsDialog({ local, onClose, onManagePeers, channels, onOpen
             onOpenProject={async(link,project)=>{if(await canClose()){onClose();openShared({link,project});}}}/>):<p className="muted small">러너 등록과 연결 관리는 허브가 실행 중인 기기에서 할 수 있습니다.</p>}
           {panel('runners','공유 러너 전달 내역','연결 대기 또는 처리에 실패한 요청',<WorkspaceDeliveries/>)}
         </section>
+        {local&&<section className="settings-content" hidden={section!=='storage'} aria-label="저장 공간">
+          {panel('storage','사용량','자료별 크기와 정리 가능한 임시 파일',section==='storage'&&expanded['사용량']&&<StorageSettings
+            onLibrary={onLibrary&&(()=>{void canClose().then(ok=>{if(ok){onClose();onLibrary();}});})}
+            onOpenThread={id=>{void canClose().then(ok=>{if(ok){onClose();onOpenSession(tasks.has(id)?id:'w:local-authority:'+id);}});}}/>)}
+          {panel('storage','백업','개인 대화와 보관 문서를 암호로 보호합니다.',<BackupSettings/>)}
+        </section>}
         <section className="settings-content" hidden={section!=='version'} aria-label="업데이트">
           <SettingsPanelContext.Provider value={versionContext}>
             <Updates state={updates} local={local}/>

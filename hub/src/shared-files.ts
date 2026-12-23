@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { previewFormat } from '../../shared/file-preview.ts';
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, open, opendir, realpath, rm, utimes } from 'node:fs/promises';
+import { lstat, mkdtemp, open, opendir, realpath, rm, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -153,7 +153,7 @@ export async function sendWorkspaceFile(hub: Hub, taskId: string, href: string, 
 
 /** Private, bounded temporary copies. No shell interpolation and no persistent project artifacts. */
 export class TemporaryFiles {
-  private entries: { dir: string; path: string; size: number; at: number }[] = [];
+  private entries: { dir: string; path: string; size: number; at: number; identity?:string }[] = [];
   private reserved = { bytes: 0, files: 0 };
   private stopped = false;
   private current = new Set<Promise<LinkTarget>>();
@@ -165,7 +165,32 @@ export class TemporaryFiles {
   constructor(baseDir = tmpdir(), options: { managed?: boolean; maxBytes?: number; maxFiles?: number } = {}) {
     this.baseDir = baseDir; this.options = options; this.timer.unref();
   }
+  private async identity(path:string) {
+    const info=await lstat(path,{bigint:true});
+    if(!info.isFile())throw Error('임시 파일이 바뀌었습니다.');
+    return info.dev+':'+info.ino+':'+info.ctimeNs;
+  }
+  // Crash recovery must be able to verify the same file identity as manual cleanup.
+  // An unknown directory or a changed file must never be removed recursively.
+  private marker(dir:string,identity:string) {
+    return join(dir,'.desk-'+createHash('sha256').update(identity).digest('hex'));
+  }
+  private async removeManaged(dir:string,path:string,expected?:string) {
+    try {
+      if(!(await lstat(dir)).isDirectory())throw Error('임시 폴더가 바뀌었습니다.');
+      const identity=await this.identity(path);
+      if(expected && identity!==expected)throw Error('임시 파일이 바뀌었습니다.');
+      const marker=this.marker(dir,identity);
+      if(!expected && !(await lstat(marker)).isFile())return;
+      await unlink(path);
+      await unlink(marker).catch(()=>{});
+    } catch(error) {
+      if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+    }
+    await rmdir(dir).catch(()=>{});
+  }
   private get prefix() { return this.options.managed ? 'agent-desk-preview-' : 'agent-desk-file-'; }
+  usage() { return new Map(this.entries.map(e => [e.path, e.size])); }
   canReceive(size: number) {
     return this.entries.length + this.reserved.files < (this.options.maxFiles ?? 100)
       && this.entries.reduce((sum, e) => sum + e.size, size + this.reserved.bytes) <= (this.options.maxBytes ?? CACHE_LIMIT);
@@ -174,7 +199,8 @@ export class TemporaryFiles {
     const run = this.expiring.then(async () => {
       for (const entry of [...this.entries]) {
         if (all || (!this.options.managed && Date.now() - entry.at >= TTL)) {
-          await rm(entry.dir, { recursive: true, force: true });
+          if(entry.identity)await this.removeManaged(entry.dir,entry.path,entry.identity).catch(()=>{});
+          else await rm(entry.dir, { recursive: true, force: true });
           this.entries = this.entries.filter(e => e !== entry);
         } else if (this.options.managed) {
           // The document owner decides expiry. Keep live copies distinct from crash leftovers.
@@ -200,7 +226,10 @@ export class TemporaryFiles {
         try {
           const stat = await lstat(path);
           if (stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0
-            && Date.now() - stat.mtimeMs >= TTL) await rm(path, { recursive: true, force: true });
+            && Date.now() - stat.mtimeMs >= TTL) {
+            if(this.options.managed)await this.removeManaged(path,join(path,'document'));
+            else await rm(path, { recursive: true, force: true });
+          }
         } catch { /* Another process may have removed or changed the entry. */ }
       }
     });
@@ -249,7 +278,9 @@ export class TemporaryFiles {
       if (this.stopped) throw new HttpError(503, '허브가 종료 중입니다');
       const target = linkTarget(path, undefined);
       if (target.kind === 'file' && response.headers.get('x-desk-reveal') === '1') target.reveal = true;
-      this.entries.push({ dir, path, size, at: Date.now() }); dir = undefined;
+      const identity=this.options.managed?await this.identity(path):undefined;
+      if(identity)await writeFile(this.marker(dir,identity),'',{flag:'wx',mode:0o600});
+      this.entries.push({ dir, path, size, identity, at: Date.now() }); dir = undefined;
       return target;
     } finally {
       try { if (dir) await rm(dir, { recursive: true, force: true }); }
@@ -262,7 +293,8 @@ export class TemporaryFiles {
     const run = this.expiring.then(async () => {
       const entry = this.entries.find(e => e.path === path);
       if (!entry) return;
-      await rm(entry.dir, { recursive: true, force: true });
+      if(entry.identity)await this.removeManaged(entry.dir,entry.path,entry.identity);
+      else await rm(entry.dir, { recursive: true, force: true });
       this.entries = this.entries.filter(e => e !== entry);
     });
     this.expiring = run.catch(() => {});

@@ -1,11 +1,13 @@
+import type {HubMessage} from './types.ts';
+
 /** Per-source facade over a single gateway SSE connection, shared within this page. */
 interface SourceStream {
   onopen: (() => void) | null;
   onerror: (() => void) | null;
-  onmessage: ((event: { data: string }) => void) | null;
+  onmessage: ((event: { readonly data: Readonly<HubMessage> }) => void) | null;
   close: () => void;
 }
-interface Packet { source: string; view_index?: number; connected?: boolean; message?: unknown }
+interface Packet { source: string; view_index?: number; connected?: boolean; message?: HubMessage }
 type Connection = Pick<EventSource, 'onerror' | 'onmessage' | 'close'> & Partial<Pick<EventSource, 'readyState' | 'onopen'>>;
 /** EventSource.CLOSED: the browser gave up on this transport and will not retry it. */
 const CLOSED = 2;
@@ -32,8 +34,13 @@ export function createSourceStreams(connect: () => Connection,
         if(packet.connected||subscribers.has(packet.source))statuses.set(packet.source, packet.connected);else statuses.delete(packet.source);
         if(statuses.size>512)for(const key of statuses.keys()){if(!subscribers.has(key)){statuses.delete(key);break;}}
         for (const sub of subscribers.get(packet.source) ?? []) packet.connected ? sub.onopen?.() : sub.onerror?.();
-      } else if (packet.message) {
-        for (const sub of subscribers.get(packet.source) ?? []) sub.onmessage?.({data: JSON.stringify(packet.message)});
+      } else if (packet.message && typeof packet.message.type === 'string') {
+        // Share the decoded message. Consumers must map into new values, never mutate payloads.
+        const data = Object.freeze(packet.message);
+        for (const sub of subscribers.get(packet.source) ?? []) {
+          try { sub.onmessage?.({data}); }
+          catch { console.error('실시간 메시지 처리에 실패했습니다.'); }
+        }
       }
     };
     connection.onerror = () => {

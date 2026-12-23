@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseSearch, suggestSearch, taskSearchQuery } from '../../web/src/search.ts';
+import { parseLibrarySearch, parseSearch, suggestSearch, taskSearchQuery } from '../../web/src/search.ts';
 import { parseSearchQuery } from '../../shared/search-query.ts';
 import type { Project, TaskView } from '../../web/src/types.ts';
 
@@ -63,4 +63,57 @@ test('plain search text keeps literal backslashes while quoted values accept esc
   // So does an anchored one.
   assert.deepEqual(parseSearchQuery(parseSearch('^"a  b"$ #kind:user', projects, tasks).filter.query!),
     [[{ mode: 'line', text: 'a  b', negate: false }]]);
+});
+
+test('archive filters use saved labels, OR within keys and AND across keys', () => {
+  const saved = { project: 'Old App', projectId: 'deleted', seq: 3, title: '기록' };
+  const { query, matches } = parseLibrarySearch('#프로젝트:"OLD APP" #p:다른 #작업:"old app#03" #t:기타#1 ^제목 !제외');
+  assert.equal(query, '^제목 !제외');
+  assert.ok(matches(saved));
+  assert.ok(!matches({...saved, seq: 4}));
+  assert.ok(!matches({...saved, project:'다른'}));
+  assert.ok(!matches({...saved, project:'기타', seq:1}));
+  assert.ok(parseLibrarySearch('#project-id:deleted').matches(saved));
+  assert.ok(!parseLibrarySearch('#project:deleted').matches(saved));
+  assert.ok(!parseLibrarySearch('#task:"Old App"').matches(saved));
+  const literal = 'a#task:demo#3 "#project:x" !#p:s #kind:문서';
+  assert.equal(parseLibrarySearch(literal).query, literal);
+});
+
+test('archive completions suggest only project and task, round-trip quoted labels without live tasks', () => {
+  const saved = {project:'deleted "App" \\path', projectId:'x', seq: 3, title:'이전 작업'};
+  const suggest = (word:string) => suggestSearch(word,word.length,[],[],[saved,saved]);
+  assert.deepEqual(suggest('#')?.items.map(item=>item.key),['project','task']);
+  assert.equal(suggest('#종류:'),null);
+  assert.equal(suggest('#status:'),null);
+  for(const key of ['#p:', '#프로젝트:', '#t:', '#작업:이전']) {
+    const options=suggest(key)!.items;
+    assert.equal(options.length,1);
+    const parsed=parseLibrarySearch(options[0].insert);
+    assert.equal(parsed.query,'');
+    assert.ok(parsed.matches(saved));
+    assert.ok(!parsed.matches({...saved,projectId:'other'}));
+    assert.ok(parsed.matches({...saved,project:'renamed'}));
+  }
+});
+
+test('동명 프로젝트의 보관 자료는 작업 번호까지 같아도 각각 선택한다', () => {
+  const [a,b] = ['A','B'].map(projectId=>({projectId,project:'My App',seq:1,title:'작업 '+projectId}));
+  const saved=[a,a,b];
+  for(const word of ['#project:', '#task:', '#t:작업']) {
+    const filtered='needle '+word;
+    const onlyA=suggestSearch(filtered,filtered.length,[],[],[a])!.items[0];
+    assert.deepEqual([a,b].filter(parseLibrarySearch(onlyA.insert).matches),[a]);
+    const options=suggestSearch(word,word.length,[],[],saved)!.items;
+    assert.equal(options.length,2);
+    for(const [i,item] of options.entries()){
+      const parsed=parseLibrarySearch(item.insert);
+      assert.equal(parsed.query,'');
+      assert.deepEqual([a,b].filter(parsed.matches),[[a,b][i]]);
+    }
+  }
+  const one=suggestSearch('#t:B',4,[],[],saved)!.items[0];
+  assert.deepEqual(saved.filter(parseLibrarySearch(one.insert).matches),[b]);
+  assert.ok(!parseLibrarySearch(one.insert).matches({...b,seq:2}));
+  assert.ok(parseLibrarySearch(one.insert+' #task:other#1').matches({...a,project:'other'}));
 });

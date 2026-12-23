@@ -17,7 +17,7 @@ export function ReferenceMoveButtons({ first, last, onMove }: { first: boolean; 
 type PinActions = {
   first: boolean; last: boolean; onMove: (direction: -1 | 1) => void;
   onRemove: () => void;
-} & ({ onReveal: () => void } | { refresh: () => void; loading: boolean });
+} & ({ onReveal: () => void } | { refresh: () => void; loading: boolean; archive?: () => void });
 
 export function pinMenu(actions: PinActions, close: (focus?: boolean) => void) {
   const item = (label: string, run: () => void, disabled = false) =>
@@ -40,6 +40,7 @@ export function pinMenu(actions: PinActions, close: (focus?: boolean) => void) {
     {item('아래로 이동', () => actions.onMove(1), actions.last)}
     {'onReveal' in actions ? item('스레드에서 원문 보기', actions.onReveal)
       : item('문서 새로고침', actions.refresh, actions.loading)}
+    {'archive' in actions && actions.archive && item('보관', actions.archive, actions.loading)}
     {item('고정 해제', actions.onRemove)}
   </>;
 }
@@ -70,7 +71,7 @@ export function ReferenceSection({ actions, visible, children, ...props }: Compo
       event.stopPropagation();
       setMenu({x:event.clientX, y:event.clientY, card:event.currentTarget});
     }}>{children}</section>
-    {menu && visible && createPortal(<ContextMenu x={menu.x} y={menu.y} label="고정 항목" width={230} height={172}
+    {menu && visible && createPortal(<ContextMenu x={menu.x} y={menu.y} label="고정 항목" width={230} height={212}
       rootRef={root} onClose={close}>
       {pinMenu(actions, close)}
     </ContextMenu>,document.body)}
