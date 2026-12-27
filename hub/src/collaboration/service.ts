@@ -2,9 +2,10 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { HttpError } from '../errors.ts';
 import { checkInputSize } from '../../../shared/input-limits.ts';
-import { inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
+import { validModelId } from '../../../shared/model-catalog.ts';
+import { CHOICE_NAME, inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
 import { audience, canRead, installAccess, requireAccess, threadList } from './thread-access.ts';
-import { atomic, head, installQueue, requireTurn, stop, turn, type Row } from './queue.ts';
+import { atomic, head, installQueue, modelChoice, requireTurn, stop, turn, type Row } from './queue.ts';
 import { installSync, syncProjects, threadPage } from './sync.ts';
 import { directoryPage, readSource, saveSource, files, projectRoot } from './source.ts';
 
@@ -135,8 +136,8 @@ export class Collaboration {
     });
   }
   private records(project:string,thread:string,after:number):RecordEntry[]{
-    return this.db.prepare('SELECT l.id,l.thread,l.seq,l.author,l.kind,l.text,l.reference,t.engine FROM timeline l JOIN turns t ON t.seq=l.seq AND t.project=l.project WHERE l.project=? AND l.thread=? AND l.id>? ORDER BY l.id')
-      .all(project,thread,after).map(r=>({...r,reference:r.reference?JSON.parse(String(r.reference)):undefined})) as RecordEntry[];
+    return this.db.prepare('SELECT l.id,l.thread,l.seq,l.author,l.kind,l.text,l.reference,t.engine,t.model,t.effort FROM timeline l JOIN turns t ON t.seq=l.seq AND t.project=l.project WHERE l.project=? AND l.thread=? AND l.id>? ORDER BY l.id')
+      .all(project,thread,after).map(({model,effort,...r})=>({...r,...modelChoice({model,effort}),reference:r.reference?JSON.parse(String(r.reference)):undefined})) as RecordEntry[];
   }
   state(actor:Actor,project:string,thread?:string,after=0):ProjectState {
     const m=this.member(project,actor.id);
@@ -179,15 +180,19 @@ export class Collaboration {
   }
   submit(a:Actor,p:string,input:TurnInput) {
     return atomic(this.db,()=>{
-      const {key,thread,engine,text,reference,takeover}=input;
+      const {key,thread,engine,text,reference,takeover,model,effort}=input;
       if(reference!==undefined&&(!reference||typeof reference!=='object')) denied();
       const member=this.member(p,a.id);
       requireAccess(this.db,p,thread,a.id);
-      if(!['claude','codex'].includes(engine)||typeof text!=='string'||!text.trim()||field(key)!==key) denied();
+      // The hub that runs the request decides which engines and models it supports.
+      if(typeof engine!=='string'||!CHOICE_NAME.test(engine)||typeof text!=='string'||!text.trim()||field(key)!==key) denied();
+      if(model!==undefined&&!validModelId(model)||effort!==undefined&&(typeof effort!=='string'||!CHOICE_NAME.test(effort)))
+        throw new HttpError(400,'모델과 노력 값을 확인하세요');
       checkInputSize(text);
       const writing=writeRequested(text);
       if(writing && (member.role==='Viewer'||!text.slice(6).trim())) denied();
-      const payload=createHash('sha256').update(JSON.stringify([thread,engine,text,reference && [reference.path,reference.line,reference.revision],takeover])).digest('hex');
+      const payload=createHash('sha256').update(JSON.stringify([thread,engine,text,reference && [reference.path,reference.line,reference.revision],takeover,
+        ...(model===undefined&&effort===undefined?[]:[model??null,effort??null])])).digest('hex');
       const old=this.db.prepare('SELECT * FROM turns WHERE project=? AND author=? AND request_key=?').get(p,a.id,key) as unknown as Row|undefined;
       if(old) return old.payload===payload?turn(old):conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
       if(reference){
@@ -201,9 +206,9 @@ export class Collaboration {
         stop(this.db,current.seq);
         this.audit(p,a.id,current.author,'takeover '+current.seq);
       }
-      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch,takeover,at)
-        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
-          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch,takeover??null,Date.now()) as unknown as Row;
+      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch,takeover,at,model,effort)
+        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
+          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch,takeover??null,Date.now(),model??null,effort??null) as unknown as Row;
       return turn(row);
     });
   }

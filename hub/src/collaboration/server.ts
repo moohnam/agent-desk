@@ -38,7 +38,8 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
       if(auth.identify(token).id!==a.id||s.member(p,a.id).role!=='Owner')throw new HttpError(403,'오너 권한이 필요합니다');
     };
     switch(b.action){
-      case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a)};
+      // `engineChoice`: requests may name any engine, a model and an effort. A server without it ignores the last two.
+      case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a),engineChoice:true};
       case 'startProject':return startProject(s,registration,a,b);
       case 'register':return registerProject(s,registration,a.id,b);
       case 'projects':return s.projects(a);
@@ -78,7 +79,7 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
       }
       case 'cancel':s.cancel(a,seq);commands.cancelStopped(s);return;
       case 'confirm':return s.confirm(a,seq,b.reference);
-      case 'pending':return s.db.prepare(`SELECT seq,project,thread,engine,state FROM turns WHERE author=? AND device=?
+      case 'pending':return s.db.prepare(`SELECT seq,project,thread,engine,state,model,effort,request_key AS key FROM turns WHERE author=? AND device=?
           AND state IN ('queued','confirm','running','stopping') ORDER BY seq`).all(a.id,a.device);
       case 'claim':return s.claim(a,p,b.thread,b.after,b.seq,b.attempt);
       case 'check':s.active(a,seq,lease);return true;

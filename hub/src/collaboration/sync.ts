@@ -3,7 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {ProjectMember,SharedTurn,SyncProject,SyncResult,ThreadPage,TimedEntry} from '../../../shared/collaboration.ts';
 import {HttpError} from '../errors.ts';
 import {canRead,requireAccess,threadList} from './thread-access.ts';
-import {atomic,turn,type Row} from './queue.ts';
+import {atomic,modelChoice,turn,type Row} from './queue.ts';
 
 /** One long thread must not hold a hub's event loop on a single huge response. */
 const PAGE_BYTES=4*1024*1024;
@@ -64,10 +64,10 @@ export function threadPage(db:DatabaseSync,project:string,thread:string,user:str
   }
   const entries:TimedEntry[]=[];
   let size=0,more=false;
-  for(const row of db.prepare(`SELECT l.id,l.thread,l.seq,l.author,l.kind,l.text,l.reference,l.at,t.engine
+  for(const {model,effort,...row} of db.prepare(`SELECT l.id,l.thread,l.seq,l.author,l.kind,l.text,l.reference,l.at,t.engine,t.model,t.effort
     FROM timeline l JOIN turns t ON t.seq=l.seq AND t.project=l.project
     WHERE l.project=? AND l.thread=? AND l.id>? ORDER BY l.id`).iterate(project,thread,Number(after))){
-    const entry={...row,reference:row.reference?JSON.parse(String(row.reference)):undefined} as unknown as TimedEntry;
+    const entry={...row,...modelChoice({model,effort}),reference:row.reference?JSON.parse(String(row.reference)):undefined} as unknown as TimedEntry;
     size+=Buffer.byteLength(JSON.stringify(entry));
     if(entries.length&&size>limit){more=true;break;}
     entries.push(entry);
