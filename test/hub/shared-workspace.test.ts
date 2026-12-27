@@ -790,7 +790,7 @@ test('invalid queued input is rejected without blocking later input; only one ru
  }finally{await links.close();store.database.close();await stop(server);f.close();}
 });
 
-test('people a workspace is shared with see a reply once it is whole; its own desk sees it being written',async()=>{
+test('a shared workspace shows a reply being written to its own desk and to other desks alike',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-peer-reply-'));
  const store=new Store(join(dir,'hub.db'));let say!:(m:any)=>void;
  const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:onMessage=>{say=onMessage;return {connected:true,id:'local',engines:new Set(['codex']),has:()=>true,handle(){}} as any;}});
@@ -809,22 +809,19 @@ test('people a workspace is shared with see a reply once it is whole; its own de
    return view;
   };
   const own=await open(true),peer=await open(false);
-  event(1,'검사전 하나');event(2,'검사전 하나 둘');
-  await wait(()=>own.seen.includes('검사전 하나 둘')&&peer.seen.includes('답변을 작성하고'));
+  event(1,'쓰는 중 하나');event(2,'쓰는 중 하나 둘');
+  await wait(()=>own.seen.includes('쓰는 중 하나 둘')&&peer.seen.includes('쓰는 중 하나 둘'));
   const id=store.listEvents(task.id).find(e=>e.kind==='assistant')!.id;
   for(const path of [`/tasks/${task.id}/events`,`/tasks/${task.id}/events?ids=${id}`,'/feed']){
-   assert.match(await own.read(path),/검사전/);
-   const read=await peer.read(path);assert.match(read,/답변을 작성하고/);assert.doesNotMatch(read,/검사전/);
+   for(const view of [own,peer])assert.match(await view.read(path),/쓰는 중 하나 둘/);
   }
-  for(const [name,args] of [['desk_search_messages',{query:'검사전'}],['desk_read_message',{task_id:task.id,event_id:id}]] as const){
-   assert.match(await own.tool(name,args),/검사전 하나/);assert.doesNotMatch(await peer.tool(name,args),/검사전 하나/);
+  for(const [name,args] of [['desk_search_messages',{query:'쓰는 중'}],['desk_read_message',{task_id:task.id,event_id:id}]] as const){
+   for(const view of [own,peer])assert.match(await view.tool(name,args),/쓰는 중 하나 둘/);
   }
-  assert.doesNotMatch(await peer.read('/state'),/검사전/);
-  event(3,'공개할 최종 답',{streamComplete:true});
-  await wait(()=>peer.seen.includes('공개할 최종 답'));
-  assert.doesNotMatch(peer.seen,/검사전/);
-  assert.match(await peer.read(`/tasks/${task.id}/events`),/공개할 최종 답/);
-  assert.match(await peer.tool('desk_read_message',{task_id:task.id,event_id:id}),/공개할 최종 답/);
+  event(3,'완성한 답',{streamComplete:true});
+  await wait(()=>peer.seen.includes('완성한 답'));
+  assert.match(await peer.read(`/tasks/${task.id}/events`),/완성한 답/);
+  assert.match(await peer.tool('desk_read_message',{task_id:task.id,event_id:id}),/완성한 답/);
  }finally{for(const s of stops)s.abort();for(const s of servers)await stop(s);hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
 

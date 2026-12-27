@@ -265,10 +265,10 @@ async function callTool(hub: Hub, name: string, a: Record<string, any>, signal: 
     }
     case 'desk_search_messages':
       authorize?.();
-      return text(JSON.stringify(searchMessages(hub.store, a, shared)));
+      return text(JSON.stringify(searchMessages(hub.store, a)));
     case 'desk_read_message':
       authorize?.();
-      return text(JSON.stringify(readMessage(hub.store, a, shared)));
+      return text(JSON.stringify(readMessage(hub.store, a)));
     case 'desk_list_tasks': {
       const projects = a.cwd ? new Set(hub.store.projectsContaining(resolve(expandHome(String(a.cwd)))).map((p) => p.id)) : null;
       const tasks = hub.state().tasks.filter((t) => !projects || projects.has(t.project_id)).slice(0, 50);

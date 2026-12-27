@@ -26,18 +26,6 @@ import { validatePromptInput, connectorInputScopes } from '../../shared/connecto
 import { connectorTagTools } from './connectors.ts';
 import { usageQuery, workspaceUsage } from './runner/usage-probe.ts';
 
-/** People this workspace is shared with see a reply once it is whole; until then only that one is being written. */
-const wholeReply = <T>(event: T): T => {
-  const { kind, payload } = event as { kind?: string; payload?: { streamId?: string; streamComplete?: true } };
-  return kind === 'assistant' && payload?.streamId && !payload.streamComplete
-    ? { ...event, payload: { ...payload, text: '답변을 작성하고 있습니다.' } } : event;
-};
-const wholeReplies = (body: unknown) => {
-  if (Array.isArray(body)) return body.map(wholeReply);
-  const page = body as { events?: unknown[]; moved?: unknown[] } | null;
-  return Array.isArray(page?.events) ? { ...page, events: page.events.map(wholeReply) } : body;
-};
-
 export const connectorUserInput = (method: string, path: string) => method === 'POST'
   && (/^\/(compose(?:\/new)?|tasks)$/.test(path.split('?')[0]) || /^\/tasks\/[^/]+\/(messages|async-answers|reset|handoff|context-fork)$/.test(path.split('?')[0])
     || /^\/approvals\/[^/]+$/.test(path.split('?')[0]) || /^\/channels\/[^/]+\/messages$/.test(path.split('?')[0]));
@@ -243,8 +231,7 @@ export class SharedWorkspace {
     if (url.pathname === '/channels' && !this.localAuthority) return [];
     if (url.pathname === '/runners') return this.hub.remotes.list();
     if (url.pathname === '/usage') throw new HttpError(409,'공유 러너의 사용량 조회는 지원하지 않습니다');
-    const { body } = workspaceApi(this.hub,'GET',url);
-    return this.localAuthority ? body : wholeReplies(body);
+    return workspaceApi(this.hub,'GET',url).body;
   }
   server() {
     const server = createServer(async(req,res)=>{
@@ -410,14 +397,7 @@ export class SharedWorkspace {
         }
         if (req.method === 'GET' && url.pathname === '/v1/stream') {
           res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'});res.write(': connected\n\n');
-          const write = (m:HubMessage)=>{
-            if (!this.localAuthority && (m.type === 'event' || m.type === 'event_updated')) {
-              const event = wholeReply(m.event);
-              // The first one says a reply is being written; the next is the whole of it.
-              if (event !== m.event && m.type === 'event_updated') return;
-              m = {...m, event};
-            }
-            try {this.authenticate(req.headers.authorization?.slice(7));}catch{res.end();return;} if (res.writableLength > 1024*1024) res.destroy(); else res.write(`data: ${JSON.stringify(m)}\n\n`); };
+          const write = (m:HubMessage)=>{ try {this.authenticate(req.headers.authorization?.slice(7));}catch{res.end();return;} if (res.writableLength > 1024*1024) res.destroy(); else res.write(`data: ${JSON.stringify(m)}\n\n`); };
           const ping = setInterval(()=>{
             try { this.authenticate(req.headers.authorization?.slice(7)); res.write(': ping\n\n'); }
             catch { res.end(); }
