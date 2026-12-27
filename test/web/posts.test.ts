@@ -140,3 +140,27 @@ test('nonobject payloads are warnings and cannot resolve questions',()=>{
   assert.equal(posts[1].kind,'alert');
  }
 });
+
+test('a consent grant marks its tool once, and a rule saved by hand is not an automatic grant', () => {
+  const mcpConsent = { name: 'desk', source: 'desk', generation: 1, tool: 'read' }, savedRules = { rules: [], revision: 'r', at: 'now' };
+  const call = (id: string, payload: object) => ev('approval', { approvalId: id, toolName: 'mcp__desk', decision: 'allowed', toolUseId: id, ...payload });
+  const posts = buildPosts([
+    ev('user', { text: '해 줘' }),
+    ev('tool', { toolUseId: 'auto', name: 'mcp__desk__read', input: {} }),
+    call('auto', { mcpConsent }),
+    ev('tool', { toolUseId: 'saved', name: 'mcp__desk__read', input: {} }),
+    ev('approval', { approvalId: 'saved', toolName: 'mcp__desk', input: {}, decision: 'pending' }),
+    call('saved', { savedRules }),
+    ev('tool', { toolUseId: 'older', name: 'mcp__desk__read', input: {} }),
+    ev('approval', { approvalId: 'older', toolName: 'mcp__desk', input: {}, decision: 'pending' }),
+    call('older', { whitelist: savedRules }),
+    ev('approval', { approvalId: 'waited', toolName: 'mcp__desk', input: {}, decision: 'pending' }),
+    call('waited', { mcpConsent }),
+  ]);
+  assert.deepEqual(posts.map(p => p.kind), ['user', 'approval', 'approval', 'approval']);
+  assert.equal(posts[1].activity[0].payload.whitelist, undefined, 'an older rule saved from its card');
+  assert.deepEqual(posts[0].activity.map(e => [e.kind, e.payload.mcpConsent, e.payload.whitelist]),
+    [['tool', mcpConsent, undefined], ['tool', undefined, undefined]]);
+  assert.deepEqual(posts.slice(1).map(p => [p.resolution?.payload.savedRules, p.resolution?.payload.mcpConsent]),
+    [[savedRules, undefined], [undefined, undefined], [undefined, mcpConsent]]);
+});

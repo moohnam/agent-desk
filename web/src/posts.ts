@@ -82,13 +82,15 @@ export function buildPosts(events: HubEvent[]): Post[] {
       ? { ...e, kind: 'status', payload: { state: 'warning', detail: { message: '손상된 기록을 표시할 수 없습니다.' } } } : e);
   // Decisions may arrive after an intervening assistant card; attach proof by
   // session + tool ID rather than whichever card happens to be last.
-  const grants = new Map(events.filter(e=>e.kind==='approval'&&e.payload.whitelist&&e.payload.toolUseId)
-    .map(e=>[`${e.session_id}:${e.payload.toolUseId}`,e.payload.whitelist]));
+  // A rule never shows a card first, so an older `whitelist` decision on a card was the user's own.
+  const asked = new Set(events.filter(e=>e.kind==='approval'&&e.payload.decision==='pending').map(e=>e.payload.approvalId));
+  const grants = new Map(events.filter(e=>e.kind==='approval'&&(e.payload.mcpConsent||e.payload.whitelist&&!asked.has(e.payload.approvalId))&&e.payload.toolUseId)
+    .map(e=>[`${e.session_id}:${e.payload.toolUseId}`,e.payload.whitelist?{whitelist:e.payload.whitelist}:{mcpConsent:e.payload.mcpConsent}]));
   const grantedTools = new Set<string>();
   if(grants.size)events=events.map(e=>{
     const key=`${e.session_id}:${e.payload.toolUseId}`,proof=e.kind==='tool'&&grants.get(key);
     if(!proof)return e;
-    grantedTools.add(key);return {...e,payload:{...e.payload,whitelist:proof}};
+    grantedTools.add(key);return {...e,payload:{...e.payload,...proof}};
   });
   const posts: Post[] = [];
   const lastByTask = new Map<string, Post>();
@@ -100,7 +102,7 @@ export function buildPosts(events: HubEvent[]): Post[] {
     if (e.kind === 'approval' && e.payload.decision !== 'pending') {
       const req = requests.get(e.payload.approvalId);
       if (req) { req.resolution = e; continue; }
-      if(e.payload.whitelist&&grantedTools.has(`${e.session_id}:${e.payload.toolUseId}`))continue;
+      if((e.payload.whitelist||e.payload.mcpConsent)&&grantedTools.has(`${e.session_id}:${e.payload.toolUseId}`))continue;
     }
     if (e.kind === 'question' && e.payload.decision !== 'pending') {
       const q = questions.get(e.payload.questionId);

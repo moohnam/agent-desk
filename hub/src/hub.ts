@@ -1,7 +1,7 @@
 import {codeActivities,disposeCodeActivities} from './code-activities.ts';
-import type {McpConnectionReview,McpConsentConfirmation,McpRegistration} from '../../shared/mcp-consent.ts';
+import {isMcpToolName,type McpConnectionReview,type McpConsentConfirmation,type McpRegistration} from '../../shared/mcp-consent.ts';
 import {McpConsents,canResumeMcpAuto} from './mcp-consent.ts';
-import {matchingRules,type PermissionProof} from '../../shared/permissions.ts';
+import {matchingRules,type PermissionRequest} from '../../shared/permissions.ts';
 import {rebindMcpRules,readPermissionRules,permissionView,savePermissionRules,migratePermissionInputs,privatePermissionRequest} from './permissions.ts';
 import { checkInputSize } from '../../shared/input-limits.ts';
 import {catalogModelTags, catalogProblem, catalogModel, catalogsForTarget, type ModelCatalogs, type RunnerModelCatalog} from '../../shared/model-catalog.ts';
@@ -18,7 +18,7 @@ import {
   modelEngine, parseComposeTarget, parseNoteCompose, type Composed, type Effort, type EngineName, type ModelName, type PermissionMode,
 } from '../../shared/compose.ts';
 import type { Approval, ChannelMessageInput, MessageReceipt, NoteContext, Settings, TaskView } from '../../shared/api.ts';
-import type { UserPayload } from '../../shared/events.ts';
+import type { ApprovalPayload, UserPayload } from '../../shared/events.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
 import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
 import { durationMinutes, hasScheduledReply, scheduledReplyHint, resolveSchedule, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
@@ -66,6 +66,11 @@ export function maskSecretAnswers(input: unknown, answers: Answers | undefined):
 }
 
 type RequestGrantDecision = {minutes?:number; expiresAt?:number; actor?:string};
+
+/** What allowed a request, beyond the user's own click. */
+type ApprovalBasis=Pick<ApprovalPayload,'whitelist'|'savedRules'|'mcpConsent'|'mode'>;
+const consentBasis=(request:PermissionRequest|undefined):ApprovalBasis=>request?.mcp
+  ?{mcpConsent:{name:request.mcp.name,source:request.mcp.source,generation:request.mcp.generation,tool:request.tool}}:{};
 
 export class Hub extends DeskCore {
   private readonly scheduleStartedAt = Date.now();
@@ -1648,7 +1653,7 @@ export class Hub extends DeskCore {
         if(!canResumeMcpAuto({state:this.mcpConsents.state(owner,q.mcp),receivedMode:this.mcpConsents.wasAuto(pending.id)?'auto':'default',currentMode:other.permission_mode,waitingForConnectionOnly:true,ordinaryToolApproval:q.supported}))continue;
         // Offline or foreign-account requests remain pending; the selected consent still commits.
         try{this.assertApprovalReply(pending);this.requireRunner(other.id);}catch(error){if(error instanceof HttpError)continue;throw error;}
-        this.resolveApprovalInner(pending.id,true);
+        this.resolveApprovalInner(pending.id,true,undefined,undefined,false,consentBasis(q));
       }
   }
   mcpConnections(taskId:string){
@@ -1681,7 +1686,7 @@ export class Hub extends DeskCore {
         const session=this.store.getSession(approval.session_id)!;
         const hits=matchingRules(approval.permission,saved.items,{engine:session.engine,runnerId:session.runner_id,taskId,projectId:saved.projectId});
         if(!hits.length)throw new HttpError(400,'추가한 규칙으로 현재 요청 전체를 허가할 수 없습니다');
-        this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{rules:hits,revision:saved.revision,at:now()});
+        this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{savedRules:{rules:hits,revision:saved.revision,at:now()}});
       }
       if(mcpReview&&approval?.permission?.mcp){const session=this.store.getSession(approval.session_id)!;const r=approval.permission.mcp;rebindMcpRules(this.store,r.legacyConnection,approval.permission.connection!,session.runner_id,session.engine);this.resumeMcpWaiters({runnerId:session.runner_id,engine:session.engine},r);}
       const result=permissionView(this.store,taskId);
@@ -1689,7 +1694,7 @@ export class Hub extends DeskCore {
       return result;
     });
   }
-  private resolveApprovalInner(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false, proof?:PermissionProof, requestGrant?:RequestGrantDecision) {
+  private resolveApprovalInner(approvalId: string, allow: boolean, message?: string, answers?: Answers, replied = false, basis?:ApprovalBasis, requestGrant?:RequestGrantDecision) {
     const approval = this.store.getApproval(approvalId);
     if (!approval || approval.status !== 'pending') throw new HttpError(404, 'no pending approval');
     this.assertApprovalReply(approval);
@@ -1705,7 +1710,7 @@ export class Hub extends DeskCore {
     this.publish({ type: 'approval', approval: { ...approval, status: allow ? 'allowed' : 'denied' } });
     this.addEvent(approval.session_id, approval.task_id, 'approval',
       { approvalId, toolName: approval.tool_name, decision: allow ? 'allowed' : 'denied', message,
-        answers: maskSecretAnswers(approval.input, answers), ...(replied && { replied: true }),...(proof?{whitelist:proof,toolUseId:approval.permission?.toolUseId}:{}) });
+        answers: maskSecretAnswers(approval.input, answers), ...(replied && { replied: true }),...(basis&&{...basis,toolUseId:approval.permission?.toolUseId}) });
     const command = { type: 'approval_result' as const, sessionId: approval.session_id, approvalId, allow, message, answers };
     this.store.saveApprovalDelivery(command);
     this.deliverApproval(command);
@@ -1807,12 +1812,14 @@ export class Hub extends DeskCore {
         this.store.createApproval(approval);
         if(approval.permission)this.store.setApprovalPermission(approval.id,approval.permission);
         this.connectorBroker?.bindApproval(approval.id, session.id);
+        // Only the event keeps the mode: a reconnecting runner's request must still equal the stored one.
+        const arrival=isMcpToolName(m.toolName)&&permission?.reasonCode!=='user_input'?{mode:session.permission_mode}:{};
         const consent=permission?.mcp?this.mcpConsents.observe({runnerId:session.runner_id,engine:session.engine},permission.mcp):undefined;
         if(permission?.mcp)this.mcpConsents.rememberWaiter(approval.id,session.permission_mode==='auto'&&consent==='required');
         if(consent==='approved'&&session.permission_mode==='auto'&&session.source==='app'&&permission?.engine===session.engine){
           let authorized=true;
           try{this.assertApprovalReply(approval);this.requireRunner(session.id);}catch(error){if(!(error instanceof HttpError))throw error;authorized=false;}
-          if(authorized){this.resolveApprovalInner(approval.id,true);break;}
+          if(authorized){this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{...consentBasis(permission),...arrival});break;}
         }
         if(session.permission_mode==='default' && session.source==='app' && approval.permission?.supported && (consent===undefined||consent==='approved')) {
           const rules=readPermissionRules(this.store),task=this.store.getTask(taskId)!;
@@ -1820,12 +1827,12 @@ export class Hub extends DeskCore {
           if(hits.length){
             let authorized=true;
             try{this.assertApprovalReply(approval);this.requireRunner(session.id);}catch(error){if(!(error instanceof HttpError))throw error;authorized=false;}
-            if(authorized){this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{rules:hits,revision:rules.revision,at:now()});break;}
+            if(authorized){this.resolveApprovalInner(approval.id,true,undefined,undefined,false,{whitelist:{rules:hits,revision:rules.revision,at:now()},...arrival});break;}
           }
         }
         this.publish({ type: 'approval', approval });
         this.addEvent(session.id, taskId, 'approval',
-          { approvalId: m.approvalId, toolName: m.toolName, input: m.input, decision: 'pending' });
+          { approvalId: m.approvalId, toolName: m.toolName, input: m.input, decision: 'pending', ...arrival });
         this.transition(taskId, session.id, 'approval_pending');
         break;
       }

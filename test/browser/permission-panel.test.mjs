@@ -10,6 +10,7 @@ import {interactionData} from '../../perf-bench/interaction-data.mjs';
 test('Whitelist panel preserves thread geometry/draft and guards dirty navigation and save failure',{timeout:60000},async()=>{
  const data=interactionData(24,'long'),dist=resolve(import.meta.dirname,'../../web/dist');
  let mcpRevision='mcp-r1',mcpPosts=0;const submissions=[];
+ const allowOnly=[];let connections=[],mode='auto';
  const requestDecisions=[],revoked=[];let activeGrants=[];
  const mcpRegistration={key:'a'.repeat(64),generation:1,fingerprint:'b'.repeat(64),name:'fixture-mcp',source:'plugin'};
  let rules={revision:'initial',items:[]},fail=false,puts=0,lastSubmitted;const streams=new Set();let holdNext=false,releaseRead,readStarted;
@@ -23,6 +24,8 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
    if(req.method==='POST'&&url.pathname.includes('/approvals/desk-')){
     let raw='';for await(const chunk of req)raw+=chunk;requestDecisions.push(JSON.parse(raw));body={ok:true};
    }
+   if(url.pathname.endsWith('/mcp-consents'))body=connections;
+   if(req.method==='POST'&&/\/approvals\/mcp-review[^/]*$/.test(url.pathname)){allowOnly.push(url.pathname);body={ok:true};}
    if(url.pathname.endsWith('/request-grants'))body={grants:activeGrants};
    if(req.method==='POST'&&url.pathname.endsWith('/request-grants')){
     let raw='';for await(const c of req)raw+=c;
@@ -50,7 +53,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
     body={...rules,taskId:url.pathname.split('/')[3],projectId:'project',runnerId:'runner',cwd:'/work'};
     if(req.method==='GET'&&holdNext){holdNext=false;const snapshot=JSON.stringify(body);res.writeHead(200,{'content-type':'application/json','cache-control':'no-store','x-fixture-delayed':'1'});res.flushHeaders();releaseRead=()=>res.end(snapshot);readStarted();return;}
    }
-   if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,source:'app',live:true}))};
+   if(url.pathname==='/api/state')body={...body,tasks:body.tasks.map(t=>({...t,source:'app',live:true,engine:'codex',permission_mode:mode}))};
    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(body));return;
   }
   try{const file=resolve(dist,url.pathname==='/'?'index.html':'.'+url.pathname);if(!file.startsWith(dist+sep))throw Error();res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)]??'application/octet-stream'}).end(await readFile(file));}catch{res.writeHead(404).end();}
@@ -71,6 +74,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
    const button=await page.waitForFunction((selector,text)=>[...document.querySelectorAll(selector)].find(el=>el instanceof HTMLButtonElement&&el.textContent.includes(text)&&!el.matches(':disabled')&&el.checkVisibility({visibilityProperty:true})),{},selector,text);
    try{await button.asElement().click()}finally{await button.dispose()}
   };
+  const shot=async name=>{if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:`tmp/mcp-${name}.png`})};
   const openWhitelist=async()=>{
     assert.equal(await page.$('.thread-head [aria-label="Whitelist"]'),null);
     await page.click('.thread-head [aria-label="컬럼 메뉴"]');
@@ -153,10 +157,24 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   pushApproval({...agyFile,status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
   const mcpApproval={...approval,id:'mcp-review',tool_name:'mcp__fixture__probe',permission:{version:1,engine:'codex',method:'mcpServer/elicitation/request',kind:'tool',lifetime:'once',supported:true,connection:'verified',tool:'probe',inputDigest:'hmac-sha256:'+'c'.repeat(64),mcp:mcpRegistration}};
   pushApproval(mcpApproval);pushCard(mcpApproval);
+  // The fixture thread is #auto: the card says one allow is not enough, and approving names its full reach.
+  await page.waitForSelector('.queue-row .permission-approval-note');
+  assert.match(await page.$eval('.queue-row .permission-approval-note',e=>e.textContent),/이번 한 번.*연결을 승인하세요/);
+  assert.equal(await page.$eval('.queue-row .permission-approval .primary',e=>e.textContent),'MCP 연결 승인…');
+  await shot('card');
+  const allowedBefore=allowOnly.length;
+  await clickText('.queue-row .permission-approval button','MCP 연결');
+  await clickText('[aria-modal=true] button','이번 요청만 허가');await page.waitForSelector('[aria-modal=true]',{hidden:true});
+  await page.waitForFunction(()=>document.querySelector('.queue-row .yes')?.disabled);
+  assert.equal(allowOnly.length,allowedBefore+1);assert.equal(mcpPosts,0,'allowing once never approves the connection');
+  pushApproval({...mcpApproval,status:'allowed'});await page.waitForSelector('.queue-row',{hidden:true});
+  mcpApproval.id='mcp-review-2';pushApproval(mcpApproval);pushCard(mcpApproval);
   await clickText('.queue-row .permission-approval button','MCP 연결');
   await page.waitForFunction(()=>document.querySelector('[aria-modal=true]')?.textContent.includes('fixture-mcp'));
   assert.equal(mcpPosts,0,'opening the review does not grant consent');
-  await page.click('[aria-modal=true] summary');assert.match(await page.$eval('[aria-modal=true]',e=>e.textContent),/허브/);
+  assert.match(await page.$eval('[aria-modal=true]',e=>e.textContent),/모든 #auto Codex 스레드에서 이 서버의 모든 도구.*이 스레드를 포함해/);
+  assert.match(await page.$eval('[aria-modal=true]',e=>e.textContent),/#ask에서 함께 적용될 기존 Whitelist/);
+  await shot('connection-auto');
   mcpRevision='mcp-r2';await clickText('[aria-modal=true] button','이번 요청 허가');
   await page.waitForFunction(()=>document.querySelector('[aria-modal=true] [role=alert]')?.textContent.includes('최신 내용'));
   await clickText('[aria-modal=true] button','최신 내용 확인');
@@ -268,10 +286,14 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   const combined={...mcpApproval,id:'combined-consent'};pushApproval(combined);pushCard(combined);
   await clickText('.queue-row .permission-approval button','Whitelist');await page.waitForSelector('.permission-editor');
   await page.waitForSelector('.permission-required input[type=checkbox]');
-  await clickText('.permission-body > .form-actions button','연결 동의·규칙 저장');
+  assert.match(await page.$eval('.permission-consent-scope',e=>e.textContent),/좁게 정해도 서버 전체가 허가됩니다/);
+  assert.equal(await page.$eval('.permission-editor label input',e=>e.disabled),true,'the tool comes from the request');
+  assert.equal(await page.$('.permission-editor option[value=connection]'),null);
+  await shot('panel-approval');
+  await clickText('.permission-body > .form-actions button','연결 승인·규칙 저장');
   await page.waitForFunction(()=>document.querySelector('.permission-panel [role=alert]')?.textContent.includes('먼저 확인'));
   await page.click('.permission-required input[type=checkbox]');
-  fail='pending';await clickText('.permission-body > .form-actions button','연결 동의·규칙 저장');
+  fail='pending';await clickText('.permission-body > .form-actions button','연결 승인·규칙 저장');
   await page.waitForFunction(()=>document.querySelector('.permission-body > .form-actions .primary')?.textContent==='접수 결과 확인');
   const first=submissions.at(-1);assert.ok(first.body.mcpReview);
   pushApproval({...combined,status:'allowed'});
@@ -279,6 +301,54 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   fail=false;await clickText('.permission-body > .form-actions button','접수 결과 확인');
   await page.waitForSelector('.permission-panel',{hidden:true});
   assert.deepEqual(submissions.at(-1),first,'receipt recovery uses the exact original body and operation ID');
+  // Tool rules show whose connection they use, and a rules change rereads the connection names.
+  const toolRule=(id,connection,extra)=>({id,scope:'hub',scopeId:'hub',engines:'*',kind:'tool',runnerId:'runner',target:id,match:'inputs',connection,...extra});
+  const known='codex:mcp:'+mcpRegistration.key;
+  rules={revision:'names-1',items:[toolRule('other-engine','claude:mcp:'+'d'.repeat(64)),toolRule('other-runner',known,{runnerId:'elsewhere'}),toolRule('unlisted','codex:mcp:'+'e'.repeat(64))]};
+  await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),taskId);
+  await page.waitForFunction(()=>document.querySelector('.permission-list')?.textContent.includes('등록 기록이 없는 연결'));
+  assert.match(await page.$eval('.permission-list',e=>e.textContent),/other-engineClaude의 연결.*other-runner다른 러너의 연결 · Codex.*unlisted등록 기록이 없는 연결 · Codex/);
+  connections=[{registration:{...mcpRegistration,target:'HTTP https://fixture.test'},state:'approved'}];
+  rules={revision:'names-2',items:[...rules.items,toolRule('whole-server',known,{match:'connection'}),toolRule('desk_reply',known)]};pushRules();
+  await page.waitForFunction(()=>document.querySelector('.permission-list')?.textContent.includes('desk_replyfixture-mcp · Codex모든 입력 · 허브 전체'));
+  await shot('panel-rules');
+  await clickText('.permission-panel button','규칙 추가');
+  assert.equal(await page.$('.permission-editor option[value=tool]'),null,'tool rules start from a card');
+  await clickText('.permission-editor button','편집 취소');
+  await clickText('.permission-scopes button','허브 전체');
+  await page.evaluate(()=>[...document.querySelectorAll('.permission-list .permission-rule')].find(e=>e.textContent.startsWith('이 연결의 모든 도구')).querySelector('button').click());
+  await page.waitForSelector('.permission-editor option[value=connection]');
+  assert.match(await page.$eval('.permission-editor',e=>e.textContent),/나중에 추가되는 도구까지/);
+  await clickText('.permission-editor button','편집 취소');
+  await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('.permission-panel',{hidden:true});
+  // What the hub allowed by itself, and what was allowed while saving a rule, read differently.
+  const decide=(id,payload)=>{for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'event',event:{id:++eventId,task_id:taskId,session_id:'session',kind:'approval',ts:new Date().toISOString(),payload:{approvalId:id,toolName:'mcp__fixture',decision:'allowed',...payload}}}})+'\n\n')};
+  const proof={revision:'r',at:'now',rules:[toolRule('probe',known)]};
+  const byConsent=pushCard({...mcpApproval,id:'by-consent'});decide('by-consent',{mcpConsent:{name:'fixture-mcp',source:'plugin',generation:1,tool:'probe'}});
+  const bySaving=pushCard({...mcpApproval,id:'by-saving'});decide('by-saving',{savedRules:proof});
+  const older=pushCard({...mcpApproval,id:'older'});decide('older',{whitelist:proof});
+  await page.waitForFunction(id=>document.querySelector(`[data-post="${id}"] .resolution`)?.textContent.includes('규칙을 저장하며 직접 승인'),{},older);
+  const outcome=id=>page.$eval(`[data-post="${id}"] .resolution`,e=>e.textContent);
+  assert.match(await outcome(byConsent),/자동 허가.*MCP 연결 승인으로 허가.*도구 probe/);
+  assert.match(await outcome(bySaving),/승인함.*규칙을 저장하며 직접 승인/);assert.doesNotMatch(await outcome(bySaving),/Whitelist로 허가/);
+  await shot('records');connections=[];
+  // In #ask a connection alone does not stop the questions, so neither the card nor the dialog says it does.
+  const state=await page.evaluate(async()=>(await fetch("/api/state")).json());
+  const setMode=permission_mode=>{for(const stream of streams)stream.write('data: '+JSON.stringify({source:'',message:{type:'task',task:{...state.tasks.find(t=>t.id===taskId),permission_mode}}})+'\n\n')};
+  for(const [permission_mode,note,scope] of [['default',/연결 승인과 맞는 Whitelist 규칙이 모두 필요/,/이 스레드는 #ask라서 규칙에 맞는 도구만/],[null,/#ask에서는 맞는 Whitelist 규칙도 필요/,/#ask 스레드에서는 규칙에 맞는 도구만/]]){
+   setMode(permission_mode);const asked={...mcpApproval,id:'asked-'+permission_mode,permission:{...mcpApproval.permission,mcp:{...mcpRegistration,source:'desk'}}};pushApproval(asked);
+   await page.waitForFunction(source=>new RegExp(source).test(document.querySelector('.queue-row .permission-approval-note')?.textContent),{},note.source);
+   assert.equal(!!await page.$('.queue-row .permission-approval .primary'),permission_mode===null);
+   await clickText('.queue-row .permission-approval button','MCP 연결');
+   await page.waitForSelector('[aria-modal=true] .permission-consent-scope');
+   const text=await page.$eval('.permission-consent-scope',e=>e.textContent);assert.match(text,/모든 #auto Codex 스레드/);assert.match(text,scope);
+   assert.equal(text.includes('이 스레드를 포함해'),permission_mode===null);
+   if(permission_mode)await shot('connection-ask');
+   if(permission_mode===null){await page.focus('[aria-modal=true] .btn');await page.keyboard.press('Enter');}
+   else await clickText('[aria-modal=true] button','닫기');
+   await page.waitForSelector('[aria-modal=true]',{hidden:true});pushApproval({...asked,status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
+  }
+  setMode('auto');
   // A persisted tool input is never reconstructed as {}, and unrelated edits preserve its digest.
   rules={revision:'digest-rule',items:[{id:'tool-rule',scope:'thread',scopeId:taskId,engines:'*',kind:'tool',runnerId:'runner',target:'lookup',match:'exact',connection:'verified-connection',inputDigest:'hmac-sha256:'+'a'.repeat(64)}]};
   await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),taskId);
@@ -328,6 +398,15 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   const bounds=await page.$eval('.permission-panel',e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:innerWidth}});
   assert.ok(bounds.left>=0&&bounds.right<=bounds.width,JSON.stringify(bounds));
   await page.click('[aria-label="Whitelist 닫기"]');await page.waitForSelector('.permission-panel',{hidden:true});
+  if(process.env.PERMISSION_SCREENSHOTS){
+   const narrow={...mcpApproval,id:'narrow'};pushApproval(narrow);const card=`[data-post="${pushCard(narrow)}"]`;
+   await page.waitForSelector(card+' .permission-approval');await page.click('[aria-label="응답 대기 접기"]');await page.$eval(card,e=>e.scrollIntoView({block:'center'}));await shot('narrow-card');
+   await page.$eval(card+' .permission-approval .primary',e=>e.click());await page.waitForSelector('.permission-consent-scope');await shot('narrow-connection');
+   await clickText('[aria-modal=true] button','닫기');
+   await page.$eval(card+' .permission-approval button:last-of-type',e=>e.click());await page.waitForSelector('.permission-panel .permission-consent-scope');await shot('narrow-panel');
+   await page.click('[aria-label="Whitelist 닫기"]');await clickText('[aria-modal=true] button','버리고 이동');await page.waitForSelector('.permission-panel',{hidden:true});
+   pushApproval({...narrow,status:'cancelled'});await page.waitForSelector(card+' .permission-approval',{hidden:true});
+  }
   await page.tap('[aria-label="스레드 더보기"]');
   await page.tap('::-p-aria(코드뷰[role="menuitem"])');
   await page.waitForSelector('.code-panel',{visible:true});
