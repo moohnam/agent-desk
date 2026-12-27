@@ -181,6 +181,25 @@ test('다른 기기에는 공유 항목을 주지 않고 로컬 화면은 그대
   assert.ok(packets.every(p=>p.source===''));
 });
 
+test('이 컴퓨터의 화면만 공유 요청을 중단할 수 있다',{timeout:60_000},async t=>{
+  const f=await fixture(t);
+  const {seq}=f.s.submit(f.me,f.project,{thread:f.thread,key:randomUUID(),engine:'claude',text:'#write 오래 걸리는 일'});
+  f.s.claim(f.me,f.project,f.thread,0,seq);
+  const path=f.base+`/tasks/${f.thread}/interrupt`,state=()=>f.farDb.prepare('SELECT state FROM turns WHERE seq=?').get(seq)!.state;
+  assert.equal((await f.http(path,{method:'POST',body:{seq}})).status,503,'준비되기 전');
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  for(const headers of [f.phone,{origin:'https://other.example'}])
+    assert.equal((await f.http(path,{method:'POST',body:{seq},headers})).status,403);
+  assert.equal(state(),'running');
+  const [task]=(await f.http(f.base+'/state')).json.tasks;
+  assert.deepEqual([task.shared.actions,task.queued],[['interrupt'],[]]);
+  const reply=await f.http(path,{method:'POST',body:{seq}});
+  assert.deepEqual([reply.status,reply.json],[200,{ok:true,stopped:true}]);
+  assert.equal(state(),'stopping');
+  assert.equal((await f.http(f.base+'/tasks/'+f.thread,{method:'DELETE'})).status,405);
+});
+
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{
   const f=await fixture(t);
   const hidden=f.s.fork(other,f.project,'준호의 스레드');

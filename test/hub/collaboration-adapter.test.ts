@@ -8,12 +8,14 @@ import {setTimeout as delay} from 'node:timers/promises';
 import type {DeskState,HubMessage,TaskView} from '../../shared/api.ts';
 import {SharedView} from '../../hub/src/collaboration/adapter.ts';
 import {LoginRefused} from '../../hub/src/collaboration/client.ts';
+import type {PersonalRunner} from '../../hub/src/collaboration/runner.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {HttpError} from '../../hub/src/errors.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
 
 const a={id:'a',device:'one'},b={id:'b',device:'two'};
 type Body=Record<string,any>;
+type Pending=ReturnType<PersonalRunner['approvals']>[number];
 let key=0;
 /** A real shared server's rules, called directly; `before` may fail or change a call. `b` is the reader. */
 function fixture(t:TestContext){
@@ -23,21 +25,27 @@ function fixture(t:TestContext){
   const s=new Collaboration(db),p=s.create('demo',join(dir,'one'),a.id,'민지');
   const thread=s.state(a,p).threads[0].id;
   s.change(a,p,b.id,'준호','Editor');
-  const f={s,p,thread,db,dir,calls:[] as Body[],online:true,approvals:[] as {seq:number}[],messages:[] as HubMessage[],
+  const f={s,p,thread,db,dir,calls:[] as Body[],online:true,approvals:[] as Pending[],decided:[] as [string,boolean][],messages:[] as HubMessage[],
     before:async(_body:Body):Promise<unknown>=>undefined,after:async(_body:Body)=>{}};
-  const view=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,
-    call:async body=>{
+  const view=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,server:'서버',order:()=>7,
+    decide:(id,allow)=>{
+      if(!f.approvals.some(x=>x.id===id))throw new HttpError(409,'이미 종료된 승인입니다');
+      f.approvals=f.approvals.filter(x=>x.id!==id);f.decided.push([id,allow]);
+    },
+    call:async (body:Body)=>{
       f.calls.push(body);
       const early=await f.before(body);
       if(early!==undefined)return early;
-      const result=body.action==='sync'?s.sync(b,body.tag):s.thread(b,body.project as string,body.thread as string,body.after);
+      const result=body.action==='sync'?s.sync(b,body.tag):body.action==='cancel'?(s.cancel(b,body.seq),true)
+        :body.action==='source'?s.file(b,body.project,body.path):s.thread(b,body.project,body.thread,body.after);
       await f.after(body);
       return JSON.parse(JSON.stringify(result));
     }});
   t.after(()=>{view.close();db.close();rmSync(dir,{recursive:true,force:true});});
   const get=<T>(path:string)=>view.api('GET',new URL('http://x'+path)).body as T;
   const state=()=>get<DeskState>('/state');
-  return Object.assign(f,{view,get,state,
+  const act=(method:string,path:string,body:Body={})=>view.act(method,new URL('http://x'+path),body).then(x=>x.body as any);
+  return Object.assign(f,{view,get,state,act,
     task:(id=thread)=>state().tasks.find(x=>x.id===id) as TaskView,
     events:(id=thread)=>get<{events:any[]}>(`/tasks/${id}/events`).events,
     feed:()=>get<any[]>('/feed?before_ts=9999-12-31T23:59:59.999Z&edited_order=1'),
@@ -108,7 +116,7 @@ test('내 승인과 줄 확인은 응답 대기, 마지막 요청 실패는 오�
   await f.synced();
   assert.equal(f.task().status,'running');
   f.listen();
-  f.approvals=[{seq}];
+  f.approvals=[{id:'q',seq,project:p,proposal:{action:'command',command:'ls'}}];
   await f.synced();
   assert.equal(f.task().status,'waiting','승인 대기는 서버의 변경 없이도 나타난다');
   assert.ok(f.messages.some(m=>m.type==='task'&&m.task.status==='waiting'));
@@ -503,6 +511,147 @@ test('아주 큰 글은 실시간으로 보내지 않고 화면이 다시 읽게
   assert.equal(f.events().at(-1).payload.text.length,3*1024*1024);
 });
 
+test('내 요청만 번호로 중단하고, 이미 끝난 요청은 다른 요청을 멈추지 않는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const stop=(seq:unknown,extra={})=>f.act('POST',`/tasks/${thread}/interrupt`,{seq,...extra});
+  const state=(seq:number)=>f.db.prepare('SELECT state FROM turns WHERE seq=?').get(seq)!.state;
+  const mine=send(s,b,p,thread),lease=s.claim(b,p,thread,0,mine)!.lease;
+  await assert.rejects(stop(mine),status(503),'준비되기 전');
+  await f.synced();
+  assert.deepEqual(f.task().shared!.actions,['interrupt']);
+  // It ended and another member's request began after the page was drawn.
+  s.finish(b,mine,lease,'끝');
+  const other=send(s,a,p,thread);
+  s.claim(a,p,thread,0,other);
+  assert.deepEqual(await stop(mine),{ok:true,stopped:false});
+  assert.equal(state(other),'running');
+  await assert.rejects(stop(other),/민지 님의 요청/);
+  await assert.rejects(stop(other,{author:'a'}),status(403),'Owner가 아니면 이름을 대도 안 된다');
+  await assert.rejects(stop(undefined),status(400));
+  assert.equal(f.calls.filter(c=>c.action==='cancel').length,0);
+  s.cancel(a,other);
+  s.stopped(a,other,s.db.prepare('SELECT lease FROM turns WHERE seq=?').get(other)!.lease as string);
+  const next=send(s,b,p,thread);s.claim(b,p,thread,0,next);
+  assert.deepEqual(await stop(next),{ok:true,stopped:true});
+  assert.equal(state(next),'stopping');
+  assert.equal(f.task().shared!.requests[0].state,'stopping','다음 확인을 기다리지 않고 바뀐다');
+  f.online=false;
+  await assert.rejects(stop(next),status(503));
+});
+
+test('Owner는 누구의 요청인지 밝혀야 다른 멤버의 요청을 멈춘다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  s.change(a,p,b.id,'','Owner');
+  const other=send(s,a,p,thread);s.claim(a,p,thread,0,other);
+  await f.synced();
+  assert.deepEqual(f.task().shared!.actions,['interrupt_other']);
+  await assert.rejects(f.act('POST',`/tasks/${thread}/interrupt`,{seq:other}),/민지 님의 요청/);
+  assert.deepEqual(await f.act('POST',`/tasks/${thread}/interrupt`,{seq:other,author:'a'}),{ok:true,stopped:true});
+});
+
+test('내 대기 요청만 취소하고, 시작한 요청은 취소 대신 중단하게 한다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const running=send(s,b,p,thread),other=send(s,a,p,thread),mine=send(s,b,p,thread);
+  s.claim(b,p,thread,0,running);
+  await f.synced();
+  assert.deepEqual(f.task().shared!.actions,['interrupt','cancel']);
+  const withdraw=(seq:number)=>f.act('DELETE',`/tasks/${thread}/queue/${seq}`);
+  await assert.rejects(withdraw(running),status(409));
+  await assert.rejects(withdraw(other),status(403));
+  await withdraw(mine);
+  assert.deepEqual(f.task().queued.map(q=>q.id),[String(other)]);
+  await assert.rejects(withdraw(mine),status(409));
+  await assert.rejects(f.act('DELETE','/tasks/없음/queue/1'),status(404));
+  for(const [method,path] of [['POST',`/tasks/${thread}/messages`],['DELETE','/tasks/'+thread],['POST','/projects']])
+    await assert.rejects(f.act(method,path),status(405),path);
+});
+
+test('서버의 로그인 오류를 이 허브의 로그인 오류로 보이지 않고, 늦은 조회가 중단 상태를 되돌리지 않는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const seq=send(s,b,p,thread);s.claim(b,p,thread,0,seq);
+  await f.synced();
+  f.before=async body=>{if(body.action==='cancel')throw new HttpError(401,'만료');return undefined;};
+  await assert.rejects(f.act('POST',`/tasks/${thread}/interrupt`,{seq}),status(502));
+  f.before=async()=>undefined;
+  // A background read answers with what it saw before the request was stopped.
+  const late=Promise.withResolvers<void>();
+  let held=false;
+  f.after=async body=>{if(body.action==='thread'&&!held){held=true;await late.promise;}};
+  send(s,a,p,thread);f.view.wake();
+  await until(()=>held);
+  await f.act('POST',`/tasks/${thread}/interrupt`,{seq});
+  late.resolve();await delay(20);
+  assert.equal(f.task().shared!.requests[0].state,'stopping');
+});
+
+test('편집 승인은 바뀌는 내용을, 명령 승인은 명령 전체를 보여 준다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const seq=send(s,b,p,thread,'#write 일');s.claim(b,p,thread,0,seq);
+  const {revision}=s.file(b,p,'src');
+  await f.synced();f.listen();
+  const edit=(id:string,over={}):Pending=>({id,seq,project:p,proposal:{action:'edit',path:'src',revision,text:'one\n바뀜',...over}});
+  f.approvals=[edit('e1'),edit('e2',{revision:'옛 버전'}),{id:'c1',seq,project:p,proposal:{action:'command',command:'npm test'}}];
+  await f.synced();
+  const cards=new Map(f.state().approvals.map(x=>[x.id,x]));
+  assert.deepEqual([...cards.keys()].toSorted(),['c1','e1','e2']);
+  const input=(id:string)=>cards.get(id)!.input as any;
+  assert.match(input('e1').diff,/-two\n\+바뀜/);
+  assert.deepEqual([input('e2').diff,input('e2').content],[undefined,'one\n바뀜'],'비교할 수 없으면 전체 내용을 보인다');
+  assert.deepEqual(input('c1'),{command:'npm test',shared:{seq,server:'서버'}});
+  assert.equal(cards.get('e1')!.queue_order,7);
+  assert.equal(f.task().status,'waiting');
+  // Only once, only yes or no.
+  for(const extra of [{always:true},{scope:'session'}])await assert.rejects(f.act('POST','/approvals/e1',{allow:true,...extra}),status(400));
+  await f.act('POST','/approvals/e1',{allow:true});
+  await assert.rejects(f.act('POST','/approvals/e1',{allow:true}),status(409));
+  await f.act('POST','/approvals/c1',{allow:false});
+  assert.deepEqual(f.decided,[['e1',true],['c1',false]]);
+  // Its request ended elsewhere: the card goes away and cannot be allowed.
+  f.approvals=[];
+  await f.synced();
+  assert.deepEqual(f.state().approvals.filter(x=>x.status==='pending'),[]);
+  await assert.rejects(f.act('POST','/approvals/e2',{allow:true}),status(409));
+  assert.ok(f.messages.some(m=>m.type==='approval'&&m.approval.id==='e2'&&m.approval.status==='cancelled'));
+});
+
+test('승인할 파일을 늦게 읽어도 회수는 바로 반영하고, 회수된 요청의 카드는 만들지 않는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const seq=send(s,b,p,thread,'#write 일');s.claim(b,p,thread,0,seq);
+  await f.synced();
+  const gate=Promise.withResolvers<void>();
+  f.after=async body=>{if(body.action==='source')await gate.promise;};
+  f.approvals=[{id:'e',seq,project:p,proposal:{action:'edit',path:'src',revision:s.file(b,p,'src').revision,text:'x'}}];
+  await f.synced();
+  assert.deepEqual(f.state().approvals,[]);
+  s.setAccess(a,p,thread,'private',[],1);
+  await f.synced();
+  assert.deepEqual(f.state().tasks,[]);
+  gate.resolve();await delay(20);
+  assert.deepEqual(f.state().approvals,[]);
+});
+
+test('연결이 끊기면 허용은 막고 거절은 받는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const seq=send(s,b,p,thread,'#write 일');s.claim(b,p,thread,0,seq);
+  f.approvals=['x','y'].map(id=>({id,seq,project:p,proposal:{action:'command',command:'ls'}}));
+  await f.synced();await f.synced();
+  f.online=false;
+  await assert.rejects(f.act('POST','/approvals/x',{allow:true}),status(503));
+  await f.act('POST','/approvals/x',{allow:false});
+  assert.deepEqual(f.decided,[['x',false]]);
+});
+
+test('쓰기 권한을 잃은 적이 있으면 역할이 돌아와도 값이 달라진다',async t=>{
+  const f=fixture(t),{s,p}=f;
+  await f.synced();
+  const before=f.task().shared!.write_epoch;
+  f.view.rest();
+  s.change(a,p,b.id,'','Viewer');s.change(a,p,b.id,'','Editor');
+  await f.synced();
+  assert.equal(f.task().shared!.role,'Editor');
+  assert.notEqual(f.task().shared!.write_epoch,before);
+});
+
 /** What a page keeps. It reads everything when its stream opens, and a thread again when it first sees it or its records became readable. */
 function pageModel(f:ReturnType<typeof fixture>){
   const tasks=new Map<string,TaskView>(),events=new Map<string,Set<number>>(),problems:string[]=[];
@@ -588,7 +737,7 @@ test('무작위 변경과 장애 뒤에도 새로 연 화면과 같다',{timeout
     await f.synced();
     await until(()=>[...(f.view as any).threads.values()].every(x=>x.rev===x.info.rev&&!x.loading));
     await until(()=>f.view.live);await delay(20);
-    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],
+    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],server:'서버',order:()=>7,decide:()=>{},
       call:async body=>JSON.parse(JSON.stringify(body.action==='sync'?s.sync(b,body.tag):s.thread(b,String(body.project),String(body.thread),Number(body.after))))});
     void fresh.watch();
     try{

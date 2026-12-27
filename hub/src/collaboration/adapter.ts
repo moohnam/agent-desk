@@ -4,17 +4,26 @@ import {HttpError} from '../errors.ts';
 import {Hub} from '../hub.ts';
 import type {SkillStore} from '../skills.ts';
 import {workspaceApi,type WorkspaceResult} from '../workspace-api.ts';
-import type {HubMessage,Task,TaskStatus,TaskView} from '../../../shared/api.ts';
-import {requestText,writeRequested,type CollaborationEngine,type SharedConnection,type SharedEventInfo,
+import type {Approval,HubMessage,Task,TaskStatus,TaskView} from '../../../shared/api.ts';
+import {requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,
   type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry} from '../../../shared/collaboration.ts';
 import {LoginRefused} from './client.ts';
+import type {PersonalRunner} from './runner.ts';
+import {changedLines} from './source.ts';
 
 type Body=Record<string,unknown>;
+type PendingApproval=ReturnType<PersonalRunner['approvals']>[number];
 interface Options {
   /** Calls the shared server; project names already carry this hub's aliases. */
   call:(body:Body)=>Promise<any>;
   /** Requests of mine whose edit or command waits for my approval on this computer. */
-  approvals:()=>{seq:number}[];
+  approvals:()=>PendingApproval[];
+  /** Answers one of them; throws when it already ended. */
+  decide:(id:string,allow:boolean)=>void;
+  /** The server's address, shown where my approval changes its files. */
+  server:string;
+  /** This hub's place for an approval among those of every workspace. */
+  order:(id:string)=>number;
   /** Whether the connection itself is up; without it there is nothing to ask. */
   online:()=>boolean;
   skills:SkillStore;
@@ -31,6 +40,9 @@ interface Thread {
   retry:number;
   /** The round whose answer is on its way. */
   loading?:number;
+  /** Reads begun, and the latest of them that was applied. */
+  reads:number;
+  applied:number;
   last?:TimedEntry['kind'];
   engine?:CollaborationEngine;
 }
@@ -76,6 +88,7 @@ export class SharedView {
   private round=0;
   private queue:[string,Thread][]=[];
   private slots=PARALLEL;
+  private preparing=new Set<string>();
   private stopped=new AbortController();
   private pause=new AbortController();
   private streams=new AbortController();
@@ -125,12 +138,21 @@ export class SharedView {
     this.restream();
   }
 
-  api(method:string,url:URL):WorkspaceResult{
+  private requireReady(){
     if(this.problem==='denied')throw new HttpError(403,'접근이 거절됐습니다');
     if(this.problem==='outdated'&&!this.ready)throw new HttpError(503,'공유 서버를 업데이트해야 합니다');
     if(!this.ready)throw new HttpError(503,this.connected?'공유 서버를 준비하고 있습니다':'공유 서버 연결을 기다리고 있습니다');
+  }
+
+  /** Reads from memory. */
+  api(method:string,url:URL):WorkspaceResult{
+    this.requireReady();
     if(method==='GET'){
-      if(url.pathname==='/state')return {status:200,body:this.hub.state()};
+      if(url.pathname==='/state'){
+        const state=this.hub.state();
+        for(const approval of state.approvals)approval.queue_order=this.options.order(approval.id);
+        return {status:200,body:state};
+      }
       if(url.pathname==='/feed'||url.pathname==='/feed/count')return workspaceApi(this.hub,method,url);
       const thread=/^\/tasks\/([^/]+)\/events$/.exec(url.pathname)?.[1];
       if(thread){
@@ -139,6 +161,133 @@ export class SharedView {
       }
     }
     throw new HttpError(405,'공유 작업공간에서 지원하지 않는 요청입니다');
+  }
+
+  /** Changes something on the shared server, or answers an approval waiting on this computer. */
+  async act(method:string,url:URL,body:Body):Promise<WorkspaceResult>{
+    this.requireReady();
+    const [area,id,action,item,...more]=url.pathname.split('/').slice(1).map(decodeURIComponent);
+    const route=more.length?'':[method,area,action].join(' ');
+    try{
+      if(route==='POST approvals '&&item===undefined)return {status:200,body:this.decide(id,body)};
+      if(route==='POST tasks interrupt'&&item===undefined)return {status:200,body:await this.interrupt(id,body)};
+      if(route==='DELETE tasks queue')return {status:200,body:await this.withdraw(id,Number(item))};
+    }catch(error){
+      if(error instanceof LoginRefused){this.deny();this.requireReady();}
+      // A page takes 401 as its own sign-in to this hub.
+      if(error instanceof HttpError&&error.status!==401)throw error;
+      throw new HttpError(502,'공유 서버의 응답을 확인하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요');
+    }
+    throw new HttpError(405,'공유 작업공간에서 지원하지 않는 요청입니다');
+  }
+
+  private requireOnline(){
+    if(!this.connected||!this.options.online())throw new HttpError(503,'공유 서버와 연결이 끊겨 처리하지 못했습니다');
+  }
+
+  /** The request as the server has it now, not as it was at the last check. */
+  private async open(id:string,seq:unknown){
+    this.requireOnline();
+    const thread=this.threads.get(id);
+    if(!thread?.loaded)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
+    if(!Number.isSafeInteger(seq)||Number(seq)<1)throw new HttpError(400,'중단하거나 취소할 요청 번호가 필요합니다');
+    await this.read(id,thread);
+    return thread.turns.find(t=>t.seq===seq&&t.state!=='stopping'&&(waiting(t.state)||active(t.state)));
+  }
+
+  /** Stops exactly the named request. One that already ended stops nothing, whatever runs by then. */
+  private async interrupt(id:string,{seq,author}:Body){
+    const turn=await this.open(id,seq);
+    if(!turn)return {ok:true,stopped:false};
+    if(turn.author!==this.me&&(author!==turn.author||this.threadRole(id)!=='Owner'))
+      throw new HttpError(403,`${this.person(this.threads.get(id)!.project,turn.author).name} 님의 요청입니다`);
+    return this.cancel(id,turn.seq);
+  }
+
+  /** Takes back a request of mine that has not started. */
+  private async withdraw(id:string,seq:number){
+    const turn=await this.open(id,seq);
+    if(!turn)throw new HttpError(409,'이미 끝났거나 취소된 요청입니다');
+    if(turn.author!==this.me)throw new HttpError(403,'내 요청만 취소할 수 있습니다');
+    if(!waiting(turn.state))throw new HttpError(409,'이미 실행을 시작했습니다. 멈추려면 중단하세요');
+    return this.cancel(id,turn.seq);
+  }
+
+  private async cancel(id:string,seq:number){
+    await this.call({action:'cancel',seq});
+    const thread=this.threads.get(id);
+    if(thread)await this.read(id,thread);
+    // It may have finished just before the server received this.
+    const finished=this.store.database.prepare(`SELECT 1 FROM event WHERE task_id=? AND json_extract(payload_json,'$.shared.seq')=?
+      AND (kind='assistant' OR kind='status' AND json_extract(payload_json,'$.state')='error')`).get(id,seq);
+    return {ok:true,stopped:!finished};
+  }
+
+  private threadRole(id:string){return this.projects.get(this.threads.get(id)?.project??'')?.role;}
+
+  /** Only what the card showed can be allowed, once, by its ID. */
+  private decide(id:string,{allow,...rest}:Body){
+    if(typeof allow!=='boolean'||Object.values(rest).some(v=>v!==undefined))
+      throw new HttpError(400,'공유 요청은 허용 또는 거절만 할 수 있습니다');
+    if(allow)this.requireOnline();
+    if(this.store.getApproval(id)?.status!=='pending')throw new HttpError(409,'이미 종료된 승인입니다');
+    try{this.options.decide(id,allow);}
+    catch(error){this.endApproval(id,'cancelled');throw error;}
+    this.endApproval(id,allow?'allowed':'denied');
+    this.wake();
+    return {ok:true};
+  }
+
+  private endApproval(id:string,status:Approval['status']){
+    this.hub.atomic(()=>{
+      this.store.setApprovalStatus(id,status);
+      const approval=this.store.getApproval(id)!;
+      this.hub.publish({type:'approval',approval});
+      const thread=this.threads.get(approval.task_id);
+      if(thread)this.settle(approval.task_id,thread,true);
+    });
+  }
+
+  /** Shows what waits for my approval on this computer, and drops what no longer does. */
+  private showApprovals(){
+    const current=new Map(this.options.approvals().map(a=>[a.id,a]));
+    for(const {id} of this.store.pendingApprovals())if(!current.has(id))this.endApproval(id,'cancelled');
+    for(const [id,pending] of current){
+      if(this.preparing.has(id)||this.store.getApproval(id))continue;
+      this.preparing.add(id);
+      // The next check tries again when the change could not be read.
+      void this.showApproval(pending).catch(()=>{}).finally(()=>this.preparing.delete(id));
+    }
+  }
+
+  private async showApproval(pending:PendingApproval){
+    const found=()=>[...this.threads].find(([,t])=>t.loaded&&t.project===pending.project&&t.turns.some(x=>x.seq===pending.seq&&x.author===this.me));
+    if(!found())return;
+    const input=await this.proposed(pending),target=found();
+    if(!target||!this.options.approvals().some(a=>a.id===pending.id))return;
+    const [id,thread]=target;
+    const approval:Approval={id:pending.id,session_id:id,task_id:id,tool_name:input.command===undefined?'Edit':'Bash',input,status:'pending',created_at:iso(Date.now())};
+    this.hub.atomic(()=>{
+      this.store.createApproval(approval);
+      approval.queue_order=this.options.order(approval.id);
+      this.hub.publish({type:'approval',approval});
+      this.settle(id,thread,true);
+    });
+  }
+
+  private async proposed({seq,project,proposal}:PendingApproval):Promise<SharedApprovalInput>{
+    const shared={seq,server:this.options.server};
+    if(proposal.action==='command')return {command:String(proposal.command),shared};
+    const {path,revision,text}=proposal;
+    try{
+      const source=await this.call({action:'source',project,path});
+      if(source.revision===revision&&typeof source.text==='string'&&typeof text==='string')
+        return {file_path:path,diff:changedLines(path,source.text,text).diff,shared};
+    }catch(error){
+      // The server answered but cannot show that file; a lost connection is tried again instead.
+      if(!(error instanceof HttpError)||error instanceof LoginRefused)throw error;
+    }
+    return {file_path:String(path),content:String(text),shared};
   }
 
   /** Delivers changes until the page closes or has to read everything again. */
@@ -210,6 +359,7 @@ export class SharedView {
       this.apply(list.me!,list.projects);
       this.tag=list.tag;
     }
+    this.showApprovals();
     // Approvals exist only on this computer, so no `rev` announces them.
     for(const [id,thread] of this.threads)if(thread.turns.some(t=>t.author===this.me&&active(t.state)))this.settle(id,thread,false);
     this.problem=undefined;
@@ -237,7 +387,7 @@ export class SharedView {
       }
       for(const [id,{project,info}] of listed){
         const thread=this.threads.get(id);
-        if(!thread)this.threads.set(id,{project:project.id,info,cursor:0,turns:[],loaded:false,failed:false,retry:0});
+        if(!thread)this.threads.set(id,{project:project.id,info,cursor:0,turns:[],loaded:false,failed:false,retry:0,reads:0,applied:0});
         else{
           // Its records may have been read already, when they came after the last list.
           const later=thread.rev===info.rev&&thread.info.updated!==info.updated;
@@ -250,8 +400,8 @@ export class SharedView {
 
   /** What a thread shows besides its records, to publish it only when that changed. */
   private described({project,info}:Thread){
-    const {name,role}=this.projects.get(project)!;
-    return JSON.stringify([name,role,info.title,info.number,info.access,[...this.names.get(project)!]]);
+    const {name,role,writeEpoch}=this.projects.get(project)!;
+    return JSON.stringify([name,role,writeEpoch,info.title,info.number,info.access,[...this.names.get(project)!]]);
   }
 
   /** Access that ended can come back, so these are not announced as deleted. */
@@ -299,19 +449,7 @@ export class SharedView {
     const {round}=this;
     const gone=()=>round!==this.round||this.threads.get(id)!==thread;
     try{
-      let rev:number|undefined;
-      for(let more=true;more;){
-        const page:ThreadPage=await this.call({action:'thread',project:thread.project,thread:id,after:thread.cursor});
-        if(gone())return;
-        if(!Array.isArray(page?.entries)||!Array.isArray(page.turns)||page.more&&!page.entries.length)
-          throw new HttpError(502,'공유 서버의 응답을 확인하세요');
-        // A change after the first page raises `rev` again, so this thread is read once more.
-        rev??=page.rev;
-        this.record(id,thread,page);
-        more=page.more;
-      }
-      Object.assign(thread,{rev,loaded:true,failed:false,retry:0});
-      this.settle(id,thread,true);
+      await this.read(id,thread);
     }catch(error){
       if(gone()||error instanceof LoginRefused)throw error;
       // Access ended after the list was made; the next list no longer has it.
@@ -322,6 +460,27 @@ export class SharedView {
       thread.retry=Date.now()+RETRY;
       if(!thread.failed){thread.failed=true;this.settle(id,thread,true);}
     }
+  }
+
+  /** An action reads the thread at once, also while a slower read is on its way. */
+  private async read(id:string,thread:Thread){
+    const start=++thread.reads;
+    let rev:number|undefined;
+    for(let more=true;more;){
+      const page:ThreadPage=await this.call({action:'thread',project:thread.project,thread:id,after:thread.cursor});
+      if(this.threads.get(id)!==thread)throw new HttpError(403,'접근이 끝난 스레드입니다');
+      if(!Array.isArray(page?.entries)||!Array.isArray(page.turns)||page.more&&!page.entries.length)
+        throw new HttpError(502,'공유 서버의 응답을 확인하세요');
+      // A change after the first page raises `rev` again, so this thread is read once more.
+      rev??=page.rev;
+      this.record(id,thread,page);
+      // Requests in a read that began earlier are older.
+      if(start>=thread.applied){thread.applied=start;thread.turns=page.turns;}
+      more=page.more;
+    }
+    if(start>=thread.applied)thread.rev=rev;
+    Object.assign(thread,{loaded:true,failed:false,retry:0});
+    this.settle(id,thread,true);
   }
 
   private record(id:string,thread:Thread,page:ThreadPage){
@@ -337,11 +496,10 @@ export class SharedView {
     });
     if(thread.loaded&&large)this.restream();
     const last=page.entries.at(-1);
-    if(last){
+    if(last&&last.id>thread.cursor){
       thread.cursor=last.id;thread.last=last.kind;thread.engine=last.engine??thread.engine;
       this.size=undefined;
     }
-    thread.turns=page.turns;
   }
 
   private since(thread:Thread,at:number|null){
@@ -388,12 +546,17 @@ export class SharedView {
   private decorate(view:TaskView):TaskView{
     const thread=this.threads.get(view.id);
     if(!thread)return view;
-    const {info,turns}=thread,{role}=this.projects.get(thread.project)!;
+    const {info,turns}=thread,{role,writeEpoch}=this.projects.get(thread.project)!;
     const open=turns.filter(t=>waiting(t.state)||active(t.state));
+    const mine=open.filter(t=>t.author===this.me),actions:SharedAction[]=[];
+    if(mine.some(t=>t.state==='running'))actions.push('interrupt');
+    if(mine.some(t=>waiting(t.state)))actions.push('cancel');
+    if(role==='Owner'&&open.some(t=>t.author!==this.me&&t.state==='running'))actions.push('interrupt_other');
     return {...view,source:'app',engine:open.at(-1)?.engine??thread.engine??null,runner_connected:this.connected,
       last_turn_input_id:view.last_user_message_id,
       queued:open.filter(t=>waiting(t.state)).map(t=>({id:String(t.seq),text:requestText(t.text),created_at:this.since(thread,t.at)})),
-      shared:{role,me:this.me,members:[...this.names.get(thread.project)!.keys()].map(u=>this.person(thread.project,u)),failed:thread.failed,actions:[],time_unknown:info.updated===null,
+      shared:{role,write_epoch:writeEpoch,me:this.me,
+        members:[...this.names.get(thread.project)!.keys()].map(u=>this.person(thread.project,u)),failed:thread.failed,actions,time_unknown:info.updated===null,
         access:info.access&&{visibility:info.access.visibility,users:info.access.users.map(u=>this.person(thread.project,u)),creator:this.person(thread.project,info.access.creator)},
         requests:open.map(({seq,author,engine,write,state})=>({seq,author:this.person(thread.project,author),engine,write,state}))}};
   }

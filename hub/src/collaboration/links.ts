@@ -7,6 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import type {CollaborationLink} from '../../../shared/collaboration.ts';
 import {sshAddressKey} from '../../../shared/remote.ts';
 import {HttpError} from '../errors.ts';
+import {queueOrder} from '../queue-order.ts';
 import type {SkillStore} from '../skills.ts';
 import {agentPublicKeys,publicKey} from '../ssh-signature.ts';
 import {SharedView} from './adapter.ts';
@@ -121,9 +122,9 @@ class Link {
     }
   }
   /** This server as a desk workspace, made when a page first asks for shared work. */
-  workspace(skills:SkillStore){
-    return this.shared??=new SharedView({skills,online:()=>this.view.connected,
-      call:aliasClient(this.db,input=>this.client.call(input)),approvals:()=>this.client.runner.approvals()});
+  workspace({skills,order}:{skills:SkillStore;order:(link:string,id:string)=>number}){
+    return this.shared??=new SharedView({skills,server:this.view.address,order:id=>order(this.view.id,id),online:()=>this.view.connected,
+      call:aliasClient(this.db,input=>this.client.call(input)),approvals:()=>this.client.runner.approvals(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
   }
   rest(){this.shared?.rest();}
   async ui(input:Body){
@@ -163,10 +164,11 @@ export class CollaborationLinks {
   private timer:NodeJS.Timeout;
   private closed=false;
   private watching=0;
-  private skills:SkillStore;
+  private desk:Parameters<Link['workspace']>[0];
   /** `route` reaches the server; tests replace the SSH tunnel. */
   constructor(db:DatabaseSync,root:string,skills:SkillStore,route:OpenRoute=(target,lost)=>new Tunnel(target,lost)){
-    this.db=db;this.root=root;this.skills=skills;this.route=route;
+    this.db=db;this.root=root;this.route=route;
+    this.desk={skills,order:(link,id)=>queueOrder(db,link,'approval',id)};
     db.exec(`CREATE TABLE IF NOT EXISTS collaboration_links(
       id TEXT PRIMARY KEY,address TEXT NOT NULL UNIQUE,workspace TEXT NOT NULL UNIQUE,
       port INTEGER NOT NULL,key TEXT NOT NULL,enabled INTEGER NOT NULL)`);
@@ -181,12 +183,12 @@ export class CollaborationLinks {
   /** The shared servers as desk workspaces. Kept apart from `WorkspaceLinks`, which agents can search. */
   workspaces(){
     return [...this.links.values()].map(link=>{
-      const workspace=link.workspace(this.skills);
+      const workspace=link.workspace(this.desk);
       if(this.watching)void workspace.watch();
       return {link:link.view,workspace};
     });
   }
-  workspace(id:string){return this.links.get(id)?.workspace(this.skills);}
+  workspace(id:string){return this.links.get(id)?.workspace(this.desk);}
   /** Keeps shared work current until the returned function is called. */
   watch(){
     this.watching++;

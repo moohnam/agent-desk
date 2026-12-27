@@ -119,15 +119,29 @@ export interface SharedEventInfo {
   /** Written before the server kept times; `ts` is only a sort position. */
   time_unknown?:boolean;
 }
+/** `interrupt`, `cancel`: my requests only. `interrupt_other`: an owner, naming whose request it is. */
+export type SharedAction='interrupt'|'cancel'|'interrupt_other';
+/** What an approval card shows of an edit or command of mine on the shared server. */
+export interface SharedApprovalInput {
+  /** Set for a command, whole. */
+  command?:string;
+  /** Set for an edit, with either the change or, when it could not be compared, the whole new content. */
+  file_path?:string;
+  diff?:string;
+  content?:string;
+  shared:{seq:number;server:string};
+}
 /** What a shared thread adds to a desk task. Pages offer only what `actions` lists. */
 export interface SharedTaskInfo {
   role:MemberRole;
+  /** A remembered choice to write is only good for the epoch it was made in. */
+  write_epoch:number;
   me:string;
   members:SharedPerson[];
   access?:{visibility:ThreadVisibility;users:SharedPerson[];creator:SharedPerson};
   /** Requests running or waiting, in the order they run. */
   requests:(Pick<SharedTurn,'seq'|'engine'|'write'|'state'>&{author:SharedPerson})[];
-  actions:string[];
+  actions:SharedAction[];
   /** Its records could not be read; they are tried again. */
   failed:boolean;
   time_unknown:boolean;
