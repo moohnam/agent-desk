@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { connect, createServer, type Socket, type Server } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -196,13 +197,15 @@ test('restart preserves journal identity but not the process identity for reques
   t.after(()=>client.close());
   const timer=setTimeout(()=>delivered.reject(new Error('no output replay')),5000);
   try {await delivered.promise;}finally{clearTimeout(timer);}
-  const deadline=Date.now()+3000;
-  for(;;){
-    const read=new LocalOutputJournal(file);
-    const size=[...read.recover()].length;
-    read.close();
-    if(!size)break;
-    assert(Date.now()<deadline,'ACK not persisted');
-    await old.wait(30);
-  }
+  // The daemon is running and owns the journal. Opening LocalOutputJournal here would write to it
+  // and compete for its lock; a read-only WAL connection neither takes that lock nor waits for it.
+  const read=new DatabaseSync(file,{readOnly:true});
+  try {
+    const pending=read.prepare('SELECT 1 FROM pending LIMIT 1');
+    const deadline=Date.now()+3000;
+    while(pending.get()){
+      assert(Date.now()<deadline,'ACK not persisted');
+      await old.wait(30);
+    }
+  } finally { read.close(); }
 });
