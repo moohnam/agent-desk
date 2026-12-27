@@ -11,7 +11,14 @@ const MORE = '[data-col="phone"] [aria-label="전체 더보기"]', MENU = '[role
 const PC_COLUMNS = [{ id: 'mine', title: '내 컬럼', filter: {} }, { id: 'two', title: '둘째', filter: { taskIds: ['t9'] }, byTask: true }];
 let browser;
 before(async () => { browser = await puppeteer.launch({ timeout: 45000, executablePath: process.env.CHROME_BIN ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome'), headless: true, pipe: true, args: process.platform === 'linux' ? ['--no-sandbox'] : [] }); }, { timeout: 60000 });
-after(() => browser?.close());
+after(async () => {
+  const child = browser?.process();
+  try { await browser?.close(); }
+  finally {
+    // A pipe left open by the exited browser would keep this process, and the test run, from ending.
+    if (child && (child.exitCode !== null || child.signalCode !== null)) for (const stream of child.stdio) stream?.destroy();
+  }
+});
 
 async function fixture({ feedSize = 40, width = 390, height = 844, pc } = {}) {
   const data = interactionData(feedSize, 'short'), dist = resolve(import.meta.dirname, '../../web/dist'), streams = [];
@@ -160,11 +167,22 @@ test('the phone menu fits narrow screens and leaves the PC columns alone', { tim
   } finally { await f.close(); }
 });
 
-/** Swipes up on the phone's feed, as a finger does. */
-async function swipe(page) {
+/**
+ * Drags the phone's feed up and holds before lifting, so no momentum follows. Chrome on Linux and Android
+ * takes a tap during momentum as "stop scrolling" only, on any page: the button under it gets no click.
+ * Returns false, without touching, when the feed is already at its bottom (nothing would report the end).
+ */
+async function drag(page) {
+  const rest = await page.evaluateHandle(() => {
+    const feed = document.querySelector('[data-col="phone"] .feed');
+    return feed.scrollTop + feed.clientHeight < feed.scrollHeight - 1 && { done: new Promise(r => feed.addEventListener('scrollend', r, { once: true })) };
+  });
+  if (!await rest.jsonValue()) return false;
   const touch = await page.touchscreen.touchStart(180, 480);
   for (let y = 440; y >= 120; y -= 40) await touch.move(180, y);
-  await touch.end(); await new Promise(r => setTimeout(r, 250));
+  await new Promise(r => setTimeout(r, 100)); await touch.move(180, 119); await touch.end();
+  await rest.evaluate(async r => { await r.done; }); await rest.dispose();
+  return true;
 }
 const top = (page, col) => page.$eval(`[data-col="${col}"] .feed`, e => e.scrollTop);
 const drawn = (page, col) => page.$$eval(`[data-col="${col}"] .post`, n => n.length);
@@ -174,13 +192,13 @@ test('grouping a phone feed read far down starts at its top, and older tasks sti
   const f = await fixture({ height: 600 });
   try {
     const { page } = f;
-    for (let i = 0; i < 6; i++) await swipe(page);
+    for (let i = 0; i < 6; i++) await drag(page);
     assert.ok(await top(page, 'phone') > 1000);
     await toggle(page); await count(page, '10'); await settle();
     assert.equal(await top(page, 'phone'), 0);
     assert.equal(await cards(page), 5);
-    for (let i = 0; i < 4; i++) await swipe(page);
-    assert.equal(await cards(page), 10, 'swiping down loads the older tasks');
+    while (await cards(page) < 10 && await drag(page));
+    await page.waitForFunction(() => document.querySelectorAll('[data-col="phone"] .post').length === 10); // dragging on loads the older tasks
     await toggle(page); await count(page, '400'); await settle();
     assert.equal(await top(page, 'phone'), 0);
   } finally { await f.close(); }
