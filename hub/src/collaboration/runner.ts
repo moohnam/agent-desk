@@ -21,16 +21,20 @@ type Proposal={action:'edit';path:string;revision:string;text:string}|{action:'c
 type Approval={id:string;seq:number;project:string;proposal:Proposal};
 export type RunModel=(engine:CollaborationEngine,native:string|undefined,input:string,signal:AbortSignal,choice?:ModelChoice)=>Promise<Result>;
 
+/** Why this computer could not run the model. Shown only to its owner, never recorded in the shared thread. */
+export class LocalProblem extends Error {}
+const cut=(name:string)=>new LocalProblem(`${name}의 답이 출력 한도에서 끊겨 완료하지 않았습니다. 요청을 나누거나 출력 한도가 더 큰 모델을 고르세요.`);
+
 export function claudeResult(output:string):Result {
   const value=JSON.parse(output);
   const msg=Array.isArray(value)?value.findLast(item=>item?.type==='result'):value;
+  // At its output limit Claude tells itself to go on, and the result holds only the last piece.
+  if(Array.isArray(value)&&value.some(item=>item?.type==='user'&&
+    !(Array.isArray(item.message?.content)&&item.message.content.every((c:any)=>c?.type==='tool_result'))))throw cut('Claude');
   if(!msg||msg.is_error||typeof msg.session_id!=='string'||!msg.session_id||
     typeof msg.result!=='string'||!msg.result.trim())throw Error('Claude 결과를 확인할 수 없습니다');
   return {native:msg.session_id,output:msg.result};
 }
-
-/** Why this computer could not run the model. Shown only to its owner, never recorded in the shared thread. */
-export class LocalProblem extends Error {}
 
 // Members of a shared project write part of the prompt and read the answer, so
 // the model must not see this computer. An unknown option makes Codex exit
@@ -97,7 +101,8 @@ export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({})):Ru
     }else{
       // Claude adds context from this computer even with no tools.
       for(const name of ['ATTACHMENTS','GIT_INSTRUCTIONS','AUTO_MEMORY','ENVIRONMENT_INFO'])env['CLAUDE_CODE_DISABLE_'+name]='1';
-      args=['-p','--output-format','json','--tools','','--strict-mcp-config','--disable-slash-commands',
+      // Verbose lists every message, which is how claudeResult finds an answer in pieces.
+      args=['-p','--output-format','json','--verbose','--tools','','--strict-mcp-config','--disable-slash-commands',
         '--setting-sources','','--permission-mode','dontAsk',...(model?['--model',model]:[]),...(effort?['--effort',effort]:[]),...(native?['--resume',native]:[])];
     }
     // CLIs give @ and $ a meaning of their own. Everything members or the server
@@ -138,7 +143,7 @@ function run(engine:CollaborationEngine,args:string[],cwd:string,env:NodeJS.Proc
           ?`설치된 ${name} 버전이 공유 요청에 필요한 격리 옵션을 지원하지 않습니다. 지원하는 ${name} 버전을 확인하세요.`
           :engine==='pi'?'Pi 실행에 실패했습니다. 로컬 모델 서버를 확인하세요.'
           :`${name} 실행에 실패했습니다. 터미널에서 ${name} 로그인과 사용 한도를 확인하세요.`);
-        let id=native,answer='';
+        let id=native,answer='',last:any;
         if(engine==='codex'){
           for(const line of output.trim().split('\n')){
             const msg=JSON.parse(line);
@@ -149,11 +154,13 @@ function run(engine:CollaborationEngine,args:string[],cwd:string,env:NodeJS.Proc
           for(const line of output.trim().split('\n')){
             const msg=JSON.parse(line);
             if(msg.type==='session')id=msg.id;
-            if(msg.type!=='message_end'||msg.message?.role!=='assistant')continue;
-            // Pi reports a model error in the answer and still exits normally.
-            if(msg.message.stopReason==='error')throw new LocalProblem(`로컬 모델이 요청을 처리하지 못했습니다. ${String(msg.message.errorMessage??'').slice(0,500)}`);
-            answer=msg.message.content.filter((c:any)=>c.type==='text').map((c:any)=>c.text).join('\n');
+            if(msg.type==='message_end'&&msg.message?.role==='assistant')last=msg.message;
           }
+          // Pi exits normally whatever ended the answer. Only the last one counts: after some errors it answers again.
+          if(last?.stopReason==='error')throw new LocalProblem(`로컬 모델이 요청을 처리하지 못했습니다. ${String(last.errorMessage??'').slice(0,500)}`);
+          if(last?.stopReason==='length')throw cut('로컬 모델');
+          if(last&&last.stopReason!=='stop')throw new LocalProblem('로컬 모델이 답을 끝내지 못했습니다. 다시 보내 주세요.');
+          answer=(last?.content??[]).filter((c:any)=>c.type==='text').map((c:any)=>c.text).join('\n');
         }else{
           return resolve(claudeResult(output));
         }
@@ -182,6 +189,15 @@ export function prompt(c:Claim) {
   ].join('\n');
 }
 
+/** The action a whole answer asks for, also inside one code block, as local models often write it. Anything else is prose. */
+function requestedAction(output:string){
+  const block=/^\s*(`{3,}|~{3,})(?:json)?[ \t]*\r?\n([\s\S]*)\n[ \t]*\1\s*$/i.exec(output);
+  try{
+    const op=JSON.parse(block?block[2]:output);
+    if(['files','source','edit','command'].includes(op?.action))return op;
+  }catch{/* prose is final */}
+}
+
 export class PersonalRunner {
   private db:DatabaseSync;
   private call:Rpc;
@@ -199,8 +215,8 @@ export class PersonalRunner {
   }
   get busy(){return this.active.size>0||this.polling;}
   /**
-   * Keeps a choice the server is not told, before its request is sent. False when the same request already has one.
-   * Rows stay, so a retry is compared even after the request ran.
+   * Keeps a checked choice before its request is sent. False when the same request already has one.
+   * Rows stay, so a retry is compared even after the request ran. The server is not told Pi's.
    */
   keepChoice(key:string,{model,effort}:ModelChoice){
     const added=this.db.prepare('INSERT OR IGNORE INTO local_choices VALUES(?,?,?)').run(key,model??null,effort??null).changes>0;
@@ -209,7 +225,7 @@ export class PersonalRunner {
     return added;
   }
   dropChoice(key:string){this.db.prepare('DELETE FROM local_choices WHERE key=?').run(key);}
-  private localChoice(key:string):ModelChoice|undefined{
+  localChoice(key:string):ModelChoice|undefined{
     const row=this.db.prepare('SELECT model,effort FROM local_choices WHERE key=?').get(key);
     return row&&{model:row.model==null?undefined:String(row.model),effort:row.effort==null?undefined:String(row.effort)};
   }
@@ -242,9 +258,8 @@ export class PersonalRunner {
       const result=await this.model(turn.engine,native,input,signal,choice);
       if(signal.aborted)return;
       native=result.native;
-      let op;
-      try{op=JSON.parse(result.output);}catch{/* prose is final */}
-      if(!op||!['files','source','edit','command'].includes(op.action)){
+      const op=requestedAction(result.output);
+      if(!op){
         const cursor=await this.call({...authority,action:'finish',result:result.output});
         this.db.prepare('INSERT OR REPLACE INTO sessions VALUES(?,?,?)').run(key,native,cursor);
         return;

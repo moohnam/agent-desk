@@ -223,6 +223,55 @@ test('Claude accepts a result object and an event array, never a partial or fail
   assert.deepEqual(claudeResult(JSON.stringify([{type:'system'},msg,{type:'rate_limit_event'}])),expected);
   assert.throws(()=>claudeResult(JSON.stringify([{...msg,type:'assistant'}])));
   assert.throws(()=>claudeResult(JSON.stringify([msg,{...msg,is_error:true}])));
+  // At the output limit Claude tells itself to go on, and the result holds only the last piece.
+  const said=(text:string)=>({type:'assistant',message:{content:[{type:'text',text}]}}),user=(content:unknown)=>({type:'user',message:{content}});
+  for(const go of ['go on',[{type:'text',text:'go on'}]])
+    assert.throws(()=>claudeResult(JSON.stringify([said('ans'),user(go),said('wer'),{...msg,result:'wer'}])),e=>e instanceof LocalProblem&&/출력 한도/.test(e.message));
+  // A refused tool call is not a cut answer.
+  assert.deepEqual(claudeResult(JSON.stringify([user([{type:'tool_result',is_error:true}]),said('answer'),msg])),expected);
+});
+
+test('an answer that is one code block around an action runs it, and an example in prose does not',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  const source='{"action":"source","path":"src"}',edit='{"action":"edit","path":"src","revision":"x","text":"```\\n"}';
+  const calls:string[]=[],final:[string,boolean][]=[];
+  let outputs:string[]=[];
+  const runner=new PersonalRunner(db,async r=>{
+    if(!['pending','claim','check'].includes(String(r.action)))calls.push(String(r.action));
+    if(r.action==='pending')return s.state(a,p).turns.filter(t=>t.state==='queued');
+    if(r.action==='claim')return s.claim(a,p,thread,0,Number(r.seq),String(r.attempt));
+    if(r.action==='check')return s.active(a,Number(r.seq),String(r.lease));
+    if(r.action==='source')return s.file(a,p,String(r.path));
+    if(r.action==='edit')return {revision:'y'};
+    if(r.action==='finish'){final.push([String(r.result),!!r.failed]);return s.finish(a,Number(r.seq),String(r.lease),String(r.result),!!r.failed);}
+    throw Error('unexpected');
+  },async()=>({native:'n',output:outputs.shift()!}));
+  let n=0;
+  const ask=async(text:string,...answers:string[])=>{
+    calls.length=final.length=0;outputs=answers;
+    s.submit(a,p,{...input,key:'fence'+ ++n,text});
+    await runner.poll();
+    for(let i=0;i<20;i++)await setImmediate();
+  };
+  for(const wrapped of ['```json\n'+source+'\n```','\n```\n'+source+'\n```\n','~~~JSON\r\n'+source+'\r\n~~~','````json\n'+JSON.stringify(JSON.parse(source),null,2)+'\n````']){
+    await ask('읽기',wrapped,'done');
+    assert.deepEqual([calls,final],[['source','finish'],[['done',false]]],wrapped);
+  }
+  for(const prose of ['이렇게 씁니다.\n```json\n'+source+'\n```','```json\n'+source+'\n```\n이렇게 씁니다.','```json\n'+source+'\n```\n```json\n'+source+'\n```',
+    '```json\n{"action":"delete","path":"src"}\n```','```json\nnull\n```','```json\n'+source,'`'+source+'`','```js\n'+source+'\n```']){
+    await ask('읽기',prose);
+    assert.deepEqual([calls,final],[['finish'],[[prose,false]]],prose);
+  }
+  // Still nothing without a write request and an approval.
+  await ask('읽기','```json\n'+edit+'\n```');
+  assert.deepEqual([calls,final[0][1]],[['finish'],true]);
+  await ask('#write 수정','```json\n'+edit+'\n```','done');
+  assert.deepEqual(calls,[]);
+  const [{id,proposal}]=runner.approvals();
+  assert.deepEqual(proposal,JSON.parse(edit));
+  runner.decide(id,true);
+  for(let i=0;i<20;i++)await setImmediate();
+  assert.deepEqual([calls,final],[['edit','finish'],[['done',false]]]);
 });
 
 // The requests real CLIs send are checked in test/engine/shared-model.test.mjs.

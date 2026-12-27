@@ -31,9 +31,11 @@ async function provider(model?:string){
   const {id}=selectPiModel(found,choice),row={...found.models.find((m:any)=>m.id===id)};
   if(piProviderName(found)==='lmstudio'){
     // Loading a model can push out the one a desk task is using, and that runs in another process.
-    const loaded=(await new LmStudio(found).list(10_000)).find(m=>m.key===id)?.loaded_instances??[];
-    if(!loaded.length)throw Error(`LM Studio에서 ${id} 모델을 먼저 올려 주세요. 공유 요청은 모델을 직접 올리거나 내리지 않습니다`);
-    row.contextWindow=Math.min(row.contextWindow,...loaded.map(i=>i.config?.context_length??row.contextWindow));
+    // Requests name the model by `id`, and LM Studio may load another copy for a name that is not loaded.
+    const loaded=(await new LmStudio(found).list(10_000)).find(m=>m.key===id)?.loaded_instances??[],used=loaded.find(i=>i.id===id);
+    if(!used)throw Error(loaded.length?`LM Studio에 ${id} 모델이 다른 이름(${loaded.map(i=>i.id).join(', ')})으로 올라와 있습니다. ${id} 이름으로 다시 올려 주세요`
+      :`LM Studio에서 ${id} 모델을 먼저 올려 주세요. 공유 요청은 모델을 직접 올리거나 내리지 않습니다`);
+    row.contextWindow=Math.min(row.contextWindow,used.config?.context_length??row.contextWindow);
     row.maxTokens=Math.min(row.maxTokens,Math.floor(row.contextWindow/4));
   }
   return {...found,models:[row]};

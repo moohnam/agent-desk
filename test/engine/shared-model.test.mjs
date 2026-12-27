@@ -86,7 +86,7 @@ function clean({requests,cwd}) {
 
 test('Codex gets no tools or personal context, keeps the login and resumes',{skip:!real.codex&&'codex not installed',timeout:90_000},async t=>{
   const now=Math.floor(Date.now()/1000);
-  let refreshes=0;
+  let refreshes=0,cut=false;
   const x=await setup(t,'codex',({url,raw,body,count,root},res)=>{
     if(url==='/oauth/token'){
       refreshes++;
@@ -105,7 +105,8 @@ test('Codex gets no tools or personal context, keeps the login and resumes',{ski
     const send=event=>res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     send({type:'response.created',response:{id:'r'+count}});
     items.forEach((item,output_index)=>send({type:'response.output_item.done',output_index,item}));
-    send({type:'response.completed',response:{id:'r'+count,usage:{input_tokens:1,input_tokens_details:null,output_tokens:1,output_tokens_details:null,total_tokens:2}}});
+    if(cut)send({type:'response.incomplete',response:{id:'r'+count,status:'incomplete',incomplete_details:{reason:'max_output_tokens'}}});
+    else send({type:'response.completed',response:{id:'r'+count,usage:{input_tokens:1,input_tokens_details:null,output_tokens:1,output_tokens_details:null,total_tokens:2}}});
     res.end();
   });
   const login=join(x.home,'.codex','auth.json');
@@ -129,6 +130,8 @@ test('Codex gets no tools or personal context, keeps the login and resumes',{ski
   // Default settings for an unknown model would bring tools back.
   await assert.rejects(x.ask(undefined,{model:'unknown-model'}),/모델 목록에 unknown-model/);
   assert.equal(x.requests.length,4);
+  cut=true;
+  await assert.rejects(x.ask(),/Codex 실행에 실패/,'an answer cut at the output limit');
   clean(x);
   // The refreshed login went through the link into the personal home.
   assert.equal(refreshes,1);
@@ -138,6 +141,7 @@ test('Codex gets no tools or personal context, keeps the login and resumes',{ski
 
 for(const unset of ['','CLAUDE_CODE_DISABLE_ATTACHMENTS'])
 test(`Claude gets no tools, attached files or personal context and resumes${unset&&' without '+unset}`,{skip:!real.claude&&'claude not installed',timeout:90_000},async t=>{
+  let cut=0;
   const x=await setup(t,'claude',({body,count},res)=>{
     if(!body?.messages){res.writeHead(404,{'content-type':'application/json'});return res.end('{}');}
     res.writeHead(200,{'content-type':'text/event-stream'});
@@ -146,7 +150,7 @@ test(`Claude gets no tools, attached files or personal context and resumes${unse
     send('content_block_start',{index:0,content_block:{type:'text',text:''}});
     send('content_block_delta',{index:0,delta:{type:'text_delta',text:ACTION}});
     send('content_block_stop',{index:0});
-    send('message_delta',{delta:{stop_reason:'end_turn'},usage:{output_tokens:1}});send('message_stop',{});res.end();
+    send('message_delta',{delta:{stop_reason:cut-->0?'max_tokens':'end_turn'},usage:{output_tokens:1}});send('message_stop',{});res.end();
   },unset);
   const first=await x.ask();
   assert.equal(first.output,ACTION);
@@ -158,22 +162,27 @@ test(`Claude gets no tools, attached files or personal context and resumes${unse
   await x.ask(first.native,{model:'claude-sonnet-5-6',effort:'max'});
   assert.deepEqual([x.requests[next].model,x.requests[next].output_config.effort],['claude-sonnet-5-6','max']);
   assert.notEqual(x.requests[count].output_config.effort,'max');
+  // Claude goes on by itself after the first cut, and gives up after several.
+  for(cut of [1,99])await assert.rejects(x.ask(),cut===1?/출력 한도/:Error);
+  cut=0;
+  assert.equal((await x.ask()).output,ACTION);
   clean(x);
 });
 
 test('Pi gets no tools or personal context, hides this computer\'s paths and resumes with another model',{skip:!real.pi&&'pi not installed',timeout:90_000},async t=>{
-  let broken=false;
+  let broken=false,finish='stop',overflow=0,answer=ACTION;
   const x=await setup(t,'pi',({url,body,count,root},res)=>{
     if(url==='/v1/models'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({data:[{id:'one'},{id:'two'}]}));}
+    if(body?.messages&&overflow-->0){res.writeHead(400,{'content-type':'application/json'});return res.end('{"error":{"message":"This model\'s maximum context length is 32768 tokens."}}');}
     if(!body?.messages||broken){res.writeHead(broken?400:404,{'content-type':'application/json'});return res.end('{"error":{"message":"LOCAL-ERROR"}}');}
     // The first answer tries tools anyway: a missing tool must not reach a file.
     const delta=count===1?{tool_calls:[['read',{path:root+'/secret.txt'}],['bash',{command:'cat '+root+'/secret.txt'}]]
-      .map(([name,input],index)=>({index,id:'c'+index,type:'function',function:{name,arguments:JSON.stringify(input)}}))}:{content:ACTION};
+      .map(([name,input],index)=>({index,id:'c'+index,type:'function',function:{name,arguments:JSON.stringify(input)}}))}:{content:answer};
     res.writeHead(200,{'content-type':'text/event-stream'});
     const send=(delta,finish_reason,more)=>res.write('data: '+JSON.stringify({id:'r'+count,object:'chat.completion.chunk',model:body.model,
       choices:[{index:0,delta,finish_reason}],...more})+'\n\n');
     send({role:'assistant',...delta},null);
-    send({},count===1?'tool_calls':'stop',{usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}});
+    send({},count===1?'tool_calls':finish,{usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}});
     res.end('data: [DONE]\n\n');
   });
   const row=(id,reasoning)=>({id,reasoning,contextWindow:32768,maxTokens:4096});
@@ -197,6 +206,17 @@ test('Pi gets no tools or personal context, hides this computer\'s paths and res
   }
   await assert.rejects(x.ask(undefined,{model:'omlx/gone'}),/Pi를 실행하지 못했습니다/);
   assert.equal(x.requests.length,4);
+  finish='length';
+  await assert.rejects(x.ask(),/출력 한도/);
+  finish='stop';
+  // Too long for the model: Pi compacts the session and answers again.
+  answer='long '.repeat(30_000);
+  const long=await x.ask();
+  await x.ask(long.native);
+  answer=ACTION;overflow=1;
+  const before=x.requests.length;
+  assert.equal((await x.ask(long.native)).output,ACTION);
+  assert.ok(x.requests.length-before>1);
   broken=true;
   await assert.rejects(x.ask(),/처리하지 못했습니다.*LOCAL-ERROR/);
   // An option this version does not know stops the run before a request.
