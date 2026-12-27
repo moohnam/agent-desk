@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
-import {claudeResult,LocalProblem,personalModel,PersonalRunner,prompt} from '../../hub/src/collaboration/runner.ts';
+import {claudeResult,escapeSigils,LocalProblem,personalModel,PersonalRunner,prompt} from '../../hub/src/collaboration/runner.ts';
 import {Commands} from '../../hub/src/collaboration/commands.ts';
 
 const a={id:'a',device:'one'},b={id:'b',device:'two'};
@@ -264,12 +264,26 @@ else{
   process.env.DESK_CODEX_MODEL='old';
   await assert.rejects(ask(),/로그인 파일이 없습니다/);
   mkdirSync(join(root,'moved'));writeFileSync(join(root,'moved','auth.json'),'{}');
-  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/버전이 .*지원하지 않습니다/.test(e.message));
+  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/지원하는 Codex 버전을 확인하세요/.test(e.message));
   // A regular file may hold a newer login: keep it and stop.
   const link=join(isolated,'auth.json');
   rmSync(link);writeFileSync(link,'new login');
-  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/일반 파일/.test(e.message));
+  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/일반 파일.*다시 로그인하세요/.test(e.message));
   assert.equal(readFileSync(link,'utf8'),'new login');
+});
+
+test('the prompt explains escaped characters and still does after escaping',t=>{
+  const {s,p,thread,input}=fixture(t);
+  const text='mail a@b.c costs $5 \\u0040 "quoted"';
+  const x=s.submit(a,p,{...input,text});
+  const sent=escapeSigils(prompt(s.claim(a,p,thread,0,x.seq)!));
+  assert.doesNotMatch(sent,/[@$]/);
+  const lines=sent.split('\n'),note=lines.find(l=>l.includes('골뱅이'))!;
+  // Each escaped form in the note decodes to the character it names.
+  const named=[...note.matchAll(/(\\u00\d\d)(?:은|는) ([^(]+)\(/g)].map(m=>[m[2],JSON.parse(`"${m[1]}"`)]);
+  assert.deepEqual(named,[['골뱅이','@'],['달러 기호','$']]);
+  assert.match(note,/원래 문자를 쓰세요/);
+  assert.equal(JSON.parse(lines.at(-1)!).currentRequest.text,text);
 });
 
 test('the reason a model could not run stays on this computer',async t=>{
