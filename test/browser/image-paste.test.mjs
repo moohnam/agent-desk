@@ -766,3 +766,22 @@ test('repeat edit advances an elapsed slot and shows the new time before saving'
    assert.deepEqual(f.errors,[]);
  }finally{await f.close();}
 });
+
+test('대화의 일반 URL과 인라인·블록 코드 URL이 링크로 표시된다',{timeout:30000},async()=>{
+ const url='https://example.com/a_(b)?x=1&y=2';
+ const message=`일반 ${url}\n\n인라인 \`${url}\`\n\n\`\`\`javascript\nconst url = "${url}";\n\`\`\`\n\n[기존 링크](https://example.org/)\n\n[\`https://example.org/display\`](https://example.org/intended)`;
+ const f=await fixture('emacs',false,message);
+ try{
+   await f.page.click('.cmp-head [aria-label="닫기"]');
+   await f.page.waitForSelector('.md code a.code-url');
+   assert.ok(await f.page.$('.md pre code a.code-url'));
+   const links=await f.page.$$eval('.md a',els=>els.map(a=>({text:a.textContent,href:a.href})));
+   assert.ok(links.some(a=>a.text==='기존 링크'&&a.href==='https://example.org/'));
+   assert.ok(links.filter(a=>a.href===url).length>=3);
+   assert.ok(links.some(a=>a.text==='https://example.org/display'&&a.href==='https://example.org/intended'));
+   assert.ok(!links.some(a=>a.href==='https://example.org/display'));
+   assert.equal(await f.page.$('.md a a'),null);
+   assert.ok(await f.page.$eval('.md pre code',e=>e.textContent.includes('const url = "https://example.com/a_(b)?x=1&y=2";')));
+   assert.deepEqual(f.errors,[]);
+ }finally{await f.close();}
+});
