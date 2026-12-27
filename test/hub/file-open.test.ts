@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import type { Server } from 'node:http';
+import { request, type Server } from 'node:http';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -372,4 +373,24 @@ test('a shared file without a preview still opens as a copy from the menu', {ski
   const before = f.opened.length;
   assert.equal((await f.request(`${base}/open`, 'POST', {task_id: task, href: 'missing.xlsx'})).status, 404);
   assert.equal(f.opened.length, before);
+});
+
+for (const split of [false, true]) test(`cancelling a file download ends only that request (${split ? 'local authority' : 'single hub'})`, async t => {
+  const f = await fixture(t, split);
+  // Larger than the socket buffers, so the hub is still sending when the browser leaves.
+  writeFileSync(join(f.project, 'big.pdf'), Buffer.alloc(30_000_000, 1));
+  const errors = t.mock.method(console, 'error', () => {});
+  const url = f.url + '/api/file-download?' + new URLSearchParams({task_id: f.taskId, href: 'big.pdf'});
+  for (let n = 0; n < 5; n++) {
+    const client = request(url, {agent: false});
+    client.on('error', () => {}); client.end();
+    const [response] = await once(client, 'response');
+    assert.equal(response.statusCode, 200);
+    response.on('error', () => {}); await once(response, 'data'); client.destroy();
+  }
+  // A second reply on the broken response used to reject unhandled, which ends the hub process.
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const whole = await fetch(url);
+  assert.equal((await whole.arrayBuffer()).byteLength, 30_000_000);
+  assert.deepEqual(errors.mock.calls.map(call => String(call.arguments[0])), [], 'leaving is not an error');
 });

@@ -3,11 +3,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { posix } from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import type { ServerResponse } from 'node:http';
 import { parse, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import { HttpError } from './errors.ts';
-import { TemporaryFiles, SHARED_FILE_LIMIT } from './shared-files.ts';
+import { TemporaryFiles, SHARED_FILE_LIMIT, sendStream } from './shared-files.ts';
 import { previewFormat, type PreviewResult } from '../../shared/file-preview.ts';
 import { TextSnapshot } from './text-preview.ts';
 
@@ -414,7 +413,7 @@ export class DocumentPreviews {
       // Defense in depth on supporting browsers, not a cross-browser guarantee.
       'connection-allowlist':`("${origin}/_preview/${id}/*" "${origin.replace(/^http:/,'https:')}/_preview/${id}/*")`,
       'permissions-policy':'camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), payment=()'});
-    if(body)res.end(body);else await pipeline(createReadStream(file),res);
+    if(body)res.end(body);else await sendStream(()=>createReadStream(file),res);
     } finally {entry.busy--;void this.collect().catch(()=>{});}
   }
   async close(){this.stopped=true;clearInterval(this.timer);await Promise.allSettled(this.transfers);await this.maintenance;this.grants.clear();this.entries.clear();this.versions.clear();await this.files.close();}
