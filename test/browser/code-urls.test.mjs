@@ -65,9 +65,29 @@ test('코드 URL은 구문 강조·선택 텍스트를 보존하고 외부 링�
 test('실제 큰따옴표는 경계이고 인코딩된 큰따옴표는 URL에 남는다',()=>{
  for(const suffix of ['', '!', '?']){
   const url='https://example.org/path'+suffix;
-  for(const text of [`const message = "hello 'world ${url}";`, `curl -H "X-Name: 'Alice; Origin: ${url}"`])
+  for(const text of [`const message = "hello ${url}";`, `curl -H "Origin: ${url}"`])
    assert.equal(codeUrls(text)[0].href,url);
  }
  const encoded='https://example.org/a%22b?q=%22value%22';
- assert.equal(codeUrls(`const message = "hello 'world ${encoded}";`)[0].href,encoded);
+ assert.equal(codeUrls(`const message = "hello ${encoded}";`)[0].href,encoded);
+});
+
+
+test('모호한 혼합 인용 주소는 링크 없이 원문을 보존한다',()=>{
+ for(const source of [
+  ...["Brien", "_Brien", "-Brien", "/Brien", ";Brien", "한글"].map(tail=>`const message = "hello 'world https://example.org/O'${tail}";`),
+  `const message = 'hello "world https://example.org/path';`,
+  `const message = "hello 'world https://example.org/path";`,
+ ]) {
+  assert.deepEqual(codeUrls(source),[]);
+  for(const html of [undefined,hljs.highlight(source,{language:'javascript'}).value]) {
+   const markup=renderToStaticMarkup(React.createElement('code',null,linkedCode(source,html)));
+   assert.doesNotMatch(markup,/<a[ >]/);
+  }
+ }
+ assert.equal(codeUrls(`python -c 'print("https://example.org/api","ok")'`)[0].href,'https://example.org/api');
+ for(const source of [
+  `sh -c 'curl -H "Origin: https://example.com/a%22b?q=%22x%22" https://example.org/api'`,
+  `sh -c "curl -H 'Origin: https://example.com/a%22b?q=%22x%22' https://example.org/api"`,
+ ])assert.deepEqual(codeUrls(source).map(x=>x.href),['https://example.com/a%22b?q=%22x%22','https://example.org/api']);
 });

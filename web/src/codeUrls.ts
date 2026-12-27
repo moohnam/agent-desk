@@ -17,15 +17,17 @@ export function codeUrls(text:string) {
     }
     const adjacent=text[match.index-1];
     const delimiter=adjacent&&"\"'`".includes(adjacent)?adjacent:quotes.at(-1);
-    let finish=starts.lastIndex,query=false;
+    let finish=starts.lastIndex,query=false,ambiguous=false;
     while(finish<text.length){
       const char=text[finish];
+      if(quotes.length>1&&quotes.includes(char)&&char!==delimiter)ambiguous=true;
       if(/[\s<>"]/.test(char)||(delimiter?char===delimiter:"\"`|".includes(char)))break;
       if(!delimiter&&!query&&text.startsWith('&&',finish))break;
       if(char===','&&/^https?:\/\//i.test(text.slice(finish+1,finish+10)))break;
       if(char==='?'||char==='#')query=true;
       finish++;
     }
+    if(quotes.length>1&&text[finish]===delimiter&&! /^[,;)}\]]*(?:\s|["'`]|$)/.test(text.slice(finish+1)))ambiguous=true;
     starts.lastIndex=finish;
     scanned=finish;
     const value=text.slice(match.index,finish), counts:Record<string,number>={};
@@ -39,7 +41,7 @@ export function codeUrls(text:string) {
       break;
     }
     const href=markdownExternalUrl(value.slice(0,end));
-    if(href && /^(?:[a-z0-9_.-]+|\[[0-9a-f:.]+\])$/i.test(new URL(href).hostname))found.push({start:match.index,end:match.index+end,href});
+    if(!ambiguous && href && /^(?:[a-z0-9_.-]+|\[[0-9a-f:.]+\])$/i.test(new URL(href).hostname))found.push({start:match.index,end:match.index+end,href});
   }
   return found;
 }
