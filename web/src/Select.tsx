@@ -23,6 +23,7 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
   const typed=useRef({text:'',time:0});
   const native=useRef<HTMLSelectElement>(null),trigger=useRef<HTMLButtonElement>(null),menu=useRef<HTMLDivElement>(null),search=useRef<HTMLInputElement>(null);
   const [position,setPosition]=useState<{x:number;y:number;width:number;portal:HTMLElement;search:boolean}>();
+  const [height,setHeight]=useState<number>();
   const [query,setQuery]=useState(''),[at,setAt]=useState(''),[label,setLabel]=useState('');
   const options=optionsOf(children),selected=String(props.value??props.defaultValue??options[0]?.value??'');
   const indexes=new Map(options.map((option,index)=>[option,index]));
@@ -37,12 +38,15 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
     setLabel(props['aria-label']??copy?.textContent?.trim()??'선택');
   },[id,props['aria-label'],children]);
   useLayoutEffect(()=>{if(position&&native.current?.matches(':disabled'))close();});
+  // Names and descriptions wrap, so the rows themselves tell the height. A guess that is too low
+  // opens the list scrolled, with its first choices under the search box.
+  useLayoutEffect(()=>{const list=menu.current;if(position&&list&&!query)setHeight(list.scrollHeight+list.offsetHeight-list.clientHeight);},[position,query,options.length]);
   useLayoutEffect(()=>{if(position)(search.current??menu.current?.querySelector<HTMLElement>('[role=option][aria-selected=true]:not(:disabled)')??menu.current?.querySelector<HTMLElement>('[role=option]:not(:disabled)')??menu.current)?.focus({preventScroll:true});},[position]);
-  useLayoutEffect(()=>{if(!position)return;const list=menu.current,option=list?.querySelector('[data-active="true"]');if(!list||!option)return;const box=list.getBoundingClientRect(),row=option.getBoundingClientRect(),top=box.top+(search.current?.offsetHeight??0);if(row.bottom>box.bottom)list.scrollTop+=row.bottom-box.bottom;else if(row.top<top)list.scrollTop-=top-row.top;},[active?.value,position]);
+  useLayoutEffect(()=>{if(!position)return;const list=menu.current,option=list?.querySelector('[data-active="true"]');if(!list||!option)return;const box=list.getBoundingClientRect(),row=option.getBoundingClientRect(),top=box.top+(search.current?.offsetHeight??0);if(row.bottom>box.bottom)list.scrollTop+=row.bottom-box.bottom;else if(row.top<top)list.scrollTop-=top-row.top;},[active?.value,position,height]);
   const open=()=>{
     if(position){close();return;}if(native.current?.matches(':disabled'))return;
     const el=trigger.current;if(!el)return;const r=el.getBoundingClientRect();
-    typed.current={text:'',time:0};setQuery('');setAt(selected);setPosition({x:r.left,y:r.bottom+6,width:Math.max(240,Math.min(420,r.width)),portal:el.closest<HTMLElement>('[role="dialog"]')??document.body,search:searchable??options.length>8});
+    typed.current={text:'',time:0};setQuery('');setAt(selected);setHeight(undefined);setPosition({x:r.left,y:r.bottom+6,width:Math.max(240,Math.min(420,r.width)),portal:el.closest<HTMLElement>('[role="dialog"]')??document.body,search:searchable??options.length>8});
   };
   const choose=(value:string)=>{
     const option=options.find(o=>o.value===value);if(!option||option.disabled||native.current?.matches(':disabled'))return;
@@ -76,7 +80,7 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
       {icon}<span id={valueId}>{options.find(o=>o.value===selected)?.label??selected}</span><ChevronDown size={14}/>
     </button>
     <select {...props} className={className} id={id?id+'-native':undefined} ref={native} hidden aria-hidden="true" tabIndex={-1} onChange={props.onChange}>{children}</select>
-    {position&&createPortal(<ContextMenu x={position.x} y={position.y} width={position.width} height={Math.min(360,options.reduce((n,o)=>n+(o.description?70:36),8)+(canSearch?40:0)+(footer?46:0),innerHeight-16)} label={label||'선택'} rootRef={menu} anchorRef={trigger} role="presentation" navigation={false} onClose={close}>
+    {position&&createPortal(<ContextMenu x={position.x} y={position.y} width={position.width} height={Math.min(360,height??360,innerHeight-16)} label={label||'선택'} rootRef={menu} anchorRef={trigger} role="presentation" navigation={false} onClose={close}>
       <div className="select-popup" onKeyDown={e=>{
         if(imeKey(e.nativeEvent)){e.stopPropagation();return;}
         if(findByTyping(e,false))return;
