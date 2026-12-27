@@ -1,3 +1,4 @@
+import { paneToggle } from './keys.ts';
 import {splitId} from './federation.ts';
 import {PrDiffView} from './PrDiffView.tsx';
 import {useFileMenu} from './FileMenu.tsx';
@@ -135,7 +136,7 @@ export function GithubCodeMenu({pr,repositories,refreshKey,outlet,taskId,onDocum
     setOpen(e.currentTarget.open);
   }}>
     <summary aria-label="코드 뷰 더 보기" title="GitHub 계정 및 PR"><MoreHorizontal size={16}/></summary>
-    {open && <section aria-label="GitHub 계정 및 PR" onKeyDown={e=>{if(e.key!=='Escape')e.stopPropagation();}}>
+    {open && <section aria-label="GitHub 계정 및 PR" onKeyDown={e=>{if(e.key!=='Escape'&&!paneToggle(e))e.stopPropagation();}}>
       <strong>GitHub 계정</strong>
       {accounts?.environmentToken && !accounts.accounts.some(a=>a.active) && <small>활성 계정을 확인할 수 없습니다. 허브 토큰 갱신이 필요합니다.</small>}
       {accounts && !accounts.environmentToken && !accounts.accounts.length && <small>로그인이 필요합니다.</small>}

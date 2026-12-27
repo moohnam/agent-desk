@@ -224,11 +224,11 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onCloseMe
           {onPermissions && <button className="item" role="menuitem" aria-label="Whitelist" aria-expanded={!!permissionOpen}
             onClick={() => { onCloseMenu?.(); onPermissions(); }}>Whitelist<ShieldCheck aria-hidden="true" /></button>}
         </>, accountMenuSlot)}
-        {task && onCode && <button className="icon-btn code-view-toggle" title="코드뷰 열기 / 닫기" aria-label="코드뷰" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
+        {task && onCode && <button className="icon-btn code-view-toggle" title="코드뷰 열기 / 닫기 (Ctrl /)" aria-keyshortcuts="Control+/" aria-label="코드뷰" aria-pressed={!!codeOpen} onClick={onCode}><Code2 /></button>}
         {task && subagents && <button className="icon-btn" aria-label="서브 에이전트 창" aria-pressed={subagents.open}
           title={`서브 에이전트·백그라운드 창 열기 / 닫기 (b)${subagents.running ? ` · 실행 중 ${subagents.running}개` : ''}`} onClick={onSubagents}>
           <Bot />{subagents.running > 0 && <span>{subagents.running}</span>}</button>}
-        {references && <button className="icon-btn phone-thread-action" aria-label="고정한 글 창" aria-pressed={references.open}
+        {references && <button className="icon-btn phone-thread-action" aria-label="고정한 글 창" aria-keyshortcuts="Control+;" aria-pressed={references.open}
           title="고정 글·문서 창 열기 / 닫기 (Ctrl ;) · 현재 스레드의 선택을 기억합니다" onClick={onReferences}><PanelLeft />{references.count > 0 && <span>{references.count}</span>}</button>}
         {task?.source === 'app' && !isNote && (
           <button className={`icon-btn phone-thread-action${handoff === 'kept' ? ' kept' : ''}`} aria-pressed={handoff === 'open'}

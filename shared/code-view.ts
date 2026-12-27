@@ -11,6 +11,8 @@ export interface CodeViewResult {
   commit?: string; commits?: { id: string; subject: string }[];
   firstPreview?: {path:string;kind:'tracked'|'untracked'} & ({diff?:string;binary?:boolean} | {error:string});
   registeredWorktree?:string|null;
+  /** Where this task runs, whichever folder is being shown. */
+  sessionRoot?:string;
   branches?: {ref:string;id:string}[]; worktrees?: {path:string;branch?:string}[];
   base?: string; target?: string; baseId?: string; targetId?: string;
   path?: string; diff?: string; source?: string; line?: number; binary?: boolean;

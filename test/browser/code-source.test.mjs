@@ -592,7 +592,8 @@ test('코드 창에서 Git 없는 작업 폴더의 하위 파일 원문을 연�
   await page.waitForSelector('button.code-view-toggle');await page.click('button.code-view-toggle');
   const nav='nav[aria-label="작업 폴더 파일"]';
   await page.waitForSelector(nav+' [title="src"]');
-  assert.deepEqual(f.calls.map(input=>[input.browseFiles,input.directory,input.path]),[[true,'',undefined]]);
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="코드 worktree"]')); // No repository, no worktree to pick.
+  assert.deepEqual(f.calls.map(input=>[input.browseFiles,input.metadataOnly,input.directory,input.path]),[[true,undefined,'',undefined],[undefined,true,undefined,undefined]]);
   await page.click(nav+' [title="container"]');
   await page.waitForFunction(()=>document.querySelector('.code-view')?.textContent.includes('하위 폴더를 선택해 주세요.'));
   await page.click(nav+' [title="container/empty"]');
@@ -683,7 +684,7 @@ for (const dirty of [false, true]) test(`코드뷰에서 ${dirty ? '변경이 �
    await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
   };
   await readUnchanged();
-  assert.ok(f.calls.length>0 && f.calls.every(input=>input.browseFiles===true));
+  assert.ok(f.calls.every(input=>input.browseFiles===true||input.metadataOnly===true));
   await page.locator('[aria-label="변경 기준"]').click();
   await page.locator('[data-source="working"]').click();
   if(dirty){
@@ -700,12 +701,10 @@ for (const dirty of [false, true]) test(`코드뷰에서 ${dirty ? '변경이 �
   assert.equal(metadataReads(),1);
   await page.click('[aria-label="코드 새로고침"]');
   await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
-  assert.equal(metadataReads(),1);
-  await Promise.all([
-   page.waitForResponse(response=>response.url().endsWith('/api/code-view') && response.request().postData()?.includes('"metadataOnly":true')),
-   page.locator('[aria-label="변경 기준"]').click(),
-  ]);
-  assert.equal(metadataReads(),2);
+  assert.equal(metadataReads(),2,'an explicit refresh reads the choices again');
+  await page.locator('[aria-label="변경 기준"]').click();
+  await page.waitForSelector('[data-source="working"]');
+  assert.equal(metadataReads(),2,'opening the picker reuses them');
  }finally{await browser?.close();await f.close();}
 });
 
@@ -1163,4 +1162,152 @@ test('hidden quote preview does not consume Escape before clearing the selection
  assert.equal(await page.$$('.code-line.quoted').then(a=>a.length),0);
  assert.ok(await page.$('.code-panel'), 'Escape clears the selection before closing the panel');
  }finally{await browser?.close();await f.close()}
+});
+
+/** Real repository with a feature worktree beside main and one changed file in each. */
+async function worktreePage(width=1440){
+ const f=await fixture(false,true);
+ let browser;const close=async()=>{await browser?.close();await f.close();};
+ try{
+ const git=(...args)=>execFileSync('git',['-C',f.project,...args],{stdio:'pipe'}).toString().trim();
+ const feature=join(f.project,'feature');
+ await writeFile(join(f.project,'a.ts'),'export const place = "";\n');
+ git('init','-q','-b','main');git('add','.');
+ git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','baseline');
+ git('worktree','add','-q','-b','fix/'+'a-long-branch-name-'.repeat(4)+'end',feature,'HEAD');
+ await writeFile(join(f.project,'a.ts'),'export const place = "main";\n');
+ await writeFile(join(feature,'a.ts'),'export const place = "feature";\n');
+ browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+ const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width,height:900});
+ await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+ await page.waitForSelector('[data-post="20"]');await page.$eval('[data-post="20"]',el=>el.click());
+ await page.waitForSelector('button.code-view-toggle');
+ return {f,git,feature,page,close};
+ }catch(error){await close();throw error;}
+}
+const treeButton='button[aria-label="코드 worktree"]';
+const treeText=page=>page.$eval(treeButton,node=>node.textContent.trim());
+const pickTree=async(page,value)=>{
+ await page.click(treeButton);
+ await page.click('.select-options [role="option"][data-value='+JSON.stringify(value)+']');
+};
+const source=async(page,kind,value='')=>{
+ await page.click('[aria-label="변경 기준"]');
+ await page.waitForSelector(`[data-source="${kind}"][data-value="${value}"]`);
+ await page.click(`[data-source="${kind}"][data-value="${value}"]`);
+};
+const added=(page,text)=>page.waitForFunction(text=>document.querySelector('.code-line.add code')?.textContent.includes(text),{},text);
+
+for(const width of [1440,1000])test(`워크트리 버튼이 바로 보이고 모든 비교에서 고른 폴더를 표시한다 (${width}px)`,{timeout:30_000},async()=>{
+ const {git,feature,page,close}=await worktreePage(width);
+ try{
+  await page.click('button.code-view-toggle');
+  // Without touching the source button first.
+  await page.waitForFunction(selector=>document.querySelector(selector)?.textContent.includes('main · 세션 작업 폴더'),{},treeButton);
+  await pickTree(page,feature);
+  await page.waitForFunction(selector=>document.querySelector(selector)?.textContent.includes('fix/a-long-branch-name-'),{},treeButton);
+  await page.waitForFunction(root=>document.querySelector('.code-root')?.textContent===root,{},feature);
+  assert.equal(await page.$eval('[aria-label="변경 기준"]',node=>node.textContent),'파일 탐색 ▾','the view stays, only the folder changes');
+  const fits=await page.$eval(treeButton,node=>{
+   const box=node.getBoundingClientRect(),panel=node.closest('.code-panel').getBoundingClientRect();
+   return box.width>60&&box.left>=panel.left&&box.right<=panel.right&&document.documentElement.scrollWidth<=innerWidth;
+  });
+  assert.ok(fits,'a long branch name stays inside the panel');
+  assert.equal(await page.$eval(treeButton,node=>node.title),feature);
+  await source(page,'working');await added(page,'feature');
+  assert.match(await treeText(page),/^fix\/a-long/);
+  await pickTree(page,'');await added(page,'main');
+  assert.equal(await treeText(page),'main · 세션 작업 폴더');
+  await source(page,'commit',git('rev-parse','HEAD'));
+  await page.waitForFunction(()=>document.querySelector('[aria-label="변경 기준"]').textContent.includes('baseline'));
+  assert.equal(await treeText(page),'main · 세션 작업 폴더');
+  // A commit or comparison belongs to the folder it was picked in.
+  await pickTree(page,feature);await added(page,'feature');
+  assert.equal(await page.$eval('[aria-label="변경 기준"]',node=>node.textContent),'미커밋 변경 ▾');
+  await source(page,'branch','refs/heads/main');
+  await page.waitForSelector('[aria-label="기준 브랜치"]');
+  assert.match(await treeText(page),/^fix\/a-long/);
+  await pickTree(page,'');await added(page,'main');
+  assert.equal(await page.$('[aria-label="기준 브랜치"]'),null);
+ }finally{await close();}
+});
+
+test('마지막 커밋으로 열려도 워크트리 버튼에 그 폴더가 보이고 세션 폴더로 바꿀 수 있다',{timeout:30_000},async()=>{
+ const {f,git,feature,page,close}=await worktreePage();
+ try{
+  git('-C',feature,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qam','last work');
+  const commit=git('-C',feature,'rev-parse','HEAD');
+  await page.setRequestInterception(true);
+  page.on('request',async request=>{
+   const body=new URL(request.url()).pathname==='/api/code-view'&&JSON.parse(request.postData());
+   if(!body.openingContext&&!body.openingHandle)return void request.continue();
+   const listing=await(await fetch(f.origin+'/api/code-view',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({source:'',task_id:body.task_id,path:body.path,kind:body.kind,commit,worktree:feature})})).json();
+   void request.respond({status:200,contentType:'application/json',body:JSON.stringify({...listing,...(body.openingContext?{opening:{version:1,revision:'1',mode:'commit',handle:'h',worktree:feature,commit}}:{})})});
+  });
+  await page.click('button.code-view-toggle');await added(page,'feature');
+  assert.match(await treeText(page),/^fix\/a-long/);
+  await page.click(treeButton);await page.waitForSelector('.select-options');
+  assert.deepEqual(await page.$$eval('.select-options [role="option"] b',nodes=>nodes.map(node=>node.textContent).map(text=>text.startsWith('fix/')?'feature':text)),['main · 세션 작업 폴더','feature'],'each folder appears once');
+  await page.click('.select-options [role="option"][data-value=""]');await added(page,'main');
+  assert.equal(await treeText(page),'main · 세션 작업 폴더');
+ }finally{await close();}
+});
+
+test('워크트리가 하나면 그 이름만 보이고 PR에서는 워크트리를 골라 돌아온다',{timeout:30_000},async()=>{
+ const {git,feature,page,close}=await worktreePage();
+ try{
+  git('worktree','remove','--force',feature);
+  await page.click('button.code-view-toggle');
+  await page.waitForFunction(selector=>document.querySelector(selector)?.textContent.includes('main · 세션 작업 폴더'),{},treeButton);
+  await page.click(treeButton);
+  assert.deepEqual(await page.$$eval('.select-options [role="option"]',nodes=>nodes.map(node=>node.dataset.value)),['']);
+  await page.keyboard.press('Escape');
+  await page.click('[aria-label="변경 기준"]');
+  await page.type('[aria-label="비교 대상 검색"]','https://github.com/example/repo/pull/7');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(selector=>document.querySelector(selector)?.textContent.trim()==='워크트리 선택',{},treeButton);
+  await pickTree(page,'');await added(page,'main');
+  assert.equal(await treeText(page),'main · 세션 작업 폴더');
+ }finally{await close();}
+});
+
+for(const editor of ['default','vim','emacs'])test(`Ctrl+/로 코드뷰를 열고 닫는다 (${editor})`,{timeout:30_000},async()=>{
+ const {page,close}=await worktreePage();
+ try{
+  await page.evaluate(mode=>{
+   localStorage.setItem('agent-desk.editor-mode',mode);
+   localStorage.setItem('agent-desk.threadReferences',JSON.stringify({t9:{ids:[20],open:false}}));
+  },editor);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.waitForSelector('[data-post="20"]');await page.$eval('[data-post="20"]',el=>el.click());
+  const press=async key=>{await page.keyboard.down('Control');await page.keyboard.press(key);await page.keyboard.up('Control');};
+  const open=()=>page.waitForSelector('.code-panel nav [title="a.ts"]'),closed=()=>page.waitForSelector('.code-panel',{hidden:true});
+  const pins='.thread-references:not([inert])';
+  await page.waitForSelector('button.code-view-toggle');
+  assert.equal(await page.$eval('button.code-view-toggle',node=>node.getAttribute('aria-keyshortcuts')),'Control+/');
+  await press('Slash');await open();await press('Slash');await closed();
+  const input=await page.waitForSelector('.reply-box .cm-content, .reply-box textarea');
+  await input.click();
+  await page.keyboard.type('draft');
+  const draft=()=>page.$eval('.reply-box .cm-content, .reply-box textarea',node=>node.value??node.textContent);
+  assert.equal(await draft(),'draft');
+  if(editor==='vim')await page.keyboard.press('Escape'); // Normal mode must not take the key either.
+  await press('Slash');await open();assert.equal(await draft(),'draft','the key is not typed');
+  await page.focus('.reply-box .cm-content, .reply-box textarea');
+  await press('Slash');await closed();
+  // Held down, it toggles once.
+  await page.keyboard.down('Control');await page.keyboard.down('Slash');await page.keyboard.down('Slash');await page.keyboard.up('Slash');await page.keyboard.up('Control');await open();
+  // From inside the code view: a file button.
+  await page.focus('.code-panel nav [title="a.ts"]');await press('Slash');await closed();
+  await page.waitForFunction(()=>!document.activeElement?.closest('[inert], .code-panel')&&document.activeElement!==document.body);
+  // Either key replaces the other pane, as their buttons do.
+  await press('Slash');await open();
+  await page.focus('.code-panel nav [title="a.ts"]');await press('Semicolon');await closed();await page.waitForSelector(pins);
+  await press('Slash');await open();assert.equal(await page.$(pins),null);
+  await press('Slash');await closed();
+  // An open dialog keeps its keys.
+  await press('Slash');await open();
+  await page.click('[aria-label="변경 기준"]');await page.waitForSelector('[aria-label="비교 대상 검색"]');
+  await press('Slash');assert.ok(await page.$('.code-panel'));assert.ok(await page.$('[aria-label="비교 대상 검색"]'));
+ }finally{await close();}
 });
