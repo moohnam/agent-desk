@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { canonicalInput } from '../../../shared/permissions.ts';
 import type { SharedWorkspace } from '../shared-workspace.ts';
 import { DESK_TOOL_NAMES } from '../mcp.ts';
 
@@ -48,24 +49,32 @@ const CONNECTOR_TOOLS = ['desk_connector_list', 'desk_connector_tools', 'desk_co
 type ConnectorMcp = {url:string;token:string};
 
 /** Config flags contain endpoint and environment variable names, never bearer values. */
-export function codexMcpProcess(mcp?: RunnerMcp, connector?: ConnectorMcp): { args: string[]; env: NodeJS.ProcessEnv } {
+export function codexMcpProcess(mcp?: RunnerMcp, connector?: ConnectorMcp): { args: string[]; env: NodeJS.ProcessEnv; managedServers: Map<string,Record<string,unknown>> } {
   const args = ['app-server'];
+  const managedServers = new Map<string,Record<string,unknown>>();
   const env = { ...process.env };
   delete env[SESSION_ENV]; delete env[AUTH_ENV]; delete env[CONNECTOR_AUTH_ENV];
   const add = (name:string, url:string, tools:readonly string[], auth?:{name:string;token:string;workspaceId?:string}) => {
     const key = `mcp_servers.${name}`;
     args.push('-c', `${key}.url=${JSON.stringify(url)}`, '-c', `${key}.enabled=true`,
       '-c', `${key}.enabled_tools=${JSON.stringify(tools)}`, '-c', `${key}.disabled_tools=[]`);
+    const fields:Record<string,unknown>={url,enabled:true,enabled_tools:[...tools],disabled_tools:[]};
+    managedServers.set(name,fields);
+    const envHeaders:Record<string,string>={};
     const headers: string[] = [];
     if (name === SERVER && mcp?.sessionCredential) {
       env[SESSION_ENV] = mcp.sessionCredential;
+      envHeaders['x-desk-session']=SESSION_ENV;
       headers.push(`"x-desk-session"=${JSON.stringify(SESSION_ENV)}`);
     }
     if (auth) {
       env[auth.name] = `Bearer ${auth.token}`;
+      envHeaders.Authorization=auth.name;
+      if(auth.workspaceId)fields.http_headers={'x-workspace-id':auth.workspaceId};
       headers.push(`Authorization=${JSON.stringify(auth.name)}`);
       if (auth.workspaceId) args.push('-c', `${key}.http_headers={"x-workspace-id"=${JSON.stringify(auth.workspaceId)}}`);
     }
+    if(headers.length)fields.env_http_headers=envHeaders;
     if (headers.length) args.push('-c',`${key}.env_http_headers={${headers.join(',')}}`);
   };
   if (mcp) {
@@ -73,7 +82,7 @@ export function codexMcpProcess(mcp?: RunnerMcp, connector?: ConnectorMcp): { ar
     add(SERVER,mcp.url,DESK_TOOL_NAMES,mcp.token ? {name:AUTH_ENV,token:mcp.token,workspaceId:mcp.workspaceId} : undefined);
   }
   if (connector) add(CONNECTOR_SERVER,connector.url,CONNECTOR_TOOLS,{name:CONNECTOR_AUTH_ENV,token:connector.token});
-  return { args, env };
+  return { args, env, managedServers };
 }
 
 /** Claude expands placeholders using only this engine child's environment. */
@@ -126,4 +135,17 @@ export function agyMcpServers(mcp?: RunnerMcp, connector?: ConnectorMcp): AcpHtt
     });
   }
   return servers;
+}
+
+/** Match the effective config to the exact connection injected into this engine process. */
+export function codexDeskRegistrations(result: any, mcp?: RunnerMcp, connector?: ConnectorMcp) {
+  const registrations = new Map<string, {source:'desk';sourceId:string;target:unknown;environmentId:string|null}>();
+  const {managedServers:expected} = codexMcpProcess(mcp, connector);
+  for(const [name, fields] of expected) {
+    const actual=result?.config?.mcp_servers?.[name];
+    if(!actual || (actual.environment_id!=null&&typeof actual.environment_id!=='string') || Object.entries(fields).some(([field,value])=>(actual[field]===undefined||canonicalInput(actual[field])!==canonicalInput(value))))continue;
+    registrations.set(name,{source:'desk',sourceId:name,environmentId:actual.environment_id??null,target:{url:new URL(String(fields.url)).href,environmentId:actual.environment_id??null,
+      ...(name===SERVER&&mcp?.workspaceId?{workspaceId:mcp.workspaceId}:{})}});
+  }
+  return registrations;
 }
