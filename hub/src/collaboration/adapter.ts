@@ -257,8 +257,9 @@ export class SharedView {
   private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
 
   private async submit(project:string,thread:string,key:string,request:Request){
-    const {seq,notice}=await this.call({action:'submit',project,input:{key,thread,...request}},this.options.send);
-    return {task_id:thread,seq:Number(seq),...(notice!==undefined&&{notice:String(notice)})};
+    const {seq,state,notice}=await this.call({action:'submit',project,input:{key,thread,...request}},this.options.send);
+    // Sent again, it may be a request that was cancelled since: then nothing will run.
+    return {task_id:thread,seq:Number(seq),...(state==='cancelled'&&{state}),...(notice!==undefined&&{notice:String(notice)})};
   }
 
   private async reply(id:string,body:Body,operation:unknown){

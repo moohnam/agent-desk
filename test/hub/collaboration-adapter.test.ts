@@ -858,7 +858,7 @@ test('고른 때의 확인값을 서버에 보내고, 다시 보낸 요청은 �
   assert.equal(f.sent.at(-1)!.input.writeEpoch,write_epoch,'허브의 최신 값이 아니라 화면이 보낸 값');
   await f.synced();
   assert.notEqual(f.project().write_epoch,write_epoch);
-  assert.deepEqual(await reply('write-one-operation',{write_epoch}),first,'이미 접수된 요청');
+  assert.deepEqual(await reply('write-one-operation',{write_epoch}),{...first,state:'cancelled'},'이미 접수됐고, 권한을 잃을 때 취소된 요청');
   await assert.rejects(reply('write-new-operation',{write_epoch}),status(409));
   // An earlier server ignores the value, so this hub compares, also right after the server went back to one.
   f.guards=false;
@@ -936,6 +936,16 @@ test('스레드를 만들고 응답을 잃어도 하나만 남고, 접수 안내
   f.before=async body=>body.action==='submit'?{...f.s.submit(b,body.project,body.input),notice:'기본값으로 실행될 수 있습니다'}:undefined;
   assert.deepEqual(await start(),{...made,notice:'기본값으로 실행될 수 있습니다'});
   assert.equal((await f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false},'notice-operation')).notice,'기본값으로 실행될 수 있습니다');
+});
+
+test('다시 보낸 요청이 이미 취소됐으면 그 상태를 함께 답한다',async t=>{
+  const f=fixture(t),{thread}=f;
+  await f.synced();
+  const send=()=>f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false},'cancelled-operation');
+  const first=await send();
+  assert.equal('state' in first,false);
+  f.s.cancel(b,first.seq);
+  assert.deepEqual(await send(),{...first,state:'cancelled'});
 });
 
 test('이 컴퓨터에서 실패한 이유는 마지막 요청에만 보인다',async t=>{
