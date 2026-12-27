@@ -407,7 +407,7 @@ export class SharedWorkspace {
           return;
         }
         throw new HttpError(404,'지원하지 않는 공유 API입니다');
-      } catch(e) { if (res.headersSent) res.destroy(); else json(res,e instanceof HttpError?e.status:500,{error:e instanceof HttpError?e.message:'공유 작업공간 처리에 실패했습니다',...(e instanceof DocumentPermissionError?{code:e.code,path:e.path}:e instanceof ConnectorPermissionError?{code:e.code}:{})}); }
+      } catch(e) { if (res.headersSent) { console.error(e); res.destroy(); } else json(res,e instanceof HttpError?e.status:500,{error:e instanceof HttpError?e.message:'공유 작업공간 처리에 실패했습니다',...(e instanceof DocumentPermissionError?{code:e.code,path:e.path}:e instanceof ConnectorPermissionError?{code:e.code}:{})}); }
     });
     server.on('listening', () => {
       const address = server.address();
