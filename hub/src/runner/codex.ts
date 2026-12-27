@@ -300,8 +300,9 @@ export const startCodex: StartEngine = (opts) => {
         // user's next message. Its options are kept so the desk can offer them as buttons.
         const questions = item.delivery === 'async' && Array.isArray(item.questions) && item.questions.length
           ? item.questions.map((q: Json) => ({ title: String(q.title ?? ''), options: (q.options ?? []).map(String) })) : undefined;
-        const reply = replies.get(item.id) ?? new ReplyStream(event);
+        let reply = replies.get(item.id);
         replies.delete(item.id);
+        if (!reply) { reply = cut ?? new ReplyStream(event); cut = undefined; }
         reply.finish(item.text, questions);
         break;
       }

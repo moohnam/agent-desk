@@ -137,6 +137,7 @@ test('Codex ends what it was writing when the turn stops, the process dies or a 
   const part="delta('a','쓰다 만 글');await wait(80);";
   assert.deepEqual(run('codex',codex(part+"note('turn/completed',{turn:{id:'turn',status:'interrupted'}});"),'await ended();').order,['쓰다 만 글']);
   assert.deepEqual(run('codex',codex(part+'process.exit(1);'),"await until(()=>messages.some(m=>m.type==='closed'));").order,['쓰다 만 글']);
+  assert.deepEqual(run('codex',codex(part+`note('error',{willRetry:true});done({type:'agentMessage',id:'b',text:'한 번에 온 답'});${over}`),'await ended();').order,['한 번에 온 답']);
   assert.deepEqual(run('codex',codex(part+`note('error',{willRetry:true});start({type:'commandExecution',id:'c',command:'x'});
 delta('b','도구 뒤');done({type:'agentMessage',id:'b',text:'도구 뒤'});${over}`),'await ended();').order,['쓰다 만 글','<Bash>','도구 뒤']);
 });
