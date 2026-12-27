@@ -708,6 +708,38 @@ for (const dirty of [false, true]) test(`코드뷰에서 ${dirty ? '변경이 �
  }finally{await browser?.close();await f.close();}
 });
 
+test('C++ 확장자는 파일 보기와 diff에서 똑같이 C++로 강조한다', {timeout:30_000}, async()=>{
+ const f=await fixture(false,true);let browser;
+ try {
+  const git=(...args)=>execFileSync('git',['-C',f.project,...args],{stdio:'pipe'}),names=['cpp','hpp','cc','hh','cxx','hxx'].map(ext=>'box.'+ext);
+  git('init','-q');
+  for(const name of [...names,'plain.h'])await writeFile(join(f.project,name),'int before;\n');
+  git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','baseline');
+  const source='namespace demo { class Box { virtual int size() const; }; }';
+  for(const name of names)await writeFile(join(f.project,name),source+'\n');
+  await writeFile(join(f.project,'plain.h'),'static int count;\n');
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post="20"]');
+  await page.$eval('[data-post="20"]',el=>el.click());await page.locator('[aria-label="코드뷰"]').click();
+  const read=async(list,code,name,text)=>{
+   await page.locator(`nav[aria-label="${list}"] [title="${name}"]`).click();
+   await page.waitForFunction((code,name,text)=>document.querySelector('.code-file-head .code-path')?.title===name&&document.querySelector(code)?.textContent===text,{},code,name,text);
+   return page.$$eval(`${code} :is(.hljs-keyword,.hljs-type)`,nodes=>nodes.map(node=>node.textContent));
+  };
+  const seen={};
+  const collect=async(list,code)=>{
+   for(const name of names)seen[list+' '+name]=await read(list,code,name,source);
+   seen[list+' plain.h']=await read(list,code,'plain.h','static int count;');
+  };
+  await collect('작업 폴더 파일','[aria-label="파일 원문"] code');
+  await page.locator('[aria-label="변경 기준"]').click();await page.locator('[data-source="working"]').click();
+  await collect('변경 파일','.code-line.add code');
+  const cpp=['namespace','class','virtual','int','const'];
+  assert.deepEqual(seen,Object.fromEntries(['작업 폴더 파일','변경 파일'].flatMap(list=>[...names.map(name=>[list+' '+name,cpp]),[list+' plain.h',['static','int']]])));
+ }finally{await browser?.close();await f.close();}
+});
+
 test('목록에서 고른 worktree가 사라져도 코드뷰에서 세션 작업 폴더로 돌아온다', {timeout:30_000}, async()=>{
  const f=await fixture(false,true);
  let browser;
