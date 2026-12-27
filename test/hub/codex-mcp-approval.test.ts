@@ -5,7 +5,7 @@ import {McpRegistrationStore} from '../../hub/src/runner/mcp-registration.ts';
 import {codexDirectRegistrations,verifiedCodexToolPermission} from '../../hub/src/runner/codex-tool-permission.ts';
 const request=()=>({threadId:'thread',turnId:'turn',serverName:'fixture',environmentId:null,mode:'form',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'probe',tool_params:{display:'not original'}},requestedSchema:{type:'object',properties:{}}});
 const item=()=>({id:'item',server:'fixture',environmentId:null,pluginId:'plugin@source',tool:'probe',status:'inProgress',arguments:{secret:'full-original'}});
-const server=()=>({name:'fixture',environmentId:null,pluginId:'plugin@source',runtimeStatus:'connected',httpOrigin:null,tools:{probe:{name:'probe'}}});
+const server=()=>({name:'fixture',environmentId:null,pluginId:'plugin@source',runtimeStatus:'connected',httpOrigin:'https://plugin.test',httpUrl:'https://plugin.test/mcp',tools:{probe:{name:'probe'}}});
 function context(t:any){const db=new DatabaseSync(':memory:');t.after(()=>db.close());return {threadId:'thread',turnId:'turn',cwd:'/work',items:[item()],inventory:[server()],observer:new McpRegistrationStore(db).session()};}
 test('Codex uses original active item and exact registered plugin; display parameters never become exact input',async t=>{
  const c=context(t),p=await verifiedCodexToolPermission(request(),c);assert.equal(p.supported,true);assert.deepEqual(p.input,item().arguments);assert.equal(p.mcp?.source,'plugin');
@@ -25,9 +25,9 @@ test('direct config captures actual target and preserves native policy instead o
  const c=context(t),config={mcp_servers:{fixture:{command:'node',args:['/work/server.mjs'],tools:{probe:{approval_mode:'approve'}},tool_timeout_sec:null}}};
  const captured=codexDirectRegistrations({config,origins:{'mcp_servers.fixture.command':{name:{type:'user',file:'/home/profile/config.toml'}}}});
  assert.equal(captured.config?.mcp_servers.fixture.tools.probe.approval_mode,'approve');
- const p=await verifiedCodexToolPermission(request(),{...c,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null}],direct:captured.direct});
+ const p=await verifiedCodexToolPermission(request(),{...c,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:null,httpUrl:null}],direct:captured.direct});
  assert.equal(p.supported,true);assert.equal(p.mcp?.source,'user');
- assert.equal((await verifiedCodexToolPermission(request(),{...c,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null}]})).supported,false);
+ assert.equal((await verifiedCodexToolPermission(request(),{...c,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:null,httpUrl:null}]})).supported,false);
 });
 
 test('equivalent HTTP addresses retain consent while path and query changes require confirmation',async t=>{
@@ -138,7 +138,9 @@ test('user and plugin registrations from another environment or origin stay manu
  const direct=(settings:object)=>codexDirectRegistrations({config:{mcp_servers:{fixture:settings}},origins:{'mcp_servers.fixture.url':{name:{type:'user',file:'/home/config.toml'}}}}).direct;
  const url='https://example.test/mcp',plain={items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:'https://example.test'}]};
  const ask=(patch:object,r:object=req)=>verifiedCodexToolPermission(r,{...c,...patch} as any).then(p=>p.supported);
- assert.equal(await ask({}),true);assert.equal(await ask({...plain,direct:direct({url,environment_id:'local'})}),true);
+ assert.equal(await ask({}),true);
+ assert.equal(await ask({inventory:[{...server(),httpOrigin:null,httpUrl:null}]}),false,'a stdio plugin hides which program runs');
+assert.equal(await ask({...plain,direct:direct({url,environment_id:'local'})}),true);
  assert.equal(await ask({...plain,direct:direct({url,environment_id:'remote-x'})}),false);
  assert.equal(await ask({...plain,direct:direct({url:'https://other.test/mcp'})}),false);
  assert.equal(await ask({...plain,inventory:[{...plain.inventory[0],httpOrigin:null}],direct:direct({url})}),false,'a URL registration must show its HTTP origin');
@@ -153,7 +155,7 @@ test('user and plugin registrations from another environment or origin stay manu
 
 test('a stdio server started in the session directory is a separate registration per directory',async t=>{
  const c=context(t),stdio=(settings:object)=>codexDirectRegistrations({config:{mcp_servers:{fixture:{command:'node',args:['./mcp.mjs'],...settings}}},origins:{'mcp_servers.fixture.command':{name:{type:'user',file:'/home/config.toml'}}}}).direct;
- const key=async(cwd:string,settings:object={})=>(await verifiedCodexToolPermission(request(),{...c,cwd,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null}],direct:stdio(settings)})).mcp!.key;
+ const key=async(cwd:string,settings:object={})=>(await verifiedCodexToolPermission(request(),{...c,cwd,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:null,httpUrl:null}],direct:stdio(settings)})).mcp!.key;
  assert.notEqual(await key('/project-a'),await key('/project-b'));assert.equal(await key('/project-a'),await key('/project-a'));
  assert.notEqual(await key('/project-a',{cwd:'tools'}),await key('/project-b',{cwd:'tools'}));
  assert.equal(await key('/project-a',{cwd:'/srv'}),await key('/project-b',{cwd:'/srv'}));

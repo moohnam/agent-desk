@@ -45,6 +45,8 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
  const direct=server.pluginId?undefined:context.direct?.get(server.name);
  // Config registrations are thread-wide (null); Codex scopes plugin registrations to its own `local` executor.
  if(server.pluginId?!codexLocalEnvironment(server.environmentId):server.environmentId!=null)return {...fallback,reason:'다른 실행 환경이 등록한 MCP라 직접 확인이 필요합니다'};
+ // Codex does not report which program a stdio plugin runs, so its consent could cover a different one.
+ if(server.pluginId&&(typeof server.httpUrl!=='string'||!server.httpUrl))return {...fallback,reason:'플러그인이 실행하는 프로그램을 확인할 수 없어 직접 확인이 필요합니다'};
  const applied=direct&&object(direct.target)?direct.target:undefined;
  if(direct){
   const origin=(v:unknown)=>{if(v==null)return null;try{return new URL(String(v)).origin;}catch{return undefined;}};
@@ -56,7 +58,7 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
   // Codex runs these in the session directory, where the same command can start another program.
   ...(typeof applied?.command==='string'&&!(typeof applied.cwd==='string'&&isAbsolute(applied.cwd))?{cwd:context.cwd}:{})};
  const hash=(v:unknown)=>createHash('sha256').update(canonicalInput(v)).digest('hex');
- const key=hash(identity),fingerprint=hash({identity,target:direct?.target??{httpOrigin:server.httpOrigin??null,httpUrl:server.httpUrl??null}});
+ const key=hash(identity),fingerprint=hash({identity,target:direct?.target??{httpOrigin:server.httpOrigin??null,httpUrl:server.httpUrl}});
  try{
   let target:string|undefined;
   const details=direct?.target;
