@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {codeIntent, codeCompletion, resultEvidence} from '../../hub/src/code-activity-evidence.ts';
+import {codeIntent, codeCompletion, onlyLooks, resultEvidence, workFolder} from '../../hub/src/code-activity-evidence.ts';
 
 test('code activity recognizes edits and exact commit/PR creation, not reads or mentions',()=>{
  const edit=codeIntent('Edit',{file_path:'/repo/a.ts'},'/repo');
@@ -25,7 +25,7 @@ test('opaque scripts, mixed commands and ambiguous output cannot invent a result
 
 import {mkdtempSync,writeFileSync,rmSync,realpathSync,mkdirSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {Store} from '../../hub/src/db.ts';
 import {Hub} from '../../hub/src/hub.ts';
@@ -487,4 +487,365 @@ test('render resources survive closing the code opening and retain task and owne
  assert.equal(Buffer.from(resource.rendered!.base64,'base64').toString(),'h1{color:blue}');
  await assert.rejects(taskCodeView(hub,input,false,'other'),{status:410});
  await assert.rejects(taskCodeView(hub,{...input,task_id:'other'},false,'owner'),{status:410});
+}));
+
+test('Codex staging and committing in a linked worktree opens its confirmed commit',()=>fixture(async({root,git,hub,task,accept})=>{
+ const tree=join(root,'feature');
+ git('worktree','add','-b','feature',tree);
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts')]}));
+ for(const prefix of ['', 'git diff --check; tail -n 1 log; ', 'git diff --check && ']){
+  writeFileSync(join(tree,'b.ts'),prefix+'changed\n');
+  writeFileSync(join(tree,'log'),'test summary\n');
+  const command=prefix+'git add b.ts && git commit -m "fix: update b"';
+  const output=execFileSync('sh',['-c',command],{cwd:tree,encoding:'utf8'});
+  const collector=new CodeCollector(':memory:');
+  try{
+   const input={command:"/bin/zsh -lc '"+command+"'",cwd:tree};
+   collector.observe('s',{kind:'tool',name:'Bash',toolUseId:'commit',input},root);
+   const result=collector.observe('s',{kind:'tool_result',toolUseId:'commit',isError:false,text:output,codeEvidence:resultEvidence(output)},root)!;
+   accept(result.fact);
+   collector.observe('s',{kind:'tool',name:'Bash',toolUseId:'stale',input},root);
+   const stale=collector.observe('s',{kind:'tool_result',toolUseId:'stale',isError:false,text:'',codeEvidence:{commits:[git('commit-tree','-m','old','HEAD^{tree}')]}},root)!;
+   assert.equal(stale.fact.kind,'unknown');
+  }finally{collector.close();}
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+  assert.equal(view.opening?.mode,'commit');
+  assert.equal(view.root,tree);
+  assert.equal(view.commit,git('-C',tree,'rev-parse','HEAD'));
+ }
+}));
+test('ambiguous staging commands cannot select a different checkout',()=>{
+ for(const command of ['git add a && cd /else && git commit -m x','git add a && git -C /else commit -m x','git add a && git commit -m x && git status','git add a; git commit -m x','cd /a && cd /b; git add a && git commit -m x','git add a "&&" git commit -m x','git add a # && git commit -m x']){
+  assert.equal(codeIntent('Bash',{command},'/repo').kind,'unknown',command);
+ }
+});
+
+test('compound commits ignore preview modes and distinguish shell syntax from quoted tokens',()=>{
+ for(const preview of ['--dry-run','--short','--porcelain','--long','--dry']){
+  assert.equal(codeIntent('Bash',{command:'tail log; git add a && git commit '+preview+' -m fix'},'/repo').kind,'unknown');
+ }
+ for(const before of ['git status','npm test','tail log','git diff --check'])
+  assert.equal(codeIntent('Bash',{command:before+' && git add a && git commit -m fix'},'/repo').kind,'commit');
+ assert.equal(codeIntent('Bash',{command:'git commit -am fix # b.ts'},'/repo').kind,'commit');
+ for(const option of ['-am fix','--message=fix','-m fix -m body'])
+  assert.equal(codeIntent('Bash',{command:'git add a && git commit '+option},'/repo').kind,'commit');
+ assert.equal(codeIntent('Bash',{command:'git add b && git commit -m "fix; && work";'},'/repo').kind,'commit');
+ assert.equal(codeIntent('Bash',{command:'git -C feature add b && git -C feature commit -m fix'},'/repo').cwd,'/repo/feature');
+ assert.equal(codeIntent('Bash',{command:'git -C foo add b && git -C bar commit -m fix'},'/repo').kind,'unknown');
+});
+
+test('a branch named after an older short SHA cannot confirm a staged commit',()=>fixture(async({root,git})=>{
+ const old=git('rev-parse','--short','HEAD');
+ writeFileSync(join(root,'a.ts'),'new\n');
+ git('commit','-am','new');
+ git('branch',old,'HEAD');
+ assert.equal(observedCodeFact({kind:'commit',cwd:root,commit:old}).kind,'unknown');
+}));
+
+test('subagent scratch edits outside Git do not mask the thread worktree',()=>fixture(async({root,git,hub,task,accept})=>{
+ const tree=join(root,'feature');
+ git('worktree','add','-b','feature',tree);
+ writeFileSync(join(tree,'a.ts'),'worktree change\n');
+ const scratch=realpathSync(mkdtempSync(join(tmpdir(),'desk-review-')));
+ const collector=new CodeCollector(':memory:');
+ try{
+  for(const [id,path] of [['edit',join(tree,'a.ts')],['probe',join(scratch,'probe.ts')]] as const){
+   collector.observe('s',{kind:'tool',name:'Edit',toolUseId:id,input:{file_path:path}},root,'agent:review:');
+   accept(collector.observe('s',{kind:'tool_result',toolUseId:id,text:'',isError:false},root,'agent:review:')!.fact);
+  }
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+  assert.equal(view.opening?.mode,'working');
+  assert.equal(view.root,tree);
+  assert.equal(view.path,'a.ts');
+  writeFileSync(join(tree,'b.ts'),'second change\n');
+  for(const reverse of [false,true]){
+   const changes=[{path:join(tree,'b.ts')},{path:join(scratch,'probe.ts')}];
+   if(reverse)changes.reverse();
+   const toolUseId='mixed-'+reverse;
+   collector.observe('s',{kind:'tool',name:'Edit',toolUseId,input:{changes}},root,'agent:review:');
+   const {fact}=collector.observe('s',{kind:'tool_result',toolUseId,text:'',isError:false},root,'agent:review:')!;
+   assert.deepEqual(fact.paths,[join(tree,'b.ts')]);
+   accept(fact);
+   const mixed=await taskCodeView(hub,{task_id:task,openingContext:true});
+   assert.equal(mixed.root,tree);
+   assert.equal(mixed.path,'b.ts');
+  }
+ }finally{collector.close();rmSync(scratch,{recursive:true,force:true});}
+}));
+
+test('existing thread uses verified command worktree despite a stale subagent scratch record',()=>fixture(async({root,git,hub,task,session,accept})=>{
+ const feature=join(root,'feature'),review=join(root,'review');
+ git('worktree','add','-b','feature',feature);
+ git('worktree','add','--detach',review);
+ const activities=codeActivities(hub);
+ activities.accept(session,{version:1,epoch:'test',seq:1,operation:'done:agent:review:probe',fact:{kind:'edit',cwd:root,paths:[join(root,'..','scratch','probe.ts')],observed:{root,checkout:'old'}}});
+ const record=(toolUseId:string,cwd:string,command:string,commits?:string[],isError=false)=>{
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{cwd,command}});
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError,text:'',codeEvidence:{commits}});
+ };
+ record('bad',review,'python3 fix.py',undefined,true);
+ record('script',feature,'python3 fix.py');
+ const before=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(before.root,feature);
+ assert.equal(before.opening?.mode,'folder');
+ assert.equal(before.opening?.worktree,feature);
+ hub.store.setSetting('code_context:'+task,JSON.stringify({worktree:review,revision:'explicit'}));
+ assert.equal((await taskCodeView(hub,{task_id:task,openingContext:true})).root,review);
+ hub.store.setSetting('code_context:'+task,JSON.stringify({worktree:null,revision:'cleared'}));
+ record('review',review,'node --test');
+ assert.notEqual((await activities.opening(task,'test')).worktree,review);
+ writeFileSync(join(feature,'b.ts'),'commit\n');
+ git('-C',feature,'commit','-am','fix');
+ const sub=join(feature,'src');mkdirSync(sub);
+ record('commit',sub,'git diff --check; tail log; git add b.ts && git commit -m fix',[git('-C',feature,'rev-parse','--short','HEAD')]);
+ record('main',root,'node --test');
+ const after=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(after.root,feature);
+ assert.equal(after.opening?.worktree,feature);
+ assert.equal(after.opening?.mode,'folder');
+ assert.equal(after.folder?.path,'');
+ assert.equal(hub.store.database.prepare('SELECT count(*) n FROM code_activity WHERE task=?').get(task)!.n,1);
+ writeFileSync(join(feature,'b.ts'),'new head\n');git('-C',feature,'commit','-am','other');
+ assert.equal((await activities.opening(task,'test')).worktree,undefined);
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts')]}),2);
+ activities.accept(session,{version:1,epoch:'test',seq:3,operation:'done:agent:review:probe2',fact:{kind:'edit',cwd:root,paths:[join(root,'..','scratch','probe.ts')],observed:{root,checkout:'old'}}});
+ assert.equal((await activities.opening(task,'test')).worktree,root);
+}));
+
+test('worktree fallback respects explicit registration and excludes unregistered folders',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature');
+ git('worktree','add','-b','feature',feature);
+ for(const cwd of [join(root,'..'),feature]){
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:cwd,name:'Bash',input:{cwd,command:'python3 fix.py'}});
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:cwd,isError:false,text:''});
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+  assert.equal(view.root,cwd===feature?feature:root);
+ }
+ git('worktree','remove',feature);
+ git('worktree','add','-b','other',feature);
+ assert.equal((await taskCodeView(hub,{task_id:task,openingContext:true})).root,root);
+ hub.store.setSetting('code_context:'+task,JSON.stringify({worktree:root,revision:'explicit'}));
+ assert.equal((await taskCodeView(hub,{task_id:task,openingContext:true})).root,root);
+}));
+
+test('legacy worktree hints follow completion order across concurrent commands',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),review=join(root,'review');
+ for(const cwd of [feature,review]){
+  git('worktree','add','-b',cwd===feature?'feature':'review',cwd);
+  writeFileSync(join(cwd,'b.ts'),cwd+'\n');
+  git('-C',cwd,'commit','-am','fix');
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:cwd,name:'Bash',input:{cwd,command:'git add b.ts && git commit -m fix'}});
+ }
+ for(const cwd of [review,feature]){
+  const commits=[git('-C',cwd,'rev-parse','--short','HEAD')];
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:cwd,isError:false,text:'',codeEvidence:{commits}});
+ }
+ const activity=codeActivities(hub);
+ activity.accept(session,{version:1,epoch:'test',seq:1,operation:'start:busy',fact:{kind:'running',cwd:root}});
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(view.root,feature);
+ assert.match(view.opening!.notice!,/진행 중/);
+}));
+
+test('folder hints exclude symlinks and nested repositories inside a registered tree',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),review=join(root,'review'),sub=join(feature,'sub');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','review',review);
+ symlinkSync(review,sub,'dir');
+ hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:'cmd',name:'Bash',input:{cwd:sub,command:'node --test'}});
+ hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:'cmd',isError:false,text:''});
+ const open=()=>taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal((await open()).root,root);
+ rmSync(sub);mkdirSync(sub);
+ assert.equal((await open()).root,feature);
+ git('-C',sub,'init');
+ assert.equal((await open()).root,root);
+ const other=join(review,'nested');mkdirSync(other);git('-C',other,'init');
+ for(const cwd of [feature,sub,other]){
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:cwd,name:'Bash',input:{cwd,command:'node --test'}});
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:cwd,isError:false,text:''});
+  assert.equal((await open()).root,feature);
+ }
+ hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:'old',name:'Bash',input:{cwd:review,command:'node --test'}});
+ hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:'old',isError:false,text:''});
+ git('worktree','remove','--force',review);git('worktree','add','-b','different',review);
+ assert.equal((await open()).root,feature);
+ mkdirSync(other);
+ hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:'new',name:'Bash',input:{cwd:other,command:'node --test'}});
+ hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:'new',isError:false,text:''});
+ assert.equal((await open()).root,root);
+}));
+
+test('a literal leading cd names the worktree when the engine records no folder',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),review=join(root,'review tree');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','review',review);
+ let n=0;const record=(command:string,isError=false)=>{
+  const toolUseId='claude-'+(++n);
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{command}});
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError,text:''});
+ };
+ const open=async()=>(await taskCodeView(hub,{task_id:task,openingContext:true})).root;
+ for(const command of ['git status','echo x; cd '+feature,'cd feature && ls','cd "$W" && ls','cd ~/feature && ls','(cd '+feature+' && ls)','cd '+feature+' || ls','cd '+feature+'* && ls'])record(command);
+ record('cd '+feature+' && false',true);
+ assert.equal(await open(),root,'unproven folders are ignored');
+ record('cd '+feature+' && python3 fix.py | tail -3');
+ record('cd '+root+'; git log');
+ assert.equal(await open(),feature);
+ record("cd '"+review+"'\nnode --test");
+ assert.equal(await open(),root,'two worktrees stay unconfirmed');
+}));
+
+test('a commit made after the shell moved is attributed to the worktree at that commit',()=>fixture(async({root,git})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ writeFileSync(join(feature,'b.ts'),'moved\n');
+ const output=git('-C',feature,'commit','-am','moved');
+ const collector=new CodeCollector(':memory:');
+ try{
+  for(const [id,command,kind] of [['plain','git commit -am moved','commit'],['alias','cd ~/feature && git commit -am moved','commit'],['cd','cd '+feature+' && git commit -am moved','commit']] as const){
+   collector.observe('s',{kind:'tool',name:'Bash',toolUseId:id,input:{command}},root);
+   const {fact}=collector.observe('s',{kind:'tool_result',toolUseId:id,isError:false,text:output,codeEvidence:resultEvidence(output)},root)!;
+   assert.equal(fact.kind,kind,id);
+   if(kind==='commit')assert.equal(fact.observed?.root,feature);
+  }
+  git('worktree','add','--detach',join(root,'review'),'feature');
+  collector.observe('s',{kind:'tool',name:'Bash',toolUseId:'two',input:{command:'git commit -am moved'}},root);
+  assert.equal(collector.observe('s',{kind:'tool_result',toolUseId:'two',isError:false,text:output,codeEvidence:resultEvidence(output)},root)!.fact.kind,'unknown','two worktrees at the commit');
+ }finally{collector.close();}
+}));
+
+test('scratch files written by the main agent keep the last confirmed worktree, including old records',()=>fixture(async({root,git,hub,task,accept})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ writeFileSync(join(feature,'a.ts'),'worktree change\n');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(feature,'a.ts')]}));
+ const scratch=realpathSync(mkdtempSync(join(tmpdir(),'desk-scratch-'))),path=join(scratch,'note.py');
+ const collector=new CodeCollector(':memory:');
+ try{
+  collector.observe('s',{kind:'tool',name:'Write',toolUseId:'note',input:{file_path:path}},root);
+  const {fact}=collector.observe('s',{kind:'tool_result',toolUseId:'note',text:'',isError:false},root)!;
+  assert.equal(fact.kind,'unknown');
+  for(const next of [fact,observedCodeFact({kind:'edit',cwd:root,paths:[path]})]){
+   accept(next);
+   const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+   assert.equal(view.opening?.mode,'working');assert.equal(view.root,feature);
+  }
+ }finally{collector.close();rmSync(scratch,{recursive:true,force:true});}
+}));
+
+test('folder hints need work in the worktree, not a look at it',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),next=join(root,'next');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','next',next);
+ let n=0;const record=(cwd:string,command:string,commits?:string[])=>{
+  const toolUseId='look-'+(++n);
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{cwd,command}});
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:'',codeEvidence:{commits}});
+ };
+ const open=async()=>(await taskCodeView(hub,{task_id:task,openingContext:true})).root;
+ record(feature,'git log -3');
+ assert.equal(await open(),root,'reading is not work');
+ record(feature,'python3 fix.py');
+ assert.equal(await open(),feature);
+ record(root,'git status');
+ assert.equal(await open(),feature,'reading the main folder keeps the worktree');
+ record(root,'python3 fix.py');
+ assert.equal(await open(),root,'newer work in the main folder wins');
+ writeFileSync(join(feature,'b.ts'),'x\n');git('-C',feature,'commit','-am','x');
+ record(feature,'git add b.ts && git commit -m x',[git('-C',feature,'rev-parse','--short','HEAD')]);
+ record(root,'python3 deploy.py');record(root,'cd "$X" && python3 deploy.py');
+ assert.equal(await open(),feature,'a verified commit outweighs main folder commands');
+ record(next,'python3 fix.py');
+ assert.equal(await open(),root,'work in a second worktree is unconfirmed');
+}));
+
+test('folder hints treat a subfolder workspace as its own checkout and resolve aliases',()=>fixture(async({root,git,hub,session,task})=>{
+ const sub=join(root,'sub'),feature=join(root,'feature'),alias=root+'-alias';mkdirSync(join(sub,'x'),{recursive:true});
+ git('worktree','add','-b','feature',feature);
+ const project=hub.createProject('sub',sub),child=hub.createTask(project.id,'context','start','default','claude').id,childSession=hub.store.latestSession(child)!.id;
+ let n=0;const record=(s:string,t:string,cwd:string,command:string,commits?:string[])=>{
+  const toolUseId='sub-'+(++n);
+  hub.store.addEvent(s,t,'tool',{kind:'tool',toolUseId,name:'Bash',input:{cwd,command}});
+  hub.store.addEvent(s,t,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:'',codeEvidence:{commits}});
+ };
+ record(childSession,child,join(sub,'x'),'node --test');
+ assert.equal((await codeActivities(hub).opening(child,'o')).worktree,undefined);
+ record(childSession,child,sub,'git add . && git commit -m base',[git('rev-parse','--short','HEAD')]);
+ assert.equal((await codeActivities(hub).opening(child,'o')).worktree,undefined);
+ symlinkSync(root,alias,'dir');
+ try{
+  record(session,task,join(alias,'feature'),'node --test');
+  assert.equal((await codeActivities(hub).opening(task,'o')).worktree,feature);
+ }finally{rmSync(alias);}
+}));
+
+test('an edit in a linked non-Git workspace is not mistaken for scratch',()=>fixture(async({root,hub})=>{
+ const real=realpathSync(mkdtempSync(join(tmpdir(),'desk-plain-'))),link=real+'-link';symlinkSync(real,link,'dir');
+ try{
+  writeFileSync(join(real,'a.ts'),'x\n');
+  const project=hub.createProject('plain',link),task=hub.createTask(project.id,'context','start','default','claude').id,session=hub.store.latestSession(task)!.id;
+  codeActivities(hub).accept(session,{version:1,epoch:'test',seq:1,operation:'done:a',fact:observedCodeFact({kind:'edit',cwd:link,paths:[join(real,'a.ts')]},link)});
+  const opening=await codeActivities(hub).opening(task,'o');
+  assert.equal(opening.mode,'working');assert.deepEqual(opening.paths,['a.ts']);
+ }finally{rmSync(link);rmSync(real,{recursive:true,force:true});}
+}));
+
+test('folder evidence separates looking around from work and follows a leading cd',()=>{
+ for(const command of ['ls','cat a.ts','rg "a; b" src','sed -n 1,5p a.ts','git status && git log -3','git log; git status','cd /a && git log --oneline | head -3','ls x 2>/dev/null || true',
+  `/bin/zsh -lc "rg -n 'a|b' web/src 2>/dev/null | head -n 25"`,"/bin/zsh -lc 'git diff | head'"])assert.equal(onlyLooks(command),true,command);
+ for(const command of ['python3 fix.py','node --test','sed -i s/a/b/ a.ts','sed -n --in-place p a','sort a -o b','git diff --output=x','sed -n p a > b','find . -name x -delete','cat <<E > a\nx\nE','echo $(rm x)','git worktree add ../x','git log && npm test',"/bin/zsh -lc 'npm test | tail'"])assert.equal(onlyLooks(command),false,command);
+ assert.equal(workFolder("/bin/zsh -lc 'cd /a && npm test ci-cd.yml'",'/r',resolve),'/a');
+ assert.equal(workFolder("/bin/zsh -lc 'cd ../b && npm test'",'/r/a',resolve),'/r/b');
+ assert.equal(workFolder('npm test',undefined,resolve),undefined);
+ assert.equal(workFolder("/bin/zsh -lc 'npm test'",'/r',resolve),'/r');
+ for(const command of ['cd /a && cd /b && ls','cd /a && if true; then cd /b; fi','cd "$X" && ls','cd ~/a && ls','cd - && ls','timeout 60 bash -c "cd /b && x"','git --no-pager -C /b apply x'])assert.equal(workFolder(command,'/r',resolve),null,command);
+ assert.equal(workFolder('cd a && ls',undefined,resolve),null);
+ const started=performance.now();workFolder('cd /a\n'+'\n'.repeat(60_000)+'x',undefined,resolve);onlyLooks('\n'.repeat(60_000)+'x');
+ assert.ok(performance.now()-started<1000);
+});
+
+test('worktree sessions ignore the main checkout and a leading cd beats the recorded folder',()=>fixture(async({root,git,hub})=>{
+ const feature=join(root,'feature'),next=join(root,'next');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','next',next);
+ const project=hub.createProject('feature',feature);let n=0;
+ const thread=()=>{
+  const task=hub.createTask(project.id,'context','start','default','claude').id,session=hub.store.latestSession(task)!.id;
+  return {open:async()=>(await taskCodeView(hub,{task_id:task,openingContext:true})).root,
+   record:(command:string,cwd?:string,commits?:string[])=>{
+    const toolUseId='wt-'+(++n);
+    hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{command,...(cwd&&{cwd})}});
+    hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:'',codeEvidence:{commits}});
+   }};
+ };
+ const claude=thread();claude.record('python3 fix.py');claude.record('cd '+root+' && git pull');
+ assert.equal(await claude.open(),feature,'the main checkout is never a candidate');
+ const codex=thread();codex.record("/bin/zsh -lc 'cd "+next+" && python3 fix.py'",feature);
+ assert.equal(await codex.open(),next);
+ // A piped or heredoc commit is still confirmed by the worktree now at that commit.
+ writeFileSync(join(next,'b.ts'),'x\n');git('-C',next,'commit','-am','x');
+ const piped=thread();piped.record("git add -A && git commit -F - <<'E' | tail -3\nx\nE",undefined,[git('-C',next,'rev-parse','--short','HEAD')]);
+ assert.equal(await piped.open(),next);
+}));
+
+test('recorded edits without collected activity count as folder evidence',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),next=join(root,'next');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','next',next);
+ let n=0;const record=(name:string,input:Record<string,unknown>)=>{
+  const toolUseId='old-'+(++n);
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name,input});
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:''});
+ };
+ const open=async()=>(await taskCodeView(hub,{task_id:task,openingContext:true})).root;
+ record('Bash',{command:'cd '+feature+' && npm test'});
+ record('Edit',{file_path:join(root,'a.ts')});
+ assert.equal(await open(),root);
+ record('Edit','malformed' as unknown as Record<string,unknown>);
+ assert.equal(await open(),root);
+ const codex=(...paths:string[])=>record('Edit',{file_path:paths.join(', '),changes:paths.map(path=>({path}))});
+ codex(join(feature,'a.ts'),join(feature,'b.ts'));
+ assert.equal(await open(),feature);
+ record('Bash',{command:'git -C '+next+' apply x.patch'});
+ assert.equal(await open(),root,'newer work somewhere unreadable');
+ codex(join(feature,'a.ts'));
+ assert.equal(await open(),feature);
+ mkdirSync(join(root,'web'));record('Bash',{command:'cd web && npm run build',cwd:root});
+ assert.equal(await open(),root);
+ codex(join(feature,'a.ts'),join(next,'a.ts'));
+ assert.equal(await open(),root,'one edit across two worktrees');
 }));

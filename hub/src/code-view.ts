@@ -396,7 +396,7 @@ async function taskCodeViewCore(hub: Hub, input: Record<string,unknown>, shared 
   const cwd=taskCodeRoot(hub,input.task_id,shared);
   if(input.openingContext===true){
     const opening=await codeActivities(hub).opening(input.task_id,owner,shared,input.retryOpening===true);
-    if(opening.mode==='folder')return {...await taskCodeView(hub,{task_id:input.task_id,browseFiles:true,directory:''},shared,owner),opening};
+    if(opening.mode==='folder')return {...await taskCodeView(hub,{task_id:input.task_id,worktree:opening.worktree,browseFiles:true,directory:''},shared,owner),opening};
     if(opening.mode==='pr'||opening.mode==='unavailable'||opening.mode==='ambiguous')return {root:opening.worktree??cwd,head:null,files:[],opening};
     try{return {...await taskCodeView(hub,{task_id:input.task_id,openingHandle:opening.handle,firstPreview:true},shared,owner),opening};}
     catch(e){return {root:opening.worktree??cwd,head:null,files:[],opening:{...opening,mode:'unavailable' as const,reason:(e as Error).message}};}
