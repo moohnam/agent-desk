@@ -120,7 +120,10 @@ export function writeRequested(input:string) {
 
 /** What was asked, without the tag that granted writing. */
 export function requestText(input:string) {
-  return writeRequested(input)?input.slice(6).trimStart():input;
+  if(!writeRequested(input))return input;
+  // Blank lines before indented code go, its indent stays.
+  const text=input.slice(6),code=text.replace(/^(?:[^\S\n]*\n){2,}/,'');
+  return code===text?text.trimStart():code;
 }
 
 export interface SharedPerson { id:string; name:string }

@@ -3,7 +3,7 @@
 import type { CollaborationEngine, MemberRole } from './collaboration.ts';
 import { EFFORT_TAGS, ENGINE_LABEL, ENGINES, MODEL_TAGS, modelEngine, type Effort, type EngineName, type ModelName } from './compose.ts';
 import { CONNECTOR_SCOPES } from './connector-tags.ts';
-import { normalizeTagInput } from './tag-syntax.ts';
+import { codeMask, normalizeTagInput } from './tag-syntax.ts';
 
 export interface SharedRequestOptions {
   /** The choice made beside the send button. */
@@ -35,29 +35,45 @@ const UNSUPPORTED: Record<string, string> = {
   fork: '포크는 스레드 메뉴에서 하세요',
   repeat: '공유 요청은 예약할 수 없습니다',
 };
-const LEADING_TAG = /^\s*#([a-z0-9](?:[a-z0-9-]|\.(?=[a-z0-9]))*)(?=\s|$)/i;
+const LEADING_TAG = /\s*#([a-z0-9](?:[a-z0-9-]|\.(?=[a-z0-9]))*)(?=\s|$)/iy;
 
-/** Reads only the unbroken run of tags at the very start; tags inside the text or a quote are just text. */
+/** The text with its code blanked, as personal threads read tags. */
+function withoutCode(text: string): { mask: string; problem?: string } {
+  try { return { mask: codeMask(text) }; }
+  // Too large or too deep to tell: no tag counts, and it is not sent.
+  catch (error) { return { mask: '', problem: error instanceof Error ? error.message : String(error) }; }
+}
+
+/** Reads only the unbroken run of tags at the very start; tags inside the text, a quote or code are just text. */
 export function readSharedRequest(input: string, options: SharedRequestOptions): SharedRequest {
-  let rest = normalizeTagInput(input), typedWrite = false, problem: string | undefined;
+  const source = normalizeTagInput(input);
+  const code = source.trimStart().startsWith('#') ? withoutCode(source) : { mask: source };
+  let at = 0, typedWrite = false, problem = code.problem;
   let engine: EngineName | undefined, model: ModelName | undefined, effort: Effort | undefined;
   const skills = new Set(options.skills), modelTags = options.modelTags ?? {};
-  for (let match; (match = LEADING_TAG.exec(rest)); rest = rest.slice(match[0].length)) {
+  for (;;) {
+    LEADING_TAG.lastIndex = at;
+    const match = LEADING_TAG.exec(source);
+    if (!match || code.mask[at + match[0].indexOf('#')] !== '#') break;
     const tag = match[1].toLowerCase();
     if (tag === 'write') typedWrite = true;
     else if ((ENGINES as string[]).includes(tag)) engine = tag as EngineName;
     else if ((MODEL_TAGS as string[]).includes(tag)) model = tag as ModelName;
     else if ((EFFORT_TAGS as string[]).includes(tag)) effort = tag as Effort;
     // Shared requests already run in order, and every edit already asks.
-    else if (tag === 'later' || tag === 'ask') continue;
+    else if (tag === 'later' || tag === 'ask') { /* already so */ }
     else if (Object.hasOwn(UNSUPPORTED, tag)) problem ??= UNSUPPORTED[tag];
     else if ((CONNECTOR_SCOPES as readonly string[]).includes(tag)) problem ??= '공유 요청에서는 외부 연결을 사용할 수 없습니다';
     else if (skills.has(tag)) problem ??= '공유 요청에서는 스킬을 사용할 수 없습니다';
     else if (Object.hasOwn(modelTags, tag)) model = modelTags[tag];
     else break;
+    at += match[0].length;
   }
+  const rest = source.slice(at), start = at + rest.search(/\S/);
+  // Code keeps the indent that makes it code: without it, its first `#write` would ask the server to write.
+  const isCode = start >= at && code.mask[start] !== source[start];
   // Left behind by `#later {…}` and `#repeat:…`, which only a scheduled reply understands.
-  if (/^\s*(?:\{|#(?:later\s*\{|repeat[(:{]))/i.test(rest) && /#(?:later|repeat)/i.test(input)) problem ??= UNSUPPORTED.repeat;
+  if (!isCode && /^\s*(?:\{|#(?:later\s*\{|repeat[(:{]))/i.test(rest) && /#(?:later|repeat)/i.test(input)) problem ??= UNSUPPORTED.repeat;
   if (model) {
     if (engine && engine !== modelEngine(model)) problem ??= '엔진과 모델이 맞지 않습니다';
     engine ??= modelEngine(model);
@@ -65,8 +81,8 @@ export function readSharedRequest(input: string, options: SharedRequestOptions):
   if (engine && !options.engines.includes(engine)) problem ??= `${ENGINE_LABEL[engine]}는 공유 요청에서 사용할 수 없습니다`;
   const write = typedWrite || options.write;
   if (write && options.role === 'Viewer') problem ??= 'Viewer는 쓰기를 요청할 수 없습니다';
-  const body = rest.trim();
+  const body = isCode ? rest.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : rest.trim();
   if (!body) problem ??= '요청할 내용을 입력하세요';
-  return { text: write ? `#write ${body}` : body, write, typedWrite, ...(engine && { engine: engine as CollaborationEngine }),
+  return { text: write ? `#write${isCode ? '\n\n' : ' '}${body}` : body, write, typedWrite, ...(engine && { engine: engine as CollaborationEngine }),
     ...(model && { model }), ...(effort && { effort }), ...(problem && { problem }) };
 }

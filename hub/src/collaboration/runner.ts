@@ -258,6 +258,8 @@ export class PersonalRunner {
         if(!turn.write)throw Error('읽기 전용');
         const proposal:Proposal=op.action==='command'?{action:'command',command:op.command}:
           {action:'edit',path:op.path,revision:op.revision,text:op.text};
+        // The card shows exactly what runs, so only what the server accepts gets one.
+        if(Object.values(proposal).some(value=>typeof value!=='string'))throw Error('도구 요청 형식 오류');
         if(!await this.approval(turn,proposal,signal))throw Error('승인 취소');
         data=await this.call({...authority,...proposal});
       }

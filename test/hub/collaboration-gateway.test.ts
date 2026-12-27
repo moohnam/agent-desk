@@ -222,13 +222,13 @@ test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서
   const page=f.open('/api/streams?shared=1');
   await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
   const post=(path:string,body:object,operation:string,headers={})=>f.http(f.base+path,{method:'POST',body,headers:{'x-desk-operation-id':operation,...headers}});
-  const messages=`/tasks/${f.thread}/messages`,pi={text:'로컬로 봐줘',engine:'pi',model,effort:'low'};
+  const messages=`/tasks/${f.thread}/messages`,pi={text:'로컬로 봐줘',engine:'pi',model,effort:'low',shown_write:false};
   assert.equal((await post(messages,pi,'operation-phone',f.phone)).status,403);
   assert.equal((await post(messages,{...pi,effort:'max'},'operation-bad')).status,400);
   const sent=await post(messages,pi,'operation-pi');
   assert.equal(sent.status,200,sent.text);
   assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
-  const started=await post('/tasks',{project_id:f.project,text:'#opus 새 일',engine:'claude',effort:'max'},'operation-new');
+  const started=await post('/tasks',{project_id:f.project,text:'#opus 새 일',engine:'claude',effort:'max',shown_write:false},'operation-new');
   assert.equal(started.status,200,started.text);
   const own=await post('/tasks',{project_id:f.project,...pi},'operation-pi-new');
   assert.equal(own.status,200,own.text);

@@ -196,7 +196,9 @@ export class SharedView {
   /** Changes something on the shared server, or answers an approval waiting on this computer. */
   async act(method:string,url:URL,body:Body,operation?:unknown):Promise<WorkspaceResult>{
     this.requireReady();
-    const [area,id,action,item,...more]=url.pathname.split('/').slice(1).map(decodeURIComponent);
+    const [area,id,action,item,...more]=url.pathname.split('/').slice(1).map(part=>{
+      try{return decodeURIComponent(part);}catch{throw new HttpError(400,'주소를 확인하세요');}
+    });
     const route=more.length?'':[method,area,action].join(' ');
     try{
       if(route==='POST tasks messages'&&item===undefined)return {status:200,body:await this.reply(id,body,operation)};
@@ -229,6 +231,8 @@ export class SharedView {
     if(typeof body.text!=='string')throw new HttpError(400,'요청할 내용을 입력하세요');
     const read=readSharedRequest(body.text,{write:body.write===true,role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
     if(read.problem)throw new HttpError(400,read.problem);
+    // The page may know other tags, and then showed another right than this request would have.
+    if(body.shown_write!==read.write)throw new HttpError(409,'화면에 표시한 권한과 실제 권한이 다릅니다. 표시를 다시 확인하고 보내세요');
     // The right to write ended since it was chosen, even if it is back by now.
     if(read.write&&!read.typedWrite&&body.write_epoch!==writeEpoch)throw new HttpError(409,'쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
     checkInputSize(read.text);
@@ -284,22 +288,23 @@ export class SharedView {
     if(!thread?.loaded)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
     if(!Number.isSafeInteger(seq)||Number(seq)<1)throw new HttpError(400,'중단하거나 취소할 요청 번호가 필요합니다');
     await this.read(id,thread);
-    return thread.turns.find(t=>t.seq===seq&&t.state!=='stopping'&&(waiting(t.state)||active(t.state)));
+    return thread.turns.find(t=>t.seq===seq&&(waiting(t.state)||active(t.state)));
   }
 
   /** Stops exactly the named request. One that already ended stops nothing, whatever runs by then. */
   private async interrupt(id:string,{seq,author}:Body){
     const turn=await this.open(id,seq);
-    if(!turn)return {ok:true,stopped:false};
+    if(!turn)return {ok:true,stopped:this.ended(id,Number(seq),"json_extract(payload_json,'$.state')='interrupted'")};
     if(turn.author!==this.me&&(author!==turn.author||this.threadRole(id)!=='Owner'))
       throw new HttpError(403,`${this.names.get(this.threads.get(id)!.project)?.get(turn.author)??'이전 멤버'} 님의 요청입니다`);
-    return this.cancel(id,turn.seq);
+    // An earlier try got through, though its answer did not.
+    return turn.state==='stopping'?{ok:true,stopped:true}:this.cancel(id,turn.seq);
   }
 
   /** Takes back a request of mine that has not started. */
   private async withdraw(id:string,seq:number){
     const turn=await this.open(id,seq);
-    if(!turn)throw new HttpError(409,'이미 끝났거나 취소된 요청입니다');
+    if(!turn||turn.state==='stopping')throw new HttpError(409,'이미 끝났거나 취소된 요청입니다');
     if(turn.author!==this.me)throw new HttpError(403,'내 요청만 취소할 수 있습니다');
     if(!waiting(turn.state))throw new HttpError(409,'이미 실행을 시작했습니다. 멈추려면 중단하세요');
     return this.cancel(id,turn.seq);
@@ -310,9 +315,12 @@ export class SharedView {
     const thread=this.threads.get(id);
     if(thread)await this.read(id,thread);
     // It may have finished just before the server received this.
-    const finished=this.store.database.prepare(`SELECT 1 FROM event WHERE task_id=? AND json_extract(payload_json,'$.shared.seq')=?
-      AND (kind='assistant' OR kind='status' AND json_extract(payload_json,'$.state')='error')`).get(id,seq);
-    return {ok:true,stopped:!finished};
+    return {ok:true,stopped:!this.ended(id,seq,"kind='assistant' OR kind='status' AND json_extract(payload_json,'$.state')='error'")};
+  }
+
+  /** Whether the thread has a record of the request that matches. */
+  private ended(id:string,seq:number,how:string){
+    return !!this.store.database.prepare(`SELECT 1 FROM event WHERE task_id=? AND json_extract(payload_json,'$.shared.seq')=? AND (${how})`).get(id,seq);
   }
 
   private threadRole(id:string){return this.projects.get(this.threads.get(id)?.project??'')?.role;}

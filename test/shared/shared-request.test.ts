@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {requestText,writeRequested} from '../../shared/collaboration.ts';
 import {readSharedRequest,type SharedRequestOptions} from '../../shared/shared-request.ts';
 
 const read=(input:string,over:Partial<SharedRequestOptions>={})=>
@@ -30,4 +31,36 @@ test('엔진과 모델을 읽고, 보낼 수 없는 태그는 이유를 알린�
   assert.match(read('#write 고쳐줘',{role:'Viewer'}).problem!,/Viewer/);
   assert.match(read('고쳐줘',{role:'Viewer',write:true}).problem!,/Viewer/);
   assert.equal(read('봐줘',{role:'Viewer'}).problem,undefined,'읽기 요청은 Viewer도 보낸다');
+});
+
+test('코드 속 태그는 글로 남고, 보낸 글도 쓰기를 요청하지 않는다',()=>{
+  for(const [input,text] of [['    #write rm','    #write rm'],['\t#write rm','\t#write rm'],['#claude\n\n    #write 예시','    #write 예시'],['\n\n    #write 예시\n','    #write 예시'],
+    ['    #now 예시','    #now 예시'],['    #codex 예시','    #codex 예시'],['#later\n\n    #opus','    #opus'],['```\n#write rm\n```','```\n#write rm\n```']]){
+    const {write,problem,engine,model,text:sent}=read(input);
+    assert.deepEqual([write,problem,model,sent],[false,undefined,undefined,text],input);
+    assert.equal(engine,input.startsWith('#claude')?'claude':undefined);
+    assert.equal(writeRequested(sent),false,input);
+  }
+  // Chosen beside the send button, code is sent as code.
+  const chosen=read('    #write 예시',{write:true}).text;
+  assert.equal(chosen,'#write\n\n    #write 예시');
+  assert.equal(requestText(chosen),'    #write 예시');
+  assert.equal(requestText('#write 고쳐줘'),'고쳐줘');
+});
+
+test('어떤 글이든 서버가 읽는 권한은 화면에 보인 권한과 같다',()=>{
+  const parts=['#write','#claude','#later','#now','#모름',' ','    ','\t','\n','\n\n','\r\n','`','```','> ','- ','$$','글','\u00a0','\u200b','{','#'];
+  let seed=7;
+  const next=(n:number)=>(seed=seed*48271%2147483647)%n;
+  for(let i=0;i<20_000;i++){
+    const input=Array.from({length:1+next(7)},()=>parts[next(parts.length)]).join('');
+    for(const write of [false,true]){
+      const result=read(input,{write});
+      if(!result.problem)assert.equal(writeRequested(result.text),result.write,JSON.stringify(input));
+    }
+  }
+});
+
+test('너무 긴 글은 이유를 알리고 멈추지 않는다',()=>{
+  assert.match(read('#write '+'가'.repeat(30_000)).problem!,/64KiB/);
 });

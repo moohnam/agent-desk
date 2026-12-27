@@ -639,6 +639,23 @@ test('내 요청만 번호로 중단하고, 이미 끝난 요청은 다른 요�
   await assert.rejects(stop(next),status(503));
 });
 
+test('중단은 됐지만 답을 받지 못했으면, 다시 눌렀을 때 멈췄다고 답한다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const seq=send(s,b,p,thread),lease=s.claim(b,p,thread,0,seq)!.lease;
+  await f.synced();
+  const stop=()=>f.act('POST',`/tasks/${thread}/interrupt`,{seq});
+  let cancelled=false;
+  f.before=async body=>{if(body.action==='cancel')cancelled=true;else if(cancelled&&body.action==='thread')throw Error('ECONNRESET');return undefined;};
+  await assert.rejects(stop(),status(502));
+  f.before=async()=>undefined;
+  assert.deepEqual(await stop(),{ok:true,stopped:true});
+  await assert.rejects(f.act('DELETE',`/tasks/${thread}/queue/${seq}`),status(409));
+  s.stopped(b,seq,lease);
+  assert.deepEqual(await stop(),{ok:true,stopped:true},'중단이 끝난 뒤에도 같다');
+  assert.equal(f.calls.filter(c=>c.action==='cancel').length,1);
+  await assert.rejects(f.act('POST','/tasks/%E0%A4%A/interrupt',{seq}),status(400));
+});
+
 test('Owner는 누구의 요청인지 밝혀야 다른 멤버의 요청을 멈춘다',async t=>{
   const f=fixture(t),{s,p,thread}=f;
   s.change(a,p,b.id,'','Owner');
@@ -754,7 +771,7 @@ test('쓰기 권한을 잃은 적이 있으면 역할이 돌아와도 값이 달
 
 test('답장은 요청 ID마다 한 번만 보내고 바로 대기 목록에 보인다',async t=>{
   const f=fixture(t),{s,p,thread}=f;
-  const reply=(text:string,over:Body={},operation='operation-1')=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',...over},operation);
+  const reply=(text:string,over:Body={},operation='operation-1')=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',shown_write:false,...over},operation);
   await assert.rejects(reply('읽어줘'),status(503));
   await f.synced();
   const first=await reply('읽어줘');
@@ -764,10 +781,10 @@ test('답장은 요청 ID마다 한 번만 보내고 바로 대기 목록에 보
   assert.deepEqual(await reply('읽어줘'),first);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM turns').get()!.n,1);
   await assert.rejects(reply('다른 내용'),status(409));
-  await assert.rejects(f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude'}),status(400),'요청 ID 없음');
+  await assert.rejects(f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false}),status(400),'요청 ID 없음');
   await assert.rejects(reply('#now 읽어줘',{},'operation-2'),status(400));
   await assert.rejects(reply('가'.repeat(30_000),{},'operation-3'),/64KiB/);
-  await assert.rejects(f.act('POST','/tasks/없음/messages',{text:'읽어줘',engine:'claude'},'operation-4'),status(404));
+  await assert.rejects(f.act('POST','/tasks/없음/messages',{text:'읽어줘',engine:'claude',shown_write:false},'operation-4'),status(404));
   assert.equal(f.sent.filter(x=>x.action==='submit').length,3);
   // Sent, but it could not be read back.
   f.before=async body=>{if(body.action==='thread')throw Error('ECONNRESET');return undefined;};
@@ -780,7 +797,7 @@ test('쓰기는 고른 때의 권한이 그대로일 때만 보낸다',async t=>
   const f=fixture(t),{s,p,thread}=f;
   await f.synced();
   let n=0;
-  const reply=(text:string,over:Body={})=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',...over},'write-'+n++ +'-operation');
+  const reply=(text:string,over:Body={})=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',shown_write:over.write===true||text.startsWith('#write'),...over},'write-'+n++ +'-operation');
   const {write_epoch}=f.project();
   await reply('고쳐줘',{write:true,write_epoch});
   await reply('읽어줘',{write_epoch});
@@ -796,6 +813,15 @@ test('쓰기는 고른 때의 권한이 그대로일 때만 보낸다',async t=>
   await f.synced();
   await assert.rejects(reply('고쳐줘',{write:true,write_epoch}),/다시 고르세요/);
   await reply('고쳐줘',{write:true,write_epoch:f.project().write_epoch});
+  // This hub knows a tag the page did not, so the page showed read-only.
+  const {length}=f.sent;
+  await assert.rejects(reply('#opus #write 고쳐줘',{shown_write:false}),status(409));
+  await assert.rejects(reply('읽어줘',{shown_write:undefined}),status(409));
+  assert.equal(f.sent.length,length);
+  await reply('#opus #write 고쳐줘',{shown_write:true});
+  await reply('    #write 예시');
+  assert.deepEqual(f.sent.slice(length).map(x=>x.input.text),['#write 고쳐줘','    #write 예시']);
+  assert.deepEqual(f.db.prepare('SELECT writing FROM turns ORDER BY seq DESC LIMIT 2').all().map(x=>x.writing),[0,1]);
 });
 
 test('엔진과 모델은 고른 값이나 태그로 정하고, 다른 엔진의 선택은 섞지 않는다',async t=>{
@@ -803,7 +829,7 @@ test('엔진과 모델은 고른 값이나 태그로 정하고, 다른 엔진의
   await f.synced();
   let n=0;
   const input=async(text:string,over:Body)=>{
-    await f.act('POST',`/tasks/${thread}/messages`,{text,...over},'engine-'+n++ +'-operation');
+    await f.act('POST',`/tasks/${thread}/messages`,{text,shown_write:false,...over},'engine-'+n++ +'-operation');
     const {key,thread:_,text:__,...chosen}=f.sent.at(-1)!.input;
     return chosen;
   };
@@ -822,7 +848,7 @@ test('엔진과 모델은 고른 값이나 태그로 정하고, 다른 엔진의
 test('새 스레드는 다시 보내도 하나만 만들고, 보낼 수 없으면 만들지 않는다',async t=>{
   const f=fixture(t),{s,p}=f;
   await f.synced();
-  const start=(over:Body={},operation='thread-operation')=>f.act('POST','/tasks',{project_id:p,text:'#write 새 일\n자세히',engine:'claude',...over},operation);
+  const start=(over:Body={},operation='thread-operation')=>f.act('POST','/tasks',{project_id:p,text:'#write 새 일\n자세히',engine:'claude',shown_write:true,...over},operation);
   const threads=()=>f.db.prepare('SELECT id,title FROM threads').all().slice(1);
   for(const over of [{text:'#now 일'},{engine:'codex'},{project_id:'없음'},{write:true,text:'일',write_epoch:-1}])await assert.rejects(start(over));
   assert.equal(threads().length,0);
@@ -833,11 +859,11 @@ test('새 스레드는 다시 보내도 하나만 만들고, 보낼 수 없으�
   const [one,two]=await Promise.all([start(),start()]);
   assert.deepEqual(one,two);
   assert.deepEqual(threads().map(x=>({...x})),[{id:one.task_id,title:'새 일 자세히'}]);
-  await assert.rejects(start({text:'다른 일'}),status(409));
+  await assert.rejects(start({text:'다른 일',shown_write:false}),status(409));
   await until(()=>!!f.task(one.task_id));
   assert.deepEqual(f.task(one.task_id).queued.map(q=>q.text),['새 일\n자세히']);
   assert.equal(f.task(one.task_id).shared!.access!.visibility,'project');
-  const own=await start({text:'혼자 볼 일',visibility:'private'},'private-operation');
+  const own=await start({text:'혼자 볼 일',shown_write:false,visibility:'private'},'private-operation');
   assert.equal(s.state(b,p).threads.find(x=>x.id===own.task_id)!.access!.visibility,'private');
   assert.ok(!s.state(a,p).threads.some(x=>x.id===own.task_id));
 });

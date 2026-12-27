@@ -176,6 +176,28 @@ test('personal sessions consume only missing history, no calls on peer receipt',
   assert.deepEqual(last.publicHistory.map((e:{text:string})=>e.text),['review','#write peer text']);
 });
 
+test('문자열이 아닌 명령과 편집은 승인 카드를 만들지 않고 실패한다',async t=>{
+  const {s,p,thread,input,db}=fixture(t);
+  for(const [i,op] of [{action:'command',command:['ls']},{action:'edit',path:'src',revision:'r',text:{a:1}},{action:'edit',path:'src',text:'x'}].entries()){
+    let cards=0,sent=0;
+    const runner=new PersonalRunner(db,async r=>{
+      const seq=Number(r.seq),lease=String(r.lease);
+      switch(r.action){
+        case 'pending':return s.state(a,p).turns.filter(v=>v.author===a.id&&v.state==='queued');
+        case 'claim':return s.claim(a,p,thread,Number(r.after),seq,String(r.attempt));
+        case 'check':return s.active(a,seq,lease);
+        case 'finish':return s.finish(a,seq,lease,String(r.result),r.failed===true);
+        default:sent++;throw Error('unexpected');
+      }
+    },async()=>({native:'local',output:JSON.stringify(op)}));
+    const {seq}=s.submit(a,p,{...input,key:'bad'+i,text:'#write 일'});
+    await runner.poll();
+    for(let n=0;n<50&&runner.busy;n++){cards+=runner.approvals().length;await setImmediate();}
+    assert.deepEqual([cards,sent,runner.busy],[0,0,false]);
+    assert.equal(db.prepare('SELECT state FROM turns WHERE seq=?').get(seq)!.state,'failed');
+  }
+});
+
 test('command requests require a live write turn even with a valid lease',async t=>{
   const {s,p,thread,input,db}=fixture(t);
   const commands=new Commands(db);
