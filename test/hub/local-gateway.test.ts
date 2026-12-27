@@ -95,7 +95,7 @@ test('local gateway forwards compose and retains one offline message across its 
     authorityUrl = await listen(authorityServer);
     const port = Number(new URL(authorityUrl).port);
     gateway = await makeGateway(authorityUrl);
-    const created = await api('/compose', 'POST', {text: `@one:${project} #claude first`});
+    const created = await api('/compose/new', 'POST', {text: `@one:${project} #claude first`});
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const taskId = created.body.id as string;
     assert.ok(taskId);

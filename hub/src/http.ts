@@ -739,14 +739,14 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           const kind=parts[1]==='projects'?'project':parts[1]==='tasks'?'task':parts[1]==='approvals'?'approval':parts[1]==='questions'?'question':undefined;
           if(kind&&id)owner=workspaces.legacyOwner(kind,id);
           let body:Record<string,any>|undefined = registration;
-          if(req.method!=='GET'&&req.method!=='HEAD'&&['/projects','/tasks','/compose'].includes(workspaceUrl.pathname)){
+          if(req.method!=='GET'&&req.method!=='HEAD'&&['/projects','/tasks','/compose','/compose/new'].includes(workspaceUrl.pathname)){
             body=await readJson(req);
             if(workspaceUrl.pathname==='/tasks'&&typeof body.project_id==='string')owner=workspaces.legacyOwner('project',body.project_id)??owner;
             if(workspaceUrl.pathname==='/projects'&&typeof body.root_path==='string'){
               const location=remoteLocation(body.root_path);
               if(location)owner=workspaces.remoteOwner(location.address)??owner;
             }
-            if(workspaceUrl.pathname==='/compose'&&typeof body.text==='string'&&req.headers['x-desk-workspace']!=='local'){
+            if((workspaceUrl.pathname==='/compose'||workspaceUrl.pathname==='/compose/new')&&typeof body.text==='string'&&req.headers['x-desk-workspace']!=='local'){
               const mention=(parseNoteCompose(body.text)??parseCompose(body.text)).mention;
               const path=mention?.path;
               const location=path&&remoteLocation(path);

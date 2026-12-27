@@ -24,7 +24,7 @@ export function connectorTags(text: string, mask?: string): {scopes: ConnectorSc
 
 /** Validate original bytes before normalization, including plain scheduled inputs. */
 export function validatePromptInput(method:string,path:string,body:Record<string,unknown>):void {
-  if(method!=='POST'|| !/^(?:\/(?:compose|tasks)|\/(?:tasks|channels)\/[^/]+\/messages|\/tasks\/[^/]+\/(?:async-answers|scheduled-replies))$/.test(path.split('?')[0]))return;
+  if(method!=='POST'|| !/^(?:\/(?:compose(?:\/new)?|tasks)|\/(?:tasks|channels)\/[^/]+\/messages|\/tasks\/[^/]+\/(?:async-answers|scheduled-replies))$/.test(path.split('?')[0]))return;
   const text=typeof body.text==='string'?body.text:typeof body.prompt==='string'?body.prompt:'';
   checkInputSize(text);
   codeMask(normalizeTagInput(text));
@@ -32,11 +32,11 @@ export function validatePromptInput(method:string,path:string,body:Record<string
 
 /** Only the user's own input field, never quoted posts, answers, files or generated summaries. */
 export function connectorInputScopes(method: string, path: string, body: Record<string, unknown>): ConnectorScope[] {
-  if (method !== 'POST' || !/^(?:\/(?:compose|tasks)|\/(?:tasks|channels)\/[^/]+\/messages|\/tasks\/[^/]+\/async-answers)$/.test(path.split('?')[0])) return [];
+  if (method !== 'POST' || !/^(?:\/(?:compose(?:\/new)?|tasks)|\/(?:tasks|channels)\/[^/]+\/messages|\/tasks\/[^/]+\/async-answers)$/.test(path.split('?')[0])) return [];
   const raw = typeof body.text === 'string' ? body.text : typeof body.prompt === 'string' ? body.prompt : '';
   checkInputSize(raw);
   const text = normalizeTagInput(raw);
-  if(path.split('?')[0]!=='/compose')return connectorTags(text).scopes;
+  if(!['/compose','/compose/new'].includes(path.split('?')[0]))return connectorTags(text).scopes;
   const target=splitComposeTarget(text);
   return connectorTags(target.text,splitComposeTarget(text,codeMask(text)).text).scopes;
 }
