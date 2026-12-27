@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import type { Server } from 'node:http';
+import { request, type Server } from 'node:http';
+import { once } from 'node:events';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -83,7 +85,7 @@ async function fixture(t: TestContext, split: boolean) {
       ...(body === undefined ? {} : {body: JSON.stringify(body)})});
     return {status: response.status, body: await response.json() as any};
   };
-  return {dir, project, outside, worktree, other, taskId, opened, request, url, access, git, owner, uploads, queries, state, links,
+  return {dir, project, outside, worktree, other, authority, taskId, opened, request, url, access, git, owner, uploads, queries, state, links,
     settings: join(dir, 'data', 'file-open-apps.json'),
     options: (href: string, literal = false) => request('/file-open-options?' + new URLSearchParams({href, task_id: taskId, ...(literal && {literal: '1'})})),
     openWith: (href: string, path: string, app: string, extra: object = {}) => request('/file-open-with', 'POST', {href, task_id: taskId, expected_path: path, app, ...extra}),
@@ -372,4 +374,46 @@ test('a shared file without a preview still opens as a copy from the menu', {ski
   const before = f.opened.length;
   assert.equal((await f.request(`${base}/open`, 'POST', {task_id: task, href: 'missing.xlsx'})).status, 404);
   assert.equal(f.opened.length, before);
+});
+
+for (const split of [false, true]) test(`cancelling a file download ends only that request (${split ? 'local authority' : 'single hub'})`, async t => {
+  const f = await fixture(t, split);
+  // Larger than the socket buffers, so the hub is still sending when the browser leaves.
+  writeFileSync(join(f.project, 'big.pdf'), Buffer.alloc(30_000_000, 1));
+  const errors = t.mock.method(console, 'error', () => {});
+  const url = f.url + '/api/file-download?' + new URLSearchParams({task_id: f.taskId, href: 'big.pdf'});
+  for (let n = 0; n < 5; n++) {
+    const client = request(url, {agent: false});
+    client.on('error', () => {}); client.end();
+    const [response] = await once(client, 'response');
+    assert.equal(response.statusCode, 200);
+    response.on('error', () => {}); await once(response, 'data'); client.destroy();
+  }
+  // A second reply on the broken response used to reject unhandled, which ends the hub process.
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const whole = await fetch(url);
+  assert.equal((await whole.arrayBuffer()).byteLength, 30_000_000);
+  assert.deepEqual(errors.mock.calls.map(call => String(call.arguments[0])), [], 'leaving is not an error');
+});
+
+test('a download whose source fails midway is cut short and logged, and the hub goes on', async t => {
+  const f = await fixture(t, true);
+  writeFileSync(join(f.project, 'big.pdf'), Buffer.alloc(30_000_000, 1));
+  const errors = t.mock.method(console, 'error', () => {});
+  const url = f.url + '/api/file-download?' + new URLSearchParams({task_id: f.taskId, href: 'big.pdf'});
+  const response = await fetch(url), reader = response.body!.getReader();
+  assert.equal(response.status, 200); await reader.read();
+  f.authority!.closeAllConnections();
+  await assert.rejects(async () => { while (!(await reader.read()).done); }, 'the browser learns that the file is incomplete');
+  for (let n = 0; n < 100 && !errors.mock.callCount(); n++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(errors.mock.callCount(), 1);
+  assert.equal((await fetch(url)).status, 200);
+});
+
+test('a request with an unreadable address is refused', async t => {
+  const f = await fixture(t, false), socket = connect(Number(new URL(f.url).port), '127.0.0.1');
+  socket.write('GET // HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+  let reply = ''; socket.on('data', chunk => { reply += chunk; }); await once(socket, 'close');
+  assert.match(reply, /^HTTP\/1\.1 400 /);
+  assert.equal((await fetch(f.url + '/api/state')).status, 200);
 });

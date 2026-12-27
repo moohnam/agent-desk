@@ -4,10 +4,12 @@ import { after, before, test } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ServerResponse } from 'node:http';
-import { Writable } from 'node:stream';
+import { createServer, request, type ServerResponse } from 'node:http';
+import { once } from 'node:events';
+import { readdirSync } from 'node:fs';
+import { Readable, Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import { TemporaryFiles } from '../../hub/src/shared-files.ts';
+import { sendStream, TemporaryFiles } from '../../hub/src/shared-files.ts';
 import { DocumentPreviews, documentPath } from '../../hub/src/document-previews.ts';
 
 // Fake clocks must not make another test process reap these files as crash-age copies.
@@ -485,4 +487,53 @@ test('failed code snapshots release their cache entries and byte budget',async()
   const href=await cache.snapshot('','task','guide.md',Buffer.from('x'),()=>true,'owner');
   assert.equal((await cache.prepare('','task',href,false,()=>true,undefined,'owner')).text,'x');
  }finally{await cache.close();}
+});
+
+/** Leaves each request, before the file is sent (once `beforeServe` lets it) or on its first bytes. */
+async function abortedPreviews(rounds:number,beforeServe:(res:ServerResponse)=>Promise<unknown>,onData:boolean) {
+ const bytes=Buffer.alloc(3_000_000,1),outcomes:string[]=[];
+ const cache=new DocumentPreviews(async(_s,_t,_h,_b,receive)=>receive(new Response(bytes,{headers:{'content-length':String(bytes.length),'x-desk-filename':'image.png'}})));
+ const server=createServer(async(_req,res)=>{
+  try{await beforeServe(res);await cache.serve(id,'image.png',res,'http://preview.invalid');outcomes.push('ok');}
+  catch(error){outcomes.push((error as NodeJS.ErrnoException).code??String(error));res.destroy();}
+  server.emit('served');
+ });
+ let id='';
+ try {
+  id=(await cache.prepare('','t','image.png',false,()=>true)).url.split('/')[2];
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const port=(server.address() as {port:number}).port,open=()=>readdirSync('/dev/fd').length,before=open();
+  for(let n=0;n<rounds;n++) {
+   const served=once(server,'served'),client=request({host:'127.0.0.1',port,agent:false},response=>{response.on('error',()=>{});response.once('data',()=>client.destroy());});
+   client.on('error',()=>{});
+   if(!onData)void once(server,'request').then(()=>client.destroy());
+   client.end();await served;
+  }
+  for(let n=0;n<100&&open()>before;n++)await new Promise(r=>setTimeout(r,10));
+  return {outcomes:[...new Set(outcomes)],leaked:Math.max(0,open()-before)};
+ }finally{server.closeAllConnections();server.close();await cache.close();}
+}
+
+test('a browser that leaves before its file is sent ends only that request, without leaving the file open',{skip:process.platform==='win32'},async()=>{
+ assert.deepEqual(await abortedPreviews(20,res=>once(res,'close'),false),{outcomes:['ok'],leaked:0});
+});
+
+test('a browser that leaves while its file is sent ends quietly, without leaving the file open',{skip:process.platform==='win32'},async()=>{
+ assert.deepEqual(await abortedPreviews(20,async()=>{},true),{outcomes:['ok'],leaked:0});
+});
+
+test('a failed read still reaches the caller, before and while a file is sent',async()=>{
+ const failure=Object.assign(Error('disk failed'),{code:'EIO'}),seen:unknown[]=[];
+ const server=createServer(async(req,res)=>{
+  const early=req.url==='/early';
+  try{await sendStream(()=>Readable.from((async function*(){if(!early){yield Buffer.alloc(1000);await new Promise(r=>setTimeout(r,20));}throw failure;})()),res);}
+  catch(error){seen.push(error);res.destroy();}
+ });
+ try {
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const url=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  for(const path of ['/early','/late'])await assert.rejects(fetch(url+path).then(r=>r.arrayBuffer()));
+  for(let n=0;n<100&&seen.length<2;n++)await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(seen,[failure,failure]);
+ }finally{server.closeAllConnections();server.close();}
 });
