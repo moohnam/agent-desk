@@ -22,6 +22,15 @@ test('코드 URL은 구문 강조·선택 텍스트를 보존하고 외부 링�
   assert.match(markup,/>https:\/\/example\.com\/path<\/span><\/a>/);
  }
  assert.equal(codeUrls(`sh -c 'curl "https://example.org/api"'`)[0].href,'https://example.org/api');
+ assert.equal(codeUrls(`curl -H "X-Name: 'Alice" https://example.org/api|jq .`)[0].href,'https://example.org/api');
+ assert.equal(codeUrls(`const message = "hello 'world";\n// https://example.org/O'Brien`)[0].href,"https://example.org/O'Brien");
+ for(const command of [
+  `sh -c 'curl -H "Origin: https://example.com" https://example.org/api'`,
+  `sh -c "curl -H 'Origin: https://example.com' https://example.org/api"`,
+ ])assert.deepEqual(codeUrls(command).map(x=>x.href),['https://example.com/','https://example.org/api']);
+ for(const source of ['https://example.com"oops','https://example.com\'oops','https://example.com&bad','https://example.com,bad']) {
+  assert.ok(codeUrls(source).every(x=>!/['",&%]/.test(new URL(x.href).hostname)));
+ }
  for(const [source,expected] of [
   ["curl -H 'Origin: https://example.com'",['https://example.com/']],
   ["sh -c 'curl https://example.org/api'",['https://example.org/api']],
@@ -51,4 +60,14 @@ test('코드 URL은 구문 강조·선택 텍스트를 보존하고 외부 링�
  const plain=renderToStaticMarkup(React.createElement(Markdown,{remarkPlugins:[gfm]},'https://example.com/query?q=1&b=2'));
  await page.setContent(plain);assert.equal(await page.$eval('a',a=>a.href),'https://example.com/query?q=1&b=2');
  }finally{await browser.close();}
+});
+
+test('실제 큰따옴표는 경계이고 인코딩된 큰따옴표는 URL에 남는다',()=>{
+ for(const suffix of ['', '!', '?']){
+  const url='https://example.org/path'+suffix;
+  for(const text of [`const message = "hello 'world ${url}";`, `curl -H "X-Name: 'Alice; Origin: ${url}"`])
+   assert.equal(codeUrls(text)[0].href,url);
+ }
+ const encoded='https://example.org/a%22b?q=%22value%22';
+ assert.equal(codeUrls(`const message = "hello 'world ${encoded}";`)[0].href,encoded);
 });
