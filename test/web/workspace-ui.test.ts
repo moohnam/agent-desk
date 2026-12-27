@@ -30,6 +30,7 @@ import * as format from '../../web/src/format.ts';
 import * as scheduledReply from '../../shared/scheduled-reply.ts';
 import * as runnerUsage from '../../shared/runner-usage.ts';
 import * as questionInput from '../../shared/question-input.ts';
+import * as sharedProjects from '../../web/src/sharedProjects.ts';
 import * as searchQuery from '../../shared/search-query.ts';
 
 // Execute the real browser modules with deterministic hooks and browser boundaries.
@@ -38,7 +39,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
   imports = {'./editorHeight.ts':{useEditorHeight:()=>({remember:false,rows:{}}),saveEditorHeight(){},trackEditorHeight(){return ()=>{};}},'react-dom':{createPortal:(node:unknown)=>node},'./composeSubmit.ts':composeSubmit,'./booleanSetting.ts':{useEnterSends:()=>false,useThreadAutoScroll:()=>true,useMarkdownAssist:()=>true},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
-  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
+  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./sharedProjects.ts':sharedProjects,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;

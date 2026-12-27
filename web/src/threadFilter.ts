@@ -49,7 +49,7 @@ function hasAttachment(event:HubEvent):boolean {
   attachmentCache.set(event,found);return found;
 }
 export function isThreadPrompt(p:Post):boolean {
-  return p.kind==='user'&&!p.event.payload?.request&&p.event.payload?.handoff!=='request';
+  return p.kind==='user'&&(!p.event.payload?.shared||p.event.payload.shared.mine===true)&&!p.event.payload?.request&&p.event.payload?.handoff!=='request';
 }
 export function filterThreadPosts(posts:Post[],filter:ThreadFilter):Post[] {
   if(filter==='all')return posts;

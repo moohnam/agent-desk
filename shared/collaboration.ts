@@ -133,6 +133,8 @@ export interface SharedEventInfo extends ModelChoice {
   seq:number;
   /** Its present name is in the project's `members`; someone missing there has left. */
   author:string;
+  /** It is my own request. */
+  mine?:true;
   engine?:CollaborationEngine;
   write?:boolean;
   reference?:LineReference;
@@ -149,6 +151,8 @@ export interface SharedApprovalInput {
   file_path?:string;
   diff?:string;
   content?:string;
+  /** The file does not exist yet; its `diff` says nothing when it starts out empty. */
+  created?:true;
   shared:{seq:number;server:string};
 }
 /** A request to a shared thread. The hub reads `text` with `readSharedRequest`, as the page did to show it. */
@@ -179,7 +183,10 @@ export interface SharedTaskInfo {
   /** Requests running or waiting, in the order they run. */
   requests:Pick<SharedTurn,'seq'|'author'|'engine'|'model'|'effort'|'write'|'state'>[];
   actions:SharedAction[];
-  /** Its records could not be read; they are tried again. */
+  /**
+   * Its records could not be read, or not yet: the thread is listed without them, and they are tried again.
+   * When this turns false they are there, though no event announces them: a page reads the thread and its columns again.
+   */
   failed:boolean;
   /** Why my last request failed on this computer. Members see only that it failed. */
   problem?:string;

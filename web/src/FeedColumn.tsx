@@ -1,13 +1,15 @@
 import { ColumnHeader } from './ColumnHeader.tsx';
 import { imeKey } from './keys.ts';
 import { ArrowDown, Ellipsis, Folder } from 'lucide-react';
-import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { PostView } from './PostView.tsx';
 import { taskColor } from './task-colors.ts';
 import type { Approval, ColumnDef, PlacedPost, Post, Project, Question, TaskView } from './types.ts';
 import { visibleFeedGroups, filterLabel } from './layout.ts';
-import { StatusBadge, TerminalBadge } from './badges.tsx';
+import { SharedBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { ResizeHandle } from './handles.tsx';
+import { sharedSource, subscribeSources } from './federation.ts';
+import { SHARED_READONLY, sharedProblem } from './sharedProjects.ts';
 
 /** A deck column as drawn: its definition (none for the thread), its posts, and how they are placed. */
 export interface DeckColumn { id: string; def?: ColumnDef; placed: PlacedPost[]; posts: Post[] }
@@ -218,9 +220,24 @@ export function GroupContext({ task, now, onOpen }: { task: TaskView; now: numbe
     <div className="ctx" title="스레드 열기 (Enter)" onClick={onOpen}>
       <span className="pdot" style={{ background: taskColor(task.id) }} />
       <span className="pname">{task.project_name}<span className="seq">#{task.seq}</span></span>
+      {task.shared && <SharedBadge />}
       <span className="ttl">› {task.title}</span>
       {task.source === 'external' && <TerminalBadge />}
       <StatusBadge task={task} now={now} />
+    </div>
+  );
+}
+
+/** Replaces the reply box on a shared thread while it can only be read here. */
+export function SharedNote({ task }: { task: TaskView }) {
+  const source = useSyncExternalStore(subscribeSources, () => sharedSource(task.id));
+  const problem = source && sharedProblem(source);
+  return (
+    <div className="reply-box external-note shared-note">
+      <span>{SHARED_READONLY}</span>
+      {problem && <span role="status">{problem}</span>}
+      {task.shared?.failed && <span role="status">글을 불러오지 못했습니다. 자동으로 다시 시도합니다.</span>}
+      {task.shared?.problem && <span role="status">마지막 요청이 실패한 이유: {task.shared.problem}</span>}
     </div>
   );
 }
@@ -314,13 +331,15 @@ export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, pro
           <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={name} /></h2>
         )}
         {single && <>
+          {single.shared && <SharedBadge />}
           {single.source === 'external' && <TerminalBadge />}
           <StatusBadge task={single} now={Date.now()} iconOnly />
         </>}
         <span className="count" title={position ? `위에서 ${position}번째 · ${count}` : count}>
           {position?.toLocaleString()}<span className="of">{position && ' / '}{size?.toLocaleString() ?? '…'}</span>
         </span>
-        {project && <ProjectFolder key={project.id} path={project.root_path} />}
+        {project?.shared && <SharedBadge />}
+        {project && !project.shared && <ProjectFolder key={project.id} path={project.root_path} />}
         {!single && label && <span className="filter" title={label}>{label}</span>}
         <button className="icon-btn" title="컬럼 메뉴" aria-label="컬럼 메뉴" onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}><Ellipsis /></button>
     </ColumnHeader>

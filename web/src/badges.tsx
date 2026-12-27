@@ -1,5 +1,5 @@
 import type { MouseEventHandler } from 'react';
-import { CircleAlert, CircleCheck, CircleDashed, Clock, FileText, Layers, LoaderCircle, Terminal, MessageCircleQuestion, Pause, PenLine } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleDashed, Clock, FileText, Layers, LoaderCircle, Terminal, MessageCircleQuestion, Pause, PenLine, Users } from 'lucide-react';
 import { inBackground, stalledMinutes, statusLabel } from './format.ts';
 import type { TaskView } from './types.ts';
 
@@ -56,6 +56,11 @@ export function StatusBadge({ task, now, iconOnly = false }: { task: TaskView; n
       {unknown?'상태 확인 필요':bg.some((b) => b.type === 'local_agent') ? '서브 에이전트' : '백그라운드'} {bg.length}</span>;
   }
   return <span className={`badge ${task.status}`}>{statusLabel(task)}</span>;
+}
+
+/** Marks what other people see too. */
+export function SharedBadge({ label = '공유 프로젝트' }: { label?: string }) {
+  return <span className="shared-badge" role="img" aria-label={label} title={label}><Users aria-hidden="true" /></span>;
 }
 
 export function TerminalBadge({ iconOnly = false }: { iconOnly?: boolean }) {

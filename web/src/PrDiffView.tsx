@@ -1,5 +1,5 @@
 import {previewFormat} from '../../shared/file-preview.ts';
-import {useEffect,useMemo,useRef,useState,type MouseEvent} from 'react';
+import {useEffect,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {WrapText} from 'lucide-react';
 import {CodeFileDivider} from './CodeFileDivider.tsx';
 import {setDiffWrap,useDiffWrap} from './diffWrap.ts';
@@ -34,10 +34,10 @@ export function PrDiffView({text,onRender,onFileMenu}:{text:string;onFileMenu?:(
   </section>
  </div>;
 }
-function PrDiffRows({rows,wrap}:{rows:ReturnType<typeof parsePrDiff>[number]['rows'];wrap:boolean}){
+export function PrDiffRows({rows,wrap,label='선택한 PR 파일 변경 내용',show}:{rows:ReturnType<typeof parsePrDiff>[number]['rows'];wrap:boolean;label?:string;show?:(text:string)=>ReactNode}){
  const [limit,setLimit]=useState(300);
- return <div className={wrap?'code-diff wrap':'code-diff'} tabIndex={0} aria-label="선택한 PR 파일 변경 내용">
-  {rows.slice(0,limit).map((row,index)=><div className={'code-line '+row.kind} key={index}><span className="code-number">{row.old}</span><span className="code-number">{row.next}</span><span className="code-sign">{row.kind==='add'?'+':row.kind==='delete'?'−':''}</span><code>{row.text}</code></div>)}
+ return <div className={wrap?'code-diff wrap':'code-diff'} tabIndex={0} aria-label={label}>
+  {rows.slice(0,limit).map((row,index)=><div className={'code-line '+row.kind} key={index}><span className="code-number">{row.old}</span><span className="code-number">{row.next}</span><span className="code-sign">{row.kind==='add'?'+':row.kind==='delete'?'−':''}</span><code>{show?show(row.text):row.text}</code></div>)}
   {rows.length===0&&<p>표시할 텍스트 변경이 없습니다.</p>}
   {rows.length>limit&&<button className="code-more" onClick={()=>setLimit(limit+300)}>다음 300줄 보기 ({rows.length-limit}줄 남음)</button>}
  </div>;

@@ -3,6 +3,7 @@
 
 import type { RefObject } from 'react';
 import { api } from './api.ts';
+import { sharedUnavailable } from './sharedProjects.ts';
 import type { DeckColumn } from './FeedColumn.tsx';
 import { pickable, toggleHandoff, togglePick, type HandoffState } from './Handoff.tsx';
 import type { QueueItem } from './ApprovalQueue.tsx';
@@ -233,7 +234,8 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         !['[', ']', 'r', 'i', 'a', '/', '?', 'F'].includes(key)) return;
     if (toggling) {
       const toggle = toggling === 'code' ? c.toggleCode : c.toggleReferences;
-      if (!help && threadTask && toggle) {
+      if (!help && toggling === 'code' && threadTask && tasks.get(threadTask)?.shared) { ev.preventDefault(); setToast(sharedUnavailable('코드뷰를 아직')); }
+      else if (!help && threadTask && toggle) {
         ev.preventDefault();
         if (!ev.repeat) toggle();
       }
@@ -375,6 +377,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
           || pane?.focused() || (ev.target instanceof Element && ev.target.closest('.code-panel, .subagent-panel'))) { handled = false; break; }
         if (!threadTask || !c.renameThread) setToast('열린 스레드가 없습니다.');
         else if (activeCol?.id !== THREAD) handled = false;
+        else if (tasks.get(threadTask)?.shared) setToast(sharedUnavailable('제목 바꾸기를'));
         else c.renameThread();
         break;
       case 'i': openDrawer(); break;
@@ -382,7 +385,8 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       case 'n': { const a = approvalFor(selectedPost); if (a) setDenying(a); break; }
       case 's': {
         const taskId = selectedPost?.taskId ?? (activeCol?.id === THREAD ? threadTask : null);
-        if (taskId && tasks.get(taskId)?.kind !== 'note') api.interrupt(taskId).then(() => setToast('중단을 요청했습니다.'), fail);
+        if (taskId && tasks.get(taskId)?.shared) setToast(sharedUnavailable('작업 중단을 아직'));
+        else if (taskId && tasks.get(taskId)?.kind !== 'note') api.interrupt(taskId).then(() => setToast('중단을 요청했습니다.'), fail);
         break;
       }
       case 'c':
@@ -410,11 +414,13 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         break;
       case 't': toggleThreadFocus(); break;
       case 'b':
-        if (c.toggleSubagents) { if (!ev.repeat) c.toggleSubagents(); }
+        if (threadTask && tasks.get(threadTask)?.shared) setToast(sharedUnavailable('서브 에이전트 보기를'));
+        else if (c.toggleSubagents) { if (!ev.repeat) c.toggleSubagents(); }
         else setToast('열린 스레드가 없습니다.');
         break;
       case 'X':
-        if (threadTask && tasks.get(threadTask)?.source === 'app') toggleHandoff(threadTask);
+        if (threadTask && tasks.get(threadTask)?.shared) setToast(sharedUnavailable('컨텍스트 재구성을'));
+        else if (threadTask && tasks.get(threadTask)?.source === 'app') toggleHandoff(threadTask);
         else setToast(threadTask ? '이 작업은 컨텍스트를 재구성할 수 없습니다.' : '열린 스레드가 없습니다.');
         break;
       case 'x':
@@ -432,6 +438,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         if (!activeCol?.def || !ev.shiftKey) break;
         const { id, title } = activeCol.def;
         const task = c.taskRemoval;
+        if (!editable && id !== SEARCH && activeCol.def.filter.taskIds?.some(t => tasks.get(t)?.shared)) { setToast(sharedUnavailable('작업 삭제를')); break; }
         if (!editable && !task && id !== SEARCH) { setToast(FIXED_NOTE); break; }
         if (task) {
           const target = ev.target instanceof Element ? ev.target : null;

@@ -1,7 +1,7 @@
 import { taskNotificationTransition, type TaskNotificationSnapshot } from './notifyTasks.ts';
 import { onNoteChange } from './noteEvents.ts';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
-import { legacySourceId, legacyTaskId, scopeId, splitId } from './federation.ts';
+import { legacySourceId, legacyTaskId, scopeId, sharedSource, splitId } from './federation.ts';
 // OS notifications for what needs the user while the desk is not in front: approval requests, agent
 // questions, and tasks that finished or failed. The desktop app shows them through its own commands
 // (macOS UserNotifications, granted to the hub page only; a click opens the thread); a browser through
@@ -188,7 +188,8 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
   }, [hub.synced, hub.tasks]);
   useEffect(() => {
     const remember = (e: HubEvent) => {
-      if (hub.gone.has(e.task_id)) return;
+      // Posts of shared threads never leave the desk's own window.
+      if (hub.gone.has(e.task_id) || sharedSource(e.task_id)) return;
       if (e.kind === 'user') latestInput.current.set(e.task_id, Math.max(latestInput.current.get(e.task_id) ?? 0, e.id));
       const text = e.kind === 'assistant' || e.kind === 'update' ? clip(e.payload?.text) : '';
       if (text && e.id >= (saidEvent.current.get(e.task_id) ?? 0)) {
@@ -227,8 +228,8 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
       if (!before.access.has(r.id)) notes.push({ kind: 'ask', id: `access:${r.id}`, title: `접속 요청 · ${r.name}`, body: `${r.ip}에서 데스크 접속을 요청했습니다. 앱의 다른 기기 연결에서 확인하세요.` });
     }
     for (const a of hub.approvals.values()) {
-      if (before.approvals.has(a.id)) continue;
       const t = hub.tasks.get(a.task_id);
+      if (before.approvals.has(a.id) || t?.shared) continue;
       const asked = a.tool_name === ASK_USER ? clip(a.input?.questions?.[0]?.question) : '';
       notes.push(a.tool_name === ASK_USER
         ? { kind: 'ask', id: `approval:${a.id}`, title: `질문 · ${name(t)}`, body: asked || latest(a.task_id, '에이전트가 답을 기다립니다'), taskId: a.task_id }
@@ -241,7 +242,7 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
     }
     for (const [id, t] of hub.tasks) {
       const was = before.tasks.get(id);
-      if (!was) continue;
+      if (!was || t.shared) continue;
       const transition = transitions.get(id)!;
       for (const ask of transition.asked) notes.push({ kind: 'ask', id: `ask:${ask.event_id}`, title: `질문 · ${name(t)}`, body: clip(ask.text) || '에이전트가 답을 기다립니다', taskId: id });
       if (transition.done) {

@@ -41,3 +41,13 @@ test('a successful source preserves active drafts and clears answered questions 
   const offline=state({tasks:new Map([[remote,{}]])});
   assert.equal(keepTaskDraft('question:w:remote-runner:question',draft,offline),true);
 });
+
+test('a shared thread keeps its draft while access may return, and loses it with its server',()=>{
+  const shared=new Set(['remote-runner']),back=new Set(['','remote-runner']);
+  const revoked=state({shared,gone:new Set([remote]),availableSources:back});
+  assert.equal(keepTaskDraft(`reply:${remote}`,draft,revoked),true);
+  assert.equal(keepTaskDraft('question:w:remote-runner:question',draft,revoked),false);
+  assert.equal(keepTaskDraft(`reply:${remote}`,draft,state({shared,availableSources:new Set([''])})),true,'로그인 유효 기간만 끝난 경우');
+  assert.equal(keepTaskDraft(`reply:${remote}`,draft,state({ended:shared})),false);
+  assert.equal(keepTaskDraft('reply:local',{...draft,taskId:'local'},state({ended:shared,tasks:new Map([['local',{}]])})),true);
+});

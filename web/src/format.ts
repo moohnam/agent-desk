@@ -28,7 +28,8 @@ export const STALL_MS = 3 * 60_000;
 
 /** Whole minutes since a running app task last said anything, or null if it is not stalled. */
 export function stalledMinutes(t: TaskView, nowMs = Date.now()): number | null {
-  if (t.source !== 'app' || t.status !== 'running' || backgroundCount(t)>0 || !t.last_event) return null;
+  // A shared request shows nothing until it ends, however long it works.
+  if (t.shared || t.source !== 'app' || t.status !== 'running' || backgroundCount(t)>0 || !t.last_event) return null;
   const idle = nowMs - Date.parse(t.last_event.ts);
   return idle >= STALL_MS ? Math.floor(idle / 60_000) : null;
 }

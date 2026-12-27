@@ -382,7 +382,7 @@ export class SharedView {
     try{
       const source=await this.call({action:'source',project,path});
       if(source.revision===revision&&typeof source.text==='string'&&typeof text==='string')
-        return {file_path:path,diff:changedLines(path,source.text,text).diff,shared};
+        return {file_path:path,diff:changedLines(path,source.text,text).diff,...(revision==='new'&&{created:true}),shared};
     }catch(error){
       // The server answered but cannot show that file; a lost connection is tried again instead.
       if(!(error instanceof HttpError)||error instanceof LoginRefused)throw error;
@@ -626,7 +626,7 @@ export class SharedView {
 
   private event(id:string,thread:Thread,entry:TimedEntry):Event{
     const {seq,author,engine,model,effort,kind,text,reference,at}=entry;
-    const shared:SharedEventInfo={seq,author,engine,model,effort,...(at===null&&{time_unknown:true})};
+    const shared:SharedEventInfo={seq,author,...(author===this.me&&{mine:true}),engine,model,effort,...(at===null&&{time_unknown:true})};
     const event=(kind:Event['kind'],payload:object)=>
       ({id:entry.id,session_id:id,task_id:id,ts:this.since(thread,at),kind,payload:{...payload,shared}});
     switch(kind){

@@ -707,14 +707,16 @@ test('편집 승인은 바뀌는 내용을, 명령 승인은 명령 전체를 �
   const {revision}=s.file(b,p,'src');
   await f.synced();f.listen();
   const edit=(id:string,over={}):Pending=>({id,seq,project:p,proposal:{action:'edit',path:'src',revision,text:'one\n바뀜',...over}});
-  f.approvals=[edit('e1'),edit('e2',{revision:'옛 버전'}),{id:'c1',seq,project:p,proposal:{action:'command',command:'npm test'}}];
+  f.approvals=[edit('e1'),edit('e2',{revision:'옛 버전'}),{id:'c1',seq,project:p,proposal:{action:'command',command:'npm test'}},
+    edit('n1',{path:'새 파일',revision:'new',text:''})];
   await f.synced();
   const cards=new Map(f.state().approvals.map(x=>[x.id,x]));
-  assert.deepEqual([...cards.keys()].toSorted(),['c1','e1','e2']);
+  assert.deepEqual([...cards.keys()].toSorted(),['c1','e1','e2','n1']);
   const input=(id:string)=>cards.get(id)!.input as any;
   assert.match(input('e1').diff,/-two\n\+바뀜/);
   assert.deepEqual([input('e2').diff,input('e2').content],[undefined,'one\n바뀜'],'비교할 수 없으면 전체 내용을 보인다');
   assert.deepEqual(input('c1'),{command:'npm test',shared:{seq,server:'서버'}});
+  assert.deepEqual([input('n1').created,input('e1').created],[true,undefined],'새 빈 파일도 생긴다고 알린다');
   assert.equal(cards.get('e1')!.queue_order,7);
   assert.equal(f.task().status,'waiting');
   // Only once, only yes or no.

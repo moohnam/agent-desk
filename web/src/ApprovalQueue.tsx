@@ -1,4 +1,5 @@
 import { PermissionApproval, permissionAllowLabel } from './PermissionApproval.tsx';
+import type { SharedApprovalInput } from '../../shared/collaboration.ts';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { ArrowUpRight, ChevronDown, KeyRound, MessageCircleQuestion } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
@@ -7,6 +8,8 @@ import { askSummary, isAsk } from './AskCard.tsx';
 import { relTime, toolSummary } from './format.ts';
 import {RequestDirection} from './RequestGrants.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
+import { SharedChange } from './SharedChange.tsx';
+import { visibleText } from './sharedChangeText.ts';
 import { taskColor } from './task-colors.ts';
 import type { Approval, Question, TaskView } from './types.ts';
 
@@ -97,7 +100,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
     const location = locationLabel(item);
     const summary = item.kind === 'workspace' ? `${item.request.name} · ${item.request.ownerName}`
       : item.kind === 'approval' ? isAsk(item.approval.tool_name) ? askSummary(item.approval.input)
-        : `${item.approval.tool_name} ${item.approval.tool_name === REQUEST_TOOL ? `${String(item.approval.input?.to ?? '')}에게 · ` : ''}${toolSummary(item.approval.tool_name, item.approval.input)}`.trim()
+        : `${item.approval.tool_name} ${item.approval.tool_name === REQUEST_TOOL ? `${String(item.approval.input?.to ?? '')}에게 · ` : ''}${item.approval.input?.shared ? visibleText(toolSummary(item.approval.tool_name, item.approval.input)) : toolSummary(item.approval.tool_name, item.approval.input)}`.trim()
       : item.kind === 'ask' ? item.text : item.question.text;
     const summaryId = `${panelId}-summary-${i}`;
     return (
@@ -119,7 +122,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
         {detailed && <>
           {item.kind === 'workspace' ? <span className="tool">{item.request.name} · {item.request.ownerName}</span>
             : item.kind === 'approval' && isAsk(item.approval.tool_name) ? <span className="tool" title={askSummary(item.approval.input)}>{askSummary(item.approval.input)}</span>
-            : item.kind === 'approval' ? item.approval.tool_name === REQUEST_TOOL
+            : item.kind === 'approval' ? item.approval.input?.shared ? <SharedChange input={item.approval.input as SharedApprovalInput}/> : item.approval.tool_name === REQUEST_TOOL
               ? <div className="request-message">{item.approval.input?.request_pair ? <RequestDirection taskId={item.task_id} pair={item.approval.input.request_pair}/> : <span className="qtag">{String(item.approval.input?.to ?? '')}에게</span>}<RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
               : <span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
             : <span className="tool" title={item.kind === 'ask' ? item.text : item.question.text}>{(item.kind === 'ask' ? item.text : item.question.text).split('\n')[0]}</span>}
@@ -134,7 +137,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
             : item.kind === 'approval' && !question ? <>
               {decisionPending && <span role="status" className="muted small">{decision === 'sending' ? '전송 중…' : '처리 결과 대기 중…'}</span>}
               {decision === 'failed' && <span role="status" className="error small">전송 실패 · 다시 시도하세요</span>}
-              <PermissionApproval approval={item.approval} task={task} disabled={decisionPending} tabIndex={detailed ? undefined : -1} onAllow={() => onAllow(item.approval)}/>
+              {!item.approval.input?.shared && <PermissionApproval approval={item.approval} task={task} disabled={decisionPending} tabIndex={detailed ? undefined : -1} onAllow={() => onAllow(item.approval)}/>}
               <button disabled={decisionPending} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval)}>{permissionAllowLabel(item.approval, '승인')}</button>
               <button disabled={decisionPending} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval)}>거절</button>
             </> : <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '스레드에서 답하기 (Enter)' : '스레드에서 답하기'} onClick={() => onOpen(item)}>답하기</button>}

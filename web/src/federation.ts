@@ -71,6 +71,7 @@ export function mapMessage(source:string,index:number,m:HubMessage):HubMessage|n
     case 'approval': return {...m,approval:mapRequest(source,m.approval)};
     case 'question': return {...m,question:mapRequest(source,m.question)};
     case 'runners': return {...m,runners:m.runners.map(r=>({...r,id:scopeId(source,r.id)}))};
+    case 'access_revoked':
     case 'removed': return {...m,taskIds:m.taskIds.map(id=>scopeId(source,id)),projectIds:m.projectIds.map(id=>scopeId(source,id))};
     default: return null; // Access and local-runner state belong to the gateway only.
   }
@@ -85,26 +86,52 @@ export function sourceFilter(source:string,q:FeedFilter):FeedFilter|null {
 }
 export interface Source extends SharedWorkspaceView { connected?:boolean }
 let sources:Source[]=[];
+/** The workspaces where the desk itself runs work; shared servers only add to what is read. */
+let peers:Source[]=[];
+/** Shared servers this device was disconnected from or refused by: nothing written for them can be sent any more. */
+let ended:ReadonlySet<string>=new Set();
+const SHARED_KEY='agent-desk.sharedSources';
 export const legacyTaskId=(id:string)=>{const ids=legacyIds(sources);return ids.scoped(id,ids.tasks);};
 export const legacySourceId=(id:string)=>resolveLegacySourceId(id,sources);
 const listeners=new Set<()=>void>();
 export const getSources=()=>sources;
+export const getPeers=()=>peers;
+export const endedSources=()=>ended;
+export const sharedSource=(id:string)=>{const [source]=splitId(id);return source?sources.find(s=>s.id===source&&s.shared):undefined;};
+/** A shared server answers only once everything readable is there. */
+export const readable=(s:Pick<Source,'shared'|'connected'>)=>!s.shared||s.connected===true||s.shared.state==='ready';
 export const subscribeSources=(fn:()=>void)=>{listeners.add(fn);return()=>{listeners.delete(fn);};};
-function publish(next:Source[]) { if(JSON.stringify(next)!==JSON.stringify(sources)){sources=next;listeners.forEach(f=>f());} }
+function publish(next:Source[]) { if(JSON.stringify(next)!==JSON.stringify(sources)){sources=next;peers=next.filter(s=>!s.shared);listeners.forEach(f=>f());} }
 export const sourceIndex=(source:string)=>{
   if(!source)return 0;
   const index=sources.find(s=>s.id===source)?.view_index;
   if(!index)throw new Error('공유 작업공간 연결을 확인하지 못했습니다');
   return index;
 };
-export function sourceConnected(source:string,connected:boolean) {publish(sources.map(s=>s.id===source?{...s,connected}:s));}
+export function sourceConnected(source:string,connected:boolean) {
+  publish(sources.map(s=>s.id===source?{...s,connected,...(s.shared&&connected&&{shared:{...s.shared,state:'ready' as const,connected}})}:s));
+}
+/** The time of the last check moves constantly while connected and says nothing then. */
+function steady(shared:Source['shared']) {
+  return shared&&{state:shared.state,connected:shared.connected,checked_at:shared.connected?null:shared.checked_at};
+}
+/** Remembers which servers were shared, so one that is gone after a reload is noticed too. */
+function endMissing(next:Source[]) {
+  if(typeof localStorage==='undefined')return;
+  const live=next.filter(s=>s.shared&&s.shared.state!=='denied').map(s=>s.id);
+  let known:string[]=[];
+  try{const saved=JSON.parse(localStorage.getItem(SHARED_KEY)??'[]');if(Array.isArray(saved))known=saved.filter(id=>typeof id==='string');}catch{/* unreadable: start over */}
+  const gone=[...new Set([...ended,...known])].filter(id=>!live.includes(id));
+  if(gone.length!==ended.size||gone.some(id=>!ended.has(id))){ended=new Set(gone);queueMicrotask(()=>listeners.forEach(f=>f()));}
+  if(known.length!==live.length||known.some(id=>!live.includes(id)))try{localStorage.setItem(SHARED_KEY,JSON.stringify(live));}catch{/* private mode or full storage */}
+}
 let discovering:Promise<void>|undefined;
 let discoveredAt=0;
 export async function discoverSources(force=false) {
   if(discovering)return discovering;
   if(!force && Date.now()-discoveredAt<3000)return;
   discovering=(async()=>{
-    const r=await fetch('/api/workspaces');if(!r.ok)throw new Error('공유 러너 목록을 불러오지 못했습니다');
+    const r=await fetch('/api/workspaces?shared=1');if(!r.ok)throw new Error('공유 러너 목록을 불러오지 못했습니다');
     const next=await r.json() as Source[];
     if(typeof localStorage!=='undefined'&&next.some(s=>s.legacy_project_ids?.length||s.legacy_task_ids?.length
       ||s.legacy_approval_ids?.length||s.legacy_question_ids?.length||s.legacy_runner_ids?.length)) {
@@ -112,7 +139,8 @@ export async function discoverSources(force=false) {
         throw new Error('저장 중인 초안을 보존하려고 작업공간 전환을 기다립니다');
       if(migrateLegacyStorage(localStorage,next) && typeof window!=='undefined')window.dispatchEvent(new Event('desk-legacy-migrated'));
     }
-    publish(next.map(s=>({...s,connected:sources.find(p=>p.id===s.id)?.connected})));
+    endMissing(next);
+    publish(next.map(s=>({...s,...(s.shared&&{shared:steady(s.shared)}),connected:sources.find(p=>p.id===s.id)?.connected})));
     discoveredAt=Date.now();
   })().finally(()=>{discovering=undefined;});
   return discovering;

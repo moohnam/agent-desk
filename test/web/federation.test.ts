@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { api } from '../../web/src/api.ts';
 import { reportNoteChange, visibleNoteEvents } from '../../web/src/noteEvents.ts';
-import { compareEvents, composeSource, discoverSources, eventId, legacyTaskId, mapEvent, mapMessage, mapState, scopeId, sourceFilter, splitId } from '../../web/src/federation.ts';
+import { compareEvents, composeSource, discoverSources, endedSources, eventId, getPeers, sharedSource, sourceConnected, legacyTaskId, mapEvent, mapMessage, mapState, scopeId, sourceFilter, splitId } from '../../web/src/federation.ts';
 import type { DeskState, HubEvent } from '../../web/src/types.ts';
 
 const event=(id:number,ts='2026-11-10T00:00:00.000Z'):HubEvent=>({id,ts,task_id:'task',session_id:'session',kind:'assistant',payload:{text:'hello'}});
@@ -32,7 +32,7 @@ test('renaming a shared task routes to its source and scopes the returned task',
  const requests:{path:string;method:string;body:any;operation:string|null}[]=[];
  globalThis.fetch=async(input,init)=>{
    const path=String(input);
-   if(path==='/api/workspaces')return Response.json([{id:source,view_index:3,name:'workspace',url:'',workspace_id:'uuid',pending:0}]);
+   if(path.startsWith('/api/workspaces?'))return Response.json([{id:source,view_index:3,name:'workspace',url:'',workspace_id:'uuid',pending:0}]);
    requests.push({path,method:init?.method??'GET',body:JSON.parse(String(init?.body)),operation:new Headers(init?.headers).get('x-desk-operation-id')});
    return Response.json({...state().tasks[0],title:'새 제목',title_revision:1});
  };
@@ -52,7 +52,7 @@ test('task moves stay in their workspace and map the returned task without chang
  const requests:{path:string;body:any;operation:string|null}[]=[];
  globalThis.fetch=async(input,init)=>{
   const path=String(input);
-  if(path==='/api/workspaces')return Response.json([{id:source,view_index:32,name:'workspace'}]);
+  if(path.startsWith('/api/workspaces?'))return Response.json([{id:source,view_index:32,name:'workspace'}]);
   requests.push({path,body:JSON.parse(String(init?.body)),operation:new Headers(init?.headers).get('x-desk-operation-id')});
   return Response.json({...state().tasks[0],project_id:'destination',project_name:'destination',seq:7,cwd:'worker:/original'});
  };
@@ -83,7 +83,7 @@ test('shared note edits preserve the newest snapshot during a stale history read
  const writes: string[] = [];
  globalThis.fetch = async (input, init) => {
    const path = String(input);
-   if (path === '/api/workspaces') return Response.json([{ id: source, view_index: index, name: 'workspace' }]);
+   if (path.startsWith('/api/workspaces?')) return Response.json([{ id: source, view_index: index, name: 'workspace' }]);
    if (path.endsWith('/events')) {
      entered.resolve();
      await started.promise;
@@ -126,7 +126,7 @@ test('migrated remote records appear once, old task links resolve, and offline s
  const calls:string[]=[];
  globalThis.fetch=async(input)=>{
    const path=String(input),url=new URL(path,'http://desk');calls.push(path);
-   if(path==='/api/workspaces')return Response.json([row]);
+   if(path.startsWith('/api/workspaces?'))return Response.json([row]);
    const remote=url.pathname.startsWith(`/api/workspaces/${source}/`);
    const route=url.pathname.replace(remote?`/api/workspaces/${source}`:'/api','');
    if(remote&&offline)throw Error('offline');
@@ -174,7 +174,7 @@ test('unified API pages equal timestamps without gaps, routes writes and keeps o
    const remote=path.startsWith('/api/workspaces/a/');const route=url.pathname.replace(remote?'/api/workspaces/a':'/api','');
    const body=init?.body?JSON.parse(String(init.body)):undefined;
    calls.push({path,body,method:init?.method??'GET'});
-   if(path==='/api/workspaces')return Response.json(sourceRows);
+   if(path.startsWith('/api/workspaces?'))return Response.json(sourceRows);
    if(remote&&offline)throw Error('offline');
    if(route==='/state'){
      if(remote){duringState?.();if(remoteStateGate){remoteStateEntered?.();await remoteStateGate;}const value=state();value.projects=remoteProjectDeleted?[]:[{...value.projects[0],name:remoteProjectName}];return Response.json(value);}
@@ -238,7 +238,7 @@ test('local authority outage preserves known local IDs while a live shared sourc
  const sourceRows=[{id:'a',view_index:1,name:'remote',url:'',workspace_id:'uuid',pending:0}];
  globalThis.fetch=async(input)=>{
    const path=String(input),url=new URL(path,'http://desk');
-   if(path==='/api/workspaces')return Response.json(sourceRows);
+   if(path.startsWith('/api/workspaces?'))return Response.json(sourceRows);
    const remote=url.pathname.startsWith('/api/workspaces/a/');
    const route=url.pathname.replace(remote?'/api/workspaces/a':'/api','');
    if(!remote&&localFailure&&['/state','/feed','/feed/count'].includes(route))
@@ -288,7 +288,7 @@ test('a failed remote feed marks a partial newest page without discarding local 
  const sourceRows=[{id:'a',view_index:1,name:'remote',url:'',workspace_id:'uuid',pending:0}];
  globalThis.fetch=async(input)=>{
    const path=String(input),url=new URL(path,'http://desk');
-   if(path==='/api/workspaces')return Response.json(sourceRows);
+   if(path.startsWith('/api/workspaces?'))return Response.json(sourceRows);
    if(url.pathname.endsWith('/feed')){
      if(path.startsWith('/api/workspaces/a/'))return remoteFailure
        ? Response.json({error:'temporary'},{status:503}) : Response.json([event(2)]);
@@ -316,7 +316,7 @@ test('state publishes a fast workspace while preserving a pending workspace and 
  const remoteEntered=new Promise<void>(r=>{entered=r;});
  globalThis.fetch=async input=>{
    const path=String(input);
-   if(path==='/api/workspaces')return Response.json([{id:source,view_index:8,name:'remote',url:'',workspace_id:'uuid',pending:0}]);
+   if(path.startsWith('/api/workspaces?'))return Response.json([{id:source,view_index:8,name:'remote',url:'',workspace_id:'uuid',pending:0}]);
    if(path.includes('/workspaces/')){entered();await wait;}
    const value=state();value.tasks[0].id='progress-task';value.tasks[0].runner_connected=true;
    return Response.json(value);
@@ -343,7 +343,7 @@ test('a fast remote state does not wait for the local authority', async () => {
  const original=globalThis.fetch;let release:()=>void=()=>{};
  const gate=new Promise<void>(r=>{release=r;});
  globalThis.fetch=async input=>{
-   if(String(input)==='/api/workspaces')return Response.json([{id:'fast-remote',view_index:9,name:'remote',url:'',workspace_id:'uuid',pending:0}]);
+   if(String(input).startsWith('/api/workspaces?'))return Response.json([{id:'fast-remote',view_index:9,name:'remote',url:'',workspace_id:'uuid',pending:0}]);
    if(String(input)==='/api/state')await gate;
    return Response.json(state());
  };
@@ -361,7 +361,7 @@ test('newest feed publishes partial results and suppresses late progress after c
  const original=globalThis.fetch;let release:()=>void=()=>{};
  let gate=new Promise<void>(r=>{release=r;});
  globalThis.fetch=async input=>{
-   if(String(input)==='/api/workspaces')return Response.json([{id:'slow-feed',view_index:10,name:'remote',url:'',workspace_id:'uuid',pending:0}]);
+   if(String(input).startsWith('/api/workspaces?'))return Response.json([{id:'slow-feed',view_index:10,name:'remote',url:'',workspace_id:'uuid',pending:0}]);
    if(String(input).includes('/workspaces/')){await gate;return Response.json([event(2)]);}
    return Response.json([event(1)]);
  };
@@ -389,7 +389,7 @@ test('async questions and answers scope their identities and route answers to th
  const original=globalThis.fetch, requests:{path:string;body:unknown}[]=[];
  globalThis.fetch=async(input,init)=>{
    const path=String(input);
-   if(path==='/api/workspaces')return Response.json([{id:'async-source',view_index:3,name:'workspace',url:'',workspace_id:'uuid',pending:0}]);
+   if(path.startsWith('/api/workspaces?'))return Response.json([{id:'async-source',view_index:3,name:'workspace',url:'',workspace_id:'uuid',pending:0}]);
    requests.push({path,body:JSON.parse(String(init?.body))});
    return Response.json({task_id:'task',queued_id:'queue'});
  };
@@ -449,7 +449,7 @@ test('only an explicit local compose selection sends its workspace choice to the
  const calls:{path:string;headers:Headers}[]=[];
  globalThis.fetch=async(input,init)=>{
    const path=String(input);
-   if(path==='/api/workspaces')return Response.json([]);
+   if(path.startsWith('/api/workspaces?'))return Response.json([]);
    calls.push({path,headers:new Headers(init?.headers)});
    if(path==='/api/state')return Response.json(state());
    return Response.json(state().tasks[0]);
@@ -470,4 +470,62 @@ test('shared question watermarks preserve the zero boundary and source identity'
   const e=mapEvent('remote',2,{...event(200),kind:'user',payload:{text:'reply',async_question_watermark:watermark}});
   assert.equal(e.payload.async_question_watermark,eventId(2,1)+watermark-1);
  }
+});
+
+test('a shared server that is not ready holds nothing back, is no target for new work, and shows nothing once refused', async () => {
+ const original=globalThis.fetch,source='shared-server';
+ let shared:object={state:'loading',connected:true,checked_at:null};
+ const asked:string[]=[];
+ let refused=false;
+ globalThis.fetch=async input=>{
+   const url=new URL(String(input),'http://desk'),path=url.pathname;
+   if(path==='/api/workspaces')return url.searchParams.get('shared')==='1'
+     ? Response.json([{id:source,view_index:95,name:'예시 서버',url:'',workspace_id:'x',pending:0,shared}]):Response.json([]);
+   if(path.startsWith('/api/workspaces/')){
+     asked.push(path);
+     if(refused)return Response.json({error:'접근이 거절됐습니다'},{status:403});
+     return Response.json(path.endsWith('/state')?state():path.endsWith('/count')?{posts:3,tasks:1}:[event(9)]);
+   }
+   return Response.json(path==='/api/state'?state():path.endsWith('/count')?{posts:1,tasks:1}:[event(1)]);
+ };
+ try {
+   await discoverSources(true);
+   assert.deepEqual(getPeers(),[]);
+   assert.equal(sharedSource(scopeId(source,'task'))?.name,'예시 서버');
+   const before=await api.feedPage(10,undefined,{});
+   assert.deepEqual([before.complete,before.events.map(e=>e.id)],[true,[1]]);
+   assert.deepEqual(await api.feedCount({}),{posts:1,tasks:1});
+   assert.deepEqual((await api.state()).unavailableSources,[source]);
+   assert.deepEqual(asked,[],'준비되기 전에는 묻지 않는다');
+   // Its stream opened: everything is there.
+   sourceConnected(source,true);
+   assert.equal(sharedSource(scopeId(source,'x'))!.shared!.state,'ready');
+   assert.deepEqual((await api.feedPage(10,undefined,{})).events.map(e=>splitId(e.task_id)[0]).toSorted(),['',source]);
+   assert.deepEqual(await api.feedCount({}),{posts:4,tasks:2});
+   assert.equal((await api.state()).tasks.length,2);
+   assert.throws(()=>composeSource('@same hello',[...state().projects,...mapState(source,95,state()).projects]),/여러 작업공간/);
+   refused=true;shared={state:'denied',connected:false,checked_at:null};
+   sourceConnected(source,false);await discoverSources(true);
+   assert.deepEqual((await api.state()).tasks.map(t=>t.id),['task']);
+ }finally{globalThis.fetch=original;}
+});
+
+test('a shared server taken away or refused is remembered as ended across a reload, one waiting is not',async()=>{
+ const original=globalThis.fetch,saved=new Map<string,string>();
+ Object.assign(globalThis,{localStorage:{getItem:(k:string)=>saved.get(k)??null,setItem:(k:string,v:string)=>{saved.set(k,v);},removeItem:(k:string)=>{saved.delete(k);}}});
+ let rows:object[]=[];
+ const link=(id:string,state:string)=>({id,view_index:96,name:id,url:'',workspace_id:id,pending:0,shared:{state,connected:false,checked_at:null}});
+ globalThis.fetch=async()=>Response.json(rows);
+ try{
+   rows=[link('gone','ready'),link('kept','loading'),link('refused','ready')];
+   await discoverSources(true);
+   assert.deepEqual([...endedSources()],[]);
+   assert.deepEqual(JSON.parse(saved.get('agent-desk.sharedSources')!).toSorted(),['gone','kept','refused']);
+   rows=[link('kept','loading'),link('refused','denied')];
+   await discoverSources(true);
+   assert.deepEqual([...endedSources()].toSorted(),['gone','refused']);
+   rows.push(link('gone','loading'));
+   await discoverSources(true);
+   assert.deepEqual([...endedSources()],['refused'],'다시 연결하면 끝난 서버가 아니다');
+ }finally{globalThis.fetch=original;delete (globalThis as {localStorage?:unknown}).localStorage;}
 });

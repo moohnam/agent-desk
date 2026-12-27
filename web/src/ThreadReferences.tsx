@@ -12,14 +12,17 @@ import { api } from './api.ts';
 import { Markdown } from './Markdown.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { referenceEvents, referenceOrder, type ReferenceEntry } from './threadReferences.ts';
+import { memberName, SHARED_LINKS, useSharedProject } from './sharedProjects.ts';
 import type { HubEvent, TaskView } from './types.ts';
 
 function ReferenceAuthor({event,task,onError}: {event: HubEvent; task: TaskView; onError: (message: string) => void}) {
   const p = event.payload;
+  const project = useSharedProject(p.shared && task.project_id);
+  const requester = p.shared && memberName(project, p.shared.author);
   const markdown = event.kind === 'assistant' || event.kind === 'update' || event.kind === 'user';
   return (
     <div className="reference-author">
-      <b>{event.kind === 'user' ? '나' : event.kind === 'assistant' || event.kind === 'update' ? ENGINE_LABEL[engineOf(task.engine)] : event.kind === 'status' ? '알림' : '질문·승인'}</b>
+      <b>{event.kind === 'user' ? requester ?? '나' : event.kind === 'assistant' || event.kind === 'update' ? [ENGINE_LABEL[engineOf(p.shared?.engine ?? task.engine)], requester].filter(Boolean).join(' · ') : event.kind === 'status' ? '알림' : '질문·승인'}</b>
       <time dateTime={event.ts}>{new Date(event.ts).toLocaleString('ko-KR')}</time>
       {markdown && typeof p.text === 'string' && p.text && <CopyButton text={p.text} label="메시지 Markdown 원문 복사" onNotice={onError} />}
     </div>
@@ -36,7 +39,7 @@ const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
   const open = useMemo(() => openLink(task.id, onError), [task.id, onError]);
   return <>
     {markdown
-      ? <div className={'body md ' + reading} data-selection-task={task.kind!=='note'&&event.kind==='assistant'?task.id:undefined} data-selection-event={event.id}><Markdown sections text={String(p.text ?? '')} emoji={!p.request} mentions={event.kind === 'user'} taskId={task.id} onLocalLink={open} onNotice={onError} /></div>
+      ? <div className={'body md ' + reading} data-selection-task={task.kind!=='note'&&!p.shared&&event.kind==='assistant'?task.id:undefined} data-selection-event={event.id}><Markdown sections text={String(p.text ?? '')} emoji={!p.request} mentions={event.kind === 'user'} linkPolicy={p.shared && SHARED_LINKS} taskId={task.id} onLocalLink={open} onNotice={onError} /></div>
       : event.kind === 'approval'
         ? <><strong>{p.toolName}</strong><pre>{JSON.stringify(p.input, null, 2)}</pre></>
         : <div className="body">{String(p.text ?? p.detail?.message ?? '')}</div>}
