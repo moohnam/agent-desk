@@ -2105,3 +2105,57 @@ test('new-work drawer previews and submits fresh work while preserving explicit 
  assert.equal(sent.length,1);assert.equal(sent[0][0],'@demo 새 요청');assert.equal(sent[0][4],true);
  h.unmount();
 });
+
+test('a live answer settles questions in a column whose kinds leave answers out', async () => {
+  const h = hooks(), listeners = new Set<(batch: any[]) => void>();
+  const event = (id: number, kind: string, payload: any, task_id = 'task') => ({ id, task_id, session_id: 'session', kind, ts: String(id).padStart(4, '0'), payload });
+  const page = [event(1, 'question', { questionId: 'q', text: '배포 대상', decision: 'pending' }),
+    event(2, 'assistant', { text: '배포 시점', questions: [{ title: '시점', options: ['내일'] }] }),
+    event(3, 'assistant', { text: '배포 방식', questions: [{ title: '방식', options: ['무중단'] }] }, 'other')];
+  const module = load('useHub.ts', {
+    react: h.react, './api.ts': { api: { feedPage: async () => ({ events: page, complete: true }), feedCount: async () => ({ posts: 3, tasks: 2 }) }, FEED_PAGE: 1000 },
+    './federation.ts': federation, './posts.ts': posts, './feedCache.ts': feedCache, './projects.ts': {}, './draftRetention.ts': draftRetention,
+  }, { AbortController, window: { setTimeout: () => 1 }, setTimeout: () => 1, clearTimeout() {} });
+  const defs = [{ id: 'column', filter: { query: '배포', kinds: ['question', 'assistant'] } }];
+  const onEvent = (fn: (e: any) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+  const render = () => h.render(() => module.useColumnFeeds(defs, () => defs, new Map(), () => () => {}, 0, new Set(), onEvent)).feeds.get('column')?.events ?? [];
+  const states = () => posts.buildPosts(render()).map((p: any) => p.resolution?.payload.text);
+  try {
+    render(); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(states(), [undefined, undefined, undefined]);
+    for (const listener of listeners) listener([{ event: event(4, 'user', { text: '스테이징', answers: 'q', async_question_id: 99 }) }]);
+    assert.deepEqual(states(), ['스테이징', undefined, undefined]);
+    for (const listener of listeners) listener([{ event: event(5, 'user', { text: '내일' }) }]);
+    assert.deepEqual(states(), ['스테이징', '내일', undefined]);
+    assert.equal(render().length, 3, 'the answer itself is not added to the column');
+    const held = render();
+    for (const listener of listeners) listener([{ event: event(6, 'user', { text: '무관한 말' }) }]);
+    assert.equal(render(), held);
+  } finally { h.unmount(); }
+});
+
+test('questions keep answers that arrive during a page read or were held before narrowing', async () => {
+  const h = hooks(), listeners = new Set<(batch: any[]) => void>(), waiting: ((page: any) => void)[] = [];
+  const event = (id: number, kind: string, payload: any) => ({ id, task_id: 'task', session_id: 'session', kind, ts: String(id).padStart(4, '0'), payload });
+  const ask = (id: number) => event(id, 'assistant', { text: '배포 질문', questions: [{ title: '시점', options: ['내일'] }] });
+  const module = load('useHub.ts', {
+    react: h.react, './api.ts': { api: { feedPage: () => new Promise(resolve => waiting.push(resolve)), feedCount: async () => ({ posts: 1, tasks: 1 }) }, FEED_PAGE: 1000 },
+    './federation.ts': federation, './posts.ts': posts, './feedCache.ts': feedCache, './projects.ts': {}, './draftRetention.ts': draftRetention,
+  }, { AbortController, window: { setTimeout: () => 1 }, setTimeout: () => 1, clearTimeout() {} });
+  let defs: any[] = [{ id: 'column', filter: { kinds: ['assistant'] } }];
+  const onEvent = (fn: (e: any) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+  const render = () => h.render(() => module.useColumnFeeds(defs, () => defs, new Map(), () => () => {}, 0, new Set(), onEvent)).feeds.get('column')?.events ?? [];
+  const states = () => posts.buildPosts(render()).filter((p: any) => p.event.payload.questions).map((p: any) => p.resolution?.payload.text);
+  const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+  try {
+    render();
+    for (const listener of listeners) listener([{ event: event(2, 'user', { text: '내일' }) }]);
+    waiting.shift()!({ events: [ask(1)], complete: true }); await settle();
+    assert.deepEqual(states(), ['내일'], 'the page was read before the answer');
+    defs = [{ id: 'column', filter: {} }];
+    render(); waiting.shift()!({ events: [ask(1), event(2, 'user', { text: '내일' }), ask(3), event(4, 'user', { text: '모레' })], complete: true }); await settle();
+    defs = [{ id: 'column', filter: { kinds: ['assistant', 'question'] } }];
+    render();
+    assert.deepEqual(states(), ['내일', '모레'], 'narrowing keeps the known answers before its page comes');
+  } finally { h.unmount(); }
+});

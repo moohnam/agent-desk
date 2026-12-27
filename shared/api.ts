@@ -20,6 +20,8 @@ export interface Task {
 
 export interface WireEvent<P = unknown> {
   id: number; session_id: string; task_id: string; ts: string; kind: EventKind; payload: P; edited_at?: string;
+  /** In a narrowed feed, on a question: the event that settled it, which the filter may leave out. */
+  resolution?: WireEvent<P>;
 }
 
 export interface AgentRequestEndpoint {

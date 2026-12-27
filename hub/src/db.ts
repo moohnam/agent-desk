@@ -775,13 +775,42 @@ export class Store {
       const rows = this.db.prepare(`SELECT e.* FROM event e JOIN task t ON t.id=e.task_id
         WHERE (${time} < ? OR (${time} = ? AND e.id < ?)) AND ${where}
         ORDER BY ${time} DESC,e.id DESC LIMIT ?`).all(cursor.ts,cursor.ts,cursor.id,...args,limit) as unknown as EventRow[];
-      return rows.reverse().map(readEventRow);
+      return this.withResolutions(rows.reverse().map(readEventRow), f);
     }
     const rows = this.db.prepare(
       `SELECT * FROM (SELECT e.* FROM event e JOIN task t ON t.id = e.task_id WHERE e.id < ? AND ${where}
          ORDER BY e.id DESC LIMIT ?) ORDER BY id`,
     ).all(beforeId, ...args, limit) as unknown as EventRow[];
-    return rows.map(readEventRow);
+    return this.withResolutions(rows.map(readEventRow), f);
+  }
+  /** Search and kind filters drop answers that do not match; each question carries its own instead. */
+  private withResolutions(events: Event[], f: FeedFilter): Event[] {
+    if (!f.q && !f.kinds?.length) return events;
+    return events.map(e => {
+      const resolution = this.questionResolution(e);
+      return resolution ? { ...e, resolution: feedEvent(resolution) } : e;
+    });
+  }
+  /** The first event settling a question, by the rules of web buildPosts. */
+  private questionResolution(e: Event): Event | undefined {
+    const p = e.payload as { decision?: string; questionId?: string; questions?: unknown[] };
+    let row: unknown;
+    if (e.kind === 'question' && p.decision === 'pending' && p.questionId) {
+      if (this.getQuestion(p.questionId)?.status === 'pending') return;
+      row = this.db.prepare(`SELECT * FROM event WHERE task_id = ? AND id > ? AND kind IN ('user', 'question') AND json_valid(payload_json)
+        AND CASE WHEN kind = 'user' THEN json_extract(payload_json, '$.answers')
+          WHEN json_extract(payload_json, '$.decision') != 'pending' THEN json_extract(payload_json, '$.questionId') END = ?
+        ORDER BY id LIMIT 1`).get(e.task_id, e.id, p.questionId);
+    } else if (e.kind === 'assistant' && Array.isArray(p.questions) && p.questions.length) {
+      // Only answers are read: the planner would otherwise walk every later event of the task.
+      row = this.db.prepare(`SELECT * FROM event INDEXED BY event_async_answers WHERE task_id = ? AND id > ? AND kind='user'
+        AND json_valid(payload_json) AND json_type(payload_json)='object' AND json_type(payload_json, '$.request') IS NULL
+        AND CASE WHEN json_type(payload_json, '$.async_question_id') IS NULL
+          THEN COALESCE(json_extract(payload_json, '$.async_question_watermark'), id) >= ?
+          ELSE json_extract(payload_json, '$.async_question_id') = ? END
+        ORDER BY id LIMIT 1`).get(e.task_id, e.id, e.id, e.id);
+    }
+    return row ? readEventRow(row as EventRow) : undefined;
   }
   conversationMatches(query: string, limit: number, task?: string, project?: string, before?: {ts: string; id: number}): ConversationRow[] {
     const time = conversationTime('e.ts');
