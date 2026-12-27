@@ -28,6 +28,8 @@ export class Collaboration {
       CREATE TABLE IF NOT EXISTS members(project TEXT,user TEXT,name TEXT,role TEXT,epoch INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(project,user));
       CREATE UNIQUE INDEX IF NOT EXISTS project_owner ON members(project) WHERE role='Owner';
       CREATE TABLE IF NOT EXISTS changes(id INTEGER PRIMARY KEY,project TEXT,actor TEXT,subject TEXT,action TEXT,at INTEGER);
+      CREATE INDEX IF NOT EXISTS member_changes ON changes(project,subject,action);
+      CREATE INDEX IF NOT EXISTS project_changes ON changes(project);
       CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,project TEXT,title TEXT,parent TEXT);
     `);
     installQueue(db);

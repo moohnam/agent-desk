@@ -4,12 +4,12 @@ import {HttpError} from '../errors.ts';
 import {Hub} from '../hub.ts';
 import type {SkillStore} from '../skills.ts';
 import {workspaceApi,type WorkspaceResult} from '../workspace-api.ts';
-import type {Approval,HubMessage,Task,TaskStatus,TaskView} from '../../../shared/api.ts';
+import type {Approval,HubMessage,Project,Task,TaskStatus,TaskView} from '../../../shared/api.ts';
 import {modelReference} from '../../../shared/compose.ts';
 import {checkInputSize} from '../../../shared/input-limits.ts';
 import {catalogModelTags,type ModelCatalogs} from '../../../shared/model-catalog.ts';
 import {readSharedRequest} from '../../../shared/shared-request.ts';
-import {requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,
+import {requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,type SharedProjectInfo,
   type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
 import {LoginRefused} from './client.ts';
 import {ENGINES,modelId} from './engines.ts';
@@ -54,6 +54,8 @@ interface Thread {
   retry:number;
   /** The round whose answer is on its way. */
   loading?:number;
+  /** When that read began. */
+  begun:number;
   /** Reads begun, and the latest of them that was applied. */
   reads:number;
   applied:number;
@@ -63,11 +65,21 @@ interface Thread {
 }
 
 const INTERVAL=2000,RETRY=10_000,PARALLEL=4;
-/** Half of what a page's connection may hold back before it is dropped together with local work. */
-const STREAM_BYTES=4*1024*1024;
 const waiting=(state:string)=>state==='queued'||state==='confirm';
 const active=(state:string)=>state==='running'||state==='stopping';
 const iso=(at:number)=>new Date(at).toISOString();
+
+const text=(...values:unknown[])=>values.every(v=>typeof v==='string');
+const time=(value:unknown)=>value==null||Number.isFinite(value)&&Math.abs(Number(value))<=8.64e15;
+const every=(list:unknown,valid:(item:any)=>boolean)=>Array.isArray(list)&&list.every(item=>item&&valid(item));
+/** Checked whole before any of it is kept: a half-applied answer would stay wrong after a good one. */
+const validProjects=(list:unknown):list is SyncProject[]=>every(list,p=>text(p.id,p.name,p.role)&&time(p.at)&&
+  every(p.members,m=>text(m.id,m.name))&&
+  every(p.threads,t=>text(t.id,t.title)&&time(t.at)&&time(t.updated)&&
+    (t.access==null||text(t.access.creator,t.access.visibility)&&Array.isArray(t.access.users)&&text(...t.access.users))));
+const validPage=(page:any):page is ThreadPage=>!!page&&(!page.more||page.entries?.length>0)&&
+  every(page.entries,e=>Number.isSafeInteger(e.id)&&Number.isSafeInteger(e.seq)&&text(e.author,e.kind,e.text)&&time(e.at))&&
+  every(page.turns,t=>Number.isSafeInteger(t.seq)&&text(t.author,t.text,t.state)&&time(t.at));
 
 /** Adds what only a shared thread has to the task the desk already knows how to show. */
 class SharedHub extends Hub {
@@ -122,10 +134,10 @@ export class SharedView {
   }
 
   get info():SharedConnection{
-    this.size??=this.store.database.prepare('SELECT count(*) AS events,coalesce(sum(octet_length(payload_json)),0) AS bytes FROM event')
+    if(this.ready)this.size??=this.store.database.prepare('SELECT count(*) AS events,coalesce(sum(octet_length(payload_json)),0) AS bytes FROM event')
       .get() as unknown as {events:number;bytes:number};
     return {state:this.problem??(this.ready?'ready':'loading'),connected:this.connected,
-      checked_at:this.checked===null?null:iso(this.checked),...this.size};
+      checked_at:this.checked===null?null:iso(this.checked),...(this.ready&&this.size)};
   }
 
   /** Checks for changes until `rest`; call it when a page opens. */
@@ -167,6 +179,7 @@ export class SharedView {
     if(method==='GET'){
       if(url.pathname==='/state'){
         const state=this.hub.state();
+        state.projects=state.projects.map(p=>this.describe(p));
         for(const approval of state.approvals)approval.queue_order=this.options.order(approval.id);
         return {status:200,body:state};
       }
@@ -279,7 +292,7 @@ export class SharedView {
     const turn=await this.open(id,seq);
     if(!turn)return {ok:true,stopped:false};
     if(turn.author!==this.me&&(author!==turn.author||this.threadRole(id)!=='Owner'))
-      throw new HttpError(403,`${this.person(this.threads.get(id)!.project,turn.author).name} 님의 요청입니다`);
+      throw new HttpError(403,`${this.names.get(this.threads.get(id)!.project)?.get(turn.author)??'이전 멤버'} 님의 요청입니다`);
     return this.cancel(id,turn.seq);
   }
 
@@ -427,12 +440,14 @@ export class SharedView {
   private async check(){
     if(!this.options.online())throw new HttpError(503,'공유 서버에 연결되지 않았습니다');
     let list:SyncResult;
-    try{list=await this.call({action:'sync',tag:this.tag});}
+    // `reload` may clear the kept one before the answer comes.
+    const {tag}=this;
+    try{list=await this.call({action:'sync',tag});}
     catch(error){
       if(error instanceof HttpError&&error.status===404)this.problem='outdated';
       throw error;
     }
-    if(typeof list?.tag!=='string'||(list.projects?!Array.isArray(list.projects)||typeof list.me!=='string':list.tag!==this.tag))
+    if(typeof list?.tag!=='string'||(list.projects?!validProjects(list.projects)||typeof list.me!=='string':list.tag!==tag))
       throw new HttpError(502,'공유 서버의 응답을 확인하세요');
     if(list.projects){
       this.apply(list.me!,list.projects);
@@ -444,11 +459,20 @@ export class SharedView {
     this.problem=undefined;
     this.connected=true;
     this.checked=Date.now();
-    this.queue=[...this.threads].filter(([,t])=>t.loading!==this.round&&(!t.loaded||t.rev!==t.info.rev)&&t.retry<=Date.now());
+    // The server answers, so a first read this slow is that thread's own: open without it, and show it when it comes.
+    for(const [id,thread] of this.threads)if(!thread.loaded&&!thread.failed&&thread.loading===this.round&&Date.now()-thread.begun>=INTERVAL){
+      thread.failed=true;
+      this.settle(id,thread,true);
+    }
+    this.queue=[...this.threads].filter(([,t])=>t.loading!==this.round&&(!t.loaded||t.failed||t.rev!==t.info.rev)&&t.retry<=Date.now())
+      // Those that failed before must not keep the others waiting.
+      .sort(([,a],[,b])=>Number(a.failed)-Number(b.failed));
     this.pump();
   }
 
   private apply(me:string,projects:SyncProject[]){
+    const shown=(id:string)=>JSON.stringify(this.projects.has(id)&&this.sharedProject(id));
+    const were=new Map([...this.projects.keys()].map(id=>[id,shown(id)]));
     this.me=me;
     const listed=new Map(projects.flatMap(p=>p.threads.map(info=>[info.id,{project:p,info}] as const)));
     const gone=[...this.threads.keys()].filter(id=>!listed.has(id));
@@ -462,11 +486,12 @@ export class SharedView {
         this.names.set(project.id,new Map(project.members.map(m=>[m.id,m.name])));
         if(!known)this.store.createProject({id:project.id,name:project.name,root_path:'',created_at:iso(project.at??0)});
         else if(known.name!==project.name)this.store.renameProject(project.id,project.name);
-        if(known?.name!==project.name)this.hub.publish({type:'project',project:this.store.getProject(project.id)!});
+        if(known?.name!==project.name||were.get(project.id)!==shown(project.id))
+          this.hub.publish({type:'project',project:this.describe(this.store.getProject(project.id)!)});
       }
       for(const [id,{project,info}] of listed){
         const thread=this.threads.get(id);
-        if(!thread)this.threads.set(id,{project:project.id,info,cursor:0,turns:[],loaded:false,failed:false,retry:0,reads:0,applied:0});
+        if(!thread)this.threads.set(id,{project:project.id,info,cursor:0,turns:[],loaded:false,failed:false,retry:0,begun:0,reads:0,applied:0});
         else{
           // Its records may have been read already, when they came after the last list.
           const later=thread.rev===info.rev&&thread.info.updated!==info.updated;
@@ -479,9 +504,16 @@ export class SharedView {
 
   /** What a thread shows besides its records, to publish it only when that changed. */
   private described({project,info}:Thread){
-    const {name,role,writeEpoch}=this.projects.get(project)!;
-    return JSON.stringify([name,role,writeEpoch,info.title,info.number,info.access,[...this.names.get(project)!]]);
+    const {name,role}=this.projects.get(project)!;
+    return JSON.stringify([name,role,info.title,info.number,info.access]);
   }
+
+  private sharedProject(id:string):SharedProjectInfo{
+    const {role,writeEpoch}=this.projects.get(id)!;
+    return {role,write_epoch:writeEpoch,me:this.me,members:[...this.names.get(id)!].map(([id,name])=>({id,name}))};
+  }
+
+  private describe(project:Project):Project{return {...project,shared:this.sharedProject(project.id)};}
 
   /** Access that ended can come back, so these are not announced as deleted. */
   private remove(threads:string[],projects:string[]){
@@ -503,12 +535,13 @@ export class SharedView {
       if(this.threads.get(id)===thread)void this.fetch(id,thread);
     }
     // Until every thread was read once, a missing one would look deleted.
-    if(!this.ready&&this.connected&&!this.queue.length&&[...this.threads.values()].every(t=>t.loaded||t.failed))this.ready=true;
+    if(!this.ready&&this.connected&&[...this.threads.values()].every(t=>t.loaded||t.failed))this.ready=true;
   }
 
   private async fetch(id:string,thread:Thread){
     const {round}=this;
     thread.loading=round;
+    thread.begun=Date.now();
     this.slots--;
     let held=true;
     const release=()=>{if(held){held=false;this.slots++;}};
@@ -548,7 +581,7 @@ export class SharedView {
     for(let more=true;more;){
       const page:ThreadPage=await this.call({action:'thread',project:thread.project,thread:id,after:thread.cursor});
       if(this.threads.get(id)!==thread)throw new HttpError(403,'접근이 끝난 스레드입니다');
-      if(!Array.isArray(page?.entries)||!Array.isArray(page.turns)||page.more&&!page.entries.length)
+      if(!validPage(page))
         throw new HttpError(502,'공유 서버의 응답을 확인하세요');
       // A change after the first page raises `rev` again, so this thread is read once more.
       rev??=page.rev;
@@ -564,16 +597,14 @@ export class SharedView {
 
   private record(id:string,thread:Thread,page:ThreadPage){
     const insert=this.store.database.prepare('INSERT OR IGNORE INTO event(id,session_id,task_id,ts,kind,payload_json) VALUES(?,?,?,?,?,?)');
-    // Old records of a thread that just became readable are not news.
-    const large=page.entries.reduce((sum,e)=>sum+Buffer.byteLength(e.text),0)>STREAM_BYTES,publish=thread.loaded&&!large;
     this.hub.atomic(()=>{
       for(const entry of page.entries){
         const event=this.event(id,thread,entry);
         const added=insert.run(event.id,event.session_id,id,event.ts,event.kind,JSON.stringify(event.payload)).changes;
-        if(added&&publish)this.hub.publish({type:'event',event:feedEvent(event)});
+        // Old records of a thread that just became readable are not news.
+        if(added&&thread.loaded)this.hub.publish({type:'event',event:feedEvent(event)});
       }
     });
-    if(thread.loaded&&large)this.restream();
     const last=page.entries.at(-1);
     if(last&&last.id>thread.cursor){
       thread.cursor=last.id;thread.last=last.kind;thread.lastSeq=last.seq;thread.engine=last.engine??thread.engine;
@@ -600,8 +631,6 @@ export class SharedView {
     }
   }
 
-  private person(project:string,id:string){return {id,name:this.names.get(project)?.get(id)??'이전 멤버'};}
-
   private status(thread:Thread):TaskStatus{
     const mine=thread.turns.filter(t=>t.author===this.me);
     const approvals=new Set(this.options.approvals().map(a=>a.seq));
@@ -625,7 +654,7 @@ export class SharedView {
   private decorate(view:TaskView):TaskView{
     const thread=this.threads.get(view.id);
     if(!thread)return view;
-    const {info,turns}=thread,{role,writeEpoch}=this.projects.get(thread.project)!;
+    const {info,turns}=thread,{role}=this.projects.get(thread.project)!;
     const open=turns.filter(t=>waiting(t.state)||active(t.state));
     const problem=thread.last==='failure'?this.options.problems().find(p=>p.seq===thread.lastSeq)?.text:undefined;
     const mine=open.filter(t=>t.author===this.me),actions:SharedAction[]=[];
@@ -635,9 +664,8 @@ export class SharedView {
     return {...view,source:'app',engine:open.at(-1)?.engine??thread.engine??null,runner_connected:this.connected,
       last_turn_input_id:view.last_user_message_id,
       queued:open.filter(t=>waiting(t.state)).map(t=>({id:String(t.seq),text:requestText(t.text),created_at:this.since(thread,t.at)})),
-      shared:{role,write_epoch:writeEpoch,me:this.me,
-        members:[...this.names.get(thread.project)!.keys()].map(u=>this.person(thread.project,u)),failed:thread.failed,problem,actions,time_unknown:info.updated===null,
-        access:info.access&&{visibility:info.access.visibility,users:info.access.users.map(u=>this.person(thread.project,u)),creator:this.person(thread.project,info.access.creator)},
-        requests:open.map(({seq,author,engine,model,effort,write,state})=>({seq,author:this.person(thread.project,author),engine,model,effort,write,state}))}};
+      shared:{failed:thread.failed,problem,actions,time_unknown:info.updated===null,
+        access:info.access&&{visibility:info.access.visibility,users:info.access.users,creator:info.access.creator},
+        requests:open.map(({seq,author,engine,model,effort,write,state})=>({seq,author,engine,model,effort,write,state}))}};
   }
 }

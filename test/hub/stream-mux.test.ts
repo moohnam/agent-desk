@@ -49,3 +49,26 @@ test('permission revision hints traverse source SSE without an approval or runne
   assert.deepEqual(res.packets().filter(p=>p.message).map(p=>p.message),[{type:'permission_rules',revision:'revision-only'},{type:'runner',connected:true}]);
  }finally{res.destroy();}
 });
+
+test('an optional source that falls behind reads again alone, after the page caught up',async()=>{
+ const res=new Response();let local:(m:any)=>void=()=>{};const opens:((m:any)=>void)[]=[];
+ multiplexStream(res as unknown as ServerResponse,{allowed:()=>true,sources:()=>[{id:'a',linkId:'a',view_index:1,optional:true}],access:()=>()=>{},
+  local:receive=>{local=receive;return()=>{};},
+  stream:(_id,signal,open,send)=>new Promise(resolve=>{opens.push(send);signal.addEventListener('abort',()=>resolve(),{once:true});open();})});
+ const connected=()=>res.packets().filter(p=>p.source==='a'&&'connected' in p).map(p=>p.connected);
+ try{
+  // Several answers and long waiting requests add up, whatever each of them weighs.
+  res.write=value=>{res.frames.push(value);res.writableLength+=value.length;return true;};
+  for(let i=0;i<4;i++)opens[0]({type:'runner',connected:true,text:'x'.repeat(3*1024*1024)});
+  await wait(()=>connected().length===2);
+  assert.deepEqual([res.destroyed,connected()],[false,[true,false]]);
+  assert.equal(res.packets().filter(p=>p.message?.text).length,1);
+  local({type:'runner',connected:true});
+  assert.equal(res.packets().filter(p=>p.source===''&&p.message).length,1);
+  await new Promise(r=>setTimeout(r,1300));
+  assert.equal(opens.length,1);
+  res.writableLength=0;
+  await wait(()=>opens.length===2);
+  assert.deepEqual(connected(),[true,false,true]);
+ }finally{res.destroy();}
+});

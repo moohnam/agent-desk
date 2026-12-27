@@ -8,7 +8,7 @@ import type { BackgroundTask, SubagentInfo } from './protocol.ts';
 
 export type TaskStatus = 'idle' | 'running' | 'waiting' | 'done' | 'error';
 
-export interface Project { id: string; name: string; root_path: string; created_at: string }
+export interface Project { id: string; name: string; root_path: string; created_at: string; shared?: import('./collaboration.ts').SharedProjectInfo }
 
 export interface Task {
   id: string; project_id: string; title: string; status: TaskStatus;

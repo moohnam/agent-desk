@@ -1,7 +1,9 @@
 import type { ServerResponse } from 'node:http';
 import type { HubMessage } from '../../shared/api.ts';
 
-interface Source { id: string; linkId: string; view_index: number }
+/** `optional`: when this page falls behind, this source reads again on its own instead of ending every stream of the page. */
+interface Source { id: string; linkId: string; view_index: number; optional?: boolean }
+const LIMIT = 8*1024*1024;
 /** One browser connection carries independent source streams; reconnects still trigger snapshots. */
 export function multiplexStream(res: ServerResponse, options: {
   sources: () => Source[];
@@ -27,10 +29,11 @@ export function multiplexStream(res: ServerResponse, options: {
     if(closed)return;
     if(!options.allowed()){disconnect();return;}
     // Disconnect a slow consumer; its reconnect snapshot recovers missed state from durable storage.
-    if(res.writableLength+Buffer.byteLength(frame)>8*1024*1024){disconnect();return;}
+    if(res.writableLength+Buffer.byteLength(frame)>LIMIT){disconnect();return;}
     res.write(frame);
   };
-  const write = (value: unknown) => raw(`data: ${JSON.stringify(value)}\n\n`);
+  const framed = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+  const write = (value: unknown) => raw(framed(value));
   res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache','connection':'keep-alive'});
   raw(': connected\n\n');
   if (closed) return close;
@@ -54,11 +57,18 @@ export function multiplexStream(res: ServerResponse, options: {
       let retry=1000;
       const run=async()=>{
         if(closed||peers.get(source.id)!==peer)return;
+        if(source.optional&&res.writableLength>LIMIT/4){peer.timer=setTimeout(()=>{void run();},1000);return;}
         peer.controller=new AbortController();
         try{
           await options.stream(source.linkId,peer.controller.signal,
             ()=>{if(peers.get(source.id)!==peer||peer.controller.signal.aborted)return;retry=1000;write({source:source.id,view_index:source.view_index,connected:true});},
-            message=>{if(peers.get(source.id)===peer&&!peer.controller.signal.aborted)write({source:source.id,view_index:source.view_index,message});});
+            message=>{
+              if(peers.get(source.id)!==peer||peer.controller.signal.aborted)return;
+              const frame=framed({source:source.id,view_index:source.view_index,message});
+              // The other half stays free for the rest of the page.
+              if(source.optional&&res.writableLength+Buffer.byteLength(frame)>LIMIT/2)peer.controller.abort();
+              else raw(frame);
+            });
         }catch{/* Report source connectivity, never upstream credentials or error bodies. */}
         if(closed||peers.get(source.id)!==peer)return;
         write({source:source.id,view_index:source.view_index,connected:false});

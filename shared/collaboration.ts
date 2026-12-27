@@ -128,7 +128,7 @@ export interface SharedPerson { id:string; name:string }
 export interface SharedEventInfo extends ModelChoice {
   /** The request this record belongs to. */
   seq:number;
-  /** Its present name is in the task's `members`; someone missing there has left. */
+  /** Its present name is in the project's `members`; someone missing there has left. */
   author:string;
   engine?:CollaborationEngine;
   write?:boolean;
@@ -162,16 +162,19 @@ export interface SharedThreadInput extends SharedMessageInput {
   visibility?:ThreadVisibility;
   users?:string[];
 }
-/** What a shared thread adds to a desk task. Pages offer only what `actions` lists. */
-export interface SharedTaskInfo {
+/** What a shared project adds to a desk project. Members are listed here once, not with every thread. */
+export interface SharedProjectInfo {
   role:MemberRole;
   /** A remembered choice to write is only good for the epoch it was made in. */
   write_epoch:number;
   me:string;
   members:SharedPerson[];
-  access?:{visibility:ThreadVisibility;users:SharedPerson[];creator:SharedPerson};
+}
+/** What a shared thread adds to a desk task; people are member IDs of its project. Pages offer only what `actions` lists. */
+export interface SharedTaskInfo {
+  access?:Pick<ThreadAccess,'visibility'|'users'|'creator'>;
   /** Requests running or waiting, in the order they run. */
-  requests:(Pick<SharedTurn,'seq'|'engine'|'model'|'effort'|'write'|'state'>&{author:SharedPerson})[];
+  requests:Pick<SharedTurn,'seq'|'author'|'engine'|'model'|'effort'|'write'|'state'>[];
   actions:SharedAction[];
   /** Its records could not be read; they are tried again. */
   failed:boolean;
@@ -185,9 +188,9 @@ export interface SharedConnection {
   state:'loading'|'ready'|'outdated'|'denied';
   connected:boolean;
   checked_at:string|null;
-  /** What this connection keeps in memory. */
-  events:number;
-  bytes:number;
+  /** What this connection keeps in memory, once it is `ready`. */
+  events?:number;
+  bytes?:number;
 }
 
 export interface CollaborationLink {

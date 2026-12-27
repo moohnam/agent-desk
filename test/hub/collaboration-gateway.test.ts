@@ -256,7 +256,7 @@ test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않�
   f.farDb.exec('UPDATE workspace_peer SET revoked=1;DELETE FROM ssh_session');
   const info=async()=>(await f.http('/api/workspaces?shared=1')).json[0]?.shared;
   await until(async()=>(await info()).state==='denied');
-  assert.equal((await info()).events,0);
+  assert.equal((await info()).events,undefined);
   assert.equal((await f.http(f.base+'/state')).status,403);
   f.farDb.exec('UPDATE workspace_peer SET revoked=0');
   await until(async()=>(await info()).state==='ready');

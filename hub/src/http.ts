@@ -649,7 +649,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const token=access.token;
         if(showShared)res.once('close',collaboration.watch());
         const shared=()=>showShared?collaboration.workspaces().filter(({workspace})=>workspace.live)
-          .map(({link})=>({id:link.id,linkId:link.id,view_index:workspaces.viewIndex(link.id)})):[];
+          .map(({link})=>({id:link.id,linkId:link.id,view_index:workspaces.viewIndex(link.id),optional:true})):[];
         const leave=client.kind==='device'?access.connect(client.device.id,ipOf(req),()=>res.destroy()):()=>{};
         res.once('close',leave);
         multiplexStream(res,{
