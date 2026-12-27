@@ -1513,9 +1513,9 @@ test('a missing closed notification cannot strand other inputs after an idle rev
   assert.match(runner.last('start')!.prompt,/preserve this input/);
 });
 
-test('a signed agent result waits for background work, resumes once, and never grants a new mention', async () => {
+for (const engine of ['claude','agy'] as const) test(`signed result resumes once after ${engine === 'agy' ? 'the AGY turn' : 'Claude background work'} and never grants a new mention`, async () => {
   const {hub,runner,sessionId:target,taskId} = started();
-  const origin = hub.createTask(hub.store.getTask(taskId)!.project_id,'묻는 작업','작업','default','claude');
+  const origin = hub.createTask(hub.store.getTask(taskId)!.project_id,'묻는 작업','작업','default',engine);
   const sender = runner.last('start')!;
   const recipient = runner.sent.find(c=>c.type==='start' && c.sessionId===target) as typeof sender;
   hub.store.updateSession(sender.sessionId,{engine_session_id:'origin-engine'});
@@ -1532,11 +1532,14 @@ test('a signed agent result waits for background work, resumes once, and never g
   };
   hub.addEvent(sender.sessionId,origin.id,'user',{text:'@web#1에게 물어보세요'});
   const first=ask('질문 1');
-  runner.say({type:'background',sessionId:sender.sessionId,tasks:[{id:'worker',type:'agent',description:'조사'}]});
-  runner.say({type:'busy',sessionId:sender.sessionId,busy:false});
+  runner.say({type:'background',sessionId:sender.sessionId,tasks:[{id:'worker',type:'local_agent',state:'unknown',description:'조사'}]});
+  runner.say({type:'busy',sessionId:sender.sessionId,busy:true});
   answer(first.id); answer(first.id);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(hub.requests.resumeState(first.id),'pending');
+  runner.say({type:'busy',sessionId:sender.sessionId,busy:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(hub.requests.resumeState(first.id),engine==='agy'?'sent':'pending');
   runner.say({type:'background',sessionId:sender.sessionId,tasks:[]});
   await new Promise(resolve=>setImmediate(resolve));
   const followups=runner.sent.filter(c=>c.type==='send' && c.requestInputId===first.id);

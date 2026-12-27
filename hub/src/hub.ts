@@ -102,8 +102,8 @@ export class Hub extends DeskCore {
   private finishConnectorInput(sessionId:string) {
     if (!this.connectorPending(sessionId)) this.connectorBroker?.finishInput(sessionId);
   }
-  private connectorPending(sessionId: string) {
-    return this.busy.has(sessionId) || this.approvalPending(sessionId) || !!this.background.get(sessionId)?.length || !!this.connectorBroker?.busy(sessionId);
+  private connectorPending(sessionId: string, includeBackground = true) {
+    return this.busy.has(sessionId) || this.approvalPending(sessionId) || (includeBackground && !!this.background.get(sessionId)?.length) || !!this.connectorBroker?.busy(sessionId);
   }
   private foreignRun(sessionId:string, author=this.store.origins.current()) {
     return this.connectorPending(sessionId) && this.store.origins.run(sessionId)?.peerId !== author?.peerId;
@@ -1129,7 +1129,10 @@ export class Hub extends DeskCore {
       this.resumeTimers.delete(sessionId);
       const r = this.requests.nextResume(sessionId);
       const turnInput = r ? this.store.lastUserTurnInputId(r.from_task_id, sessionId) ?? 0 : 0;
-      if (!r || maintenanceActive() || !this.remotes.ready(sessionId) || this.connectorPending(sessionId)
+      // AGY child activity may stay unknown after its parent turn finishes.
+      // Keep tracking it, but do not hold the parent's signed result behind it.
+      if (!r || maintenanceActive() || !this.remotes.ready(sessionId)
+        || this.connectorPending(sessionId, this.store.getSession(sessionId)?.engine !== 'agy')
         || this.requests.awaitsContinuation(sessionId) || this.store.openAsyncQuestions(r.from_task_id, sessionId).some(q => q.event_id > turnInput)
         || this.store.pendingQuestions().some(q => q.session_id === sessionId) || this.store.queued({sessionId}).length) return;
       const session = this.store.latestSession(r.from_task_id);
