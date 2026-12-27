@@ -406,14 +406,18 @@ export function App() {
   const phone = useMedia(PHONE);
   const narrow = useMedia(NARROW);
   const drawerOverlays = drawer && narrow;
+  // The phone's one feed keeps its own grouping, apart from the PC's columns.
+  const phoneFeed = useMemo<ColumnDef>(() => ({ ...PHONE_FEED, byTask: !!viewByTask[PHONE_FEED.id] }), [viewByTask[PHONE_FEED.id]]);
+  // A menu belongs to the layout it was opened in.
+  useEffect(() => setMenu(null), [phone]);
   // Search metadata for every column, without fetching the hidden columns' feeds.
   const finderColumns = useMemo(() => {
-    if (phone) return phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [PHONE_FEED];
+    if (phone) return phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [phoneFeed];
     if (!finder || (view !== 'project' && view !== 'task')) return columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
     const shown = new Set(columns.map((c) => c.id));
     return [...columns, ...viewColumns(view, visibleTasks, visibleProjects, stalled, drafts, viewByTask, Infinity)
       .filter((c) => !shown.has(c.id))];
-  }, [finder, phone, phoneChannel, hub.channels, columns, view, locationFilter, visibleTasks, visibleProjects, stalled, drafts, viewByTask]);
+  }, [finder, phone, phoneFeed, phoneChannel, hub.channels, columns, view, locationFilter, visibleTasks, visibleProjects, stalled, drafts, viewByTask]);
   /** One list per hub update, so the boxes given it keep their memoized suggestions between renders. */
   const taskList = useMemo(() => [...hub.tasks.values()], [hub.tasks]);
   // The thread as a panel on the right half of the workspace, next to a narrower deck, instead of a column.
@@ -460,7 +464,7 @@ export function App() {
   const deckDefs = useMemo(() => {
     if (detached) return search == null ? [] : [{ id: SEARCH, title: '검색', filter: parsedSearch.filter }];
     if (phone) {
-      const base = phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [PHONE_FEED];
+      const base = phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [phoneFeed];
       return search == null ? base : [...base, { id: SEARCH, title: '검색', filter: parsedSearch.filter }];
     }
     if (search == null) return columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
@@ -468,7 +472,7 @@ export function App() {
     const next = columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
     next.splice(k + 1, 0, { id: SEARCH, title: '검색', filter: parsedSearch.filter });
     return next;
-  }, [phone, phoneChannel, hub.channels, columns, search != null, parsedSearch,locationFilter]);
+  }, [phone, phoneFeed, phoneChannel, hub.channels, columns, search != null, parsedSearch,locationFilter]);
   // Each feed column loads its own events, filtered by the hub, so older history is a page away.
   // An empty search shows a hint, not a second copy of everything.
   const searching = !!searchApplied.trim();
@@ -1691,11 +1695,12 @@ export function App() {
       ? columns.filter((column) => !column.channelId || hub.channels.has(column.channelId)) : columns);
     if (phoneChannel && !hub.channels.has(phoneChannel)) setPhoneChannel(null);
   }, [hub.synced, hub.availableSources, hub.channels, phoneChannel]);
-  /** Toggles "작업별로 묶기" on a user column. */
+  /** Toggles "작업별로 묶기" on a column, or on the phone's feed. */
   const toggleByTask = (colId: string) => {
-    const col = columns.find((c) => c.id === colId);
+    const onPhone = colId === phoneFeed.id;
+    const col = onPhone ? phoneFeed : columns.find((c) => c.id === colId);
     if (!col || col.channelId) return;
-    if (editable) setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, byTask: !c.byTask } : c)));
+    if (editable && !onPhone) setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, byTask: !c.byTask } : c)));
     else setViewByTask((b) => ({ ...b, [colId]: !col.byTask }));
     setToast(col.byTask ? `“${col.title}”: 글을 모두 봅니다.` : `“${col.title}”: 작업마다 최근 글 하나만 봅니다.`);
   };
@@ -2114,6 +2119,11 @@ export function App() {
     lastCtx.current = out;
     return out;
   }, [deck, hub.tasks, models, hub.approvals, hub.questions, working, draftPosts]);
+  /** Opens a column's ⋯ menu under its button; on a phone the same button closes it again. */
+  const openMenu = (colId: string, button: HTMLButtonElement) => {
+    const r = button.getBoundingClientRect();
+    setMenu((m) => phone && m?.colId === colId ? null : { colId, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
+  };
   // Column handlers go through the latest state, like the posts' (a memoized column keeps old closures).
   const columnActions = useRef<ColumnActions>(null!);
   columnActions.current = {
@@ -2125,7 +2135,7 @@ export function App() {
     openThread: (taskId, from, post) => openThread(taskId, post == null ? { from } : { from, post }),
     renaming: (colId, on) => setRenaming(on && editable ? colId : null),
     rename: (colId, title) => setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, title } : c))),
-    menu: (colId, r) => setMenu({ colId, x: r.right, y: r.bottom }),
+    menu: openMenu,
     scroll: (colId, el) => onFeedScroll(colId, el),
     showNewest: (colId) => showNewest(colId),
     older: (colId) => loadEarlierColumn(colId),
@@ -2164,7 +2174,7 @@ export function App() {
       return (
         <FeedColumn key={col.id} col={col} active={i === activeIdx} selected={i === activeIdx ? selection[col.id] : undefined}
           width={widthOf(col.id)} ctx={columnCtx.get(col.id)!} projects={projectsById} flash={flash} expanded={expanded}
-          tick={tick} unseen={unseen[col.id] ?? 0} more={!!f?.more} loading={!!f?.loading} renaming={renaming === col.id}
+          tick={tick} unseen={unseen[col.id] ?? 0} phone={phone} menuOpen={menu?.colId === col.id} more={!!f?.more} loading={!!f?.loading} renaming={renaming === col.id}
           total={f?.total && (col.def?.byTask ? f.total.tasks : f.total.posts)}
           pageCursor={col.def?.byTask && cursor ? `${cursor.id}:${cursor.edited_at ?? cursor.ts}` : undefined}
           pageGeneration={col.def?.byTask ? f?.token : undefined}
@@ -2204,10 +2214,7 @@ export function App() {
           onSubagents={toggleSubagents}
           permissionOpen={permissionContext?.taskId===threadTask} onPermissions={phone ? undefined : togglePermissions}
           codeOpen={codeTask===threadTask} onCode={phone ? undefined : toggleThreadCode}
-          onMenu={button => {
-            const r = button.getBoundingClientRect();
-            setMenu(current => phone && current?.colId === col.id ? null : { colId: col.id, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
-          }} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
+          onMenu={button => openMenu(col.id, button)} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
           onPointerDown={() => { threadInteracted.current = true; }}
           onTouchStart={e => { threadInteracted.current = true; touchStartY.current = e.touches[0]?.clientY ?? null; }}
@@ -2450,7 +2457,7 @@ export function App() {
       {menu && menuCol >= 0 && (
         <ColumnMenu trigger={menu.trigger} onRequestGrants={menu.colId===THREAD&&threadTaskView&&threadTaskView.kind!=='note'?()=>{
           setMenu(null);setGrantListTask(threadTaskView.id);
-        }:undefined} mobileThreadActions={phone && menu.colId === THREAD ? <>
+        }:undefined} phone={phone} mobileThreadActions={phone && menu.colId === THREAD ? <>
           {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
           <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>
         </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
@@ -2465,8 +2472,8 @@ export function App() {
           onPin={() => { if (threadTask) pinTask(threadTask); setMenu(null); }}
           onDetach={menu.colId === THREAD ? detachThread : undefined}
           floating={floatThread} onFloat={phone || detached ? undefined : () => { changeThreadLayout(!floatPref); setMenu(null); }}
-          byTask={menuDef >= 0 && !columns[menuDef].channelId ? !!columns[menuDef].byTask : undefined}
-          onByTask={() => { toggleByTask(menu.colId); setMenu(null); }}
+          byTask={menu.colId === phoneFeed.id ? !!phoneFeed.byTask : menuDef >= 0 && !columns[menuDef].channelId ? !!columns[menuDef].byTask : undefined}
+          onByTask={() => { toggleByTask(menu.colId); menu.trigger?.focus({ preventScroll: true }); setMenu(null); }}
           onSplit={() => { splitColumn(menu.colId); setMenu(null); }}
           canLeft={menuDef > 0} canRight={menuDef >= 0 && menuDef < columns.length - 1} onClose={() => setMenu(null)}
           onWidth={(px) => setWidth(menu.colId, px)}
