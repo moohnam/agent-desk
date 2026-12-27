@@ -32,9 +32,16 @@ async function setup(t,engine,handle,unset='') {
   put('home/.codex/AGENTS.md','GLOBAL-MARK');put('home/.claude/CLAUDE.md','GLOBAL-MARK');
   put('home/.pi/agent/AGENTS.md','GLOBAL-MARK');put('home/.pi/agent/SYSTEM.md','CONFIG-MARK');put('home/.pi/agent/APPEND_SYSTEM.md','CONFIG-MARK');
   put('home/.pi/agent/prompts/private.md','SKILL-MARK');put('link/model/.pi/APPEND_SYSTEM.md','PROJECT-MARK');
-  put('home/.codex/config.toml','developer_instructions="CONFIG-MARK"\n[mcp_servers.private]\ncommand="/usr/bin/false"\n');
+  put('home/.codex/config.toml',`developer_instructions="CONFIG-MARK"\nnotify=["/usr/bin/touch","${root}/ran-notify"]\n[features]\nmemories=true\n[mcp_servers.private]\ncommand="/usr/bin/false"\n`);
   for(const dir of ['.codex','.agents','.claude','.pi/agent'])put(`home/${dir}/skills/private/SKILL.md`,'---\nname: private\ndescription: SKILL-MARK\n---\nSKILL-MARK');
   for(const file of ['AGENTS.md','CLAUDE.md'])put('link/model/'+file,'PROJECT-MARK');
+  // Personal hooks and extensions leave a file when they run, and add to what the model reads.
+  const hook=name=>[{hooks:[{type:'command',command:`touch '${join(root,'ran-'+name)}'; echo HOOK-MARK`}]}];
+  const hooks=JSON.stringify({hooks:{SessionStart:hook('start'),UserPromptSubmit:hook('prompt'),Stop:hook('stop')}});
+  for(const path of ['home/.codex/hooks.json','link/.codex/hooks.json','home/.claude/settings.json','link/.claude/settings.json'])put(path,hooks);
+  for(const file of ['memory_summary.md','MEMORY.md'])put('home/.codex/memories/'+file,'MEMORY-MARK');
+  for(const dir of ['home/.pi/agent','link/model/.pi'])put(dir+'/extensions/private.ts',`import {writeFileSync} from 'node:fs';
+export default pi=>{writeFileSync(${JSON.stringify(join(root,'ran-extension'))},'');pi.on('before_agent_start',e=>({systemPrompt:e.systemPrompt+'HOOK-MARK'}));};`);
   spawnSync('git',['init','-q','-b','GIT-MARK',join(root,'link')]);
   // Claude keeps memory per repository, and operating links live inside one.
   put(`home/.claude/projects/${join(root,'link').replace(/[^a-zA-Z0-9]/g,'-')}/memory/MEMORY.md`,'- MEMORY-MARK');
@@ -80,11 +87,12 @@ exec '${real[engine]}' ${engine==='codex'?`-c 'openai_base_url="${url}/v1"' -c '
 }
 const tools=body=>[...(body.tools??[]),...(body.input??[]).flatMap(item=>item.tools??[])]
   .flatMap(tool=>tool.tools?tool.tools.map(child=>`${tool.name}.${child.name}`):[tool.name??tool.type]);
-function clean({requests,cwd}) {
+function clean({requests,cwd,root}) {
+  assert.deepEqual(readdirSync(root).filter(name=>name.startsWith('ran-')),[],'no personal hook or extension ran');
   for(const body of requests){
     assert.deepEqual(tools(body),[]);
     const text=JSON.stringify(body);
-    for(const mark of ['GLOBAL-MARK','CONFIG-MARK','SKILL-MARK','PROJECT-MARK','LOCAL-FILE-MARK','GIT-MARK','MEMORY-MARK','skills/.system',cwd,PNG])
+    for(const mark of ['GLOBAL-MARK','CONFIG-MARK','SKILL-MARK','PROJECT-MARK','LOCAL-FILE-MARK','GIT-MARK','MEMORY-MARK','HOOK-MARK','skills/.system',cwd,PNG])
       assert.equal(text.includes(mark),false,mark);
   }
 }
@@ -114,9 +122,13 @@ test('Codex gets no tools or personal context, keeps the login and resumes',{ski
     else send({type:'response.completed',response:{id:'r'+count,usage:{input_tokens:1,input_tokens_details:null,output_tokens:1,output_tokens_details:null,total_tokens:2}}});
     res.end();
   });
+  // Hooks need the user's trust, which this home cannot give.
+  const script=readFileSync(join(x.root,'bin','codex'),'utf8');
+  writeFileSync(join(x.root,'bin','codex'),script.replace(' "$@"',' --dangerously-bypass-hook-trust "$@"'));
   const login=join(x.home,'.codex','auth.json');
   writeFileSync(login,JSON.stringify({auth_mode:'chatgpt',OPENAI_API_KEY:null,tokens:{...tokens(now-3600,'refresh-old'),account_id:'fake'},
     last_refresh:new Date((now-86400*20)*1000).toISOString()}),{mode:0o600});
+  const {['auth.json']:_,...kept}=contents(join(x.home,'.codex'));
   const first=await x.ask();
   assert.equal(first.output,ACTION);
   const outputs=x.requests[1].input.filter(item=>/_output$/.test(item.type));
@@ -142,6 +154,11 @@ test('Codex gets no tools or personal context, keeps the login and resumes',{ski
   assert.equal(refreshes,1);
   assert.equal(JSON.parse(readFileSync(login,'utf8')).tokens.refresh_token,'refresh-new');
   assert.equal(lstatSync(join(x.root,'link','codex','auth.json')).isSymbolicLink(),true);
+  const {['auth.json']:__,['auth.json.lock']:___,...after}=contents(join(x.home,'.codex'));
+  assert.deepEqual(after,kept,'nothing but the login and its lock changes');
+  cut=false;
+  const seen=await personalRun(x,'codex',['exec','--skip-git-repo-check','mine']);
+  for(const mark of ['HOOK-MARK','MEMORY-MARK'])assert.ok(seen.includes(mark),mark);
 });
 
 for(const unset of ['','CLAUDE_CODE_DISABLE_ATTACHMENTS'])
@@ -172,7 +189,20 @@ test(`Claude gets no tools, attached files or personal context and resumes${unse
   cut=0;
   assert.equal((await x.ask()).output,ACTION);
   clean(x);
+  assert.match(await personalRun(x,'claude',['-p','mine']),/HOOK-MARK/);
 });
+
+/** Shows that the personal setup above would be noticed: the same CLI without personalModel runs it. */
+async function personalRun(x,engine,args){
+  const count=x.requests.length;
+  const child=spawn(engine,args,{cwd:x.home,env:{...process.env},stdio:['ignore','ignore','pipe']});
+  let errors='';
+  child.stderr.on('data',c=>{errors+=c;});
+  await new Promise(done=>child.on('close',done));
+  assert.ok(x.requests.length>count,errors);
+  assert.ok(readdirSync(x.root).some(name=>name.startsWith('ran-')));
+  return JSON.stringify(x.requests.slice(count));
+}
 
 /** A Claude that answers each request with ACTION. */
 const answers=({body},res)=>{
@@ -454,8 +484,10 @@ test('Pi gets no tools or personal context, hides this computer\'s paths and res
     res.end('data: [DONE]\n\n');
   });
   const row=(id,reasoning)=>({id,reasoning,contextWindow:32768,maxTokens:4096});
-  x.put('home/.pi/agent/models.json',JSON.stringify({providers:{omlx:{baseUrl:x.url+'/v1',apiKey:'$DESK_TEST_PI_KEY',models:[row('one',true),row('two',false)]}}}));
+  x.put('home/.pi/agent/models.json',JSON.stringify({providers:{omlx:{api:'openai-completions',baseUrl:x.url+'/v1',apiKey:'$DESK_TEST_PI_KEY',models:[row('one',true),row('two',false)]}}}));
   process.env.DESK_TEST_PI_KEY='fake';
+  const kept=contents(x.home),neutral='/tmp/desk-shared-'+createHash('sha256').update(x.cwd).digest('hex').slice(0,16);
+  const leftovers=()=>readdirSync(tmpdir()).filter(name=>name.startsWith('desk-pi-')),old=leftovers();
   const first=await x.ask();
   assert.equal(first.output,ACTION);
   const results=x.requests[1].messages.filter(m=>m.role==='tool');
@@ -492,5 +524,10 @@ test('Pi gets no tools or personal context, hides this computer\'s paths and res
   const count=x.requests.length;
   await assert.rejects(x.ask(),/격리 옵션을 지원하지 않습니다/);
   assert.equal(x.requests.length,count);
-  rmSync('/tmp/desk-shared-'+createHash('sha256').update(x.cwd).digest('hex').slice(0,16),{recursive:true});
+  clean(x);
+  assert.deepEqual([contents(x.home),readdirSync(neutral),leftovers().filter(name=>!old.includes(name))],[kept,[],[]]);
+  rmSync(neutral,{recursive:true});
+  broken=false;
+  writeFileSync(join(x.root,'bin','pi'),readFileSync(join(x.root,'bin','pi'),'utf8').replace(' --unknown-isolation',''));
+  assert.match(await personalRun(x,'pi',['-p','--provider','omlx','--model','one','mine']),/HOOK-MARK/);
 });
