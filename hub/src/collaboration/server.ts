@@ -43,6 +43,8 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
       case 'register':return registerProject(s,registration,a.id,b);
       case 'projects':return s.projects(a);
       case 'state':return s.state(a,p,b.thread,b.after);
+      case 'sync':return s.sync(a,b.tag);
+      case 'thread':return s.thread(a,p,b.thread,b.after);
       case 'createInvite':owner();return invites.create(p);
       case 'listRequests':owner();return invites.list(p);
       case 'decideRequest':return invites.decide(a,p,b.id,b.role,owner);

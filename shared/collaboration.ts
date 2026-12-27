@@ -77,6 +77,22 @@ export interface ProjectState {
   entries:RecordEntry[];
 }
 
+/** Epoch ms, null when written before the server kept times. A record's is when it was recorded, a request's when it was sent. */
+type Timed = { at:number|null };
+export type TimedEntry = RecordEntry & Timed;
+/** `rev` grows with every record or request change of this thread; `updated` is the time of the last one. */
+export type SyncThread = SharedThread & Timed & { updated:number|null; rev:number };
+export interface SyncProject extends Timed {
+  id:string;
+  name:string;
+  role:MemberRole;
+  members:ProjectMember[];
+  threads:SyncThread[];
+}
+/** Only `tag` when nothing the member can see changed since that tag. */
+export interface SyncResult { tag:string; me?:string; projects?:SyncProject[] }
+export interface ThreadPage { rev:number; turns:(SharedTurn & Timed)[]; entries:TimedEntry[]; more:boolean }
+
 // Only an explicit leading tag in the current user's submission can grant a write turn.
 // Never scan a model response, the context, quoted material or a draft.
 export function writeRequested(input:string) {

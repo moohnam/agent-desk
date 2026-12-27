@@ -4,7 +4,8 @@ import { HttpError } from '../errors.ts';
 import { checkInputSize } from '../../../shared/input-limits.ts';
 import { inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
 import { audience, canRead, installAccess, requireAccess, threadList } from './thread-access.ts';
-import { atomic, head, installQueue, requireTurn, stop, type Row } from './queue.ts';
+import { atomic, head, installQueue, requireTurn, stop, turn, type Row } from './queue.ts';
+import { installSync, syncProjects, threadPage } from './sync.ts';
 import { directoryPage, readSource, saveSource, files, projectRoot } from './source.ts';
 
 export interface Actor { id:string; device:string }
@@ -15,10 +16,6 @@ export function field(value:unknown,max=160) {
 }
 function conflict(message:string):never {throw new HttpError(409,message);}
 function denied():never {throw new HttpError(403,'해당 작업의 권한이 없습니다');}
-function turn(row:Row):SharedTurn {
-  const {seq,project,thread,author,engine,text,state}=row;
-  return {seq,project,thread,author,engine,text,state,takeover:row.takeover??undefined,write:!!row.writing,reference:row.reference?JSON.parse(row.reference):undefined};
-}
 
 export class Collaboration {
   readonly db:DatabaseSync;
@@ -34,6 +31,7 @@ export class Collaboration {
     `);
     installQueue(db);
     installAccess(db);
+    installSync(db);
     atomic(db,()=>{
       db.exec(`CREATE TABLE IF NOT EXISTS thread_numbers(
         thread TEXT PRIMARY KEY,project TEXT NOT NULL,number INTEGER NOT NULL,
@@ -128,9 +126,11 @@ export class Collaboration {
       const list=audience(this.db,project,actor.id,visibility,users);
       this.db.prepare('INSERT INTO threads VALUES(?,?,?,?)').run(id,project,field(title),parent??null);
       this.numberThread(id,project);
+      const now=Date.now();
+      this.db.prepare('INSERT INTO thread_meta(thread,at,updated) VALUES(?,?,?)').run(id,now,now);
       this.db.prepare('INSERT INTO thread_access(thread,creator,visibility,users) VALUES(?,?,?,?)').run(id,actor.id,visibility,list);
-      if(parent)this.db.prepare(`INSERT INTO timeline(project,thread,seq,author,kind,text,reference)
-        SELECT project,?,seq,author,kind,text,reference FROM timeline WHERE project=? AND thread=? ORDER BY id`).run(id,project,parent);
+      if(parent)this.db.prepare(`INSERT INTO timeline(project,thread,seq,author,kind,text,reference,at)
+        SELECT project,?,seq,author,kind,text,reference,at FROM timeline WHERE project=? AND thread=? ORDER BY id`).run(id,project,parent);
       return id;
     });
   }
@@ -155,6 +155,12 @@ export class Collaboration {
       turns:!thread?[]:(this.db.prepare('SELECT * FROM turns WHERE project=? AND thread=? ORDER BY seq').all(project,thread) as unknown as Row[]).map(turn),
       entries:thread?this.records(project,thread,after):[]};
   }
+  /** What the actor can read across projects, to find changed threads without reading them. */
+  sync(actor:Actor,known?:unknown) {return syncProjects(this.db,actor.id,known);}
+  thread(actor:Actor,project:string,id:string,after?:unknown) {
+    this.member(project,actor.id);
+    return threadPage(this.db,project,id,actor.id,after);
+  }
   file(actor:Actor,project:string,path:string) {
     this.member(project,actor.id);
     return readSource(this.root(project),path);
@@ -168,8 +174,8 @@ export class Collaboration {
     return files(this.root(project));
   }
   private record(r:Row,kind:RecordEntry['kind'],text:string,ref?:LineReference){
-    return Number(this.db.prepare('INSERT INTO timeline(project,thread,seq,author,kind,text,reference) VALUES(?,?,?,?,?,?,?)')
-      .run(r.project,r.thread,r.seq,r.author,kind,text,ref?JSON.stringify(ref):null).lastInsertRowid);
+    return Number(this.db.prepare('INSERT INTO timeline(project,thread,seq,author,kind,text,reference,at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(r.project,r.thread,r.seq,r.author,kind,text,ref?JSON.stringify(ref):null,Date.now()).lastInsertRowid);
   }
   submit(a:Actor,p:string,input:TurnInput) {
     return atomic(this.db,()=>{
@@ -195,9 +201,9 @@ export class Collaboration {
         stop(this.db,current.seq);
         this.audit(p,a.id,current.author,'takeover '+current.seq);
       }
-      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch,takeover)
-        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
-          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch,takeover??null) as unknown as Row;
+      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch,takeover,at)
+        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
+          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch,takeover??null,Date.now()) as unknown as Row;
       return turn(row);
     });
   }

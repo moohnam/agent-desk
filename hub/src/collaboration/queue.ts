@@ -1,10 +1,15 @@
 import type {DatabaseSync} from 'node:sqlite';
-import type {RunState} from '../../../shared/collaboration.ts';
+import type {RunState,SharedTurn} from '../../../shared/collaboration.ts';
 import {HttpError} from '../errors.ts';
 
 export interface Row {
   takeover:number|null; payload:string; seq:number; project:string; thread:string; author:string; device:string; engine:'codex'|'claude';
   text:string; writing:number; state:RunState; reference:string|null; epoch:number; lease:string|null;
+}
+
+export function turn(row:Row):SharedTurn {
+  const {seq,project,thread,author,engine,text,state}=row;
+  return {seq,project,thread,author,engine,text,state,takeover:row.takeover??undefined,write:!!row.writing,reference:row.reference?JSON.parse(row.reference):undefined};
 }
 
 export function atomic<T>(db:DatabaseSync, work:()=>T):T {
