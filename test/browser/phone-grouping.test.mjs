@@ -119,7 +119,23 @@ test('the phone menu fits narrow screens and leaves the PC columns alone', { tim
       if (grouped) await toggle(page);
       await count(page, grouped ? '10' : '400');
       const [title, size, more] = await Promise.all(['h2', '.count', '.phone-feed-action'].map(s => box(page, `[data-col="phone"] .feed-head ${s}`)));
-      assert.ok(title.width > 20 && title.right <= size.left && size.right <= more.left && more.right <= 320, JSON.stringify({ title, size, more }));
+      // Every character of the title shows, whatever the font's width (CI has no Korean font).
+      const cut = await page.$eval('[data-col="phone"] .feed-head h2', h2 => {
+        const walk = document.createTreeWalker(h2, NodeFilter.SHOW_TEXT), out = [];
+        for (let n; (n = walk.nextNode());) for (let i = 0; i < n.length; i++) {
+          const range = document.createRange(); range.setStart(n, i); range.setEnd(n, i + 1);
+          const r = range.getBoundingClientRect();
+          for (let e = n.parentElement; ; e = e.parentElement) {
+            const b = e.getBoundingClientRect();
+            // Letter spacing may leave a pixel outside; a hidden character is cut by far more, or wrapped below.
+            if (getComputedStyle(e).overflow !== 'visible' && (r.left < b.left - 1 || r.right > b.right + 1 || r.top >= b.bottom || r.bottom <= b.top)) { out.push(n.data[i]); break; }
+            if (e === h2) break;
+          }
+        }
+        return { text: h2.textContent, out };
+      });
+      assert.deepEqual(cut, { text: '전체', out: [] });
+      assert.ok(title.width > 0 && title.right <= size.left && size.right <= more.left && more.right <= 320, JSON.stringify({ title, size, more }));
       assert.ok(more.width >= 44 && more.height >= 44, JSON.stringify(more));
     }
     await page.tap(MORE); await page.waitForSelector(ITEM);
