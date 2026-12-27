@@ -45,7 +45,7 @@ async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal) {
   // Codex writes refreshed tokens through the link, so both homes keep one login.
   const now=lstatSync(link,{throwIfNoEntry:false});
   if(now&&!now.isSymbolicLink())
-    throw new LocalProblem(`공유 요청용 로그인 연결이 일반 파일로 바뀌었습니다. 새 로그인 정보일 수 있어 지우지 않았습니다. 확인한 뒤 다른 곳으로 옮기세요: ${link}`);
+    throw new LocalProblem(`공유 요청용 로그인 연결이 일반 파일로 바뀌었습니다. 새 로그인 정보일 수 있어 지우지 않았습니다. 확인한 뒤 다른 곳으로 옮기고, 옮긴 뒤 Codex 로그인이 풀려 있으면 다시 로그인하세요: ${link}`);
   if(!now||readlinkSync(link)!==login){
     rmSync(link,{force:true});
     try{symlinkSync(login,link);}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
@@ -64,6 +64,10 @@ async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal) {
   renameSync(temp,file);
   return {env:isolated,login,args:['-c','model_catalog_json='+JSON.stringify(file)]};
 }
+
+export const escapeSigils=(input:string)=>input.replace(/[@$]/g,c=>c==='@'?'\\u0040':'\\u0024');
+// Goes through escapeSigils too, so it names the characters instead of showing them.
+const SIGIL_NOTE='입력에서 \\u0040은 골뱅이(at sign), \\u0024는 달러 기호(dollar sign) 문자입니다. 답변, 파일 내용, 명령에는 이 표기 대신 원래 문자를 쓰세요.';
 
 export function personalModel(cwd:string):RunModel {
   return async(engine,native,input,signal)=>{
@@ -88,8 +92,7 @@ export function personalModel(cwd:string):RunModel {
     }
     // CLIs give @ and $ a meaning of their own. Everything members or the server
     // supply is JSON, where the escaped form is the same value.
-    const plain=input.replace(/[@$]/g,c=>c==='@'?'\\u0040':'\\u0024');
-    try{return await run(engine,args,cwd,env,native,plain,signal);}
+    try{return await run(engine,args,cwd,env,native,escapeSigils(input),signal);}
     catch(e){
       if(login&&!existsSync(login))
         throw new LocalProblem('Codex 로그인 파일이 없습니다. 키체인에 저장한 로그인은 공유 요청에 쓸 수 없으니 파일에 저장하는 방식으로 로그인하세요.');
@@ -117,7 +120,7 @@ function run(engine:CollaborationEngine,args:string[],cwd:string,env:NodeJS.Proc
       try{
         if(overflow||signal.aborted)throw Error('개인 모델 실행 실패');
         if(code!==0)throw new LocalProblem(/unknown (feature|configuration|option)|unexpected argument/i.test(errors)
-          ?`설치된 ${name} 버전이 공유 요청에 필요한 격리 옵션을 지원하지 않습니다. ${name}를 업데이트하세요.`
+          ?`설치된 ${name} 버전이 공유 요청에 필요한 격리 옵션을 지원하지 않습니다. 지원하는 ${name} 버전을 확인하세요.`
           :`${name} 실행에 실패했습니다. 터미널에서 ${name} 로그인과 사용 한도를 확인하세요.`);
         let id=native,answer='';
         if(engine==='codex'){
@@ -148,6 +151,7 @@ export function prompt(c:Claim) {
     '개인 PC의 파일, 도구, 셸은 사용하지 마세요. 작업공간 도구를 요청할 때는 JSON 객체 하나만 출력하세요.',
     '{"action":"files"}로 현재 폴더를 조회하세요. 하위 폴더는 folder에 상대 경로를, 다음 페이지는 같은 folder와 after에 next 값을 지정하세요. 파일 읽기는 {"action":"source","path":"상대경로"}',
     c.turn.write?'편집은 먼저 파일을 읽고 {"action":"edit","path":"상대경로","revision":"읽은 버전","text":"파일 전체"}를 사용하세요. 새 파일 버전은 new입니다. 검증은 {"action":"command","command":"명령"}입니다. 명령은 매번 독립된 임시 사본에서 실행됩니다.':'읽기 전용입니다.',
+    SIGIL_NOTE,
     '완료하면 일반 문장으로 답하세요. 최종 답변과 파일 변경은 멤버에게 공개됩니다.',
     JSON.stringify({publicHistory,inheritedRequests:inherited,currentRequest:c.turn})
   ].join('\n');
