@@ -71,6 +71,31 @@ test('역할, 멤버와 공개 범위 변경도 변경 확인에 나타난다',t
   assert.equal(changed('멤버').members.length,1);
 });
 
+test('쓰기 권한을 잃을 때마다 내 writeEpoch가 오르고 실행 중인 읽기 요청은 유지된다',t=>{
+  const {s,p,thread}=fixture(t);
+  const mine=()=>s.sync(b).projects![0];
+  const first=mine().writeEpoch;
+  const {seq}=send(s,b,p,thread);
+  const {lease}=s.claim(b,p,thread,0,seq)!;
+  const {tag}=s.sync(b);
+  s.change(a,p,b.id,'','Viewer');
+  s.change(a,p,b.id,'','Editor');
+  // The role is the same as before, so only this tells a hub that was away.
+  assert.equal(mine().role,'Editor');
+  assert.equal(mine().writeEpoch,first+1);
+  assert.ok(s.sync(b,tag).projects);
+  s.finish(b,seq,lease,'계속 실행');
+  s.change(a,p,b.id,'',null);
+  s.change(a,p,b.id,'준호','Editor');
+  assert.equal(mine().writeEpoch,first+2);
+  s.change(a,p,b.id,'','Owner');
+  assert.equal(mine().writeEpoch,first+2);
+  // Another member's changes stay theirs.
+  s.change(b,p,a.id,'','Viewer');
+  assert.equal(mine().writeEpoch,first+2);
+  assert.ok(mine().members.every(m=>!('writeEpoch' in m)));
+});
+
 test('볼 수 없는 스레드와 프로젝트는 변경 확인에 흔적을 남기지 않는다',t=>{
   const {s,p,thread,dir}=fixture(t);
   s.change(a,p,'c','서연','Viewer');

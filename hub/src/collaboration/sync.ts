@@ -35,6 +35,8 @@ export function syncProjects(db:DatabaseSync,user:string,known?:unknown):SyncRes
   const projects=rows.map(({id,name,role})=>({id,name,role,
     // Creating a project always records its owner first.
     at:db.prepare('SELECT at FROM changes WHERE project=? ORDER BY id LIMIT 1').get(id)?.at??null,
+    // `members.epoch` moves only when someone joins again; changing it with the role would end running requests.
+    writeEpoch:Number(db.prepare("SELECT count(*) AS n FROM changes WHERE project=? AND subject=? AND action IN ('Viewer','revoked')").get(id,user)!.n),
     members:db.prepare('SELECT user AS id,name,role FROM members WHERE project=? AND role IS NOT NULL ORDER BY rowid')
       .all(id) as unknown as ProjectMember[],
     threads:[...threadList(db,String(id)).values()].filter(t=>canRead(t,user)).map(({readers,...thread})=>{

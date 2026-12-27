@@ -86,6 +86,8 @@ export interface SyncProject extends Timed {
   id:string;
   name:string;
   role:MemberRole;
+  /** Grows each time the reader loses the right to write here, so a remembered choice to write can be dropped. */
+  writeEpoch:number;
   members:ProjectMember[];
   threads:SyncThread[];
 }

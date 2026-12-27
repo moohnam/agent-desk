@@ -57,18 +57,23 @@ export function readSource(root:string,path:string) {
     return {text,revision:createHash('sha256').update(data).digest('hex'),mode:st.mode&0o777};
   }finally{closeSync(fd);}
 }
+/** The one changed block between two versions, as shown before an edit and recorded after it. */
+export function changedLines(path:string,before:string,after:string){
+  const old=before.split('\n'),next=after.split('\n');
+  let first=0,end=0;
+  while(first<Math.min(old.length,next.length)&&old[first]===next[first])first++;
+  while(end<Math.min(old.length,next.length)-first&&old[old.length-end-1]===next[next.length-end-1])end++;
+  return {line:Math.min(first+1,next.length),
+    diff:[`@@ ${path}:${first+1} @@`,...old.slice(first,old.length-end).map(s=>'-'+s),...next.slice(first,next.length-end).map(s=>'+'+s)].join('\n')};
+}
 export function saveSource(root:string,path:string,revision:string,text:string){
   if(typeof text!=='string'||Buffer.byteLength(text)>limit||text.includes('\0')||Buffer.from(text).toString()!==text)
     throw new HttpError(400,'256 KiB 이하의 UTF-8 텍스트가 필요합니다');
   const source=readSource(root,path);
   if(revision!==source.revision)throw new HttpError(409,'파일이 변경되었습니다. 다시 읽어 주세요');
   const dest=target(root,path),temp=join(dirname(dest),'.edit-'+randomUUID());
-  const old=source.text.split('\n'),next=text.split('\n');
-  let first=0,end=0;
-  while(first<Math.min(old.length,next.length)&&old[first]===next[first])first++;
-  while(end<Math.min(old.length,next.length)-first&&old[old.length-end-1]===next[next.length-end-1])end++;
-  const diff=[`@@ ${path}:${first+1} @@`,...old.slice(first,old.length-end).map(s=>'-'+s),...next.slice(first,next.length-end).map(s=>'+'+s)].join('\n');
+  const {diff,line}=changedLines(path,source.text,text);
   writeFileSync(temp,text,{flag:'wx',mode:source.mode});
   try{renameSync(temp,dest);}catch(e){unlinkSync(temp);throw e;}
-  return {diff,reference:{path,line:Math.min(first+1,next.length),revision:createHash('sha256').update(text).digest('hex')}};
+  return {diff,reference:{path,line,revision:createHash('sha256').update(text).digest('hex')}};
 }
