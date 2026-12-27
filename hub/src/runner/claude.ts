@@ -546,8 +546,12 @@ export const startClaude: StartEngine = (opts) => {
   };
   let selectedChoice = opts.model, selectedEffort = opts.effort;
   const validateModel = async (choice?: ModelName, effort?: Effort) => {
-    const catalog = await runnerModelCatalogs.read('claude');
-    const problem = catalogProblem('claude',choice,effort,catalog);
+    // Nothing to check: the list is only kept up to date.
+    if (!choice && !effort) { void runnerModelCatalogs.read('claude'); return undefined; }
+    let catalog = await runnerModelCatalogs.current('claude');
+    let problem = catalogProblem('claude',choice,effort,catalog);
+    // A model released since the list was read is only in the new one.
+    if (problem) { catalog = await runnerModelCatalogs.read('claude'); problem = catalogProblem('claude',choice,effort,catalog); }
     if (problem) throw new Error(problem);
     return catalogEffort(catalog,choice,effort);
   };
