@@ -150,7 +150,12 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   const agyFile={...approval,id:'agy-file',tool_name:'edit_file',input:{Path:'/work/notes.txt'},permission:{
     version:1,engine:'agy',method:'agy.edit_file',kind:'file',lifetime:'once',supported:true,targets:[{path:'/work/notes.txt',action:'write'}]}};
   pushApproval(agyFile);pushCard(agyFile);
-  await clickText('.queue-row .permission-approval button','Whitelist 추가');
+  // An icon button: the tooltip and the accessible name both say what it does, and it lines up with its neighbours.
+  const addRule='.queue-row .permission-approval button[aria-label="Whitelist에 추가"]';
+  await page.waitForSelector(addRule+':enabled');
+  assert.deepEqual(await page.$eval(addRule,e=>[e.title,e.textContent,!!e.querySelector('svg.lucide-shield-plus')]),['Whitelist에 추가','',true]);
+  assert.ok(await page.$eval('.queue-row',row=>{const mid=e=>{const r=e.getBoundingClientRect();return r.top+r.height/2};return Math.abs(mid(row.querySelector('.permission-approval button'))-mid(row.querySelector('.yes')))<=1}));
+  await page.click(addRule);
   await page.waitForSelector('.permission-editor');
   assert.match(await page.$eval('.permission-panel',el=>el.textContent),/#auto에서는 규칙을 저장하고 이번 요청만 허가/);
   assert.match(await page.$eval('.permission-required',el=>el.textContent),/notes[.]txt · 생성·수정/);
@@ -289,7 +294,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await page.click('[aria-label="Whitelist 닫기"]');await clickText('[aria-modal=true] button','버리고 이동');await page.waitForSelector('.permission-panel',{hidden:true});
   // The consent payload stays pinned even if SSE removes the approval before receipt recovery.
   const combined={...mcpApproval,id:'combined-consent'};pushApproval(combined);pushCard(combined);
-  await clickText('.queue-row .permission-approval button','Whitelist');await page.waitForSelector('.permission-editor');
+  await page.waitForSelector(addRule+':enabled');await page.click(addRule);await page.waitForSelector('.permission-editor');
   await page.waitForSelector('.permission-required input[type=checkbox]');
   assert.match(await page.$eval('.permission-consent-scope',e=>e.textContent),/좁게 정해도 서버 전체가 허가됩니다/);
   assert.equal(await page.$eval('.permission-editor label input',e=>e.disabled),true,'the tool comes from the request');

@@ -25,10 +25,18 @@
 .permission-approval { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .permission-approval-note { overflow-wrap: anywhere; }
 .queue-row .acts { flex-wrap: wrap; }
-.queue-row .permission-approval { flex: 1 1 100%; justify-content: flex-end; }
+.queue-row .permission-approval { justify-content: flex-end; }
+/* An explanation needs its own line; the icon alone sits beside the decision buttons. */
+.queue-row .permission-approval:has(.permission-approval-note) { flex: 1 1 100%; }
 .queue-row.compact .permission-approval-note { max-width: 280px; }
+/* Beside the title an explanation would squeeze it out, so the whole action row moves below. */
+.queue-row.compact:has(.permission-approval-note) .acts { grid-column: 1 / -1; grid-row: 2; }
+/* The icon button is as tall as the text buttons next to it. */
+.approve-actions .permission-approval .btn:has(> svg.lucide:only-child) { padding: 6px 7px; }
+.queue-row.compact .permission-approval .btn:has(> svg.lucide:only-child) { padding: 4px 5px; }
 
 .permission-consent-scope { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
 .permission-consent-scope p { margin: 4px 0; }
 /* The card containers restyle every button; keep the way to stop asking visible. */
 .permission-approval .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+@media (hover: none) and (pointer: coarse) { .permission-approval .btn { min-width: 36px; justify-content: center; } }
