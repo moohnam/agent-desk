@@ -558,7 +558,7 @@ agy에서 `#auto`는 안전한 작업을 자동 허용하고 필요할 때 확�
 @agent-desk:/Users/me/src/agent-desk #codex #high 검색 컬럼에 날짜 필터를 추가해줘
 @agent-desk #auto 린트 오류를 모두 고쳐줘
 @agent-desk#2 #now 테스트는 건너뛰고 빌드만 확인해
-@agent-desk #fork 같은 내용을 다른 방식으로 구현해봐
+@agent-desk#2 #fork 같은 내용을 다른 방식으로 구현해봐
 @agent-desk #new #review 최근 변경을 리뷰해줘   # review라는 데스크 스킬이 있을 때
 ```
 
