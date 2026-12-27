@@ -19,7 +19,7 @@ import {createHttpServer} from '../../hub/src/http.ts';
 import {Hub} from '../../hub/src/hub.ts';
 import {controlRequest,hubBlockers,registerRuntimeControl} from '../../hub/src/runtime-control.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
-import type {CatalogModel} from '../../shared/model-catalog.ts';
+import type {CatalogModel,ModelCatalogs} from '../../shared/model-catalog.ts';
 import type {RunnerToHub} from '../../shared/protocol.ts';
 import {publicKey as fingerprint} from '../../hub/src/ssh-signature.ts';
 
@@ -33,6 +33,14 @@ async function until(done:()=>unknown){
 }
 const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):e.isFile()?[join(dir,e.name)]:[]);
 
+/** Only these engines are on this computer; each one fails at once, without a model. */
+function bins(t:TestContext,...names:string[]){
+  const bin=realpathSync(mkdtempSync('/tmp/desk-gw-bin-')),{PATH,PI_BIN}=process.env;
+  for(const name of names)writeFileSync(join(bin,name),'#!/bin/sh\nexit 1\n',{mode:0o755});
+  process.env.PATH=bin+':/usr/bin:/bin';delete process.env.PI_BIN;
+  t.after(()=>{process.env.PATH=PATH;if(PI_BIN!==undefined)process.env.PI_BIN=PI_BIN;rmSync(bin,{recursive:true,force:true});});
+  return bin;
+}
 async function fixture(t:TestContext){
   const dir=realpathSync(mkdtempSync('/tmp/desk-gw-'));
   const data=join(dir,'data'),far=join(dir,'far'),root=join(far,'project'),socket=join(dir,'rpc');
@@ -205,11 +213,7 @@ test('이 컴퓨터의 화면만 공유 요청을 중단할 수 있다',{timeout
 });
 
 test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서버에 알리지 않는다',{timeout:60_000},async t=>{
-  // The engines of this computer: each one fails at once, without a model.
-  const bin=realpathSync(mkdtempSync('/tmp/desk-gw-bin-')),{PATH,PI_BIN}=process.env;
-  for(const name of ['codex','claude','pi'])writeFileSync(join(bin,name),'#!/bin/sh\nexit 1\n',{mode:0o755});
-  process.env.PATH=bin+':/usr/bin:/bin';delete process.env.PI_BIN;
-  t.after(()=>{process.env.PATH=PATH;if(PI_BIN!==undefined)process.env.PI_BIN=PI_BIN;rmSync(bin,{recursive:true,force:true});});
+  bins(t,'codex','claude','pi');
   const f=await fixture(t),model='omlx/minji-private-model';
   const read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
   const engines=async()=>(await f.http('/api/collaboration/'+f.id,{method:'POST',body:{action:'engines'}})).json;
@@ -338,6 +342,7 @@ test('오류 응답을 만들다 실패한 요청도 그 요청만 끝난다',{t
 });
 
 test('모델 목록이 없는 동안 다시 보낸 요청은 다른 요청이라고 하지 않고 기다리게 한다',{timeout:60_000},async t=>{
+  bins(t,'claude','codex');
   const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
   const hello=(listed:boolean)=>f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex'],close:true,modelCatalogs:listed?{
     claude:{engine:'claude',...read,models:[{id:'opus-1',label:'Opus',aliases:['opus'],efforts:['low']},{id:'claude-nova-1',label:'Nova',efforts:['low']}]},
@@ -373,6 +378,39 @@ test('모델 목록이 없는 동안 다시 보낸 요청은 다른 요청이라
   assert.deepEqual(count(),[Number(were[0])+1,were[1]]);
   // Another request is refused as before.
   for(const other of [{text:'#nova 일'},{text:'#opus 다른 일'},{text:'일'}])assert.equal((await post(reply,other,'operation-0')).status,409);
+});
+
+test('다시 보낸 요청의 태그는 설치된 엔진의 목록만 기다려 확인한다',{timeout:60_000},async t=>{
+  const bin=bins(t,'claude','codex'),f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const lists={claude:{engine:'claude',...read,models:['opus-1','opus-2','claude-nova-1'].map(id=>({id,label:id,efforts:['low']}))},
+    codex:{engine:'codex',...read,models:[{id:'gpt-1',label:'GPT',efforts:['low']}]}} as const;
+  const hello=(...engines:('claude'|'codex')[])=>f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines,close:true,
+    modelCatalogs:Object.fromEntries(engines.map(e=>[e,lists[e]])) as unknown as ModelCatalogs}});
+  hello('claude','codex');
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const post=(body:object,operation:string)=>f.http(`${f.base}/tasks/${f.thread}/messages`,{method:'POST',headers:{'x-desk-operation-id':operation},body:{engine:'claude',shown_write:false,...body}});
+  const nova={text:'#nova 일'},gpt={text:'#gpt-1 일'},exact={model:'opus-1',text:'#123 이슈'};
+  const written={text:'#write 일',effort:'low',shown_write:true};
+  const first=[];
+  for(const [i,body] of [nova,gpt,exact,written].entries()){
+    const sent=await post(body,'operation-'+i);
+    assert.equal(sent.status,200,sent.text);
+    first.push(sent.json);
+  }
+  // Either engine's list may be the one that has the tag.
+  hello('codex');
+  assert.equal((await post(nova,'operation-0')).status,503);
+  // `#write` is not a model's tag, so another choice after it is another request.
+  assert.equal((await post({...written,effort:undefined},'operation-3')).status,409);
+  assert.deepEqual((await post(gpt,'operation-1')).json,first[1]);
+  hello('claude');
+  assert.equal((await post(gpt,'operation-1')).status,503);
+  assert.deepEqual((await post(nova,'operation-0')).json,first[0]);
+  // Without Codex there is no list to wait for, so another model is another request.
+  rmSync(join(bin,'codex'));
+  assert.deepEqual((await post(exact,'operation-2')).json,first[2]);
+  assert.equal((await post({...exact,model:'opus-2'},'operation-2')).status,409);
 });
 
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{

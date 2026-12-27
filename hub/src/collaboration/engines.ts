@@ -13,7 +13,8 @@ export const engineBin=(engine:CollaborationEngine)=>engine==='pi'?process.env.P
 export const defaultModel=(engine:CollaborationEngine)=>
   (engine==='codex'?process.env.DESK_CODEX_MODEL:engine==='claude'?process.env.DESK_CLAUDE_MODEL:undefined)||undefined;
 
-function installed(bin:string){
+export function installed(engine:CollaborationEngine){
+  const bin=engineBin(engine);
   return (bin.includes('/')?[bin]:(process.env.PATH??'').split(':').filter(Boolean).map(dir=>join(dir,bin))).some(file=>{
     try{accessSync(file,constants.X_OK);return statSync(file).isFile();}catch{return false;}
   });
@@ -30,7 +31,7 @@ export function sharedEngines(catalogs:ModelCatalogs,engineChoice:boolean):Share
   return ENGINES.map(engine=>{
     const {models=[],updatedAt,error}=catalogs[engine]??{},local=engine==='pi',name=engineName(engine);
     const picked=find(models,defaultModel(engine));
-    const reason=!installed(engineBin(engine))?`이 컴퓨터에 ${name}가 설치되어 있지 않습니다`
+    const reason=!installed(engine)?`이 컴퓨터에 ${name}가 설치되어 있지 않습니다`
       :local&&!engineChoice?'공유 서버를 업데이트하면 쓸 수 있습니다'
       :local&&!models.length?error??(updatedAt?'등록한 로컬 모델이 없습니다':'모델 목록을 확인하고 있습니다'):undefined;
     return {engine,label:ENGINE_INFO[engine].label,available:!reason,...(reason&&{reason}),modelShared:!local,
