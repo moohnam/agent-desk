@@ -221,6 +221,20 @@ test('unconfirmed cleanup never blocks unrelated polls or settles another proces
   assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=3').get()?.settled,0);
 });
 
+/** A real link's timer step, with the SSH tunnel and the server's answers replaced. */
+function connectedLink(t:TestContext,links:CollaborationLinks,runner:PersonalRunner,rpc:(r:Record<string,unknown>)=>Promise<unknown>){
+  const inside=links as unknown as {db:DatabaseSync;root:string;links:Map<string,any>};
+  const key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI'+'A'.repeat(43);
+  inside.db.prepare('INSERT INTO collaboration_links VALUES(?,?,?,?,?,1)').run('one','demo','00000000-0000-0000-0000-000000000000',4450,key);
+  const again=new CollaborationLinks(inside.db,inside.root) as unknown as typeof inside;
+  t.after(()=>(again as unknown as CollaborationLinks).close());
+  const link=again.links.get('one');
+  again.links.delete('one');inside.links.set('one',link);
+  t.mock.method(link.tunnel,'open',async()=>{await rpc({action:'connect'});});
+  link.client={runner,ui:rpc};
+  return ()=>link.tick() as Promise<void>;
+}
+
 test('an update waits for shared turns and approvals but not for polling or an unreachable server',async t=>{
   const {db,s,p,thread,input}=fixture(t);
   const root=mkdtempSync(join(tmpdir(),'desk-shared-update-')),socket=join(root,'ctl.sock');
@@ -230,6 +244,8 @@ test('an update waits for shared turns and approvals but not for polling or an u
   let model=Promise.withResolvers<{native:string;output:string}>();
   const rpc=async(r:Record<string,unknown>)=>{
     if(!online)throw new HttpError(502,'offline');
+    if(r.action==='connect')return;
+    if(r.action==='catalog')return {projects:[]};
     if(r.action==='pending'){await polling?.promise;return s.state(a,p).turns.filter(t=>['queued','running','stopping'].includes(t.state));}
     if(r.action==='claim')return s.claim(a,p,thread,0,Number(r.seq),String(r.attempt));
     if(r.action==='check')return s.active(a,Number(r.seq),String(r.lease));
@@ -238,7 +254,7 @@ test('an update waits for shared turns and approvals but not for polling or an u
   };
   const runner=new PersonalRunner(db,rpc,()=>{calls++;return model.promise;});
   const links=new CollaborationLinks(new DatabaseSync(':memory:'),root);
-  (links as unknown as {links:Map<string,unknown>}).links.set('one',{blockers:()=>runner.blockers(),close(){}});
+  const tick=connectedLink(t,links,runner,rpc);
   const store=new Store(':memory:');
   const hub=new Hub(store,{skills:new SkillStore(join(root,'skills')),runner:()=>({connected:true,id:'test',engines:new Set(),has:()=>false,handle(){}})});
   hub.sharedTurnBlockers=()=>links.blockers();
@@ -270,12 +286,20 @@ test('an update waits for shared turns and approvals but not for polling or an u
 
   model.resolve({native:'one',output:'{"action":"command","command":"true"}'});await setImmediate();
   assert.deepEqual(hubBlockers(hub),['승인 대기']);
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const HOUR=3_600_000,waits=(step:string)=>assert.deepEqual(hubBlockers(hub),['승인 대기'],step);
+  await tick();
+  now+=8*HOUR;waits('잠들었다 깨어난 직후');
+  online=false;await tick();waits('깨어난 뒤 첫 실패');
+  now+=8*HOUR;waits('실패가 시작된 뒤 잠듦');
+  await tick();waits('다시 깨어난 뒤 첫 실패');
+  online=true;now+=10_000;await tick();waits('다시 연결');
+  // The link is down, so its project list fails and the runner is never polled.
   online=false;
-  await assert.rejects(runner.poll());
-  assert.deepEqual(hubBlockers(hub),['승인 대기']);
-  const now=Date.now();
-  t.mock.method(Date,'now',()=>now+121_000);
-  assert.deepEqual(hubBlockers(hub),[]);
+  for(let i=0;i<12;i++){await tick();waits('끊긴 지 '+i*10+'초');now+=10_000;}
+  await tick();
+  assert.deepEqual(hubBlockers(hub),[],'2분 동안 이어서 실패');
   // Stopping now leaves the turn ready to be finished, not stuck, after the restart.
   runner.abort();await setImmediate();
   assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=?').get(x.seq)?.settled,1);
@@ -291,6 +315,38 @@ test('an update waits for shared turns and approvals but not for polling or an u
   assert.deepEqual(hubBlockers(hub),['실행 중인 턴']);
   model.resolve({native:'two',output:'done'});await setImmediate();
   assert.deepEqual(hubBlockers(hub),[]);
+});
+
+test('a turn the server no longer lists stops waiting, unless it started after the list was asked for',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  let list:PromiseWithResolvers<void>|undefined;
+  const live=()=>s.state(a,p).turns.filter(t=>['queued','running','stopping'].includes(t.state));
+  const runner=new PersonalRunner(db,async r=>{
+    if(r.action==='pending'){const rows=live();await list?.promise;return rows;}
+    if(r.action==='claim')return s.claim(a,p,thread,0,Number(r.seq),String(r.attempt));
+    if(r.action==='check')return s.active(a,Number(r.seq),String(r.lease));
+    if(r.action==='finish')return s.finish(a,Number(r.seq),String(r.lease),String(r.result),!!r.failed);
+    throw Error('unexpected');
+  },async()=>({native:'one',output:'{"action":"command","command":"true"}'}));
+  // Cancelled and recovered on the server while this computer was offline.
+  const x=s.submit(a,p,{...input,text:'#write first'});
+  await runner.poll();await setImmediate();
+  assert.deepEqual(runner.blockers(),['승인 대기']);
+  await runner.poll();
+  assert.deepEqual(runner.blockers(),['승인 대기']);
+  db.prepare("UPDATE turns SET state='cancelled',lease=NULL WHERE seq=?").run(x.seq);
+  await runner.poll();await setImmediate();
+  assert.deepEqual([runner.blockers(),runner.approvals(),runner.busy],[[],[],false]);
+
+  // The list was read before this turn existed.
+  list=Promise.withResolvers();
+  const poll=runner.poll(),y=s.submit(a,p,{...input,key:'later',text:'#write later'});
+  void (runner as unknown as {execute(row:unknown):Promise<void>}).execute(y);
+  await setImmediate();
+  assert.deepEqual(runner.approvals().map(v=>v.seq),[y.seq]);
+  list.resolve();await poll;
+  assert.deepEqual(runner.approvals().map(v=>v.seq),[y.seq]);
+  runner.abort();await setImmediate();
 });
 
 test('Claude accepts a result object and an event array, never a partial or failed answer',()=>{

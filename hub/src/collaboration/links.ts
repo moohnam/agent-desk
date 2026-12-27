@@ -107,7 +107,7 @@ class Link {
     try{
       if(!this.view.connected||Date.now()-this.lastCatalog>15000)await this.refresh();
       if(!this.stopped)await this.client.runner.poll();
-    }catch{this.view.connected=false;this.next=Date.now()+5000;}
+    }catch{this.client.runner.lost();this.view.connected=false;this.next=Date.now()+5000;}
   }
   async ui(input:Body){
     this.requests++;

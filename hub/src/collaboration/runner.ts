@@ -8,6 +8,8 @@ import type {InheritedRequest,CollaborationEngine,SharedTurn,RecordEntry} from '
 
 /** An approval cannot be answered while its server is unreachable, so it stops holding updates after this long. */
 const OFFLINE_MS=120_000;
+/** Longer than an awake computer leaves between two failed tries. Anything beyond it was sleep. */
+const RETRY_MS=30_000;
 
 type Rpc=(body:Record<string,unknown>)=>Promise<any>;
 type Session={native:string;cursor:number};
@@ -94,7 +96,7 @@ export class PersonalRunner {
   private model:RunModel;
   private polling=false;
   private active=new Map<number,AbortController>();
-  private contact=0;
+  private offline?:{at:number;total:number};
   private waiting=new Map<string,{info:Approval;decide:(ok:boolean)=>void}>();
   constructor(db:DatabaseSync,call:Rpc,model:RunModel){
     this.db=db;this.call=call;this.model=model;
@@ -107,7 +109,12 @@ export class PersonalRunner {
   blockers():string[]{
     const waiting=new Set(this.approvals().map(a=>a.seq));
     return [[...this.active.keys()].some(seq=>!waiting.has(seq))?'실행 중인 턴':'',
-      waiting.size&&Date.now()-this.contact<OFFLINE_MS?'승인 대기':''].filter(Boolean);
+      waiting.size&&(this.offline?.total??0)<OFFLINE_MS?'승인 대기':''].filter(Boolean);
+  }
+  /** The server could not be reached. Only the time between failures counts, so sleeping never does. */
+  lost(){
+    const at=Date.now(),was=this.offline;
+    this.offline={at,total:was?was.total+Math.min(Math.max(at-was.at,0),RETRY_MS):0};
   }
   abort(){for(const controller of this.active.values())controller.abort();}
   approvals(){return [...this.waiting.values()].map(w=>w.info);}
@@ -212,9 +219,14 @@ export class PersonalRunner {
       // Only retire attempts already known when the snapshot was requested.
       // A concurrent runner may claim a new request before the reply arrives.
       const prior=this.db.prepare('SELECT seq,lease FROM attempts WHERE seq NOT IN (SELECT seq FROM local_runs)').all();
+      const running=[...this.active.keys()];
       const rows:Pending[]=await this.call({action:'pending'});
-      this.contact=Date.now();
-      for(const r of rows)if(r.state==='stopping')this.active.get(r.seq)?.abort();
+      this.offline=undefined;
+      // A running turn the server no longer lists has ended there, for example cancelled while this computer was offline.
+      for(const seq of running){
+        const row=rows.find(r=>r.seq===seq);
+        if(!row||row.state==='stopping')this.active.get(seq)?.abort();
+      }
       for(const row of rows){
         if(this.active.has(row.seq)||row.state==='confirm')continue;
         if(row.state==='queued'){
