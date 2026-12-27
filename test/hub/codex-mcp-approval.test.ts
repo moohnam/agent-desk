@@ -59,3 +59,31 @@ test('equivalent HTTP addresses retain consent while path and query changes requ
   }finally{db.close();}
  }
 });
+
+test('Desk-injected runtime approvals reuse consent, but names alone and questions remain manual',async t=>{
+ const {codexMcpProcess,codexDeskRegistrations}=await import('../../hub/src/runner/managed-mcp.ts');
+ const {McpConsents}=await import('../../hub/src/mcp-consent.ts');
+ const c=context(t),mcp={url:'http://127.0.0.1:4317/mcp',sessionCredential:'private-session'};
+ const effective={config:{mcp_servers:Object.fromEntries(codexMcpProcess(mcp).managedServers)}};
+ const direct=codexDeskRegistrations(effective,mcp),name='agent-desk-runtime';
+ const req={...request(),serverName:name,_meta:{...request()._meta,tool_name:'desk_request'}};
+ const ctx={...c,items:[{...item(),server:name,tool:'desk_request',pluginId:null}],
+  inventory:[{...server(),name,pluginId:null,tools:{desk_request:{name:'desk_request'}}}],direct};
+ const permission=await verifiedCodexToolPermission(req,ctx);
+ assert.equal(permission.supported,true);assert.equal(permission.mcp?.source,'desk');
+ assert(!JSON.stringify(permission.mcp).includes(mcp.sessionCredential));
+ assert.equal((await verifiedCodexToolPermission(req,{...ctx,direct:new Map()})).supported,false);
+ assert.equal((await verifiedCodexToolPermission({...req,requestedSchema:{type:'object',properties:{answer:{type:'string'}}}},ctx)).supported,false);
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const consents=new McpConsents(db),owner={runnerId:'runner',engine:'codex'};
+ assert.equal(consents.observe(owner,permission.mcp!),'required');
+ consents.approve(owner,permission.mcp!,'user');
+ const repeated=await verifiedCodexToolPermission(req,ctx);
+ assert.equal(consents.observe(owner,repeated.mcp!),'approved');
+ for(const field of ['url','enabled','enabled_tools','env_http_headers']){
+  const changed=structuredClone(effective);changed.config.mcp_servers[name][field]=field==='url'?'http://other/mcp':null;
+  assert.equal(codexDeskRegistrations(changed,mcp).size,0,field);
+ }
+ const rotated={...mcp,sessionCredential:'another-session'};
+ assert.deepEqual(codexDeskRegistrations(effective,rotated),direct,'session credentials are not connection identity');
+});

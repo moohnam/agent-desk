@@ -15,7 +15,7 @@ import type { ModelName, PermissionMode } from '../../../shared/compose.ts';
 import { config } from '../config.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
-import { codexMcpProcess } from './managed-mcp.ts';
+import { codexMcpProcess, codexDeskRegistrations } from './managed-mcp.ts';
 import { StderrTail, TurnQueue, clipResult, type StartEngine } from './engine.ts';
 import { catalogModel, catalogProblem, catalogEffort } from '../../../shared/model-catalog.ts';
 import { runnerModelCatalogs, readCodexModels } from './model-catalog.ts';
@@ -385,8 +385,10 @@ export const startCodex: StartEngine = (opts) => {
         });
       }
       if (opts.model) ({model,effort} = await resolveModel(opts.model));
-      const direct=opts.mcpObserver?codexDirectRegistrations(await request('config/read',{cwd:opts.cwd,includeLayers:false},3000).catch(()=>null)):undefined;
+      const effective=opts.mcpObserver?await request('config/read',{cwd:opts.cwd,includeLayers:false},3000).catch(()=>null):undefined;
+      const direct=effective?codexDirectRegistrations(effective):undefined;
       directMcp=direct?.direct??new Map();
+      for(const [name,registration] of codexDeskRegistrations(effective,opts.mcp,opts.connectorMcp))directMcp.set(name,registration);
       const common = {
         ...(direct?.config?{config:direct.config}:{}),
         ...(model && { model }), cwd: opts.cwd, approvalPolicy: POLICY[mode], approvalsReviewer: REVIEWER, sandbox: SANDBOX_MODE, developerInstructions: deskInstructions(opts.skillsHome, opts.instructions),

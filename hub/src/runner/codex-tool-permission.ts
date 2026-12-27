@@ -16,7 +16,7 @@ export function codexToolPermission(p:Record<string,unknown>):PermissionRequest 
 
 const object=(v:unknown):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 /** Metadata is trusted by user policy, not claimed to be a cryptographic engine discriminator. */
-export async function verifiedCodexToolPermission(p:Record<string,any>,context:{threadId:string;turnId:string;cwd:string;items:Record<string,any>[];inventory:Record<string,any>[];observer:McpObserver;direct?:Map<string,{source:'user'|'project';sourceId:string;target:unknown}>}):Promise<PermissionRequest>{
+export async function verifiedCodexToolPermission(p:Record<string,any>,context:{threadId:string;turnId:string;cwd:string;items:Record<string,any>[];inventory:Record<string,any>[];observer:McpObserver;direct?:Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown}>}):Promise<PermissionRequest>{
  const fallback=codexToolPermission(p),meta=p._meta,schema=p.requestedSchema;
  if(p.threadId!==context.threadId||p.turnId!==context.turnId||p.mode!=='form'||p.url||
    !object(meta)||meta.codex_approval_kind!=='mcp_tool_call'||typeof meta.tool_name!=='string'||
@@ -30,8 +30,9 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
  const item=candidates[0],servers=context.inventory.filter(s=>s.name===p.serverName&&(s.environmentId??null)===(p.environmentId??null)&&(s.pluginId??null)===(item.pluginId??null));
  if(servers.length!==1)return {...fallback,reason:'현재 MCP 등록을 하나로 확인할 수 없습니다'};
  const server=servers[0];
- if(server.runtimeStatus!=='connected'||!object(server.tools)||!object(server.tools[item.tool])||
-   ['agent-desk-runtime','agent-desk-connections'].includes(server.name))return fallback;
+ if(server.runtimeStatus!=='connected'||!object(server.tools)||!object(server.tools[item.tool]))return fallback;
+ if(['agent-desk-runtime','agent-desk-connections'].includes(server.name) &&
+   (server.pluginId!=null||context.direct?.get(server.name)?.source!=='desk'))return fallback;
  if(server.pluginId!=null&&(typeof server.pluginId!=='string'||!server.pluginId))return fallback;
  // All original arguments come from item/started, never the display-only tool_params.
  let input:unknown;try{input=JSON.parse(canonicalInput(item.arguments));}catch{return fallback;}
@@ -54,7 +55,7 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
 
 /** Keep native permission policy intact while passing the exact direct registration to thread/start. */
 export function codexDirectRegistrations(result:unknown){
- const direct=new Map<string,{source:'user'|'project';sourceId:string;target:unknown}>();
+ const direct=new Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown}>();
  if(!object(result)||!object(result.config)||!object(result.config.mcp_servers)||!object(result.origins))return {direct,config:undefined};
  const clean=(v:any):any=>Array.isArray(v)?v.map(clean):object(v)?Object.fromEntries(Object.entries(v).filter(([,x])=>x!==null&&x!==undefined).map(([k,x])=>[k,clean(x)])):v;
  const servers=clean(result.config.mcp_servers);
