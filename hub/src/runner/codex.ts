@@ -92,7 +92,7 @@ export const startCodex: StartEngine = (opts) => {
   const resolvingMcp=new Set<string>();
   const mcpInventory=async()=>{
     const all:Json[]=[];let cursor:string|undefined;
-    for(let page=0;page<10;page++){const result=await request('mcpServerStatus/list',{threadId,cursor,limit:100},3000);if(!Array.isArray(result.data))throw Error('MCP 목록 오류');all.push(...result.data);if(!result.nextCursor)return all;cursor=result.nextCursor;}throw Error('MCP 목록 범위 초과');
+    for(let page=0;page<10;page++){const result=await request('mcpServerStatus/list',{threadId,cursor,limit:100,detail:'toolsAndAuthOnly'},3000);if(!Array.isArray(result.data))throw Error('MCP 목록 오류');all.push(...result.data);if(!result.nextCursor)return all;cursor=result.nextCursor;}throw Error('MCP 목록 범위 초과');
   };
   const stderrTail = new StderrTail();
 

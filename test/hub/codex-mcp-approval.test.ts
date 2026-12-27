@@ -92,3 +92,56 @@ test('Desk-injected runtime approvals reuse consent, but names alone and questio
  const rotated={...mcp,sessionCredential:'another-session'};
  assert.deepEqual(codexDeskRegistrations(effective,rotated),direct,'session credentials are not connection identity');
 });
+
+/** Shapes captured from codex-cli 0.179.0: approvals offer `persist`, config/read fills environment_id
+ * with "local", and thread-wide registrations report environmentId null. */
+const nativeMeta=(tool:string)=>({codex_approval_kind:'mcp_tool_call',persist:['session','always'],tool_name:tool,tool_description:'d',
+ tool_params:{task_id:'t'},tool_params_display:[{name:'task_id',value:'t',display_name:'task_id'}]});
+async function deskFixture(t:any,name:'agent-desk-runtime'|'agent-desk-connections',environment_id:unknown='local'){
+ const {codexMcpProcess,codexDeskRegistrations}=await import('../../hub/src/runner/managed-mcp.ts');
+ const mcp={url:'http://127.0.0.1:4317/mcp',sessionCredential:'private-session'},connector={url:'http://127.0.0.1:4321/v1/connector-mcp',token:'private-token'};
+ const tool=name==='agent-desk-runtime'?'desk_read_message':'desk_connector_list',origin=name==='agent-desk-runtime'?'http://127.0.0.1:4317':'http://127.0.0.1:4321';
+ const effective={config:{mcp_servers:Object.fromEntries([...codexMcpProcess(mcp,connector).managedServers].map(([k,v])=>[k,{...v,environment_id}]))}};
+ const req={...request(),serverName:name,_meta:nativeMeta(tool)};
+ const ctx={...context(t),items:[{...item(),server:name,tool,pluginId:null}],
+  inventory:[{...server(),name,pluginId:null,httpOrigin:origin,tools:{[tool]:{name:tool}}}],direct:codexDeskRegistrations(effective,mcp,connector)};
+ return {req,ctx};
+}
+for(const name of ['agent-desk-runtime','agent-desk-connections'] as const){
+ test('Codex 0.179 native approval reuses Desk consent: '+name,async t=>{
+  const {McpConsents}=await import('../../hub/src/mcp-consent.ts');
+  const {req,ctx}=await deskFixture(t,name),first=await verifiedCodexToolPermission(req,ctx);
+  assert.equal(first.supported,true);assert.equal(first.mcp?.source,'desk');
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const consents=new McpConsents(db),owner={runnerId:'runner',engine:'codex'};
+  assert.equal(consents.observe(owner,first.mcp!),'required','the first approval still asks');
+  consents.approve(owner,first.mcp!,'user');
+  const older=await deskFixture(t,name,null);
+  for(const next of [req,{...req,_meta:{...req._meta,persist:'session'}}])
+   assert.equal(consents.observe(owner,(await verifiedCodexToolPermission(next,ctx)).mcp!),'approved');
+  assert.equal(consents.observe(owner,(await verifiedCodexToolPermission(older.req,{...older.ctx,observer:ctx.observer})).mcp!),'approved','an omitted environment is the local one');
+ });
+ test('another execution environment never reuses the Desk registration: '+name,async t=>{
+  for(const environment of ['remote-x','LOCAL','',0,{}])assert.equal((await deskFixture(t,name,environment)).ctx.direct.size,0,JSON.stringify(environment));
+  const {req,ctx}=await deskFixture(t,name);
+  for(const environmentId of ['remote-x','local'])assert.equal((await verifiedCodexToolPermission({...req,environmentId},{...ctx,
+   items:ctx.items.map(i=>({...i,environmentId})),inventory:ctx.inventory.map(i=>({...i,environmentId}))})).supported,false,environmentId);
+ });
+}
+test('unknown persistence offers and extra approval metadata stay manual',async t=>{
+ const {req,ctx}=await deskFixture(t,'agent-desk-runtime');
+ for(const patch of [{persist:'forever'},{persist:['session','forever']},{persist:[]},{persist:null},{persist:{session:true}},{sensitive:true}])
+  assert.equal((await verifiedCodexToolPermission({...req,_meta:{...req._meta,...patch}},ctx)).supported,false,JSON.stringify(patch));
+});
+test('user and plugin registrations from another environment or origin stay manual',async t=>{
+ const c=context(t),req={...request(),_meta:nativeMeta('probe')};
+ const direct=(settings:object)=>codexDirectRegistrations({config:{mcp_servers:{fixture:settings}},origins:{'mcp_servers.fixture.url':{name:{type:'user',file:'/home/config.toml'}}}}).direct;
+ const url='https://example.test/mcp',plain={items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:'https://example.test'}]};
+ const ask=(patch:object,r:object=req)=>verifiedCodexToolPermission(r,{...c,...patch} as any).then(p=>p.supported);
+ assert.equal(await ask({}),true);assert.equal(await ask({...plain,direct:direct({url,environment_id:'local'})}),true);
+ assert.equal(await ask({...plain,direct:direct({url,environment_id:'remote-x'})}),false);
+ assert.equal(await ask({...plain,direct:direct({url:'https://other.test/mcp'})}),false);
+ const scoped=(x:any)=>({items:x.items.map((i:object)=>({...i,environmentId:'remote-x'})),inventory:x.inventory.map((i:object)=>({...i,environmentId:'remote-x'}))});
+ assert.equal(await ask(scoped(c),{...req,environmentId:'remote-x'}),false);
+ assert.equal(await ask({...scoped(plain),direct:direct({url})},{...req,environmentId:'remote-x'}),false);
+});

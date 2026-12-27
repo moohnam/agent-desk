@@ -20,7 +20,7 @@ for await(const line of createInterface({input:process.stdin})){
  if(r.method==='turn/start'){
   write({method:'turn/started',params:{threadId:'fixture',turn:{id:'turn'}}});
   const threadId=scenario.includes('child')?'child':scenario==='auto_missing'?null:'fixture';
-  const params={mode:'form',threadId,turnId:'turn',environmentId:null,serverName:'agent-desk-runtime',message:'fixture',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'desk_request',tool_params:{query:'example'}}};
+  const params={mode:'form',threadId,turnId:'turn',environmentId:null,serverName:'agent-desk-runtime',message:'fixture',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',persist:['session','always'],tool_name:'desk_request',tool_params:{query:'example'}}};
   if(scenario==='auto_general'){params._meta={};params.requestedSchema.properties={answer:{type:'string'}};}
   if(scenario==='auto_empty')params._meta={};
   if(scenario==='auto_url'){params._meta={};params.mode='url';params.url='https://example.test/confirm';}
@@ -42,7 +42,7 @@ const {DatabaseSync}=await import('node:sqlite');
 const {McpRegistrationStore}=await import(${JSON.stringify(new URL('../../hub/src/runner/mcp-registration.ts',import.meta.url).href)});
 const {codexMcpProcess}=await import(${JSON.stringify(new URL('../../hub/src/runner/managed-mcp.ts',import.meta.url).href)});
 const db=new DatabaseSync(':memory:'),mcp={url:'http://127.0.0.1:4317/mcp',sessionCredential:'fixture-session'};
-process.env.TOOL_CONFIG=JSON.stringify({config:{mcp_servers:Object.fromEntries(codexMcpProcess(mcp).managedServers)}});
+process.env.TOOL_CONFIG=JSON.stringify({config:{mcp_servers:Object.fromEntries([...codexMcpProcess(mcp).managedServers].map(([k,v])=>[k,{...v,environment_id:'local'}]))}});
 const engine=startCodex({mcp,mcpObserver:new McpRegistrationStore(db).session(),sessionId:'desk',cwd:${JSON.stringify(dir)},prompt:'fixture',permissionMode:scenario.startsWith('auto')?'auto':'default',...(scenario==='auto_resume'?{resume:'old'}:{}),emit:e=>events.push(e)});
 try{
  await wait(()=>events.some(e=>e.type==='approval_request'));

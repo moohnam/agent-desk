@@ -15,15 +15,22 @@ export function codexToolPermission(p:Record<string,unknown>):PermissionRequest 
 }
 
 const object=(v:unknown):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+/** Codex fills an omitted environment_id with its reserved `local` executor in config/read. */
+export const codexLocalEnvironment=(id:unknown)=>id==null||id==='local';
+/** Codex offers to remember an approval itself; Desk never accepts that offer, so it is not a sensitive hint. */
+const persistOffer=(v:unknown)=>{const known=(x:unknown)=>x==='session'||x==='always';return Array.isArray(v)?v.length>0&&v.every(known):known(v);};
 /** Metadata is trusted by user policy, not claimed to be a cryptographic engine discriminator. */
-export async function verifiedCodexToolPermission(p:Record<string,any>,context:{threadId:string;turnId:string;cwd:string;items:Record<string,any>[];inventory:Record<string,any>[];observer:McpObserver;direct?:Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown;environmentId?:string|null}>}):Promise<PermissionRequest>{
+export async function verifiedCodexToolPermission(p:Record<string,any>,context:{threadId:string;turnId:string;cwd:string;items:Record<string,any>[];inventory:Record<string,any>[];observer:McpObserver;direct?:Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown}>}):Promise<PermissionRequest>{
  const fallback=codexToolPermission(p),meta=p._meta,schema=p.requestedSchema;
  if(p.threadId!==context.threadId||p.turnId!==context.turnId||p.mode!=='form'||p.url||
    !object(meta)||meta.codex_approval_kind!=='mcp_tool_call'||typeof meta.tool_name!=='string'||
-   Object.keys(meta).some(k=>!['codex_approval_kind','tool_name','tool_description','tool_params','tool_params_display'].includes(k))||
+   'persist' in meta&&!persistOffer(meta.persist)||
+   Object.keys(meta).some(k=>!['codex_approval_kind','persist','tool_name','tool_description','tool_params','tool_params_display'].includes(k))||
    !object(schema)||schema.type!=='object'||!object(schema.properties)||Object.keys(schema.properties).length||
    schema.required!==undefined&&(!Array.isArray(schema.required)||schema.required.length)||
    Object.keys(schema).some(k=>!['type','properties','required','additionalProperties'].includes(k)))return fallback;
+ // Registrations read from config are thread-wide; an environment-contributed one only shares the name.
+ if(p.environmentId!=null)return {...fallback,reason:'다른 실행 환경이 등록한 MCP라 직접 확인이 필요합니다'};
  const candidates=context.items.filter(i=>i.server===p.serverName&&i.tool===meta.tool_name&&
    (i.environmentId??null)===(p.environmentId??null)&&i.status==='inProgress');
  if(candidates.length!==1)return {...fallback,reason:'현재 실행 중인 도구 요청을 하나로 확인할 수 없습니다'};
@@ -37,11 +44,8 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
  // All original arguments come from item/started, never the display-only tool_params.
  let input:unknown;try{input=JSON.parse(canonicalInput(item.arguments));}catch{return fallback;}
  const direct=server.pluginId?undefined:context.direct?.get(server.name);
- if(direct?.source==='desk'){
-  if((server.environmentId??null)!==(direct.environmentId??null))return {...fallback,reason:'Desk가 등록한 MCP 실행 환경과 일치하지 않습니다'};
-  if(server.httpOrigin!=null){
-   try{if(!object(direct.target)||new URL(server.httpOrigin).origin!==new URL(direct.target.url).origin)return fallback;}catch{return fallback;}
-  }
+ if(direct&&server.httpOrigin!=null){
+  try{if(!object(direct.target)||new URL(server.httpOrigin).origin!==new URL(direct.target.url).origin)return {...fallback,reason:'적용한 MCP 주소와 실제 연결 주소가 일치하지 않습니다'};}catch{return fallback;}
  }
  if(!server.pluginId&&!direct)return {...fallback,reason:'실제 적용한 MCP 등록 출처를 확인할 수 없습니다'};
  const identity={engine:'codex',name:server.name,sourceId:server.pluginId??direct!.sourceId,source:server.pluginId?'plugin':direct!.source};
@@ -61,12 +65,12 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
 
 /** Keep native permission policy intact while passing the exact direct registration to thread/start. */
 export function codexDirectRegistrations(result:unknown){
- const direct=new Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown;environmentId?:string|null}>();
+ const direct=new Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown}>();
  if(!object(result)||!object(result.config)||!object(result.config.mcp_servers)||!object(result.origins))return {direct,config:undefined};
  const clean=(v:any):any=>Array.isArray(v)?v.map(clean):object(v)?Object.fromEntries(Object.entries(v).filter(([,x])=>x!==null&&x!==undefined).map(([k,x])=>[k,clean(x)])):v;
  const servers=clean(result.config.mcp_servers);
  for(const [name,settings] of Object.entries(servers)){
-  if(!object(settings))continue;
+  if(!object(settings)||!codexLocalEnvironment(settings.environment_id))continue;
   const field=typeof settings.command==='string'?'command':typeof settings.url==='string'?'url':undefined;
   if(!field)continue;
   const origin=result.origins[`mcp_servers.${name}.${field}`]?.name;
