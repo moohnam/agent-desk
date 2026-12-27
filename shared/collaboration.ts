@@ -6,6 +6,18 @@ export type CollaborationEngine = 'codex' | 'claude' | 'pi';
 export interface ModelChoice { model?:string; effort?:string }
 /** The form of an engine or effort name. */
 export const CHOICE_NAME=/^[a-z][a-z0-9-]{0,31}$/;
+/** One engine this computer can choose for a shared request. `modelShared`: members see the chosen model. */
+export interface SharedEngine {
+  engine:CollaborationEngine;
+  label:string;
+  available:boolean;
+  /** Why it is not available. */
+  reason?:string;
+  modelShared:boolean;
+  models:{id:string;label:string;efforts:string[];defaultEffort?:string;isDefault?:boolean}[];
+}
+/** `engineChoice` false: the server keeps no model or effort yet, so do not offer them. */
+export interface SharedEngines { engineChoice:boolean; engines:SharedEngine[] }
 export type RunState = 'queued' | 'confirm' | 'running' | 'stopping' | 'cancelled' | 'done' | 'failed';
 export interface LineReference { path: string; line: number; revision: string }
 export interface TurnInput extends ModelChoice {

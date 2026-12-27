@@ -11,7 +11,7 @@ import { StderrTail, clipResult, type StartEngine } from './engine.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import { claudeMcpOptions } from './managed-mcp.ts';
-import { piHome, availablePiProvider, selectPiModel, piProviderName, piProviderForModel, piRegistry } from './pi-models.ts';
+import { piHome, availablePiProvider, selectPiModel, piProviderName, piProviderForModel, piRegistry, piThinking as level } from './pi-models.ts';
 import { PI_APPROVAL } from './pi-extension.ts';
 
 type Json=any;
@@ -21,7 +21,6 @@ export function piTool(name:string,args:Json) {
     input:name==='bash'?{command:input.command??''}:typeof input.path==='string'?{...input,file_path:input.path}:input};
 }
 const textOf=(m:Json)=>typeof m?.content==='string'?m.content:(m?.content??[]).filter((b:Json)=>b.type==='text').map((b:Json)=>b.text).join('\n');
-const level=(reasoning:boolean,e?:Effort)=>!reasoning?'off':e==='low'?'low':e==='medium'||!e?'medium':'high';
 type Input={text:string;skills?:string[];home?:string;steer?:boolean;id?:string};
 
 /** A single isolated Pi RPC process. Native agent_settled, not agent_end, ends a Desk turn. */

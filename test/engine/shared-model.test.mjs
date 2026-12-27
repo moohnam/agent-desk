@@ -5,6 +5,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
 import {chmodSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {tmpdir} from 'node:os';
@@ -12,7 +13,7 @@ import {join} from 'node:path';
 import {personalModel} from '../../hub/src/collaboration/runner.ts';
 
 const which=name=>spawnSync('/bin/sh',['-c','command -v '+name],{encoding:'utf8'}).stdout.trim();
-const real={codex:which('codex'),claude:which('claude')};
+const real={codex:which('codex'),claude:which('claude'),pi:which('pi')};
 const ACTION='{"action":"source","path":"README.md"}';
 const PNG='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const jwt=exp=>['{"alg":"none"}',JSON.stringify({exp,email:'member@example.invalid','https://api.openai.com/auth':
@@ -26,8 +27,10 @@ async function setup(t,engine,handle,unset='') {
   const put=(path,text)=>{mkdirSync(join(root,path,'..'),{recursive:true});writeFileSync(join(root,path),text);};
   put('secret.txt','LOCAL-FILE-MARK\n');put('secret.png',Buffer.from(PNG,'base64'));
   put('home/.codex/AGENTS.md','GLOBAL-MARK');put('home/.claude/CLAUDE.md','GLOBAL-MARK');
+  put('home/.pi/agent/AGENTS.md','GLOBAL-MARK');put('home/.pi/agent/SYSTEM.md','CONFIG-MARK');put('home/.pi/agent/APPEND_SYSTEM.md','CONFIG-MARK');
+  put('home/.pi/agent/prompts/private.md','SKILL-MARK');put('link/model/.pi/APPEND_SYSTEM.md','PROJECT-MARK');
   put('home/.codex/config.toml','developer_instructions="CONFIG-MARK"\n[mcp_servers.private]\ncommand="/usr/bin/false"\n');
-  for(const dir of ['.codex','.agents','.claude'])put(`home/${dir}/skills/private/SKILL.md`,'---\nname: private\ndescription: SKILL-MARK\n---\nSKILL-MARK');
+  for(const dir of ['.codex','.agents','.claude','.pi/agent'])put(`home/${dir}/skills/private/SKILL.md`,'---\nname: private\ndescription: SKILL-MARK\n---\nSKILL-MARK');
   for(const file of ['AGENTS.md','CLAUDE.md'])put('link/model/'+file,'PROJECT-MARK');
   spawnSync('git',['init','-q','-b','GIT-MARK',join(root,'link')]);
   // Claude keeps memory per repository, and operating links live inside one.
@@ -57,7 +60,7 @@ exec '${real[engine]}' ${engine==='codex'?`-c 'openai_base_url="${url}/v1"' -c '
 `);
   chmodSync(join(bin,engine),0o755);
   const saved={...process.env};
-  for(const key of ['CODEX_HOME','CLAUDE_CONFIG_DIR','OPENAI_API_KEY','CLAUDE_CODE_OAUTH_TOKEN','DESK_CODEX_MODEL','DESK_CLAUDE_MODEL'])delete process.env[key];
+  for(const key of ['CODEX_HOME','CLAUDE_CONFIG_DIR','OPENAI_API_KEY','CLAUDE_CODE_OAUTH_TOKEN','DESK_CODEX_MODEL','DESK_CLAUDE_MODEL','PI_CODING_AGENT_DIR','PI_BIN'])delete process.env[key];
   Object.assign(process.env,{HOME:home,PATH:bin+':'+saved.PATH,ANTHROPIC_API_KEY:'fake'});
   t.after(async()=>{
     for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];
@@ -66,9 +69,9 @@ exec '${real[engine]}' ${engine==='codex'?`-c 'openai_base_url="${url}/v1"' -c '
     rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   });
   const model=personalModel(cwd);
-  const ask=native=>model(engine,native,
-    `$skill-creator $private [$private](${home}/.agents/skills/private/SKILL.md) /private @${root}/secret.txt @AGENTS.md @CLAUDE.md`,AbortSignal.timeout(40_000));
-  return {root,home,cwd,requests,ask};
+  const ask=(native,choice)=>model(engine,native,
+    `$skill-creator $private [$private](${home}/.agents/skills/private/SKILL.md) /private @${root}/secret.txt @AGENTS.md @CLAUDE.md`,AbortSignal.timeout(40_000),choice);
+  return {root,home,cwd,url,requests,ask,put};
 }
 const tools=body=>[...(body.tools??[]),...(body.input??[]).flatMap(item=>item.tools??[])]
   .flatMap(tool=>tool.tools?tool.tools.map(child=>`${tool.name}.${child.name}`):[tool.name??tool.type]);
@@ -117,6 +120,15 @@ test('Codex gets no tools or personal context, keeps the login and resumes',{ski
   assert.equal(second.native,first.native);
   assert.equal(x.requests.length,3);
   assert.match(JSON.stringify(x.requests[2].input),/README\.md/,'resume keeps the previous answer');
+  // Another model may continue the session, and the effort reaches the server.
+  const other=JSON.parse(readFileSync(join(x.root,'link','codex','shared-models.json'),'utf8')).models
+    .find(m=>m.visibility==='list'&&m.slug!==x.requests[2].model).slug;
+  await x.ask(first.native,{model:other,effort:'high'});
+  assert.deepEqual([x.requests[3].model,x.requests[3].reasoning.effort],[other,'high']);
+  assert.notEqual(x.requests[2].reasoning.effort,'high');
+  // Default settings for an unknown model would bring tools back.
+  await assert.rejects(x.ask(undefined,{model:'unknown-model'}),/모델 목록에 unknown-model/);
+  assert.equal(x.requests.length,4);
   clean(x);
   // The refreshed login went through the link into the personal home.
   assert.equal(refreshes,1);
@@ -142,5 +154,55 @@ test(`Claude gets no tools, attached files or personal context and resumes${unse
   assert.ok(count);
   assert.equal((await x.ask(first.native)).output,ACTION);
   assert.match(JSON.stringify(x.requests[count].messages),/README\.md/,'resume keeps the previous answer');
+  const next=x.requests.length;
+  await x.ask(first.native,{model:'claude-sonnet-5-6',effort:'max'});
+  assert.deepEqual([x.requests[next].model,x.requests[next].output_config.effort],['claude-sonnet-5-6','max']);
+  assert.notEqual(x.requests[count].output_config.effort,'max');
   clean(x);
+});
+
+test('Pi gets no tools or personal context, hides this computer\'s paths and resumes with another model',{skip:!real.pi&&'pi not installed',timeout:90_000},async t=>{
+  let broken=false;
+  const x=await setup(t,'pi',({url,body,count,root},res)=>{
+    if(url==='/v1/models'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({data:[{id:'one'},{id:'two'}]}));}
+    if(!body?.messages||broken){res.writeHead(broken?400:404,{'content-type':'application/json'});return res.end('{"error":{"message":"LOCAL-ERROR"}}');}
+    // The first answer tries tools anyway: a missing tool must not reach a file.
+    const delta=count===1?{tool_calls:[['read',{path:root+'/secret.txt'}],['bash',{command:'cat '+root+'/secret.txt'}]]
+      .map(([name,input],index)=>({index,id:'c'+index,type:'function',function:{name,arguments:JSON.stringify(input)}}))}:{content:ACTION};
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    const send=(delta,finish_reason,more)=>res.write('data: '+JSON.stringify({id:'r'+count,object:'chat.completion.chunk',model:body.model,
+      choices:[{index:0,delta,finish_reason}],...more})+'\n\n');
+    send({role:'assistant',...delta},null);
+    send({},count===1?'tool_calls':'stop',{usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}});
+    res.end('data: [DONE]\n\n');
+  });
+  const row=(id,reasoning)=>({id,reasoning,contextWindow:32768,maxTokens:4096});
+  x.put('home/.pi/agent/models.json',JSON.stringify({providers:{omlx:{baseUrl:x.url+'/v1',apiKey:'$DESK_TEST_PI_KEY',models:[row('one',true),row('two',false)]}}}));
+  process.env.DESK_TEST_PI_KEY='fake';
+  const first=await x.ask();
+  assert.equal(first.output,ACTION);
+  const results=x.requests[1].messages.filter(m=>m.role==='tool');
+  assert.equal(results.length,2);
+  for(const m of results)assert.match(JSON.stringify(m.content),/not found/i);
+  const second=await x.ask(first.native,{model:'omlx/two'});
+  assert.equal(second.native,first.native);
+  await x.ask(undefined,{model:'omlx/one',effort:'high'});
+  assert.deepEqual(x.requests.map(b=>[b.model,b.reasoning_effort]),[['one','medium'],['one','medium'],['two',undefined],['one','high']]);
+  assert.match(JSON.stringify(x.requests[2].messages),/README\.md/,'resume keeps the previous answer');
+  clean(x);
+  for(const body of x.requests){
+    const {content}=body.messages.find(m=>m.role==='system');
+    assert.match(content,/<cwd>\n(\/private)?\/tmp\/desk-shared-[0-9a-f]{16}\n<\/cwd>/);
+    assert.equal(content.includes(x.root)||content.includes(tmpdir()),false);
+  }
+  await assert.rejects(x.ask(undefined,{model:'omlx/gone'}),/Pi를 실행하지 못했습니다/);
+  assert.equal(x.requests.length,4);
+  broken=true;
+  await assert.rejects(x.ask(),/처리하지 못했습니다.*LOCAL-ERROR/);
+  // An option this version does not know stops the run before a request.
+  writeFileSync(join(x.root,'bin','pi'),readFileSync(join(x.root,'bin','pi'),'utf8').replace('"$@"','"$@" --unknown-isolation'));
+  const count=x.requests.length;
+  await assert.rejects(x.ask(),/격리 옵션을 지원하지 않습니다/);
+  assert.equal(x.requests.length,count);
+  rmSync('/tmp/desk-shared-'+createHash('sha256').update(x.cwd).digest('hex').slice(0,16),{recursive:true});
 });
