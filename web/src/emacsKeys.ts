@@ -40,7 +40,7 @@ function moveTo(el: Field, i: number) {
 }
 
 /** Custom selection changes do not reliably scroll a text control like native key movement. */
-function revealCaret(el: Field) {
+export function revealCaret(el: Field) {
   if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) return;
   const doc = el.ownerDocument, style = getComputedStyle(el);
   const mirror = doc.createElement('div');
