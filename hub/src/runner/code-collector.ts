@@ -95,7 +95,7 @@ export class CodeCollector {
   }
   const row=this.db.prepare('SELECT intent FROM pending WHERE session=? AND id=?').get(session,id);
   const intent:CodeIntent=row?JSON.parse(String(row.intent)):{kind:'unknown',cwd};
-  const fact=observedCodeFact(codeCompletion(intent,event.isError,event.codeEvidence??{}));
+  const fact=observedCodeFact(codeCompletion(intent,event.isError,event.codeEvidence??{}),cwd);
   const receipt=this.append(session,'done:'+id,fact);
   this.db.prepare('DELETE FROM pending WHERE session=? AND id=?').run(session,id);
   return receipt;

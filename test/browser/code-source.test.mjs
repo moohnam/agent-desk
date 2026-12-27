@@ -1003,6 +1003,7 @@ for(const mode of ['working','commit','pr'])test('thread context opens '+mode+' 
   assert.match(await page.$eval(diffSelector,node=>node.textContent),/value1 = 1/);
   assert.doesNotMatch(await page.$eval('[aria-label="코드뷰"]',node=>node.textContent),/이후 작업은 확인되지|확인하지 못한 수정|이 스레드에서 확인된 수정 파일|에이전트가 등록한 작업 결과|PR의 현재 변경 내용/);
   assert.equal(await page.$$eval('.code-panel > p',nodes=>nodes.length),0,'routine context adds no banner height');
+  assert.equal(await page.$eval('[aria-label="최근 작업 열기"]',node=>node.title),context.notice);
   assert.ok(f.calls.some(call=>call.openingContext===true));
   assert.equal(f.calls.filter(call=>call.browseFiles&&!call.openingContext).length,0,'no intermediate folder request');
   if(mode==='pr'){
