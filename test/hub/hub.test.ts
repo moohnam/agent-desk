@@ -720,6 +720,75 @@ test('a desk_request card outlives the asker session closing idle, and allowing 
   assert.equal(t.hub.state().approvals.length, 0);
 });
 
+/** A task whose turn ended on a desk_request card, and whose session the runner then closed as `close` says. */
+function askerClosed(close: { reason?: 'idle' | 'shutdown'; busy?: boolean } | null = { reason: 'idle', busy: false }) {
+  const t = setup();
+  const target = started(t, '대상 작업');
+  t.runner.say({ type: 'busy', sessionId: target.sessionId, busy: false });
+  const asker = started(t, '묻는 작업');
+  const request = t.hub.requests.request({ to: target.taskId, text: '보완해 주세요', fromTaskId: asker.taskId });
+  t.runner.say({ type: 'busy', sessionId: asker.sessionId, busy: false });
+  assert.equal(status(t.hub, asker.taskId), 'waiting');
+  if (close) t.runner.say({ type: 'closed', sessionId: asker.sessionId, ...close });
+  const lost = (hub = t.hub) => hub.store.listEvents(asker.taskId)
+    .filter((e) => (e.payload as { detail?: { reason?: string } }).detail?.reason === 'session_lost').length;
+  return { ...t, target, asker, request, lost };
+}
+
+test('a session closed idle on a waiting card is not reported lost, also by a restarted hub', () => {
+  for (const restarted of [false, true]) for (const allow of [true, false]) {
+    const t = askerClosed();
+    let hub = t.hub, runner = t.runner;
+    if (restarted) {
+      hub.dispose();
+      hub = new Hub(t.hub.store, { skills: t.hub.skills, runner: (m, c) => (runner = new FakeRunner(m, c)) });
+    }
+    runner.hello([]);
+    runner.hello([]);
+    assert.equal(t.lost(hub), 0);
+    assert.equal(status(hub, t.asker.taskId), 'waiting');
+    assert.deepEqual(hub.state().approvals.map((a) => a.id), [t.request.approval_id]);
+    hub.resolveApproval(t.request.approval_id!, allow);
+    if (allow) {
+      assert.equal(status(hub, t.asker.taskId), 'done');
+      assert.equal(runner.last('start')?.sessionId, t.target.sessionId, 'the request goes out');
+    } else assert.equal(hub.store.getRequest(t.request.id)?.status, 'denied');
+    assert.equal(t.lost(hub), 0);
+    hub.dispose();
+  }
+});
+
+test('a waiting session that did not close idle is still reported lost', () => {
+  for (const close of [null, { busy: false }, { reason: 'shutdown' as const, busy: false }]) {
+    const t = askerClosed(close);
+    t.runner.hello([]);
+    assert.equal(t.lost(), 1, JSON.stringify(close));
+    assert.equal(status(t.hub, t.asker.taskId), 'error');
+    t.hub.dispose();
+  }
+});
+
+test('a session started again after an idle close is reported lost when it then dies', () => {
+  const t = askerClosed();
+  t.hub.resolveApproval(t.request.approval_id!, true);
+  t.hub.sendMessage(t.asker.taskId, '이어서 해 주세요');
+  assert.equal(t.runner.last('start')?.sessionId, t.asker.sessionId);
+  t.runner.say({ type: 'busy', sessionId: t.asker.sessionId, busy: true });
+  t.runner.hello([]);
+  assert.equal(t.lost(), 1);
+  assert.equal(status(t.hub, t.asker.taskId), 'error');
+  t.hub.dispose();
+});
+
+test('an asker closed idle is settled at startup when its card is gone', () => {
+  const t = askerClosed();
+  t.hub.dispose();
+  t.hub.store.setApprovalStatus(t.request.approval_id!, 'cancelled');
+  const hub = new Hub(t.hub.store, { skills: t.hub.skills, runner: (m, c) => new FakeRunner(m, c) });
+  assert.equal(status(hub, t.asker.taskId), 'done');
+  hub.dispose();
+});
+
 test('a kept desk_request card ends with its request and releases the closed asker', () => {
   const t = setup();
   const target = started(t, '대상 작업');

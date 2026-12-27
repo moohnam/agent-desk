@@ -426,6 +426,24 @@ test('a hub restart preserves commands and never marks another runner session lo
   }finally{next?.remotes.close();t.cleanup();}
 });
 
+test('a remote session closed idle on a waiting card stays waiting across later reports',()=>{
+  const t=setup();
+  try{
+    const id=t.registered.runner.id;
+    const target=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex 대상`);t.exchange();t.finish();t.exchange();
+    const asker=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #new #codex 묻기`);t.exchange();
+    const session=t.store.latestSession(asker.id)!.id;
+    const request=t.hub.requests.request({to:target.id,text:'확인',fromTaskId:asker.id});
+    t.finish();t.exchange();
+    t.starts.at(-1)!.emit({type:'closed',sessionId:session,reason:'idle',busy:false});
+    const report=()=>{const input={...t.request(),sessions:[]};const reply=t.hub.atomic(()=>t.hub.remotes.exchange(id,input));t.journal.acknowledge(reply.eventAck,input.events.at(-1)?.seq??t.journal.eventAck);};
+    report();report();
+    assert.equal(t.store.getTask(asker.id)!.status,'waiting');
+    assert.equal(t.store.getApproval(request.approval_id!)!.status,'pending');
+    assert.equal(t.store.listEvents(asker.id).some(e=>(e.payload as StatusPayload).detail?.reason==='session_lost'),false);
+  }finally{t.cleanup();}
+});
+
 test('a missing remote session settles its running question while pending starts stay protected',()=>{
   const t=setup();try{
     const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex first`);t.exchange();t.exchange();
