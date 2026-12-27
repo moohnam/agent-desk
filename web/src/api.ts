@@ -1,3 +1,4 @@
+import type { SharedMessageInput, SharedThreadInput } from '../../shared/collaboration.ts';
 import { validateRule, permissionRulesContainInput, type PermissionView } from '../../shared/permissions.ts';
 import type { FileApp, FileAppList, FileOpenOptions } from '../../shared/file-open.ts';
 import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
@@ -22,6 +23,8 @@ export const workspaceOperationId = () => Array.from(crypto.getRandomValues(new 
 
 export class CodeSendRejected extends Error {}
 
+/** `state`: only for a request sent again that was cancelled since. */
+export interface SharedReceipt { task_id: string; seq: number; state?: 'cancelled'; notice?: string }
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -111,7 +114,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     return mapTask(source,sourceIndex(source),data) as T;
   if(!source)return data as T;
   const index=sourceIndex(source);
-  if(route==='/compose'||route==='/compose/new'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
+  if(route==='/compose'||route==='/compose/new'||route==='/tasks'&&method==='POST'&&!data.task_id||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
   if(route==='/projects'&&method==='POST'||method==='PATCH'&&/^\/projects\/[^/]+$/.test(route))return {...data,id:scopeId(source,data.id)} as T;
   if(method==='PATCH'&&/^\/tasks\/[^/]+\/notes\/\d+$/.test(route))return mapEvent(source,index,data) as T;
   if(route.endsWith('/events') || /^\/tasks\/[^/]+\/subagents\/history$/.test(route)) {
@@ -469,6 +472,14 @@ export const api = {
   /** Starts a separate thread from the handoff text without replacing the source session. */
   forkContext: (taskId: string, text: string, operationId: string) => call<{ task_id: string }>('POST', `/tasks/${taskId}/context-fork`, { text }, undefined, undefined, operationId),
   interrupt: (taskId: string) => call('POST', `/tasks/${taskId}/interrupt`),
+  /** Sends to a shared thread. The same `operationId` never makes a second request. */
+  sendShared: (taskId: string, input: SharedMessageInput & { shown_write: boolean }, operationId: string) =>
+    call<SharedReceipt>('POST', `/tasks/${taskId}/messages`, { ...input }, undefined, undefined, operationId),
+  startShared: (input: SharedThreadInput & { shown_write: boolean }, operationId: string) =>
+    call<SharedReceipt>('POST', '/tasks', { ...input }, undefined, undefined, operationId),
+  /** Stops exactly this request of a shared thread; naming its `author` lets an owner stop another's. */
+  interruptShared: (taskId: string, seq: number, author?: string) =>
+    call<{ ok: true; stopped: boolean }>('POST', `/tasks/${taskId}/interrupt`, { seq, author }),
   /** Ends the task's engine process; the next reply resumes the conversation. */
   closeSession: (taskId: string) => call('POST', `/tasks/${taskId}/close`),
   /** Deletes a task for good, or a project with all its tasks; open sessions are closed first. */

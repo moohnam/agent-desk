@@ -3,7 +3,7 @@
 
 import type { RefObject } from 'react';
 import { api } from './api.ts';
-import { sharedUnavailable } from './sharedProjects.ts';
+import { sharedUnavailable, stopMine } from './sharedProjects.ts';
 import type { DeckColumn } from './FeedColumn.tsx';
 import { pickable, toggleHandoff, togglePick, type HandoffState } from './Handoff.tsx';
 import type { QueueItem } from './ApprovalQueue.tsx';
@@ -385,7 +385,8 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       case 'n': { const a = approvalFor(selectedPost); if (a) setDenying(a); break; }
       case 's': {
         const taskId = selectedPost?.taskId ?? (activeCol?.id === THREAD ? threadTask : null);
-        if (taskId && tasks.get(taskId)?.shared) setToast(sharedUnavailable('작업 중단을 아직'));
+        const shared = taskId ? tasks.get(taskId) : undefined;
+        if (shared?.shared) stopMine(shared).then(setToast, fail);
         else if (taskId && tasks.get(taskId)?.kind !== 'note') api.interrupt(taskId).then(() => setToast('중단을 요청했습니다.'), fail);
         break;
       }

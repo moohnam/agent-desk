@@ -36,8 +36,7 @@ test('공유 글이 기존 컬럼과 스레드에 로컬 글과 함께 보인다
   // Its thread opens as any other, without what does not work there.
   await page.evaluate(()=>[...document.querySelectorAll('section[data-col="shared"] article')].find(e=>e.innerText.includes('방금 끝난 답변')).click());
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.thread .shared-note',{visible:true});
-  assert.equal(await page.$('.inline-reply textarea'),null);
+  await page.waitForSelector('.thread .shared-reply',{visible:true});
   assert.match(await page.$eval('.thread',e=>e.innerText),/프로젝트 전체/);
   await page.waitForFunction(()=>document.querySelectorAll('.thread article[data-post]').length===6);
   assert.equal(await page.$('.thread [aria-label="코드뷰 열기"]'),null);
@@ -106,7 +105,7 @@ test('회수된 스레드는 모든 창에서 바로 사라지고 다시 허용�
   for(const p of [page,second]){await d.text(p,'회수할 답변');await total(p,5);}
   await second.evaluate(()=>[...document.querySelectorAll('article')].find(e=>e.innerText.includes('회수할 답변')).click());
   await second.keyboard.press('Enter');
-  await second.waitForSelector('.thread .shared-note');
+  await second.waitForSelector('.thread .shared-reply');
   access('private',1);
   for(const p of [page,second])await d.text(p,'회수할',false);
   await shot(second,'revoked');
@@ -213,7 +212,7 @@ test('늦게 온 스레드의 글은 이미 열린 컬럼과 스레드 화면에
   for(const p of [page,thread]){await d.text(p,'먼저 온 답변');await total(p,3);await total(p,0,'slow');}
   await thread.bringToFront();
   await thread.click('section[data-col="slow"] .task-key');
-  await thread.waitForSelector('.thread .shared-note',{visible:true});
+  await thread.waitForSelector('.thread .shared-reply',{visible:true});
   await d.text(thread,'글을 불러오지 못했습니다');
   assert.equal((await thread.$$('.thread article[data-post]')).length,0);
   await shot(thread,'thread-waiting');

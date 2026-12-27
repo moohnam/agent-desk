@@ -27,8 +27,8 @@ import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
 import { ANSWER_COMPOSE, ANSWER_START, ANSWER_SENT } from './answerComposer.tsx';
 import { FileAppPickerHost } from './FileAppPicker.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
-import { compareEvents, endedSources, splitId } from './federation.ts';
-import { SHARED_READONLY, sharedProblem, sharedUnavailable } from './sharedProjects.ts';
+import { compareEvents, endedSources, sharedSource, splitId } from './federation.ts';
+import { sharedProblem, sharedUnavailable } from './sharedProjects.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
@@ -72,7 +72,8 @@ import { SEARCH, THREAD, columnTitle, firstPostBelow, isAllFilter, observeThread
 import { NARROW, PHONE, isNarrow, useMedia } from './media.ts';
 import { FIXED_NOTE, onDeckKey, type DeckKeyContext } from './deckKeys.ts';
 import { Chip } from './badges.tsx';
-import { EXTERNAL_NOTE, SharedNote, FeedColumn, sameCtx, type ColumnActions, type ColumnCtx, type DeckColumn } from './FeedColumn.tsx';
+import { SharedReplyBox } from './SharedReply.tsx';
+import { EXTERNAL_NOTE, FeedColumn, sameCtx, type ColumnActions, type ColumnCtx, type DeckColumn } from './FeedColumn.tsx';
 import { ThreadHead } from './ThreadHead.tsx';
 import { SubagentPanel, type SubagentPaneKeys } from './SubagentPanel.tsx';
 import { isActive, isCommand, isCurrentCommand, hasSubagentPaneTarget, backgroundRunningCount, subagentKey, useSubagents, type Subagent } from './subagents.tsx';
@@ -417,7 +418,7 @@ export function App() {
   }, [finder, phone, phoneChannel, hub.channels, columns, view, locationFilter, visibleTasks, visibleProjects, stalled, drafts, viewByTask]);
   /** One list per hub update, so the boxes given it keep their memoized suggestions between renders. */
   const taskList = useMemo(() => [...hub.tasks.values()], [hub.tasks]);
-  /** What new work and @mentions can name: shared threads take no requests from here. */
+  /** What replies can @mention: an agent of this desk cannot ask a shared thread. */
   const ownProjects = useMemo(() => hub.projects.some(p => p.shared) ? hub.projects.filter(p => !p.shared) : hub.projects, [hub.projects]);
   const ownTasks = useMemo(() => taskList.some(t => t.shared) ? taskList.filter(t => !t.shared) : taskList, [taskList]);
   // The thread as a panel on the right half of the workspace, next to a narrower deck, instead of a column.
@@ -1491,11 +1492,6 @@ export function App() {
       else setToast(EXTERNAL_NOTE);
       return;
     }
-    if (hub.tasks.get(taskId)?.shared) {
-      if (threadTask !== taskId) openThread(taskId, { from });
-      setToast(SHARED_READONLY);
-      return;
-    }
     if (hub.gone.has(taskId)) return;
     // Commit the new reply target before the next keystroke can reach the deck.
     const editingSelectedThread = editorMode === 'emacs' && taskId === threadTask && from === THREAD;
@@ -1568,8 +1564,15 @@ export function App() {
     resolvingApprovals.current.set(id, { operation, status: 'sending' });
     return operation;
   };
-  const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) =>
-    resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);
+  /** The one place that sends a decision, so every button and key passes the check for shared changes. */
+  const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) => {
+    // A shared change is allowed only from the list, where all of it is open: that is its first request.
+    if (allowed && (a.input?.shared || sharedSource(a.task_id)) && (detached || !fromQueue || queue[0]?.id !== a.id)) {
+      if (!queueActive) openResponseQueue();
+      return Promise.reject(new Error('공유 변경은 응답 대기의 첫 요청에서 전체 내용을 확인한 뒤 승인할 수 있습니다.'));
+    }
+    return resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);
+  };
   const beginDeny = (a: Approval, fromQueue = false) => {
     if (detached && a.task_id !== detached.taskId) { openResponseQueue(); return; }
     if (!approvalReady(a) || fromQueue && !queueDecisionReady()) return;
@@ -1585,6 +1588,15 @@ export function App() {
     if (isAsk(a.tool_name)) answerQuestion(a.task_id, a.id);
     else void resolveApproval(a, true, undefined, fromQueue).catch(fail);
   };
+  /** A new shared thread comes with the next check. It opens unless another was opened since. */
+  const [arriving, setArriving] = useState<{ id: string; over: string | null; until: number }>();
+  const openArrived = (taskId: string) => openThread(taskId, { from: columns.find((c) => !c.channelId && isAllFilter(c.filter))?.id });
+  const openWhenReady = (id: string) => { if (hub.tasks.has(id)) openArrived(id); else setArriving({ id, over: threadTask, until: Date.now() + 20_000 }); };
+  useEffect(() => {
+    if (!arriving) return;
+    if (threadTask !== arriving.over || Date.now() > arriving.until) setArriving(undefined);
+    else if (hub.tasks.has(arriving.id)) { setArriving(undefined); openArrived(arriving.id); }
+  }, [arriving, hub.tasks, threadTask]);
   const openQueueItem = (item: QueueItem) => {
     // A Codex async question: answered by a reply in its thread.
     if (item.kind === 'workspace') {
@@ -2287,7 +2299,9 @@ export function App() {
         ) : handoff?.open && threadTaskView.source !== 'external' ? (
           <HandoffPanel key={threadTaskView.id} task={threadTaskView} state={handoff} model={models.get(threadTaskView.id)?.model} events={threadEvents}
             onError={setToast} onDone={(message, taskId) => { setToast(message); if (taskId) { if (detached) void windows!.openMain({ taskId }).catch(fail); else openThread(taskId); } }} />
-        ) : threadTaskView.shared ? <SharedNote task={threadTaskView} /> : (
+        ) : threadTaskView.shared ? (
+          <SharedReplyBox key={threadTaskView.id} stopShortcutActive={i === activeIdx && !queueActive && !menu && !help && !paneExpanded} task={threadTaskView} inputRef={replyRef} onNotice={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
+        ) : (
           <ReplyBox key={threadTaskView.id} stopShortcutActive={i === activeIdx && !queueActive && !menu && !help && !paneExpanded} task={threadTaskView} projects={ownProjects} tasks={ownTasks} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ))}
         {permissionContext?.taskId===threadTask&&threadTaskView&&<PermissionPanel key={permissionContext.opening} task={threadTaskView}
@@ -2385,7 +2399,8 @@ export function App() {
       <div className={`workspace${detached && search == null && !(attachmentImage || referencesVisible || codeVisible || subagentsVisible) ? ' thread-only' : ''}${overlayReading?' document-overlay':''}`} ref={workspaceRef}>
         {!hub.removalsReady && <p className="empty" role="status">삭제 처리 상태를 확인하고 있습니다…</p>}
         {drawer && (
-          <ComposeDrawer sharedProjects={hub.local?<SharedProjects active drawer/>:null} projects={ownProjects} tasks={ownTasks} inputRef={composeRef}
+          <ComposeDrawer sharedProjects={hub.local?<SharedProjects active drawer/>:null} projects={hub.projects} tasks={taskList} availableSources={hub.availableSources} inputRef={composeRef}
+            onNotice={setToast} onSharedSent={id => { setToast('보냈습니다.'); setDrawer(false); openWhenReady(id); }}
             noteAttachment={noteAttachment}
             onClearNoteAttachment={(attachment) => setNoteAttachment(current => current === attachment ? undefined : current)}
             onClose={() => setDrawer(false)}

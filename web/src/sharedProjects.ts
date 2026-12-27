@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react';
 import type { SharedProjectInfo, SharedTaskInfo } from '../../shared/collaboration.ts';
 import type { Source } from './federation.ts';
-import type { Project } from './types.ts';
+import { api } from './api.ts';
+import { isWaiting, myRunning } from './sharedPlan.ts';
+import type { Project, TaskView } from './types.ts';
 
 let projects: ReadonlyMap<string, SharedProjectInfo> = new Map();
 const listeners = new Set<() => void>();
@@ -16,6 +18,16 @@ export function publishSharedProjects(list: Project[]) {
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const useSharedProject = (id: string | undefined) => useSyncExternalStore(subscribe, () => id === undefined ? undefined : projects.get(id));
 
+export const getSharedProject = (id: string) => projects.get(id);
+
+/** Stops the request of mine that is running, and no one else's; says what happened. */
+export async function stopMine(task: TaskView) {
+  const { shared } = task, me = getSharedProject(task.project_id)?.me, mine = shared && myRunning(shared, me);
+  if (!mine) return shared?.requests.some(r => r.author === me && isWaiting(r))
+    ? '아직 실행 전인 요청입니다. 입력란 위의 목록에서 취소하세요.' : '실행 중인 내 요청이 없습니다.';
+  return (await api.interruptShared(task.id, mine.seq)).stopped ? '중단을 요청했습니다.' : '이미 끝난 요청입니다.';
+}
+
 /** Members are named by the project as it is now; someone missing there has left. */
 export function memberName(project: SharedProjectInfo | undefined, id: string) {
   if (id === project?.me) return '나';
@@ -24,7 +36,6 @@ export function memberName(project: SharedProjectInfo | undefined, id: string) {
 
 /** Unsupported in shared threads: said where a key or a button would otherwise do nothing. */
 export const sharedUnavailable = (what: string) => `공유 스레드에서는 ${what} 사용할 수 없습니다.`;
-export const SHARED_READONLY = '공유 스레드입니다. 이 화면에서는 읽기만 할 수 있습니다.';
 /** Files belong to the shared server, so a path in a post is text here, never a file of this computer. */
 export const SHARED_LINKS = { kind: 'external' } as const;
 export const ROLE_LABEL = { Owner: '소유자', Editor: '편집자', Viewer: '뷰어' } as const;

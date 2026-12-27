@@ -1,0 +1,36 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { SharedEngines } from '../../shared/collaboration.ts';
+import { catalogModelTags, type RunnerModelCatalog } from '../../shared/model-catalog.ts';
+import { linkRequest } from './collaborationLinks.ts';
+import { useModelCatalogs } from './modelCatalogs.ts';
+import { refreshSkills, useSkills } from './skills.ts';
+
+const kept = new Map<string, SharedEngines>();
+const EVERY = 60_000, RETRY = 5_000;
+
+/** The hub reads tags with the models of its own computer, so those of remote runners are left out. */
+export const sharedModelTags = (runners: RunnerModelCatalog[], skills: string[]) =>
+  catalogModelTags(runners.filter(r => !r.runnerId.startsWith('remote-')).map(r => r.catalogs), skills);
+
+/** What this computer can run a shared request with, and the tags the hub will read in one. */
+export function useSharedEngines(source: string | undefined) {
+  const [, changed] = useState(0), [round, setRound] = useState(0);
+  const catalogs = useModelCatalogs(), skills = useSkills();
+  useEffect(() => {
+    if (!source) return;
+    let alive = true, timer: ReturnType<typeof setTimeout>;
+    const read = () => void linkRequest<SharedEngines>(source, { action: 'engines' }).then(value => {
+      if (!Array.isArray(value?.engines)) throw Error('엔진 목록을 확인하지 못했습니다');
+      kept.set(source, value);
+      // A model list that is still being read comes soon.
+      return value.engines.some(e => e.available && value.engineChoice && !e.models.length) ? RETRY : EVERY;
+    }).catch(() => RETRY).then(wait => { if (alive) { changed(n => n + 1); timer = setTimeout(read, wait); } });
+    read();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [source, round]);
+  const names = useMemo(() => skills.map(s => s.name), [skills]);
+  const modelTags = useMemo(() => sharedModelTags(catalogs.runners, names), [catalogs.runners, names]);
+  const { refresh: refreshCatalogs } = catalogs;
+  const refresh = useCallback(() => { setRound(n => n + 1); refreshCatalogs(); void refreshSkills(); }, [refreshCatalogs]);
+  return { engines: source ? kept.get(source) : undefined, modelTags, skills: names, refresh };
+}

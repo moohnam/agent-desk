@@ -50,11 +50,15 @@ document.addEventListener('focusin', (e) => {
 });
 const dropTarget = () => (lastFocused?.isConnected ? lastFocused : document.querySelector<HTMLElement>('.cmp-field textarea, .cmp-field [data-desk-input]'));
 
+export const REMOTE_FILES = '파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요';
+export const SHARED_FILES = '공유 요청에는 이 기기의 파일이나 이미지를 첨부할 수 없습니다';
+
 /**
+ * `remote`: why files of this device cannot be used here.
  * Files for a compose field: paths dropped on the app window, and files dropped on the field or
  * picked in a browser. Image handlers own attachment drafts; other files insert paths at the caret.
  */
-export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string, onChange: (v: string) => void, remote = false, images: {
+export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string, onChange: (v: string) => void, remote: string | false = false, images: {
   onImages?: (files: File[]) => void;
   onPendingImages?: (files: {name:string;size:number;load:()=>Promise<File>}[]) => void;
   onUploadingChange?: (count: number) => void;
@@ -111,7 +115,7 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
       if (dropTarget() !== inputElement(inputRef.current)) return;
       const {remote,onPendingImages} = latest.current;
       if (remote && (e.detail.paths.length || e.detail.images?.length)) {
-        setError('이 기기의 파일 경로는 공유 러너에서 사용할 수 없습니다. 파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요.');
+        setError(remote === REMOTE_FILES ? '이 기기의 파일 경로는 공유 러너에서 사용할 수 없습니다. 파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요.' : remote);
         return;
       }
       const images = onPendingImages ? e.detail.images ?? [] : [];
@@ -139,7 +143,7 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
   const upload = async (files: File[]) => {
     if (!files.length) return;
     const {remote,onImages} = latest.current;
-    if(remote){setError('파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요');return;}
+    if(remote){setError(remote);return;}
     setError(null);
     if (onImages) {
       const images = files.filter(file => isSupportedImage(file));
@@ -158,7 +162,7 @@ export function useFileDrop(inputRef: RefObject<DeskInput | null>, value: string
         catch (e) { if (mounted.current) setError(`${file.name}: ${e instanceof Error ? e.message : String(e)}`); }
       }
       if (!mounted.current) return;
-      if (latest.current.remote) { setError('파일을 공유 러너에 먼저 옮긴 뒤 원격 경로를 입력하세요'); return; }
+      if (latest.current.remote) { setError(latest.current.remote); return; }
       insert(paths);
     } finally {
       changeUploading(-files.length);

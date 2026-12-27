@@ -1,4 +1,10 @@
-import type { TaskView } from './types.ts';
+import type { HubEvent, TaskView } from './types.ts';
+
+/** How a request of mine to a shared thread ended, when this post says so and I did not stop it myself. */
+export function sharedOutcome(event: Pick<HubEvent, 'kind' | 'payload'> | null | undefined): { seq: number; failed: boolean } | undefined {
+  const shared = event?.payload?.shared, failed = event?.kind === 'status' && event.payload?.state === 'error';
+  return shared?.mine && (failed || event?.kind === 'assistant') ? { seq: shared.seq, failed } : undefined;
+}
 
 export type TaskNotificationSnapshot = { status: string; highestAsk: number; latestInput: number; turnAsks: Set<number> };
 type Task = Pick<TaskView, 'status' | 'pending_ask' | 'pending_asks' | 'last_event' | 'last_user_message_id' | 'last_turn_input_id'>;

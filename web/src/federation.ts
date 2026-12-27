@@ -152,10 +152,12 @@ export async function discoverSources(force=false) {
   return discovering;
 }
 export function composeSource(text:string,projects:DeskState['projects'],chosen?:string):string {
-  if(chosen!==undefined)return chosen;
+  // Posts of a shared server are for others too: only its own request form sends there.
+  const own=(id:string)=>{if(sources.some(s=>s.id===id&&s.shared))throw new Error('공유 프로젝트에 보낼 내용과 권한을 다시 확인해 주세요');return id;};
+  if(chosen!==undefined)return own(chosen);
   const name=parseCompose(text).mention?.name.toLowerCase();
   const matches=projects.filter(p=>p.name.toLowerCase()===name);
   const candidates=[...new Set(matches.map(p=>splitId(p.id)[0]))];
   if(candidates.length>1)throw new Error('같은 이름의 프로젝트가 여러 작업공간에 있습니다. 새 지시의 실행 대상을 선택하세요');
-  return candidates[0]??'';
+  return own(candidates[0]??'');
 }
