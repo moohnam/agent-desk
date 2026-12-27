@@ -130,7 +130,7 @@ for(const name of ['agent-desk-runtime','agent-desk-connections'] as const){
 }
 test('unknown persistence offers and extra approval metadata stay manual',async t=>{
  const {req,ctx}=await deskFixture(t,'agent-desk-runtime');
- for(const patch of [{persist:'forever'},{persist:['session','forever']},{persist:[]},{persist:null},{persist:{session:true}},{sensitive:true}])
+ for(const patch of [{persist:'forever'},{persist:['session','forever']},{persist:[]},{persist:null},{persist:{session:true}},{sensitive:true},{tool_title:{}}])
   assert.equal((await verifiedCodexToolPermission({...req,_meta:{...req._meta,...patch}},ctx)).supported,false,JSON.stringify(patch));
 });
 test('user and plugin registrations from another environment or origin stay manual',async t=>{
@@ -144,6 +144,10 @@ test('user and plugin registrations from another environment or origin stay manu
  assert.equal(await ask({...plain,inventory:[{...plain.inventory[0],httpOrigin:null}],direct:direct({url})}),false,'a URL registration must show its HTTP origin');
  const scoped=(x:any)=>({items:x.items.map((i:object)=>({...i,environmentId:'remote-x'})),inventory:x.inventory.map((i:object)=>({...i,environmentId:'remote-x'}))});
  assert.equal(await ask(scoped(c),{...req,environmentId:'remote-x'}),false);
+ const local=(x:any)=>({items:x.items.map((i:object)=>({...i,environmentId:'local'})),inventory:x.inventory.map((i:object)=>({...i,environmentId:'local'}))});
+ const titled={...req,environmentId:'local',_meta:{...req._meta,tool_title:'Probe'}};
+ assert.equal(await ask(local(c),titled),true,'Codex scopes plugin servers to its local executor');
+ assert.equal(await ask({...local(plain),direct:direct({url})},titled),false,'a config registration is never environment-scoped');
  assert.equal(await ask({...scoped(plain),direct:direct({url})},{...req,environmentId:'remote-x'}),false);
 });
 

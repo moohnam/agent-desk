@@ -25,13 +25,11 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
  const fallback=codexToolPermission(p),meta=p._meta,schema=p.requestedSchema;
  if(p.threadId!==context.threadId||p.turnId!==context.turnId||p.mode!=='form'||p.url||
    !object(meta)||meta.codex_approval_kind!=='mcp_tool_call'||typeof meta.tool_name!=='string'||
-   'persist' in meta&&!persistOffer(meta.persist)||
-   Object.keys(meta).some(k=>!['codex_approval_kind','persist','tool_name','tool_description','tool_params','tool_params_display'].includes(k))||
+   'persist' in meta&&!persistOffer(meta.persist)||'tool_title' in meta&&typeof meta.tool_title!=='string'||
+   Object.keys(meta).some(k=>!['codex_approval_kind','persist','tool_name','tool_title','tool_description','tool_params','tool_params_display'].includes(k))||
    !object(schema)||schema.type!=='object'||!object(schema.properties)||Object.keys(schema.properties).length||
    schema.required!==undefined&&(!Array.isArray(schema.required)||schema.required.length)||
    Object.keys(schema).some(k=>!['type','properties','required','additionalProperties'].includes(k)))return fallback;
- // Registrations read from config are thread-wide; an environment-contributed one only shares the name.
- if(p.environmentId!=null)return {...fallback,reason:'다른 실행 환경이 등록한 MCP라 직접 확인이 필요합니다'};
  const candidates=context.items.filter(i=>i.server===p.serverName&&i.tool===meta.tool_name&&
    (i.environmentId??null)===(p.environmentId??null)&&i.status==='inProgress');
  if(candidates.length!==1)return {...fallback,reason:'현재 실행 중인 도구 요청을 하나로 확인할 수 없습니다'};
@@ -45,6 +43,8 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
  // All original arguments come from item/started, never the display-only tool_params.
  let input:unknown;try{input=JSON.parse(canonicalInput(item.arguments));}catch{return fallback;}
  const direct=server.pluginId?undefined:context.direct?.get(server.name);
+ // Config registrations are thread-wide (null); Codex scopes plugin registrations to its own `local` executor.
+ if(server.pluginId?!codexLocalEnvironment(server.environmentId):server.environmentId!=null)return {...fallback,reason:'다른 실행 환경이 등록한 MCP라 직접 확인이 필요합니다'};
  const applied=direct&&object(direct.target)?direct.target:undefined;
  if(direct){
   const origin=(v:unknown)=>{if(v==null)return null;try{return new URL(String(v)).origin;}catch{return undefined;}};
