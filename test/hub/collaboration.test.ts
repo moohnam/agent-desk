@@ -262,6 +262,9 @@ else{
   process.env.CODEX_HOME=join(root,'moved');
   assert.deepEqual(JSON.parse((await ask()).output),{...expected,login:join(root,'moved','auth.json')});
   process.env.DESK_CODEX_MODEL='old';
+  fake({models:[{slug:'one'}]});
+  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/모델 목록에 old 모델이 없습니다/.test(e.message));
+  fake({models:[{slug:'old'}]});
   await assert.rejects(ask(),/로그인 파일이 없습니다/);
   mkdirSync(join(root,'moved'));writeFileSync(join(root,'moved','auth.json'),'{}');
   await assert.rejects(ask(),e=>e instanceof LocalProblem&&/지원하는 Codex 버전을 확인하세요/.test(e.message));
