@@ -28,6 +28,7 @@ import { HttpError } from './errors.ts';
 import { ExternalSessions } from './external.ts';
 import { Channels, type ChannelOptions } from './channels.ts';
 import { Subagents } from './subagents.ts';
+import { SharedModels } from './shared-models.ts';
 import { AgentRequests } from './requests.ts';
 import { expandHome } from './paths.ts';
 import { Store, now, type Queued, type ScheduledReply, type Session } from './db.ts';
@@ -195,6 +196,7 @@ export class Hub extends DeskCore {
   readonly channels: Channels;
   readonly subagents: Subagents;
   readonly remotes: RemoteRunners;
+  readonly sharedModels: SharedModels;
   /** Whether the connected runner can close a session on request (runners before it ignore the command). */
   private runnerCloses = false;
   private localOutputStream?: string;
@@ -237,10 +239,12 @@ export class Hub extends DeskCore {
         });
       },
       (connected, problem) => {
+        if (!connected) this.sharedModels?.disconnected();
         if (!connected) { this.localAgyMcp = false; this.localNeedsReceiptSync = true; this.remotes?.localUsageDisconnected(); }
         this.publish({ type: 'runner', connected, problem });
       },
     );
+    this.sharedModels = new SharedModels(localRunner, () => this.settings(), () => this.localModelCatalogs);
     this.remotes = new RemoteRunners(store, localRunner, (m, at) => this.atTime(at, () => this.onRunnerMessage(m)),
       (sessions, id) => this.reconcile(sessions, id), () => {
         this.publish({ type: 'runners', runners: this.remotes.list() });
@@ -291,8 +295,6 @@ export class Hub extends DeskCore {
     return this.runner.id && this.runner.engines.size ? [{runnerId:this.runner.id,label:this.localModelLabel,
       connected:this.runner.connected,supported:this.localModelsSupported,engines:[...this.runner.engines],catalogs:structuredClone(this.localModelCatalogs)},...remote] : remote;
   }
-  /** Only this computer's lists, as the local runner last sent them. */
-  ownModelCatalogs(): ModelCatalogs { return this.localModelCatalogs; }
   private checkCatalog(engine: EngineName, model: ModelName | null | undefined, effort: Effort | null | undefined, path?: string, runnerId?: string) {
     const peer = runnerId ? this.remotes.peer(runnerId) : path ? this.remotes.forPath(path) : undefined;
     const catalogs = peer ? this.remotes.catalogsFor(peer.id) : this.localModelCatalogs;
@@ -1729,12 +1731,14 @@ export class Hub extends DeskCore {
       this.localModelLabel = m.host;
       this.localModelsSupported = m.capabilities.modelCatalogs !== undefined;
       this.localAgyMcp = m.capabilities.agyMcp === true;
+      this.sharedModels.supported = m.capabilities.sharedModel === true;
       this.remotes.pathsHello('local',m.capabilities.pathCompletion===true);
       this.remotes.profilesHello('local',m.capabilities.accountProfiles===true,m.capabilities.accountAutoSwitch===true,m.capabilities.accountPriority===true);
       this.remotes.localUsageHello(m.runnerId, m.capabilities.usage === true);
       this.reconcile(m.sessions);
       return;
     }
+    if(m.type==='shared_model'){this.sharedModels.accept(m.sessionId,m.report);return;}
     if(m.type==='path_completion'){this.remotes.acceptPaths(m.report);return;}
     if(m.type==='account_profiles'){this.remotes.acceptProfiles(m.report);return;}
     if (m.type === 'usage') { this.remotes.acceptLocalUsage(m.report); return; }

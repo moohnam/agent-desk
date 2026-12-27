@@ -13,6 +13,7 @@ import {agentPublicKeys,publicKey} from '../ssh-signature.ts';
 import {SharedView} from './adapter.ts';
 import {LoginRefused,personalClient,requestMembership} from './client.ts';
 import {personalModel} from './runner.ts';
+import type {RunnerModels} from './execution.ts';
 import {aliasClient} from './aliases.ts';
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 
@@ -80,7 +81,7 @@ class Link {
   private requests=0;
   private lastCatalog=0;
   private next=0;
-  constructor(root:string,config:Config,route:OpenRoute,catalogs:()=>ModelCatalogs){
+  constructor(root:string,config:Config,route:OpenRoute,catalogs:()=>ModelCatalogs,models:()=>RunnerModels|undefined){
     const {id,address,port,workspace,key}=config;
     this.catalogs=catalogs;
     const dir=join(root,id);
@@ -88,7 +89,10 @@ class Link {
     this.db=new DatabaseSync(join(dir,'runner.sqlite'));
     this.view={id,address,port,workspace,fingerprint:publicKey(key).fingerprint,admin:false,connected:false,projects:[]};
     this.tunnel=route(this.view,()=>{this.view.connected=false;});
-    this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},personalModel(join(dir,'model'),catalogs),catalogs);
+    const folder=join(dir,'model'),direct=personalModel(folder,catalogs);
+    this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},direct,catalogs,{
+      prepare:async(engine,choice)=>await models()?.prepare(folder,direct,engine,choice)??{choice,run:direct},
+      fresh:async()=>models()?.fresh(),notice:engine=>models()?.notice(engine)});
     this.request=aliasClient(this.db,input=>this.client.ui(input));
   }
   async refresh(){
@@ -151,6 +155,7 @@ class Link {
     }finally{this.requests--;}
   }
   blockers(){return this.client.runner.blockers();}
+  get running(){return this.client.runner.running;}
   get busy(){return this.requests>0||this.client.runner.busy||!!this.pending;}
   close(){
     this.stopped=true;
@@ -175,7 +180,9 @@ export class CollaborationLinks {
   private timer:NodeJS.Timeout;
   private closed=false;
   /** This computer's model lists, as the desk last read them. */
-  catalogs:()=>ModelCatalogs=()=>({});
+  catalogs:()=>ModelCatalogs=()=>this.models?.catalogs()??{};
+  /** This computer's own runner. Set once the desk is ready. */
+  models?:RunnerModels;
   private watching=0;
   private desk:Parameters<Link['workspace']>[0];
   /** `route` reaches the server; tests replace the SSH tunnel. */
@@ -187,7 +194,7 @@ export class CollaborationLinks {
       port INTEGER NOT NULL,key TEXT NOT NULL,enabled INTEGER NOT NULL)`);
     for(const row of db.prepare('SELECT * FROM collaboration_links WHERE enabled=1').all()){
       const config=row as unknown as Config;
-      this.links.set(config.id,new Link(root,config,route,()=>this.catalogs()));
+      this.links.set(config.id,new Link(root,config,route,()=>this.catalogs(),()=>this.models));
     }
     this.timer=setInterval(()=>{for(const link of this.links.values())void link.tick();},1500);
     this.timer.unref();
@@ -209,6 +216,8 @@ export class CollaborationLinks {
     return ()=>{if(!--this.watching)for(const link of this.links.values())link.rest();};
   }
   blockers(){return [...this.links.values()].flatMap(link=>link.blockers());}
+  /** A shared request is running here, also one that waits for an approval. */
+  get running(){return [...this.links.values()].some(link=>link.running);}
   private async config(b:Body){
     const config=validateLink(b.address,b.port,b.workspace);
     const key=(await agentPublicKeys()).find(k=>k.fingerprint===b.fingerprint)?.key;
@@ -242,7 +251,7 @@ export class CollaborationLinks {
     if(previous.length&&(previous.length>1||previous[0].enabled||previous[0].workspace!==config.workspace||previous[0].key!==key))
       throw new HttpError(409,'이미 등록된 서버입니다. 재연결에는 기존 서버 ID와 개인 키를 사용하세요');
     const id=previous.length?String(previous[0].id):randomUUID();
-    const link=new Link(this.root,{...config,id},this.route,()=>this.catalogs());
+    const link=new Link(this.root,{...config,id},this.route,()=>this.catalogs(),()=>this.models);
     this.adding.add(link);
     try{
       await link.refresh();

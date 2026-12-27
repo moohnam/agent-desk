@@ -9,27 +9,17 @@ import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
-import { query, type PermissionResult, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query, type PermissionResult, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { modelReference, type ModelName, type Effort } from '../../../shared/compose.ts';
 import { clipResult, type StartEngine } from './engine.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import type { BackgroundTask, SubagentEvent, SubagentInfo, SubagentStatus } from '../../../shared/protocol.ts';
 import { claudeMcpOptions } from './managed-mcp.ts';
+import { claudeQuotaReset } from './claude-quota.ts';
 
 /** #ultra is Codex's; the hub refuses it for Claude, and anything that slips through runs as max. */
 const claudeEffort = (e: Effort | undefined) => (e === 'ultra' ? 'max' : e);
-
-/** Only a rejected personal subscription window triggers an account change. */
-export function claudeQuotaReset(limit:SDKRateLimitInfo, now=Date.now()):number|undefined {
-  const window=limit.rateLimitType;
-  if(limit.status!=='rejected'||limit.limitScope||limit.errorCode||limit.isUsingOverage||limit.overageInUse||
-     limit.overageStatus==='allowed'||limit.overageStatus==='allowed_warning')return;
-  if(window!=='five_hour'&&window!=='seven_day'&&window!=='seven_day_sonnet'&&window!=='seven_day_opus')return;
-  if (limit.resetsAt === undefined) return now+(window==='five_hour'?5:168)*3600000;
-  const reset = limit.resetsAt * 1000;
-  return Number.isFinite(reset) && reset > now ? reset : undefined;
-}
 
 /** Push-based prompt stream so one long-lived query can take follow-up messages. */
 class PromptQueue implements AsyncIterable<SDKUserMessage> {

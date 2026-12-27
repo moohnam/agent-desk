@@ -47,6 +47,8 @@ const runner = new Runner(`local-${hostname()}`, emit, { mcp: { url: `http://127
 
 function emit(m: RunnerToHub) {
   const link = hub?.socket.destroyed ? null : hub;
+  // Delivered now or never: this result must not be kept, and only the connection that asked can use it.
+  if (m.type === 'shared_model') { if (link) writeLine(link.socket, m); return; }
   const output=isRunnerOutput(m);
   if (!link && m.type === 'usage') return;
   // Neither an end-of-turn signal nor an approval may overtake a staged answer.
@@ -122,7 +124,7 @@ const server = createServer((socket) => {
     }
     runner.handle(cmd, cmd.type === 'start' && cmd.ipv6DeskMcpUrl ? { url: cmd.ipv6DeskMcpUrl } : undefined);
   });
-  const drop = () => { clearTimeout(timer); if (hub?.socket === socket) hub = null; };
+  const drop = () => { clearTimeout(timer); if (hub?.socket === socket) { hub = null; runner.cancelSharedModels(); } };
   socket.on('close', drop);
   socket.on('error', drop);
   socket.on('drain', () => { if (hub?.socket === socket) persist(); });
@@ -135,6 +137,7 @@ function adopt(socket: Socket, confirmOutput: boolean) {
     socket.destroy();return;
   }
   hub?.socket.destroy();
+  runner.cancelSharedModels();
   const link = hub = { socket, confirmOutput, sentThrough: 0, refreshHelloPending: false };
   writeLine(socket, hello(link));
   persist();
@@ -142,7 +145,7 @@ function adopt(socket: Socket, confirmOutput: boolean) {
 
 function hello(link: HubLink): RunnerToHub & {processId:string} {
   return {
-    type: 'hello', runnerId: runner.id, host: hostname(), capabilities: { ...runner.capabilities, ipv6Mcp: true }, sessions: runner.snapshot(),
+    type: 'hello', runnerId: runner.id, host: hostname(), capabilities: { ...runner.capabilities, ipv6Mcp: true, sharedModel: true }, sessions: runner.snapshot(),
     protocolVersion: PROTOCOL_VERSION, processId, ...(link.confirmOutput && { outputStream:journal.stream }),
   };
 }
@@ -191,5 +194,5 @@ function stop() {
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
 await registerRuntimeControl({ role: 'daemon', ready: () => server.listening,
-  blockers: () => [...sessionBlockers(runner.snapshot()),
+  blockers: () => [...sessionBlockers(runner.snapshot()), ...(runner.sharedModelsBusy ? ['실행 중인 턴'] : []),
     ...(outbox.hasUnconfirmedOutput() ? ['허브에 저장되기를 기다리는 대화 출력'] : [])], stop });

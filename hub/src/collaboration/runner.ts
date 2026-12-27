@@ -1,6 +1,6 @@
 import {execFile,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync,lstatSync,mkdirSync,readFileSync,readlinkSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {isDeepStrictEqual,promisify} from 'node:util';
@@ -12,6 +12,8 @@ import type {InheritedRequest,CollaborationEngine,ModelChoice,SharedTurn,RecordE
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 import {choiceProblem,defaultModel,engineBin,engineName} from './engines.ts';
 import {piRun} from './pi.ts';
+import {profileEnvironment} from '../runner/account-profiles.ts';
+import {claudeQuotaReset} from '../runner/claude-quota.ts';
 
 /** An approval cannot be answered while its server is unreachable, so it stops holding updates after this long. */
 const OFFLINE_MS=120_000;
@@ -27,11 +29,32 @@ type Proposal={action:'edit';path:string;revision:string;text:string}|{action:'c
 type Approval={id:string;seq:number;project:string;proposal:Proposal};
 export type RunModel=(engine:CollaborationEngine,native:string|undefined,input:string,signal:AbortSignal,choice?:ModelChoice)=>Promise<Result>;
 
+/** How one request runs, fixed before it is taken from the server. */
+export interface Execution {
+  /** The desk account it uses. Absent or null: the CLI's own login. */
+  account?:string|null;
+  /** With what the requester left out filled in. */
+  choice:ModelChoice;
+  run:RunModel;
+  /** Whether a model session is still there to go on with. */
+  resumable?(native:string):boolean;
+}
+export type Prepare=(engine:CollaborationEngine,choice:ModelChoice)=>Promise<Execution>;
+
 /** How many choices to keep for retries, which come soon after their request. */
 const CHOICES=1000;
 
 /** Why this computer could not run the model. Shown only to its owner, never recorded in the shared thread. */
 export class LocalProblem extends Error {}
+/** The Claude account reached the limit of its subscription. */
+export class UsageLimit extends LocalProblem {
+  readonly until:number;
+  readonly estimated:boolean;
+  constructor(until:number,estimated:boolean){
+    super('Claude 계정의 사용 한도에 걸려 중단했습니다. 도중에 다른 계정으로 바꾸지 않았습니다. 이미 반영된 변경을 확인한 뒤 다시 보내세요.');
+    this.until=until;this.estimated=estimated;
+  }
+}
 const cut=(name:string)=>new LocalProblem(`${name}의 답이 출력 한도에서 끊겨 완료하지 않았습니다. 요청을 나누거나 출력 한도가 더 큰 모델을 고르세요.`);
 
 /**
@@ -53,6 +76,15 @@ function claudeCut(items:any[]){
   }
 }
 
+function claudeLimit(output:string){
+  let items:any;
+  try{items=JSON.parse(output);}catch{return;}
+  for(const item of Array.isArray(items)?items:[])if(item?.type==='rate_limit_event'){
+    const until=claudeQuotaReset(item.rate_limit_info);
+    if(until!==undefined)return new UsageLimit(until,item.rate_limit_info.resetsAt===undefined);
+  }
+}
+
 export function claudeResult(output:string):Result {
   const value=JSON.parse(output);
   const msg=Array.isArray(value)?value.findLast(item=>item?.type==='result'):value;
@@ -70,6 +102,14 @@ const CODEX_ISOLATION=['--ignore-user-config','--ignore-rules','--sandbox','read
   ...['shell_tool','unified_exec','view_image','image_generation','goals','apps','plugins','hooks'].flatMap(f=>['--disable',f]),
   ...['web_search="disabled"','agents.enabled=false','skills.include_instructions=false','include_permissions_instructions=false',
     'tools.experimental_request_user_input.enabled=false'].flatMap(c=>['-c',c])];
+
+/** Sessions of different accounts stay apart, because a CLI would send one account's conversation with the login of another. */
+const claudeFolder=(cwd:string,account?:string|null)=>join(dirname(cwd),account?'claude-'+account:'claude');
+/** CLIs delete old sessions by themselves, and then refuse to resume them. */
+export function hasSession(cwd:string,engine:CollaborationEngine,account:string|null,native:string){
+  const dir=engine==='claude'?join(claudeFolder(cwd,account),'projects'):engine==='codex'?join(dirname(cwd),'codex','sessions'):join(dirname(cwd),'pi');
+  try{return readdirSync(dir,{recursive:true}).some(file=>String(file).includes(native));}catch{return false;}
+}
 
 /** A Codex home that shares only the login with the personal one: no AGENTS.md, skills, config or history. */
 async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal,model?:string) {
@@ -107,8 +147,8 @@ async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal,mod
  * Claude tells the model the email address of a signed-in account, and no option stops that. It takes the
  * address from the profile in this folder, and reads a new one only when this one looks old or incomplete.
  */
-function claudeHome(cwd:string,env:NodeJS.ProcessEnv){
-  const home=join(dirname(cwd),'claude'),file=join(home,'.claude.json');
+function claudeHome(cwd:string,env:NodeJS.ProcessEnv,account?:string){
+  const home=claudeFolder(cwd,account),file=join(home,'.claude.json');
   const empty={billingType:null,accountCreatedAt:null,subscriptionCreatedAt:null,ccOnboardingFlags:{}};
   const read=()=>{try{return JSON.parse(readFileSync(file,'utf8'));}catch{/* missing or broken */}};
   try{
@@ -138,7 +178,8 @@ export const escapeSigils=(input:string)=>input.replace(/[@$]/g,c=>c==='@'?'\\u0
 // Goes through escapeSigils too, so it names the characters instead of showing them.
 const SIGIL_NOTE='입력에서 \\u0040은 골뱅이(at sign), \\u0024는 달러 기호(dollar sign) 문자입니다. 입력 JSON을 해석한 값이 원문이며, 역슬래시가 두 개인 표기는 원문에 있던 것이니 그대로 두세요. 답변, 파일 내용, 명령에는 원문의 문자를 쓰세요.';
 
-export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({})):RunModel {
+/** `account`: a desk account and the folder of its login. Without one, Claude uses the CLI's own login. */
+export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({}),account?:{id:string;directory:string}):RunModel {
   return async(engine,native,input,signal,choice={})=>{
     // The server returns the choice, so check it again before it becomes an option.
     const problem=choiceProblem(engine,choice,catalogs(),false);
@@ -158,7 +199,7 @@ export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({})):Ru
       const isolated=await piRun(cwd,native,choice,env).catch(e=>{throw new LocalProblem(`Pi를 실행하지 못했습니다. ${(e as Error).message}`);});
       ({env,args,cwd:folder,cleanup}=isolated);
     }else{
-      ({env,check}=claudeHome(cwd,env));
+      ({env,check}=claudeHome(cwd,account?profileEnvironment(account.directory,env):env,account?.id));
       // Claude adds context from this computer even with no tools.
       for(const name of ['ATTACHMENTS','GIT_INSTRUCTIONS','AUTO_MEMORY','ENVIRONMENT_INFO'])env['CLAUDE_CODE_DISABLE_'+name]='1';
       // Verbose lists every message, which is how claudeCut finds an answer in pieces.
@@ -203,6 +244,8 @@ function run(engine:CollaborationEngine,args:string[],cwd:string,env:NodeJS.Proc
       signal.removeEventListener('abort',kill);
       try{
         if(overflow||signal.aborted)throw Error('개인 모델 실행 실패');
+        const limit=code!==0&&engine==='claude'&&claudeLimit(output);
+        if(limit)throw limit;
         if(code!==0)throw new LocalProblem(/unknown (feature|configuration|option)|unexpected argument/i.test(errors)
           ?`설치된 ${name} 버전이 공유 요청에 필요한 격리 옵션을 지원하지 않습니다. 지원하는 ${name} 버전을 확인하세요.`
           :engine==='pi'?'Pi 실행에 실패했습니다. 로컬 모델 서버를 확인하세요.'
@@ -266,19 +309,23 @@ export class PersonalRunner {
   private db:DatabaseSync;
   private call:Rpc;
   private model:RunModel;
+  private prepare?:Prepare;
   private polling=false;
   private active=new Map<number,AbortController>();
+  /** Taken from the server. Before that nothing is lost by an update. */
+  private claimed=new Set<number>();
   private offline?:{at:number;total:number};
   private waiting=new Map<string,{info:Approval;decide:(ok:boolean)=>void}>();
   private failed=new Map<number,string>();
-  constructor(db:DatabaseSync,call:Rpc,model:RunModel){
-    this.db=db;this.call=call;this.model=model;
+  constructor(db:DatabaseSync,call:Rpc,model:RunModel,prepare?:Prepare){
+    this.db=db;this.call=call;this.model=model;this.prepare=prepare;
     db.exec(`CREATE TABLE IF NOT EXISTS sessions(key TEXT PRIMARY KEY,native TEXT,cursor INTEGER);
       CREATE TABLE IF NOT EXISTS local_runs(thread TEXT PRIMARY KEY,seq INTEGER UNIQUE,pid INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS attempts(seq INTEGER PRIMARY KEY,lease TEXT NOT NULL,settled INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS local_choices(key TEXT PRIMARY KEY,model TEXT,effort TEXT);`);
   }
   get busy(){return this.active.size>0||this.polling;}
+  get running(){return this.active.size>0;}
   /**
    * Keeps a checked choice before its request is sent. False when the same request already has one.
    * A row outlives its request for a while, so a retry is compared even after that ran. The server is not told Pi's.
@@ -297,7 +344,7 @@ export class PersonalRunner {
   /** Work an update must wait for. Unlike busy, this leaves out polling the server. */
   blockers():string[]{
     const waiting=new Set(this.approvals().map(a=>a.seq));
-    return [[...this.active.keys()].some(seq=>!waiting.has(seq))?'실행 중인 턴':'',
+    return [[...this.claimed].some(seq=>!waiting.has(seq))?'실행 중인 턴':'',
       waiting.size&&(this.offline?.total??0)<OFFLINE_MS?'승인 대기':''].filter(Boolean);
   }
   /** The server could not be reached. Only the time between failures counts, so one sleep adds at most RETRY_MS. */
@@ -323,15 +370,15 @@ export class PersonalRunner {
       signal.addEventListener('abort',abort,{once:true});
     });
   }
-  private async process(c:Claim,key:string,native:string|undefined,choice:ModelChoice|undefined,signal:AbortSignal){
+  private async process(c:Claim,key:string,native:string|undefined,how:Execution|undefined,signal:AbortSignal){
     const {turn,lease}=c, project=turn.project, seq=turn.seq;
     const authority={seq,lease};
-    if(!choice)throw new LocalProblem('이 요청에서 고른 로컬 모델을 확인할 수 없습니다. 모델을 고르고 다시 보내세요.');
+    if(!how)throw new LocalProblem('이 요청에서 고른 로컬 모델을 확인할 수 없습니다. 모델을 고르고 다시 보내세요.');
     let input=prompt(c);
     for(let step=0;step<32;step++){
       await this.call({...authority,action:'check'});
       if(signal.aborted)return;
-      const result=await this.model(turn.engine,native,input,signal,choice);
+      const result=await how.run(turn.engine,native,input,signal,how.choice);
       if(signal.aborted)return;
       native=result.native;
       const op=requestedAction(result.output);
@@ -360,15 +407,7 @@ export class PersonalRunner {
   }
   private async execute(row:Pending){
     const {seq,thread,project,engine}=row;
-    // Sessions started before the model was isolated (2), or before Claude had a
-    // home of its own (3), may hold personal context, so those threads start
-    // over from the public history.
-    // Resuming keeps the model of the last run, and Codex also its effort, when
-    // the next request names none. So each choice has its own session, which
-    // reads what it missed from the public history.
     const choice=engine==='pi'?this.localChoice(row.key??''):{model:row.model??undefined,effort:row.effort??undefined};
-    const own=choice?.model?{model:choice.model}:engine==='codex'&&choice?.effort?{effort:choice.effort}:undefined;
-    const key=JSON.stringify([project,thread,engine,engine==='claude'?3:2,...(own?[own]:[])]);
     // Keep ownership through the finish response, which carries the session
     // cursor. Another process may already see the next turn on the server.
     const saved=atomic(this.db,()=>{
@@ -382,7 +421,20 @@ export class PersonalRunner {
     const controller=new AbortController();
     this.active.set(seq,controller);
     try{
-      const old=this.db.prepare('SELECT * FROM sessions WHERE key=?').get(key) as Session|undefined;
+      // The account and the session decide which records to ask the server for, so they come first.
+      const how=choice&&(this.prepare?await this.prepare(engine,choice):{choice,run:this.model} as Execution);
+      if(controller.signal.aborted||this.prepare&&maintenanceActive())return;
+      // Sessions started before the model was isolated (2), or before Claude had a
+      // home of its own (3), may hold personal context, so those threads start
+      // over from the public history.
+      // Resuming keeps the model of the last run, and Codex also its effort, when
+      // the next request names none. So each choice has its own session, which
+      // reads what it missed from the public history.
+      const own=how?.choice.model?{model:how.choice.model}:engine==='codex'&&how?.choice.effort?{effort:how.choice.effort}:undefined;
+      const key=JSON.stringify([project,thread,engine,engine==='claude'?3:2,...(own?[own]:[]),...(how?.account?[{account:how.account}]:[])]);
+      const kept=this.db.prepare('SELECT * FROM sessions WHERE key=?').get(key) as Session|undefined;
+      const old=kept&&how?.resumable?.(kept.native)===false?undefined:kept;
+      this.claimed.add(seq);
       const claim:Claim|null=await this.call({action:'claim',thread,project,after:old?.cursor??0,seq,attempt:saved.lease});
       if(!claim)return;
       const reserved=this.db.prepare('UPDATE attempts SET settled=0 WHERE seq=? AND lease=? AND settled=1')
@@ -390,7 +442,7 @@ export class PersonalRunner {
       if(!reserved.changes)return;
       this.db.prepare('DELETE FROM sessions WHERE key=?').run(key);
       try {
-        await this.process(claim,key,old?.native,choice,controller.signal);
+        await this.process(claim,key,old?.native,how,controller.signal);
       }catch(e){
         if(e instanceof LocalProblem)this.failed.set(seq,e.message);
         // Never replay an ambiguous tool dispatch or publish local stderr.
@@ -402,19 +454,22 @@ export class PersonalRunner {
         this.db.prepare('DELETE FROM local_runs WHERE seq=?').run(seq);
       });
       this.active.delete(seq);
+      this.claimed.delete(seq);
     }
   }
   async poll(){
     if(this.polling)return;
     this.polling=true;
     try{
-      // A dead runner cannot be waiting for a response. Keep settled=0
-      // fenced: an already launched model may have outlived its parent.
+      // A dead runner cannot be waiting for a response, and only it could act on what its model
+      // answered: the model itself has no tools. So its requests are free to be reported as failed below.
       for(const r of this.db.prepare('SELECT seq,pid FROM local_runs WHERE pid<>?').all(process.pid)){
         try{process.kill(Number(r.pid),0);}
         catch(e){
-          if((e as NodeJS.ErrnoException).code==='ESRCH')
-            this.db.prepare('DELETE FROM local_runs WHERE seq=? AND pid=?').run(r.seq,r.pid);
+          if((e as NodeJS.ErrnoException).code==='ESRCH')atomic(this.db,()=>{
+            if(this.db.prepare('DELETE FROM local_runs WHERE seq=? AND pid=?').run(r.seq,r.pid).changes)
+              this.db.prepare('UPDATE attempts SET settled=1 WHERE seq=?').run(r.seq);
+          });
         }
       }
       // Only retire attempts already known when the snapshot was requested.

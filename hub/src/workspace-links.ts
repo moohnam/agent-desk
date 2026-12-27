@@ -15,6 +15,7 @@ import {permissionRulesContainInput} from '../../shared/permissions.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { once } from 'node:events';
+import type { SharedModelCall } from '../../shared/shared-model.ts';
 import type { SharedWorkspaceView, WorkspaceOperation, WorkspaceRemoval, SshConnectRequest, WorkspaceConnectRequest, OutgoingConnectRequest } from '../../shared/workspace.ts';
 import type { Store } from './db.ts';
 import { HttpError, retryableStatus } from './errors.ts';
@@ -665,6 +666,18 @@ export class WorkspaceLinks {
       path.startsWith('/v1/channel-refresh/')?30_000:10_000);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
     return reply;
+  }
+  /** A model call can take long, so only the start of the answer has a time limit. */
+  async sharedModel(id:string,call:SharedModelCall,signal?:AbortSignal):Promise<any> {
+    const reply=await this.request(this.link(id),'/v1/shared-model',{method:'POST',body:JSON.stringify(call),...(signal&&{signal})},true,10_000);
+    if(!('response' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
+    try {
+      // An earlier version has no such address.
+      if(reply.response.status===404)return call.action==='info'?{supported:false,catalogs:{},defaults:{}}:{unsupported:true};
+      const text=await reply.response.text();
+      if(!reply.response.ok)throw new Error('로컬 작업공간이 모델 요청을 받지 않았습니다');
+      return JSON.parse(text);
+    } finally {reply.release();}
   }
   async proxyMcp(id:string,req:IncomingMessage,res:ServerResponse,suppliedBody?:unknown) {
     const link=this.link(id);

@@ -12,7 +12,8 @@ import {chmodSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,readl
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {personalModel} from '../../hub/src/collaboration/runner.ts';
+import {profileEnvironment} from '../../hub/src/runner/account-profiles.ts';
+import {hasSession,personalModel,UsageLimit} from '../../hub/src/collaboration/runner.ts';
 
 const which=name=>spawnSync('/bin/sh',['-c','command -v '+name],{encoding:'utf8'}).stdout.trim();
 const real={codex:which('codex'),claude:which('claude'),pi:which('pi')};
@@ -45,7 +46,7 @@ async function setup(t,engine,handle,unset='') {
       if(req.headers['content-encoding']==='gzip')raw=gunzipSync(raw);
       let body;try{body=JSON.parse(raw.toString());}catch{/* not a model request */}
       if(body?.input||body?.messages)requests.push(body);
-      handle({url:req.url,raw:raw.toString(),body,count:requests.length,root},res);
+      handle({url:req.url,headers:req.headers,raw:raw.toString(),body,count:requests.length,root},res);
     });
   });
   // Plain HTTP only, so Codex does not spend seconds retrying a WebSocket.
@@ -320,6 +321,77 @@ test('Claude uses only the login it was given, and a version that does not know 
   await assert.rejects(x.ask(),/Claude 실행에 실패/);
   assert.equal(x.requests.length,count,'nothing was sent');
   assert.equal(x.log().some(line=>line.endsWith(' '+name)),false,'the other login was not even read');
+});
+
+test('Claude runs with the chosen desk account, keeps their sessions apart and names a reached limit',{skip:!real.claude&&'claude not installed',timeout:90_000},async t=>{
+  const used=[],reset=Math.floor(Date.now()/1000)+3600;
+  let limited=false;
+  const x=await setup(t,'claude',({body,headers},res)=>{
+    if(!body?.messages){res.writeHead(404,{'content-type':'application/json'});return res.end('{}');}
+    used.push(headers.authorization);
+    if(limited){
+      res.writeHead(429,{'content-type':'application/json','x-should-retry':'false','anthropic-ratelimit-unified-status':'rejected','anthropic-ratelimit-unified-representative-claim':'five_hour',
+        'anthropic-ratelimit-unified-reset':String(reset),'anthropic-ratelimit-unified-5h-status':'rejected','anthropic-ratelimit-unified-5h-reset':String(reset),
+        'anthropic-ratelimit-unified-5h-utilization':'1','anthropic-ratelimit-unified-overage-status':'rejected'});
+      return res.end(JSON.stringify({type:'error',error:{type:'rate_limit_error',message:'limit'}}));
+    }
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    const send=(type,data)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
+    send('message_start',{message:{id:'m',type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,usage:{input_tokens:1,output_tokens:1}}});
+    send('content_block_start',{index:0,content_block:{type:'text',text:''}});
+    send('content_block_delta',{index:0,delta:{type:'text_delta',text:ACTION}});
+    send('content_block_stop',{index:0});
+    send('message_delta',{delta:{stop_reason:'end_turn'},usage:{output_tokens:1}});send('message_stop',{});res.end();
+  });
+  // An account never falls back to the key of the CLI.
+  const accounts=['a','b'].map(id=>{
+    x.put(`accounts/${id}/.credentials.json`,JSON.stringify({claudeAiOauth:{accessToken:'token-'+id,refreshToken:'r',expiresAt:Date.now()+3600_000,scopes:['user:inference','user:profile'],subscriptionType:'max',rateLimitTier:'x'}}));
+    const run=personalModel(x.cwd,undefined,{id,directory:join(x.root,'accounts',id)});
+    return {id,ask:(native,input='질문 '+id)=>run('claude',native,input,AbortSignal.timeout(40_000))};
+  });
+  const [a,b]=accounts,one=await a.ask(),two=await b.ask();
+  assert.equal((await a.ask(one.native,'이어서')).native,one.native);
+  assert.deepEqual(used,['Bearer token-a','Bearer token-b','Bearer token-a']);
+  assert.match(JSON.stringify(x.requests[2].messages),/질문 a.*이어서/);
+  assert.doesNotMatch(JSON.stringify(x.requests[1].messages)+JSON.stringify(x.requests[2].messages.at(-1)),/질문 a/);
+  assert.deepEqual([hasSession(x.cwd,'claude','a',one.native),hasSession(x.cwd,'claude','b',one.native),hasSession(x.cwd,'claude','b',two.native)],[true,false,true]);
+  await assert.rejects(b.ask(one.native));
+  assert.equal(x.requests.length,3,'a session of another account is not sent');
+  limited=true;
+  await assert.rejects(a.ask(one.native),e=>e instanceof UsageLimit&&e.until===reset*1000&&!e.estimated);
+  assert.equal(x.requests.length,4,'the call is not repeated');
+  clean(x);
+});
+
+for(const keychain of [false,true])
+test(`A desk account keeps everything but its renewed login, also with its own threads running, from a ${keychain?'keychain':'file'}`,{skip:(!real.claude||keychain&&process.platform!=='darwin')&&'needs claude and a keychain',timeout:90_000},async t=>{
+  const x=await subscription(t,{keychain}),directory=join(x.root,'accounts','a'),id='a';
+  const hash=createHash('sha256').update(directory).digest('hex').slice(0,8),entry=join(x.entries,encodeURIComponent('Claude Code-credentials-'+hash));
+  const login=keychain?entry:join(directory,'.credentials.json');
+  mkdirSync(join(directory,'projects'),{recursive:true});
+  x.put('accounts/a/.claude.json',JSON.stringify(profile));
+  // The login of the CLI is there too, and must not be taken instead.
+  const other=x.login(LIVE());
+  if(keychain)writeFileSync(join(x.entries,encodeURIComponent('Claude Code-credentials')),other);else x.put('home/.claude/.credentials.json',other);
+  const run=personalModel(x.cwd,undefined,{id,directory}),ask=()=>run('claude',undefined,'질문',AbortSignal.timeout(40_000));
+  const renewed=()=>JSON.parse(readFileSync(login,'utf8')).claudeAiOauth.refreshToken;
+  writeFileSync(login,x.login(EXPIRED()));
+  const kept=()=>{const {['.credentials.json']:_,...rest}=contents(directory);return rest;},before=kept();
+  await ask();
+  x.unseen();
+  assert.deepEqual([kept(),renewed()],[before,'refresh-1']);
+  // A thread of the desk uses the account's folder itself.
+  const own=()=>new Promise(done=>{
+    const child=spawn('claude',['-p','mine'],{cwd:x.home,env:profileEnvironment(directory),stdio:['ignore','ignore','ignore']});
+    child.on('close',done);
+  });
+  for(const round of [2,3]){
+    writeFileSync(login,x.login(EXPIRED()));
+    const [code,...shared]=await Promise.all([own(),ask(),ask()]);
+    assert.deepEqual([code,shared.map(r=>r.output)],[0,[ACTION,ACTION]]);
+    assert.deepEqual([x.reused,x.asked.filter(a=>a==='token').length,renewed()],[[],round,'refresh-'+round]);
+  }
+  assert.equal(readFileSync(keychain?join(x.entries,encodeURIComponent('Claude Code-credentials')):join(x.home,'.claude/.credentials.json'),'utf8'),other);
 });
 
 test('Claude going on by itself completes only when nothing it said is missing',{skip:!real.claude&&'claude not installed',timeout:110_000},async t=>{

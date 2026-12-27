@@ -3,6 +3,7 @@ import { libraryApi } from './library-api.ts';
 import { httpPermissions } from './http-policy.ts';
 import {createLibrary} from './library.ts';
 import {CollaborationLinks} from './collaboration/links.ts';
+import {RunnerModels} from './collaboration/execution.ts';
 import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff, githubPrRender } from './github-cli.ts';
 import { messageReceipt } from './message-receipt.ts';
 import { taskCodeView } from './code-view.ts';
@@ -120,13 +121,18 @@ $('send').onclick = async () => {
 export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; collaboration?: CollaborationLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
   const collaboration=options.collaboration??new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'),hub.skills);
-  collaboration.catalogs=()=>hub.ownModelCatalogs();
   hub.sharedTurnBlockers=()=>collaboration.blockers();
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
   const updates = options.updates ?? new UpdateService();
   hub.defaultInstructions = () => instructions.read().text;
   workspaces.instructions = hub.defaultInstructions;
   const localAuthorityId = options.localAuthorityId;
+  // 'gateway' brings back the earlier way: this process runs the CLIs itself, with their own logins.
+  const sharedOnRunner = () => hub.store.setting('shared_execution') !== 'gateway';
+  collaboration.models=new RunnerModels(localAuthorityId
+    ?{info:()=>workspaces.sharedModel(localAuthorityId,{action:'info'}),call:(call,signal)=>workspaces.sharedModel(localAuthorityId,call,signal)}
+    :{info:()=>hub.sharedModels.info(),call:(call,signal)=>hub.sharedModels.call(call,signal)},sharedOnRunner);
+  void collaboration.models.fresh();
   const addingServers = new Set<string>();
   function checkServerConflict(key: string) {
     if (addingServers.has(key) || collaboration.list().some(server => sshAddressKey(server.address) === key))
@@ -358,9 +364,18 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         permissions.require('personal');
         res.setHeader('cache-control','no-store');
         if(req.method==='GET'&&parts.length===2)return send(res,200,collaboration.list());
+        const execution=parts.length===3&&parts[2]==='execution';
+        if(req.method==='GET'&&execution)return send(res,200,{execution:sharedOnRunner()?'runner':'gateway'});
         if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json'))throw new HttpError(405,'JSON 요청이 필요합니다');
         const body=await readJson(req);
         if(parts.length===2)return send(res,200,await addServer(body));
+        if(execution){
+          if(body.execution!=='runner'&&body.execution!=='gateway')throw new HttpError(400,'실행 방식은 runner나 gateway여야 합니다');
+          // Changing it while one runs would leave that one split between two ways.
+          if(collaboration.running)throw new HttpError(409,'실행 중인 공유 요청이 있습니다. 끝난 뒤 다시 시도하세요.');
+          hub.store.setSetting('shared_execution',body.execution);
+          return send(res,200,{execution:body.execution});
+        }
         if(parts.length===3)return send(res,200,await collaboration.dispatch(parts[2],body)??null);
         throw new HttpError(404,'워크스페이스 서버를 찾을 수 없습니다');
       }

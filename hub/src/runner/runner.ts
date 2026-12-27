@@ -11,7 +11,9 @@ import { mkdirSync } from 'node:fs';
 import { runnerModelCatalogs } from './model-catalog.ts';
 import type { Capabilities, Engine, EngineAdapter, HubToRunner, LiveSession, RunnerToHub } from '../../../shared/protocol.ts';
 import { config } from '../config.ts';
-import { requireAdmission } from '../runtime-control.ts';
+import { maintenanceActive, requireAdmission } from '../runtime-control.ts';
+import { personalModel, UsageLimit, LocalProblem } from '../collaboration/runner.ts';
+import type { SharedModelReport, SharedModelRequest } from '../../../shared/shared-model.ts';
 import type { ClaudeHandoff } from './claude-handoff.ts';
 import { startClaude } from './claude.ts';
 import type { StartEngine } from './engine.ts';
@@ -192,6 +194,37 @@ export class Runner {
     }catch(error){this.emit({type:'account_profiles',sessionId:requestId,report:{requestId,error:errorText(error)}});}
   }
 
+  private sharedModels=new Map<string,AbortController>();
+  get sharedModelsBusy(){return this.sharedModels.size>0;}
+  /** The connection that asked has ended, so nobody can receive these results. */
+  cancelSharedModels(){for(const run of this.sharedModels.values())run.abort();}
+  /** One model call for a shared request: no session, no local tools and no record of it. */
+  private async sharedModel(id:string,request:SharedModelRequest):Promise<SharedModelReport|undefined>{
+    if(request.action==='cancel'){this.sharedModels.get(id)?.abort();return;}
+    if(maintenanceActive())return {notStarted:true};
+    const {engine}=request,managed=engine==='claude'&&this.profilesEnabled;
+    try{
+      // The same choice as a new thread. Codex and Pi have no desk accounts.
+      if(request.action==='plan')return {account:managed?this.profiles.forStart('shared-request'):null};
+      const {account,folder,native,input,model,effort}=request;
+      if(account&&!managed)throw new LocalProblem('이 러너에 등록되지 않은 계정입니다');
+      const controller=new AbortController();
+      this.sharedModels.set(id,controller);
+      try{
+        const run=personalModel(folder,()=>runnerModelCatalogs.snapshot(),account?{id:account,directory:this.profiles.directory(account)}:undefined);
+        return await run(engine,native,input,controller.signal,{model,effort});
+      }catch(error){
+        // The next request starts with another account. This one never changes it.
+        if(managed&&error instanceof UsageLimit)
+          void this.profiles.recordUsageLimit(account,error.until,error.estimated).catch(()=>{/* The limit is found again by the next call. */});
+        throw error;
+      }finally{this.sharedModels.delete(id);}
+    }catch(error){
+      if(request.action==='plan'||error instanceof LocalProblem)return {problem:errorText(error)};
+      return {};
+    }
+  }
+
   /** `close`: understands the close command (older runners ignore it). */
   /** `agyMcp` reflects runner MCP wiring (`!!this.mcp`), not a startup `agy acp` probe; older `agy` binaries omit `bound` and fail the turn without 403 loops. */
   get capabilities(): Capabilities { return { codeOpeningContext:1, engines: Object.keys(ENGINES).filter(e=>this.piEnabled||e!=='pi'), close: true, agyMcp: !!this.mcp, agySteering:true, agyFork:true, skillSnapshot: true, instructions: true, connectorMcp: true, modelCatalogs: Object.fromEntries(Object.entries(runnerModelCatalogs.snapshot()).filter(([e])=>this.piEnabled||e!=='pi')), usage: true, pathCompletion:true, accountProfiles:true, accountAutoSwitch:true, accountPriority:true }; }
@@ -246,6 +279,7 @@ export class Runner {
 
   /** Stops this process's engines without treating their queued input as user-cancelled. */
   shutdown() {
+    this.cancelSharedModels();
     this.catalogListener = undefined;
     for (const [sessionId, entry] of this.sessions) {
       this.drop(sessionId, entry);
@@ -633,6 +667,9 @@ export class Runner {
       case 'code_activity_epoch_check': {const response=this.code.confirmEpoch(cmd);if(response)this.emit(response);break;}
       case 'code_activity_sync': this.code.replay(this.emit);break;
       case 'code_activity_ack': for(const receipt of this.code.acknowledge(cmd.sessionId,cmd.epoch,cmd.seq))this.emit({type:'code_activity',sessionId:cmd.sessionId,receipt});break;
+      case 'shared_model':
+        void this.sharedModel(cmd.sessionId,cmd.request).then(report=>{if(report)this.emit({type:'shared_model',sessionId:cmd.sessionId,report});});
+        break;
       case 'path_completion': {
         if(Date.now()>cmd.expiresAt){this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'경로 요청이 만료되었습니다'}});break;}
         void this.paths.read(cmd.request).then(result=>this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,...result}}),()=>this.emit({type:'path_completion',sessionId:cmd.sessionId,report:{requestId:cmd.sessionId,error:'폴더를 읽을 수 없습니다. 경로와 접근 권한을 확인하세요.'}}));
