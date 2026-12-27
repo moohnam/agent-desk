@@ -89,7 +89,7 @@ export const startCodex: StartEngine = (opts) => {
   const fileChanges = new Map<string, Json>();
   let directMcp:ReturnType<typeof codexDirectRegistrations>['direct']=new Map();
   /** Active MCP calls and undecided approvals of every thread in this process, sub-agents included. */
-  const mcpItems=new Map<string,{threadId:string;turnId:string;item:Json}>();
+  const mcpItems=new Map<string,{threadId:string;turnId:string;item:Json;askedBy?:string}>();
   const resolvingMcp=new Map<string,string>();
   const trackMcp=(method:string,p:Json)=>{
     if(method==='turn/completed'){
@@ -220,10 +220,14 @@ export const startCodex: StartEngine = (opts) => {
           ask(id,`mcp__${p.serverName}`,{message:p.message,url:p.url},reply,permission,false,recheck);
         };
         const child=!!threadId&&typeof p.threadId==='string'&&p.threadId!==threadId;
+        // Codex asks once, before the call reaches the server. The running server can send a lookalike
+        // later, so the first request takes the call and any other one stays manual.
+        for(const call of mcpItems.values())if(!call.askedBy&&call.threadId===p.threadId&&call.turnId===p.turnId&&
+          call.item.server===p.serverName&&call.item.tool===p._meta?.tool_name)call.askedBy=requestKey;
         if(opts.mcpObserver&&threadId&&(turnId||child)){
-          // A sub-agent's turn is proven by its own started call, and its connection by its own inventory.
+          // A sub-agent's turn is proven by its own started call (claimed above), and its connection by its own inventory.
           recheck=()=>mcpInventory(child?p.threadId:threadId!,p.serverName).then(inventory=>verifiedCodexToolPermission(p,{threadId:child?p.threadId:threadId!,turnId:child?p.turnId:turnId!,child,cwd:opts.cwd,
-            items:[...mcpItems.values()].filter(call=>call.threadId===p.threadId&&call.turnId===p.turnId).map(call=>call.item),inventory,observer:opts.mcpObserver!,direct:directMcp}));
+            items:[...mcpItems.values()].filter(call=>call.askedBy===requestKey).map(call=>call.item),inventory,observer:opts.mcpObserver!,direct:directMcp}));
           void recheck().then(publish).catch(()=>publish(codexToolPermission(p)));
         }else publish(codexToolPermission(p));
         return;

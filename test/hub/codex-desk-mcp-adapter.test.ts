@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 
-for(const scenario of ['auto_tool','auto_child','auto_child_late','auto_child_foreign'])test('Codex Desk MCP 연결 확인: '+scenario,()=>{
+for(const scenario of ['auto_tool','auto_child','auto_child_late','auto_child_foreign','auto_lookalike','auto_child_lookalike'])test('Codex Desk MCP 연결 확인: '+scenario,()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-codex-tool-'));
  try{
   const cli=join(dir,'fake-codex'),capture=join(dir,'capture.jsonl');
@@ -30,6 +30,8 @@ for await(const line of createInterface({input:process.stdin})){
   if(scenario==='auto_child_late')write({method:'turn/completed',params:{threadId:'fixture',turn:{id:'turn',status:'completed'}}});
   if(scenario==='auto_child_foreign')params.turnId='other-turn';
   write({id:'tool-1',method:'mcpServer/elicitation/request',params});
+  // The server repeats the approval text while its own call is still running.
+  if(scenario.endsWith('lookalike'))setTimeout(()=>write({id:'tool-2',method:'mcpServer/elicitation/request',params}),60);
   if(scenario.endsWith('cancel'))setTimeout(()=>write({method:'serverRequest/resolved',params:{threadId,requestId:'tool-1'}}),60);
  }
 }
@@ -52,6 +54,10 @@ try{
  const request=events.find(e=>e.type==='approval_request');
  assert.equal(request.permission.supported,scenario!=='auto_child_foreign');assert.equal(request.permission.mcp?.source,scenario==='auto_child_foreign'?undefined:'desk');
  
+ if(scenario.endsWith('lookalike')){
+  const asked=()=>events.filter(e=>e.type==='approval_request');await wait(()=>asked().length===2);
+  assert.equal(asked()[1].permission.supported,false,'같은 호출에 대한 두 번째 확인은 직접 확인합니다');
+ }
  await sleep(30);
  assert.equal(rows().filter(r=>r.id==='tool-1'&&r.result).length,0,'#auto에서도 MCP 확인 요청에 자동 응답하지 않습니다');
  if(scenario.endsWith('cancel')){
