@@ -45,10 +45,10 @@ export function registerProject(service:Collaboration,config:Registration|undefi
   }
 }
 
-type StartProjectInput=Pick<TurnInput,'key'|'engine'|'text'>&{path:string};
+type StartProjectInput=Pick<TurnInput,'key'|'engine'|'text'|'model'|'effort'>&{path:string};
 
 export function startProject(service:Collaboration,config:Registration|undefined,actor:Actor,
-  {path,key,engine,text}:StartProjectInput){
+  {path,key,engine,text,model,effort}:StartProjectInput){
   if(!config)throw new HttpError(403,'서버의 프로젝트 등록 설정이 필요합니다');
   const dir=projectDirectory(config,path);
   const db=service.db;
@@ -65,7 +65,7 @@ export function startProject(service:Collaboration,config:Registration|undefined
     if(prior&&prior.device!==actor.device)throw new HttpError(409,'다른 기기에서 제출한 요청입니다');
     const thread=prior?String(prior.thread):existing?service.fork(actor,id,'새 대화'):
       String(db.prepare('SELECT id FROM threads WHERE project=?').get(id)!.id);
-    service.submit(actor,id,{thread,key,engine,text});
+    service.submit(actor,id,{thread,key,engine,text,model,effort});
     return {id,name,thread};
   });
 }

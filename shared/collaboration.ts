@@ -1,9 +1,26 @@
 /** Server-assigned identities. No credentials or native model session IDs on the public timeline. */
 export type MemberRole = 'Owner' | 'Editor' | 'Viewer';
-export type CollaborationEngine = 'codex' | 'claude';
+/** The engines a hub can run a shared request with. The server stores any well-formed name, so a newer hub's may arrive here. */
+export type CollaborationEngine = 'codex' | 'claude' | 'pi';
+/** A model ID and effort of the engine. Absent: its default. Members see them, so Pi's stay on the computer that runs it. */
+export interface ModelChoice { model?:string; effort?:string }
+/** The form of an engine or effort name. */
+export const CHOICE_NAME=/^[a-z][a-z0-9-]{0,31}$/;
+/** One engine this computer can choose for a shared request. `modelShared`: members see the chosen model. */
+export interface SharedEngine {
+  engine:CollaborationEngine;
+  label:string;
+  available:boolean;
+  /** Why it is not available. */
+  reason?:string;
+  modelShared:boolean;
+  models:{id:string;label:string;efforts:string[];defaultEffort?:string;isDefault?:boolean}[];
+}
+/** `engineChoice` false: the server keeps no model or effort yet, so do not offer them. */
+export interface SharedEngines { engineChoice:boolean; engines:SharedEngine[] }
 export type RunState = 'queued' | 'confirm' | 'running' | 'stopping' | 'cancelled' | 'done' | 'failed';
 export interface LineReference { path: string; line: number; revision: string }
-export interface TurnInput {
+export interface TurnInput extends ModelChoice {
   key: string;
   thread: string;
   engine: CollaborationEngine;
@@ -11,7 +28,7 @@ export interface TurnInput {
   reference?: LineReference;
   takeover?: number;
 }
-export interface SharedTurn {
+export interface SharedTurn extends ModelChoice {
   takeover?:number;
   seq: number;
   project: string;
@@ -44,7 +61,7 @@ export interface DirectoryPage {
   items:{name:string;directory:boolean}[];
   next:string|null;
 }
-export interface RecordEntry {
+export interface RecordEntry extends ModelChoice {
   engine?:CollaborationEngine;
   id: number;
   thread: string;

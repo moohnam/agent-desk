@@ -14,6 +14,7 @@ import {SharedView} from './adapter.ts';
 import {LoginRefused,personalClient,requestMembership} from './client.ts';
 import {personalModel} from './runner.ts';
 import {aliasClient} from './aliases.ts';
+import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 
 type Config=Pick<CollaborationLink,'id'|'address'|'port'|'workspace'>&{key:string};
 type Body=Record<string,unknown>;
@@ -78,14 +79,14 @@ class Link {
   private requests=0;
   private lastCatalog=0;
   private next=0;
-  constructor(root:string,config:Config,route:OpenRoute){
+  constructor(root:string,config:Config,route:OpenRoute,catalogs:()=>ModelCatalogs){
     const {id,address,port,workspace,key}=config;
     const dir=join(root,id);
     mkdirSync(join(dir,'model'),{recursive:true,mode:0o700});
     this.db=new DatabaseSync(join(dir,'runner.sqlite'));
     this.view={id,address,port,workspace,fingerprint:publicKey(key).fingerprint,admin:false,connected:false,projects:[]};
     this.tunnel=route(this.view,()=>{this.view.connected=false;});
-    this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},personalModel(join(dir,'model')));
+    this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},personalModel(join(dir,'model'),catalogs),catalogs);
     this.request=aliasClient(this.db,input=>this.client.ui(input));
   }
   async refresh(){
@@ -163,6 +164,8 @@ export class CollaborationLinks {
   private route:OpenRoute;
   private timer:NodeJS.Timeout;
   private closed=false;
+  /** This computer's model lists, as the desk last read them. */
+  catalogs:()=>ModelCatalogs=()=>({});
   private watching=0;
   private desk:Parameters<Link['workspace']>[0];
   /** `route` reaches the server; tests replace the SSH tunnel. */
@@ -174,7 +177,7 @@ export class CollaborationLinks {
       port INTEGER NOT NULL,key TEXT NOT NULL,enabled INTEGER NOT NULL)`);
     for(const row of db.prepare('SELECT * FROM collaboration_links WHERE enabled=1').all()){
       const config=row as unknown as Config;
-      this.links.set(config.id,new Link(root,config,route));
+      this.links.set(config.id,new Link(root,config,route,()=>this.catalogs()));
     }
     this.timer=setInterval(()=>{for(const link of this.links.values())void link.tick();},1500);
     this.timer.unref();
@@ -228,7 +231,7 @@ export class CollaborationLinks {
     if(previous.length&&(previous.length>1||previous[0].enabled||previous[0].workspace!==config.workspace||previous[0].key!==key))
       throw new HttpError(409,'이미 등록된 서버입니다. 재연결에는 기존 서버 ID와 개인 키를 사용하세요');
     const id=previous.length?String(previous[0].id):randomUUID();
-    const link=new Link(this.root,{...config,id},this.route);
+    const link=new Link(this.root,{...config,id},this.route,()=>this.catalogs());
     this.adding.add(link);
     try{
       await link.refresh();

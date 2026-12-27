@@ -1,15 +1,20 @@
 import type {DatabaseSync} from 'node:sqlite';
-import type {RunState,SharedTurn} from '../../../shared/collaboration.ts';
+import type {ModelChoice,RunState,SharedTurn,CollaborationEngine} from '../../../shared/collaboration.ts';
 import {HttpError} from '../errors.ts';
 
 export interface Row {
-  takeover:number|null; payload:string; seq:number; project:string; thread:string; author:string; device:string; engine:'codex'|'claude';
+  takeover:number|null; payload:string; seq:number; project:string; thread:string; author:string; device:string; engine:CollaborationEngine;
+  model:string|null; effort:string|null;
   text:string; writing:number; state:RunState; reference:string|null; epoch:number; lease:string|null;
 }
 
+/** Left out when the request named none, so responses to earlier clients do not change. */
+export const modelChoice=({model,effort}:{model?:unknown;effort?:unknown}):ModelChoice=>
+  ({...(model!=null&&{model:String(model)}),...(effort!=null&&{effort:String(effort)})});
+
 export function turn(row:Row):SharedTurn {
   const {seq,project,thread,author,engine,text,state}=row;
-  return {seq,project,thread,author,engine,text,state,takeover:row.takeover??undefined,write:!!row.writing,reference:row.reference?JSON.parse(row.reference):undefined};
+  return {seq,project,thread,author,engine,text,state,takeover:row.takeover??undefined,write:!!row.writing,reference:row.reference?JSON.parse(row.reference):undefined,...modelChoice(row)};
 }
 
 export function atomic<T>(db:DatabaseSync, work:()=>T):T {
@@ -41,8 +46,10 @@ export function installQueue(db:DatabaseSync) {
       seq INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, reference TEXT);
     CREATE INDEX IF NOT EXISTS thread_updates ON timeline(project,thread,id);
   `);
-  if(!db.prepare('PRAGMA table_info(turns)').all().some(c=>c.name==='takeover'))
-    db.exec('ALTER TABLE turns ADD COLUMN takeover INTEGER');
+  // The previous server version names its columns when it writes, so it keeps working with these.
+  const columns=new Set(db.prepare('PRAGMA table_info(turns)').all().map(c=>c.name));
+  for(const [name,type] of [['takeover','INTEGER'],['model','TEXT'],['effort','TEXT']])
+    if(!columns.has(name))db.exec(`ALTER TABLE turns ADD COLUMN ${name} ${type}`);
 }
 
 export function head(db:DatabaseSync,project:string,thread:string) {

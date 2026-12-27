@@ -6,6 +6,9 @@ import {publicKey,signWithAgent} from '../ssh-signature.ts';
 import {HttpError} from '../errors.ts';
 import {login} from './auth.ts';
 import {PersonalRunner,type RunModel} from './runner.ts';
+import {choiceProblem,sharedEngines} from './engines.ts';
+import type {SharedEngines,TurnInput} from '../../../shared/collaboration.ts';
+import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 
 type Transport={port:number}|{socketPath:string};
 type Body=Record<string,unknown>;
@@ -50,7 +53,7 @@ export async function requestMembership(transport:Transport,workspace:string,key
   return {status:result.status};
 }
 
-export function personalClient(db:DatabaseSync,key:string,workspace:string,transport:Transport,model:RunModel){
+export function personalClient(db:DatabaseSync,key:string,workspace:string,transport:Transport,model:RunModel,catalogs:()=>ModelCatalogs=()=>({})){
   db.exec('CREATE TABLE IF NOT EXISTS identity(workspace TEXT,fingerprint TEXT,device TEXT)');
   const fingerprint=publicKey(key).fingerprint;
   if(!db.prepare('SELECT 1 FROM identity').get())
@@ -73,10 +76,39 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
   };
   const runner=new PersonalRunner(db,call,model);
   const allowed=new Set(['catalog','register','startProject','projects','state','createInvite','listRequests','decideRequest','invite','role','access','createThread','fork','source','files','browse','submit','cancel','confirm']);
+  // An earlier server ignores a model without saying so. Ask again until it knows them.
+  let engineChoice=false;
+  const canChoose=async()=>engineChoice||=(await call({action:'catalog'}))?.engineChoice===true;
+  /** Checks the choice before anything is sent. Pi's stays here, because a local model's name can be personal. */
+  const submit=async(body:Body)=>{
+    const start=body.action==='startProject';
+    const input=(start?body:body.input) as TurnInput;
+    if(!input||typeof input!=='object')throw new HttpError(400,'요청 내용을 확인하세요');
+    const {model,effort,...rest}=input,choice={model,effort};
+    const problem=choiceProblem(input.engine,choice,catalogs(),true);
+    if(problem)throw new HttpError(400,problem);
+    const local=input.engine==='pi';
+    if((local||model!==undefined||effort!==undefined)&&!await canChoose())
+      throw new HttpError(409,'공유 서버를 업데이트해야 이 엔진과 모델을 고를 수 있습니다');
+    if(!local)return call(body);
+    if(typeof input.key!=='string'||!input.key)throw new HttpError(400,'요청 내용을 확인하세요');
+    const added=runner.keepChoice(input.key,choice);
+    try{return await call(start?rest:{...body,input:rest});}
+    catch(e){
+      // Refused, so not stored. After a lost response it may be, and the choice stays.
+      if(added&&e instanceof HttpError&&e.status<500)runner.dropChoice(input.key);
+      throw e;
+    }
+  };
   const ui=async(body:Body)=>{
+    if(body.action==='engines'){
+      const known=await canChoose();
+      return {engineChoice:known,engines:sharedEngines(catalogs(),known)} satisfies SharedEngines;
+    }
     if(body.action==='approve')return runner.decide(String(body.id),body.allow===true);
     if(typeof body.action!=='string'||!allowed.has(body.action))throw new HttpError(403,'개인 러너 전용 요청입니다');
-    const data=await call(body);
+    const data=await(body.action==='submit'||body.action==='startProject'?submit(body):call(body));
+    if(body.action==='catalog')engineChoice=data.engineChoice===true;
     if(body.action==='state'){
       const active=new Set(data.turns.filter((t:{state:string})=>t.state==='running').map((t:{seq:number})=>t.seq));
       data.approvals=runner.approvals().filter(x=>x.project===body.project&&active.has(x.seq));

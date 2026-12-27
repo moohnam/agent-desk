@@ -68,7 +68,13 @@ if(mode!=='runner'){
   if(!existsSync(join(dist,'collaboration.html')))throw Error('먼저 npm run build를 실행하세요');
   const cwd=join(root,'model');
   mkdirSync(cwd,{recursive:true});
-  const {runner,call,ui:dispatch}=personalClient(db,key,workspace,{port:port(remotePort,4450)},personalModel(cwd));
+  const {runnerModelCatalogs}=await import('../runner/model-catalog.ts');
+  // Read only when a choice or the engine list asks for them.
+  const catalogs=()=>{
+    for(const engine of ['codex','claude','pi'] as const)void runnerModelCatalogs.read(engine);
+    return runnerModelCatalogs.snapshot();
+  };
+  const {runner,call,ui:dispatch}=personalClient(db,key,workspace,{port:port(remotePort,4450)},personalModel(cwd,catalogs),catalogs);
   const secret=randomBytes(32).toString('hex');
   const deskOrigin='http://127.0.0.1:'+port(args[4],17641);
   const ui=createServer((req,res)=>{

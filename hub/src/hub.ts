@@ -290,6 +290,8 @@ export class Hub extends DeskCore {
     return this.runner.id && this.runner.engines.size ? [{runnerId:this.runner.id,label:this.localModelLabel,
       connected:this.runner.connected,supported:this.localModelsSupported,engines:[...this.runner.engines],catalogs:structuredClone(this.localModelCatalogs)},...remote] : remote;
   }
+  /** Only this computer's lists, as the local runner last sent them. */
+  ownModelCatalogs(): ModelCatalogs { return this.localModelCatalogs; }
   private checkCatalog(engine: EngineName, model: ModelName | null | undefined, effort: Effort | null | undefined, path?: string, runnerId?: string) {
     const peer = runnerId ? this.remotes.peer(runnerId) : path ? this.remotes.forPath(path) : undefined;
     const catalogs = peer ? this.remotes.catalogsFor(peer.id) : this.localModelCatalogs;
