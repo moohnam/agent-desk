@@ -118,8 +118,8 @@ test('tool rules and approval proof keep only hub-keyed digests; clients cannot 
  const saved=f.hub.savePermissionRules(f.taskId,{...view,items:[{...base,inputDigest:approval.permission!.inputDigest}]},'private');
  assert.equal(f.resolved.length,1);assert.equal(JSON.stringify(saved).includes(input.secret),false);
  assert.equal(f.store.setting('permission_rules_v1')!.includes(input.secret),false);
- const proof=f.store.listEvents(f.taskId).find(e=>(e.payload as any).whitelist)!.payload as any;
- assert.equal(JSON.stringify(proof).includes(input.secret),false);assert.equal(proof.whitelist.rules[0].inputDigest,saved.items[0].inputDigest);
+ const proof=f.store.listEvents(f.taskId).find(e=>(e.payload as any).savedRules)!.payload as any;
+ assert.equal(JSON.stringify(proof).includes(input.secret),false);assert.equal(proof.savedRules.rules[0].inputDigest,saved.items[0].inputDigest);
  const kept=f.hub.savePermissionRules(f.taskId,{...saved,items:[{...saved.items[0],scope:'hub',scopeId:'hub'}]});
  assert.equal(kept.items[0].inputDigest,saved.items[0].inputDigest);
  assert.throws(()=>f.hub.savePermissionRules(f.taskId,{...kept,items:[{...kept.items[0],inputDigest:'hmac-sha256:'+'a'.repeat(64)}]}),/새 입력/);
@@ -334,4 +334,45 @@ test('AGY file rules require all ACP diffs to agree with the requested write',t=
  for(const content of [[{type:'diff'}],diff])
    assert.equal(agyPermission({...call,content}).supported,false);
  assert.equal(agyPermission({name:'read_file',rawInput:{Path:path},content:[diff]}).supported,false);
+});
+
+const approvals=(f:ReturnType<typeof fixture>,id:string)=>f.store.listEvents(f.taskId).filter(e=>e.kind==='approval'&&(e.payload as any).approvalId===id).map(e=>e.payload as any);
+const askMcp=(f:ReturnType<typeof fixture>,id:string,permission=mcpRequest() as import('../../shared/permissions.ts').PermissionRequest)=>
+ f.emit({type:'approval_request',sessionId:f.sessionId,approvalId:id,toolName:'mcp__fixture-mcp',input:{message:'Allow?'},permission});
+const granted={name:'fixture-mcp',source:'plugin',generation:1,tool:'probe'};
+
+test('records separate a click, a consent reuse and a rule, and keep the mode the request arrived in',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.store.updateSession(f.sessionId,{permission_mode:'auto'});
+ askMcp(f,'clicked');askMcp(f,'waiting',{...mcpRequest(),tool:'delete_all',toolUseId:'call-2'});
+ f.hub.approveMcpConnection('clicked',f.hub.mcpConnectionReview('clicked'));
+ const [arrived,clicked]=approvals(f,'clicked');
+ assert.equal(arrived.mode,'auto');assert.equal(clicked.decision,'allowed');
+ assert.equal(clicked.mcpConsent,undefined);assert.equal(clicked.whitelist,undefined);
+ const resumed=approvals(f,'waiting').at(-1);
+ assert.deepEqual(resumed.mcpConsent,{...granted,tool:'delete_all'});assert.equal(resumed.toolUseId,'call-2');
+ askMcp(f,'later',{...mcpRequest(),toolUseId:'call-3'});
+ const later=approvals(f,'later');assert.equal(later.length,1);
+ assert.deepEqual(later[0].mcpConsent,granted);assert.equal(later[0].mode,'auto');assert.equal(later[0].toolUseId,'call-3');assert.equal(later[0].whitelist,undefined);
+ f.store.updateSession(f.sessionId,{permission_mode:'default'});askMcp(f,'asked');
+ assert.equal(approvals(f,'asked')[0].mode,'default');
+ // AGY's real cards name every MCP call `call_mcp_tool`.
+ f.emit({type:'approval_request',sessionId:f.sessionId,approvalId:'agy',toolName:'call_mcp_tool',input:{}});
+ assert.equal(approvals(f,'agy')[0].mode,'default');
+ f.ask('command',q());assert.equal('mode' in approvals(f,'command')[0],false,'only MCP requests record a mode');
+});
+test('saving a rule from a card is a direct approval; only its reuse is a Whitelist grant',t=>{
+ const f=fixture('codex');t.after(()=>f.close());askMcp(f,'saved');
+ const view=f.hub.permissionRules(f.taskId);
+ f.hub.savePermissionRules(f.taskId,{...view,items:[{id:'rule',scope:'thread',scopeId:f.taskId,runnerId:'fixture',engines:'*',kind:'tool',target:'probe',match:'inputs',connection:'test-connection'}]},'saved',f.hub.mcpConnectionReview('saved'));
+ const saved=approvals(f,'saved').at(-1);
+ assert.equal(saved.whitelist,undefined);assert.equal(saved.savedRules.rules[0].id,'rule');
+ askMcp(f,'reused');const [reused]=approvals(f,'reused');
+ assert.equal(reused.whitelist.rules[0].id,'rule');assert.equal(reused.savedRules,undefined);assert.equal(reused.mode,'default');
+});
+test('the recorded mode does not stop a reconnecting runner from receiving an earlier decision',t=>{
+ const f=fixture('codex');t.after(()=>f.close());f.store.updateSession(f.sessionId,{permission_mode:'auto'});askMcp(f,'kept');
+ f.throwWrite();f.hub.resolveApproval('kept',true);assert.equal(f.resolved.length,0);
+ f.throwWrite(false);f.hello();
+ assert.deepEqual(f.resolved.map(r=>r.approvalId),['kept']);
+ assert.equal(JSON.stringify(f.store.getApproval('kept')?.permission).includes('"mode"'),false);
 });

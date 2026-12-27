@@ -20,6 +20,17 @@ export function mcpRegistration(value:unknown):McpRegistration|undefined {
   return {...(value.target?{target:value.target as string}:{}),...(value.legacyConnection?{legacyConnection:value.legacyConnection as string}:{}),key:value.key,generation:value.generation as number,fingerprint:value.fingerprint,name:value.name,source:value.source as McpRegistration['source']};
 }
 
+/** Why a request passed without its own click: the connection was already approved for #auto.
+ * Codex names only the server on its cards, so the tool is recorded here. */
+export interface McpConsentGrant {
+  name:string;
+  source:McpRegistration['source'];
+  generation:number;
+  tool?:string;
+}
+/** Codex and Claude name MCP tools mcp__server…; AGY sends one generic call. */
+export const isMcpToolName=(name:string)=>name.startsWith('mcp__')||name==='call_mcp_tool';
+
 /** Owner-hub review snapshot. Rule inputs are already private digests. */
 export interface McpConnectionReview {
   registration:McpRegistration;

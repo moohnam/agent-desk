@@ -76,7 +76,14 @@ export interface AssistantPayload {
 }
 
 export interface ApprovalPayload {
+  /** The hub allowed this from matching rules, without a click. */
   whitelist?: import('./permissions.ts').PermissionProof;
+  /** The user allowed this while saving these rules. */
+  savedRules?: import('./permissions.ts').PermissionProof;
+  /** The hub allowed this because its MCP connection was approved. */
+  mcpConsent?: import('./mcp-consent.ts').McpConsentGrant;
+  /** MCP requests only: the thread's mode when the request arrived, on its first event. */
+  mode?: import('./compose.ts').PermissionMode;
   toolUseId?: string;
   approvalId: string;
   toolName: string;
