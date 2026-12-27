@@ -66,7 +66,7 @@ export function RequestGrantDialog({approval,onApprove,onClose}:{approval:Approv
   const lock=useRef(false);
   const now=useCurrentTime(true);
   const [until,setUntil]=useState('');
-  const picked=duration==='until',expires=Date.parse(until);
+  const picked=duration==='until',expires=untilTime(until);
   // The hub ends a grant at the earlier of these minutes from receipt and the exact expiry sent along.
   // A picked time must win, so its minutes leave a day for delivery delay and clock differences.
   const minutes=picked?Math.ceil((expires-now)/60_000)+1440:Number(duration==='custom'?custom:duration);
@@ -112,13 +112,18 @@ function localMinute(value:number) {
   return new Date(value-new Date(value).getTimezoneOffset()*60000).toISOString().slice(0,16);
 }
 
+/** WebKit reads a mistyped five-digit year as a real date, which would allow sending almost forever. */
+function untilTime(value:string) {
+  return /^\d{4}-/.test(value)?Date.parse(value):NaN;
+}
+
 /** One calendar field for every place that picks an expiry, with the reason a value cannot be used. */
 function UntilField({label,value,after,late='지금보다 늦은 시각을 선택하세요.',disabled,onChange}:{
   label:string;value:string;after:number;late?:string;disabled:boolean;onChange:(value:string)=>void;
 }) {
-  const id=useId(),expires=Date.parse(value);
-  const problem=Number.isNaN(expires)?'날짜와 시각을 모두 입력하세요.':expires>after?undefined:late;
-  return <><label>{label} <input className="input" type="datetime-local" disabled={disabled} value={value}
+  const id=useId(),expires=untilTime(value);
+  const problem=Number.isNaN(expires)?value?'연도를 네 자리로 입력하세요.':'날짜와 시각을 모두 입력하세요.':expires>after?undefined:late;
+  return <><label>{label} <input className="input" type="datetime-local" max="9999-12-31T23:59" disabled={disabled} value={value}
       aria-invalid={!!problem} aria-describedby={problem&&id} onChange={e=>onChange(e.target.value)}/></label>
     {problem&&<small id={id} role="status">{problem}</small>}</>;
 }
@@ -132,7 +137,7 @@ export function RequestGrantList({taskId,onClose,tasks}:{taskId:string;tasks?:Re
     && splitId(t.id)[0]===splitId(taskId)[0]):[];
   const recipient=candidates.find(t=>t.id===target);
   const [until,setUntil]=useState('');
-  const expires=Date.parse(until);
+  const expires=untilTime(until);
   const now=useCurrentTime(editing==='new');
   const [reload,setReload]=useState(0);
   useEffect(()=>{
