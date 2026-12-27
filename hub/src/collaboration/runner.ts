@@ -8,7 +8,7 @@ import type {InheritedRequest,CollaborationEngine,SharedTurn,RecordEntry} from '
 
 /** An approval cannot be answered while its server is unreachable, so it stops holding updates after this long. */
 const OFFLINE_MS=120_000;
-/** Longer than an awake computer leaves between two failed tries. Anything beyond it was sleep. */
+/** Longer than an awake computer leaves between two failed tries. Anything beyond it was sleep and is not counted. */
 const RETRY_MS=30_000;
 
 type Rpc=(body:Record<string,unknown>)=>Promise<any>;
@@ -111,7 +111,7 @@ export class PersonalRunner {
     return [[...this.active.keys()].some(seq=>!waiting.has(seq))?'실행 중인 턴':'',
       waiting.size&&(this.offline?.total??0)<OFFLINE_MS?'승인 대기':''].filter(Boolean);
   }
-  /** The server could not be reached. Only the time between failures counts, so sleeping never does. */
+  /** The server could not be reached. Only the time between failures counts, so one sleep adds at most RETRY_MS. */
   lost(){
     const at=Date.now(),was=this.offline;
     this.offline={at,total:was?was.total+Math.min(Math.max(at-was.at,0),RETRY_MS):0};

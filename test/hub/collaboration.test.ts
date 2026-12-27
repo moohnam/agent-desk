@@ -221,7 +221,7 @@ test('unconfirmed cleanup never blocks unrelated polls or settles another proces
   assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=3').get()?.settled,0);
 });
 
-/** A real link's timer step, with the SSH tunnel and the server's answers replaced. */
+/** A real link's timer step and page request, with the SSH tunnel and the server's answers replaced. */
 function connectedLink(t:TestContext,links:CollaborationLinks,runner:PersonalRunner,rpc:(r:Record<string,unknown>)=>Promise<unknown>){
   const inside=links as unknown as {db:DatabaseSync;root:string;links:Map<string,any>};
   const key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI'+'A'.repeat(43);
@@ -232,7 +232,7 @@ function connectedLink(t:TestContext,links:CollaborationLinks,runner:PersonalRun
   again.links.delete('one');inside.links.set('one',link);
   t.mock.method(link.tunnel,'open',async()=>{await rpc({action:'connect'});});
   link.client={runner,ui:rpc};
-  return ()=>link.tick() as Promise<void>;
+  return {tick:()=>link.tick() as Promise<void>,page:()=>link.ui({action:'catalog'}) as Promise<unknown>};
 }
 
 test('an update waits for shared turns and approvals but not for polling or an unreachable server',async t=>{
@@ -254,7 +254,7 @@ test('an update waits for shared turns and approvals but not for polling or an u
   };
   const runner=new PersonalRunner(db,rpc,()=>{calls++;return model.promise;});
   const links=new CollaborationLinks(new DatabaseSync(':memory:'),root);
-  const tick=connectedLink(t,links,runner,rpc);
+  const {tick}=connectedLink(t,links,runner,rpc);
   const store=new Store(':memory:');
   const hub=new Hub(store,{skills:new SkillStore(join(root,'skills')),runner:()=>({connected:true,id:'test',engines:new Set(),has:()=>false,handle(){}})});
   hub.sharedTurnBlockers=()=>links.blockers();
@@ -315,6 +315,52 @@ test('an update waits for shared turns and approvals but not for polling or an u
   assert.deepEqual(hubBlockers(hub),['실행 중인 턴']);
   model.resolve({native:'two',output:'done'});await setImmediate();
   assert.deepEqual(hubBlockers(hub),[]);
+});
+
+test('an open page neither keeps an unreachable approval waiting nor delays it after reconnecting',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  const root=mkdtempSync(join(tmpdir(),'desk-shared-page-'));
+  const {HttpError}=await import('../../hub/src/errors.ts');
+  let online=true,listed=true,polls=0;
+  const rpc=async(r:Record<string,unknown>)=>{
+    if(!online)throw new HttpError(502,'offline');
+    if(r.action==='connect')return;
+    if(r.action==='catalog')return {projects:[]};
+    if(r.action==='pending'){
+      polls++;
+      if(!listed)throw new HttpError(502,'pending');
+      return s.state(a,p).turns.filter(t=>['queued','running','stopping'].includes(t.state));
+    }
+    if(r.action==='claim')return s.claim(a,p,thread,0,Number(r.seq),String(r.attempt));
+    if(r.action==='check')return s.active(a,Number(r.seq),String(r.lease));
+    throw Error('unexpected');
+  };
+  const runner=new PersonalRunner(db,rpc,async()=>({native:'one',output:'{"action":"command","command":"true"}'}));
+  const links=new CollaborationLinks(new DatabaseSync(':memory:'),root);
+  t.after(()=>{runner.abort();links.close();rmSync(root,{recursive:true,force:true});});
+  const {tick,page}=connectedLink(t,links,runner,rpc);
+  s.submit(a,p,{...input,text:'#write first'});
+  await tick();await setImmediate();
+  assert.deepEqual(links.blockers(),['승인 대기']);
+
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  // A page asks as often as the timer runs, and always first.
+  const step=async()=>{now+=1500;await page().catch(()=>{});await tick();};
+  online=false;
+  for(let i=0;i<78;i++){await step();assert.deepEqual(links.blockers(),['승인 대기'],'끊긴 지 '+i*1.5+'초');}
+  for(let i=0;i<8;i++)await step();
+  assert.deepEqual(links.blockers(),[],'화면이 열려 있어도 2분 뒤에는 풀림');
+
+  online=true;polls=0;
+  await step();
+  assert.equal(polls,1);
+  assert.deepEqual(links.blockers(),['승인 대기'],'다시 연결된 직후');
+
+  // Reaching the server does not cancel the pause after a failed poll.
+  listed=false;polls=0;
+  for(let i=0;i<4;i++)await step();
+  assert.equal(polls,1);
 });
 
 test('a turn the server no longer lists stops waiting, unless it started after the list was asked for',async t=>{

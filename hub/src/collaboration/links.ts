@@ -90,9 +90,13 @@ class Link {
       this.view.projects=result.projects;
       this.view.admin=result.admin===true;
       this.view.connected=true;
+      // Back after a failure: approvals may be waiting, so ask now.
+      if(this.view.error)this.next=0;
       delete this.view.error;
       this.lastCatalog=Date.now();
     })().catch(e=>{
+      // An open page may fail here so often that tick never gets a turn.
+      this.client.runner.lost();
       this.next=Date.now()+10000;
       this.view.connected=false;
       this.view.projects=[];
