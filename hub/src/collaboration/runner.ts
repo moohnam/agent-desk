@@ -1,5 +1,9 @@
-import {spawn} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {existsSync,lstatSync,mkdirSync,readlinkSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {dirname,join} from 'node:path';
+import {promisify} from 'node:util';
 import type {DatabaseSync} from 'node:sqlite';
 import {atomic} from './queue.ts';
 import {HttpError} from '../errors.ts';
@@ -22,36 +26,101 @@ export function claudeResult(output:string):Result {
   return {native:msg.session_id,output:msg.result};
 }
 
+/** Why this computer could not run the model. Shown only to its owner, never recorded in the shared thread. */
+export class LocalProblem extends Error {}
+
+// Members of a shared project write part of the prompt and read the answer, so
+// the model must not see this computer. An unknown option makes Codex exit
+// before it sends anything, so an incompatible version fails closed.
+const CODEX_ISOLATION=['--ignore-user-config','--ignore-rules','--sandbox','read-only',
+  ...['shell_tool','unified_exec','view_image','image_generation','goals','apps','plugins','hooks'].flatMap(f=>['--disable',f]),
+  ...['web_search="disabled"','agents.enabled=false','skills.include_instructions=false','include_permissions_instructions=false',
+    'tools.experimental_request_user_input.enabled=false'].flatMap(c=>['-c',c])];
+
+/** A Codex home that shares only the login with the personal one: no AGENTS.md, skills, config or history. */
+async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal) {
+  const home=join(dirname(cwd),'codex'),link=join(home,'auth.json');
+  const login=join(env.CODEX_HOME??join(env.HOME??homedir(),'.codex'),'auth.json');
+  mkdirSync(home,{recursive:true,mode:0o700});
+  // Codex writes refreshed tokens through the link, so both homes keep one login.
+  const now=lstatSync(link,{throwIfNoEntry:false});
+  if(now&&!now.isSymbolicLink())
+    throw new LocalProblem(`공유 요청용 로그인 연결이 일반 파일로 바뀌었습니다. 새 로그인 정보일 수 있어 지우지 않았습니다. 확인한 뒤 다른 곳으로 옮기세요: ${link}`);
+  if(!now||readlinkSync(link)!==login){
+    rmSync(link,{force:true});
+    try{symlinkSync(login,link);}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
+  }
+  // HOME also holds personal skills.
+  const isolated={...env,HOME:home,CODEX_HOME:home,CODEX_EXEC_SERVER_URL:'none'};
+  // Tools such as apply_patch and code mode come from the model catalog, not from flags.
+  const catalog=await promisify(execFile)('codex',['debug','models'],{cwd,env:isolated,signal,timeout:30_000,maxBuffer:32*1024*1024})
+    .then(({stdout})=>JSON.parse(stdout)).catch(()=>undefined);
+  if(!Array.isArray(catalog?.models)||!catalog.models.length)
+    throw new LocalProblem('Codex 모델 목록을 확인하지 못했습니다. Codex 설치와 버전을 확인하세요.');
+  for(const model of catalog.models)Object.assign(model,{tool_mode:'direct',multi_agent_version:'disabled',shell_type:'disabled',
+    apply_patch_tool_type:null,experimental_supported_tools:[],supports_search_tool:false});
+  const file=join(home,'shared-models.json'),temp=file+'.'+randomUUID();
+  writeFileSync(temp,JSON.stringify(catalog),{mode:0o600});
+  renameSync(temp,file);
+  return {env:isolated,login,args:['-c','model_catalog_json='+JSON.stringify(file)]};
+}
+
 export function personalModel(cwd:string):RunModel {
-  return (engine,native,input,signal)=>new Promise((resolve,reject)=>{
+  return async(engine,native,input,signal)=>{
     if(engine!=='codex'&&engine!=='claude')throw Error('지원하지 않는 모델 엔진입니다');
     const codex=engine==='codex';
     const model=process.env[codex?'DESK_CODEX_MODEL':'DESK_CLAUDE_MODEL'];
-    const args=codex?['exec','--ignore-user-config','--ignore-rules','--sandbox','read-only',
-      '--disable','shell_tool','--disable','unified_exec','--skip-git-repo-check','--json',
-      ...(model?['-m',model]:[]),...(native?['resume',native]:[]),'-']:
-      ['-p','--output-format','json','--tools','','--strict-mcp-config','--disable-slash-commands',
-        '--setting-sources','','--permission-mode','dontAsk',...(model?['--model',model]:[]),...(native?['--resume',native]:[])];
     // No Desk credentials, ssh agent or parent session ID passed to the model.
-    const env:NodeJS.ProcessEnv={};
+    let env:NodeJS.ProcessEnv={};
     for(const key of ['HOME','PATH','USER','LANG','LC_ALL','SHELL','TMPDIR','CODEX_HOME','CLAUDE_CONFIG_DIR','OPENAI_API_KEY','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_TOKEN'])
       if(process.env[key])env[key]=process.env[key];
-    const child=spawn(engine,args,{cwd,env,detached:true,stdio:['pipe','pipe','ignore']});
-    let output='',overflow=false;
+    let args:string[],login:string|undefined;
+    if(codex){
+      const isolated=await codexHome(cwd,env,signal);
+      ({env,login}=isolated);
+      args=['exec',...CODEX_ISOLATION,...isolated.args,'--skip-git-repo-check','--json',
+        ...(model?['-m',model]:[]),...(native?['resume',native]:[]),'-'];
+    }else{
+      // Claude adds context from this computer even with no tools.
+      for(const name of ['ATTACHMENTS','GIT_INSTRUCTIONS','AUTO_MEMORY','ENVIRONMENT_INFO'])env['CLAUDE_CODE_DISABLE_'+name]='1';
+      args=['-p','--output-format','json','--tools','','--strict-mcp-config','--disable-slash-commands',
+        '--setting-sources','','--permission-mode','dontAsk',...(model?['--model',model]:[]),...(native?['--resume',native]:[])];
+    }
+    // CLIs give @ and $ a meaning of their own. Everything members or the server
+    // supply is JSON, where the escaped form is the same value.
+    const plain=input.replace(/[@$]/g,c=>c==='@'?'\\u0040':'\\u0024');
+    try{return await run(engine,args,cwd,env,native,plain,signal);}
+    catch(e){
+      if(login&&!existsSync(login))
+        throw new LocalProblem('Codex 로그인 파일이 없습니다. 키체인에 저장한 로그인은 공유 요청에 쓸 수 없으니 파일에 저장하는 방식으로 로그인하세요.');
+      throw e;
+    }
+  };
+}
+
+function run(engine:CollaborationEngine,args:string[],cwd:string,env:NodeJS.ProcessEnv,native:string|undefined,input:string,signal:AbortSignal) {
+  return new Promise<Result>((resolve,reject)=>{
+    const child=spawn(engine,args,{cwd,env,detached:true,stdio:['pipe','pipe','pipe']});
+    let output='',errors='',overflow=false;
     const kill=()=>{if(child.pid)try{process.kill(-child.pid,'SIGKILL');}catch{/* close reports termination */}};
     signal.addEventListener('abort',kill,{once:true});
     if(signal.aborted)kill();
     child.stdout.setEncoding('utf8').on('data',chunk=>{
       if(output.length+chunk.length>2*1024*1024){overflow=true;kill();}else output+=chunk;
     });
+    child.stderr.setEncoding('utf8').on('data',chunk=>{if(errors.length<4096)errors+=chunk;});
     child.stdin.on('error',()=>{});child.stdin.end(input);
-    child.on('error',reject);
+    const name=engine==='codex'?'Codex':'Claude';
+    child.on('error',()=>reject(new LocalProblem(`${name}를 실행하지 못했습니다. 설치를 확인하세요.`)));
     child.on('close',code=>{
       signal.removeEventListener('abort',kill);
       try{
-        if(code!==0||overflow||signal.aborted)throw Error('개인 모델 실행 실패');
+        if(overflow||signal.aborted)throw Error('개인 모델 실행 실패');
+        if(code!==0)throw new LocalProblem(/unknown (feature|configuration|option)|unexpected argument/i.test(errors)
+          ?`설치된 ${name} 버전이 공유 요청에 필요한 격리 옵션을 지원하지 않습니다. ${name}를 업데이트하세요.`
+          :`${name} 실행에 실패했습니다. 터미널에서 ${name} 로그인과 사용 한도를 확인하세요.`);
         let id=native,answer='';
-        if(codex){
+        if(engine==='codex'){
           for(const line of output.trim().split('\n')){
             const msg=JSON.parse(line);
             if(msg.type==='thread.started')id=msg.thread_id;
@@ -91,6 +160,7 @@ export class PersonalRunner {
   private polling=false;
   private active=new Map<number,AbortController>();
   private waiting=new Map<string,{info:Approval;decide:(ok:boolean)=>void}>();
+  private failed=new Map<number,string>();
   constructor(db:DatabaseSync,call:Rpc,model:RunModel){
     this.db=db;this.call=call;this.model=model;
     db.exec(`CREATE TABLE IF NOT EXISTS sessions(key TEXT PRIMARY KEY,native TEXT,cursor INTEGER);
@@ -100,6 +170,7 @@ export class PersonalRunner {
   get busy(){return this.active.size>0||this.polling;}
   abort(){for(const controller of this.active.values())controller.abort();}
   approvals(){return [...this.waiting.values()].map(w=>w.info);}
+  problems(){return [...this.failed].map(([seq,text])=>({seq,text}));}
   decide(id:string,ok:boolean){
     const pending=this.waiting.get(id);
     if(!pending)throw new HttpError(409,'이미 종료된 승인입니다');
@@ -150,7 +221,9 @@ export class PersonalRunner {
   }
   private async execute(row:Pending){
     const {seq,thread,project,engine}=row;
-    const key=JSON.stringify([project,thread,engine]);
+    // 2: sessions started before the model was isolated may hold personal
+    // context, so those threads start over from the public history.
+    const key=JSON.stringify([project,thread,engine,2]);
     // Keep ownership through the finish response, which carries the session
     // cursor. Another process may already see the next turn on the server.
     const saved=atomic(this.db,()=>{
@@ -173,7 +246,8 @@ export class PersonalRunner {
       this.db.prepare('DELETE FROM sessions WHERE key=?').run(key);
       try {
         await this.process(claim,key,old?.native,controller.signal);
-      }catch{
+      }catch(e){
+        if(e instanceof LocalProblem)this.failed.set(seq,e.message);
         // Never replay an ambiguous tool dispatch or publish local stderr.
         if(!controller.signal.aborted)await this.call({action:'finish',seq,lease:claim.lease,failed:true,result:'개인 러너 실행이 중단됐습니다. 반영된 변경을 확인하세요.'});
       }

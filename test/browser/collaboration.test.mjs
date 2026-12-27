@@ -81,6 +81,7 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   const free=createServer(),ui=await listen(free);
   await new Promise(resolve=>free.close(resolve));
   writeFileSync(join(root,'codex'),`#!${process.execPath}
+    if(process.argv[2]==='debug'){console.log('{"models":[{"slug":"fake"}]}');process.exit();}
     const input=require('node:fs').readFileSync(0,'utf8');
     const body=JSON.parse(input.slice(input.lastIndexOf(String.fromCharCode(10))+1));
     const text=body.inheritedRequests?.[0]?.text==='남은 테스트 추가'&&body.currentRequest.text==='초안'&&!body.currentRequest.write
@@ -187,6 +188,12 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   assert.equal(incoming.text,'초안');
   s.stopped(peer,prior.seq,running.lease);
   await page.waitForFunction(()=>document.body.innerText.includes('이전 요청과 새 요청 수신 완료'));
+
+  writeFileSync(join(root,'codex'),`#!${process.execPath}\nprocess.exit(1);`,{mode:0o700});
+  await page.type('footer textarea','실행 실패');
+  await page.click('footer .primary');
+  await page.waitForFunction(()=>document.body.innerText.includes('나에게만 표시 · Codex 모델 목록을'),{timeout:8000});
+  assert.equal(JSON.stringify(s.state(peer,project,thread)).includes('모델 목록'),false);
 
   const viewer={id:'viewer',device:'third'};
   s.change(peer,project,viewer.id,'참관인','Viewer');

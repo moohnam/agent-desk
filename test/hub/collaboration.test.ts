@@ -2,12 +2,12 @@ import type {RecordEntry} from "../../shared/collaboration.ts";
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtempSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
-import {claudeResult,PersonalRunner,prompt} from '../../hub/src/collaboration/runner.ts';
+import {claudeResult,LocalProblem,personalModel,PersonalRunner,prompt} from '../../hub/src/collaboration/runner.ts';
 import {Commands} from '../../hub/src/collaboration/commands.ts';
 
 const a={id:'a',device:'one'},b={id:'b',device:'two'};
@@ -223,6 +223,85 @@ test('Claude accepts a result object and an event array, never a partial or fail
   assert.deepEqual(claudeResult(JSON.stringify([{type:'system'},msg,{type:'rate_limit_event'}])),expected);
   assert.throws(()=>claudeResult(JSON.stringify([{...msg,type:'assistant'}])));
   assert.throws(()=>claudeResult(JSON.stringify([msg,{...msg,is_error:true}])));
+});
+
+// The requests real CLIs send are checked in test/engine/shared-model.test.mjs.
+test('Codex runs in a separate home that shares only the login, and never runs without it',async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'desk-codex-home-'))),saved={...process.env};
+  t.after(()=>{
+    for(const key of ['HOME','PATH','CODEX_HOME','DESK_CODEX_MODEL'])if(saved[key]===undefined)delete process.env[key];else process.env[key]=saved[key];
+    rmSync(root,{recursive:true,force:true});
+  });
+  const home=join(root,'home'),cwd=join(root,'link','model'),bin=join(root,'bin');
+  for(const dir of [home,cwd,bin])mkdirSync(dir,{recursive:true});
+  const fake=(models:unknown)=>writeFileSync(join(bin,'codex'),`#!${process.execPath}
+const fs=require('node:fs');
+if(process.argv[2]==='debug')console.log(${JSON.stringify(JSON.stringify(models))});
+else{
+  const file=JSON.parse(process.argv.find(a=>a.startsWith('model_catalog_json=')).split('=')[1]);
+  if(process.argv.includes('old')){console.error('Error: Unknown feature flag: view_image');process.exit(1);}
+  const {HOME,CODEX_HOME,CODEX_EXEC_SERVER_URL}=process.env;
+  const text=JSON.stringify({input:fs.readFileSync(0,'utf8'),HOME,CODEX_HOME,CODEX_EXEC_SERVER_URL,catalog:JSON.parse(fs.readFileSync(file)),login:fs.readlinkSync(CODEX_HOME+'/auth.json')});
+  fs.writeFileSync(${JSON.stringify(join(root,'ran'))},'');
+  console.log(JSON.stringify({type:'thread.started',thread_id:'native'}));
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}));
+}`,{mode:0o755});
+  Object.assign(process.env,{HOME:home,PATH:bin});
+  delete process.env.CODEX_HOME;delete process.env.DESK_CODEX_MODEL;
+  const ask=()=>personalModel(cwd)('codex',undefined,JSON.stringify({text:'a@b $c'}),new AbortController().signal);
+  fake({models:[]});
+  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/모델 목록/.test(e.message));
+  assert.equal(existsSync(join(root,'ran')),false);
+  fake({models:[{slug:'one',tool_mode:'code_mode_only',apply_patch_tool_type:'freeform',experimental_supported_tools:['clock']}]});
+  const isolated=join(root,'link','codex');
+  const expected={input:'{"text":"a\\u0040b \\u0024c"}',HOME:isolated,CODEX_HOME:isolated,CODEX_EXEC_SERVER_URL:'none',login:join(home,'.codex','auth.json'),
+    catalog:{models:[{slug:'one',tool_mode:'direct',multi_agent_version:'disabled',shell_type:'disabled',
+      apply_patch_tool_type:null,experimental_supported_tools:[],supports_search_tool:false}]}};
+  assert.deepEqual(JSON.parse((await ask()).output),expected);
+  // The user moved the personal home: follow the new login.
+  process.env.CODEX_HOME=join(root,'moved');
+  assert.deepEqual(JSON.parse((await ask()).output),{...expected,login:join(root,'moved','auth.json')});
+  process.env.DESK_CODEX_MODEL='old';
+  await assert.rejects(ask(),/로그인 파일이 없습니다/);
+  mkdirSync(join(root,'moved'));writeFileSync(join(root,'moved','auth.json'),'{}');
+  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/버전이 .*지원하지 않습니다/.test(e.message));
+  // A regular file may hold a newer login: keep it and stop.
+  const link=join(isolated,'auth.json');
+  rmSync(link);writeFileSync(link,'new login');
+  await assert.rejects(ask(),e=>e instanceof LocalProblem&&/일반 파일/.test(e.message));
+  assert.equal(readFileSync(link,'utf8'),'new login');
+});
+
+test('the reason a model could not run stays on this computer',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  const x=s.submit(a,p,input);
+  const runner=new PersonalRunner(db,async r=>{
+    if(r.action==='pending')return [x];
+    if(r.action==='claim')return s.claim(a,p,thread,0,x.seq,String(r.attempt));
+    if(r.action==='check')return s.active(a,x.seq,String(r.lease));
+    if(r.action==='finish')return s.finish(a,x.seq,String(r.lease),String(r.result),!!r.failed);
+    throw Error('unexpected');
+  },async()=>{throw new LocalProblem('LOCAL-REASON');});
+  await runner.poll();await setImmediate();
+  assert.deepEqual(runner.problems(),[{seq:x.seq,text:'LOCAL-REASON'}]);
+  assert.equal(s.state(a,p).turns[0].state,'failed');
+  assert.equal(JSON.stringify(s.state(b,p,thread)).includes('LOCAL-REASON'),false);
+});
+
+test('a session from before the model was isolated is not resumed',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  const x=s.submit(a,p,input);
+  const natives:(string|undefined)[]=[],after:unknown[]=[];
+  const runner=new PersonalRunner(db,async r=>{
+    if(r.action==='pending')return [x];
+    if(r.action==='claim'){after.push(r.after);return s.claim(a,p,thread,Number(r.after),x.seq,String(r.attempt));}
+    if(r.action==='check')return s.active(a,x.seq,String(r.lease));
+    if(r.action==='finish')return s.finish(a,x.seq,String(r.lease),String(r.result));
+    throw Error('unexpected');
+  },async(_,native)=>{natives.push(native);return {native:'fresh',output:'done'};});
+  db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(JSON.stringify([p,thread,x.engine]),'old',99);
+  await runner.poll();await setImmediate();
+  assert.deepEqual([natives,after],[[undefined],[0]]);
 });
 
 test('restart before claim dispatch can retry a queued turn with the same proof',async t=>{
