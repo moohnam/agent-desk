@@ -122,7 +122,7 @@ test('local gateway forwards compose and retains one offline message across its 
     const openedFile = await api('/open', 'POST', {task_id: taskId, href: 'report.html:12'});
     assert.equal(openedFile.status, 200, JSON.stringify(openedFile.body));
     assert.equal(opened.length, 1);
-    assert.deepEqual(opened[0], {kind: 'file', path: original, reveal: false});
+    assert.deepEqual(opened[0], {kind: 'file', path: realpathSync(original), reveal: false});
     const mac = process.platform === 'darwin';
     const fileParams = new URLSearchParams({task_id:taskId,href:'report.html'});
     const sourceFile = realpathSync(original);

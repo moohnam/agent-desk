@@ -27,6 +27,7 @@ import type { Channel, TaskView } from './types.ts';
 import { Updates } from './Updates.tsx';
 import type { UpdatesState } from './useUpdates.ts';
 import type { RunnerConnectionProblem } from '../../shared/api.ts';
+import { FileEditorSetting } from './FileAppPicker.tsx';
 import './settings-dialog.css';
 
 const SECTIONS = [
@@ -107,7 +108,7 @@ export function SettingsDialog({ onLibrary, local, onClose, onManagePeers, chann
       ['읽기 글자 크기','폰트 작게 크게'],['읽기 컬러 스킴','세부 색상 편집 테마 '+colorKeywords],
     ],
     input: [['Markdown 편집 보조','마크다운 목록 서식 코드 인용 체크리스트'],['Enter로 전송','메시지 전송 줄바꿈 Shift Return'],['조절한 입력창 높이 기억','크기 고정'],['대화·메모 편집 키','Vim Emacs']],
-    code: [['코드 diff 긴 줄 자동 줄바꿈','비교 wrap'],['프롬프트 템플릿','인용 문구']],
+    code: [['코드 diff 긴 줄 자동 줄바꿈','비교 wrap'],...(local?[['파일 편집기','앱 열기 우클릭'] as [string,string]]:[]),['프롬프트 템플릿','인용 문구']],
     agent: [['기본 모델·사용량','추론 강도 Claude Codex AGY Pi 한도'],['계정 관리','계정 추가 로그인 자동 전환 우선순위 사용량']],
     instructions: [['기본 지침','공통 지침 편집']],
     connections: [['외부 서비스','Slack Jira Confluence'],...(manageChannels ? [['RSS·Atom / 봇 알림','구독 수신 채널'] as [string,string]] : [])],
@@ -203,6 +204,7 @@ export function SettingsDialog({ onLibrary, local, onClose, onManagePeers, chann
         </section>
         <section className="settings-content" hidden={section!=='code'} aria-label="코드 뷰">
           <label className="settings-row"><strong>코드 diff 긴 줄 자동 줄바꿈</strong><input aria-label="코드 diff 긴 줄 자동 줄바꿈" type="checkbox" checked={diffWrap} onChange={e=>setDiffWrap(e.target.checked)}/></label>
+          {local&&<FileEditorSetting visible={section==='code'}/>}
           {panel('code','프롬프트 템플릿','코드와 함께 보낼 요청 문구 추가·수정·삭제',<PromptTemplates onClose={close}/>)}
         </section>
         <section className="settings-content" hidden={section!=='agent'} aria-label="모델·계정">

@@ -185,8 +185,8 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
             event.preventDefault(); openMessageLink(props.href!);
           }} />;
           if (!onLocalLink || !isLocalLink(props.href)) return <a {...props} target="_blank" rel="noreferrer" />;
-          const path=documentPath(props.href!,linkBase), document=!!taskId&&(isDocumentLink(path)||isCodeLink(path));
-          if (document) return <DocumentLink {...props} path={path} taskId={taskId!} previewId={resourceBase?.match(/^\/_preview\/([^/]+)\//)?.[1]} onPreview={()=>onLocalLink(path)} />;
+          const path=documentPath(props.href!,linkBase), document=!!taskId&&!/^(akb|lectern):/i.test(path);
+          if (document) return <DocumentLink {...props} path={path} taskId={taskId!} previewId={resourceBase?.match(/^\/_preview\/([^/]+)\//)?.[1]} unavailable={linkBase?.startsWith('/_code_snapshot/') ? '이전 버전 문서의 링크입니다. 코드뷰에서 파일을 직접 선택해 주세요.' : undefined} onPreview={()=>onLocalLink(path)} />;
           return <a {...props} className="local-link"
             title={`로컬 앱으로 열기: ${path}`}
             onClick={(e) => {

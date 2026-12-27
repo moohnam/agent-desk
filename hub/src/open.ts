@@ -19,7 +19,11 @@ export type LinkTarget = { kind: 'url'; url: string } | { kind: 'file'; path: st
  */
 export function linkTarget(href: string, cwd: string | undefined): LinkTarget {
   if (APP_SCHEMES.test(href)) return { kind: 'url', url: href };
-  const path = filePath(href, cwd);
+  return fileTarget(filePath(href, cwd));
+}
+
+/** An existing pathname, taken literally. */
+export function fileTarget(path: string): { kind: 'file'; path: string; reveal: boolean } {
   let st;
   try { st = statSync(path); } catch { throw new HttpError(404, `파일이 없습니다: ${path}`); }
   const runnable = RUNNABLE.has(extname(path).toLowerCase()) || (st.isFile() && (st.mode & 0o111) !== 0);
@@ -28,6 +32,14 @@ export function linkTarget(href: string, cwd: string | undefined): LinkTarget {
 
 /** Resolve the source-machine pathname without reading or opening the file. */
 export function filePath(href: string, cwd: string | undefined): string {
+  const path = linkPath(href);
+  if (isAbsolute(path)) return path;
+  if (!cwd) throw new HttpError(400, `상대 경로의 기준 폴더를 알 수 없습니다: ${href}`);
+  return resolve(cwd, path);
+}
+
+/** The pathname a link spells: decoded once, without its line suffix, and possibly relative. */
+export function linkPath(href: string): string {
   let path: string;
   try {
     const url = /^file:/i.test(href) ? new URL(href) : undefined;
@@ -37,17 +49,12 @@ export function filePath(href: string, cwd: string | undefined): string {
   catch { throw new HttpError(400, `열 수 없는 링크입니다: ${href}`); }
   path = path.replace(/#L\d+(-L?\d+)?$/, '').replace(/:\d+(:\d+)?(-\d+)?$/, '');
   if (/^[a-z][a-z0-9+.-]*:/i.test(path)) throw new HttpError(400, `열 수 없는 링크입니다: ${href}`);
-  path = expandHome(path);
-  if (!isAbsolute(path)) {
-    if (!cwd) throw new HttpError(400, `상대 경로의 기준 폴더를 알 수 없습니다: ${href}`);
-    path = resolve(cwd, path);
-  }
-  return path;
+  return expandHome(path);
 }
 
-/** Opens the target with macOS `open`: the default app, or Finder for runnable files. */
-export function openTarget(t: LinkTarget): Promise<void> {
-  const args = t.kind === 'url' ? [t.url] : t.reveal ? ['-R', t.path] : [t.path];
+/** Opens the target with macOS `open`: the given app, the default app, or Finder for runnable files. */
+export function openTarget(t: LinkTarget, app?: string): Promise<void> {
+  const args = t.kind === 'url' ? [t.url] : app ? ['-a', app, t.path] : t.reveal ? ['-R', t.path] : [t.path];
   return new Promise((ok, fail) => execFile('open', args, (err, _out, stderr) =>
     err ? fail(new HttpError(500, `열지 못했습니다: ${stderr.trim() || err.message}`)) : ok()));
 }

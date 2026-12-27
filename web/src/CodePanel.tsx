@@ -7,16 +7,19 @@ import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { writeClipboardText } from './clipboard.ts';
 import { previewFormat } from '../../shared/file-preview.ts';
 import { checkBrowserListing, startCodeOpening } from './codeOpening.ts';
+import { useFileMenu } from './FileMenu.tsx';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { SelectionPopup, type SelectionPoint } from './SelectionPopup.tsx';
 import { CodeActions, quoteLines } from './CodeActions.tsx';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, Quote } from 'lucide-react';
 import hljs from 'highlight.js/lib/common';
 import { api } from './api.ts';
 import type { CodeSendResult } from './codeSend.ts';
 import { firstCodeFile, diffLines, isCodeFile, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
 const languages: Record<string,string> = {ts:'typescript',tsx:'typescript',js:'javascript',jsx:'javascript',py:'python',rb:'ruby',rs:'rust',go:'go',sh:'bash',yml:'yaml',yaml:'yaml',json:'json',css:'css',html:'xml',md:'markdown',sql:'sql',c:'c',h:'c',cpp:'cpp',java:'java'};
+/** A linked file outside the folder, such as a temporary one, is listed by its absolute path. */
+const rootedPath = (root: string, path: string) => path.startsWith('/') ? path : root.replace(/\/$/, '') + '/' + path;
 function language(path: string) {
   const extension = path.split('.').at(-1) ?? '';
   return Object.hasOwn(languages, extension) ? languages[extension] : undefined;
@@ -89,7 +92,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
   const file=snapshot?.data.files.find(file=>keyOf(file)===selected);
   const path=file?.path;
   const kind=file?.status==='untracked'?'untracked':'tracked';
-  const docHref=file&&snapshot&&previewFormat(file.path)?(snapshot.data.root.replace(/\/$/,'')+'/'+file.path).split('/').map(encodeURIComponent).join('/'):undefined;
+  const docHref=file&&snapshot&&previewFormat(file.path)?rootedPath(snapshot.data.root,file.path).split('/').map(encodeURIComponent).join('/'):undefined;
   const format=path?previewFormat(path)?.kind:undefined;
   const binaryFormat=format==='pdf'||format==='image';
   const [rendering,setRendering]=useState(false);
@@ -250,6 +253,13 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
   const folder=snapshot?.data.folder;
   const openFolder=(next:string)=>{
     setFilter('');savedFile.current=undefined;setViewMode('auto');setDirectory(next);setRevision(n=>n+1);
+  };
+  const {open:openFileMenu,menu:fileMenu,notice:fileNotice}=useFileMenu();
+  // The clicked row, not the selected file, in the folder this list was read from.
+  const showFileMenu=(event:MouseEvent<HTMLElement>,item:CodeViewResult['files'][number])=>{
+    const data=snapshot?.data;if(!data)return;
+    openFileMenu(event,{taskId,path:rootedPath(data.root,item.path),literal:true,current:data.commit||data.baseId?'이전 버전 화면입니다. 작업 폴더의 현재 파일을 엽니다.'
+      :item.status==='deleted'?'삭제된 파일입니다. 같은 이름의 파일이 다시 생겼을 때만 열 수 있습니다.':undefined});
   };
   const choose=(item:CodeViewResult['files'][number]|undefined)=>{
     if(!item)return;
@@ -523,7 +533,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
         {query&&!shown.length&&<p>맞는 파일 없음</p>}
         {shown.map(([folder,items])=><div key={folder} className="code-dir">
           {folder&&<div className="code-dir-name" title={folder}>{folder}</div>}
-          {items.map(item=><button key={keyOf(item)} type="button" className="code-file" aria-pressed={keyOf(item)===selected} data-file-key={keyOf(item)} title={item.path} onClick={()=>choose(item)}>
+          {items.map(item=><button key={keyOf(item)} type="button" className="code-file" aria-pressed={keyOf(item)===selected} data-file-key={keyOf(item)} title={item.path} onClick={()=>choose(item)} onContextMenu={event=>showFileMenu(event,item)}>
             {!browse&&<span className={`code-status ${item.status}`} aria-label={STATUS[item.status][1]}>{STATUS[item.status][0]}</span>}<span className="code-file-name">{fileName(item)}</span>{counts(item)}
           </button>)}
         </div>)}
@@ -533,13 +543,14 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
         {file&&<div className="code-file-head">
           <button aria-label="이전 파일" title="이전 파일 ([)" disabled={position<=0} onClick={()=>choose(ordered[position-1])}><ChevronUp size={15}/></button>
           <button aria-label="다음 파일" title="다음 파일 (])" disabled={position>=ordered.length-1} onClick={()=>choose(ordered[position+1])}><ChevronDown size={15}/></button>
-          <span className="code-path" title={file.path}>{file.path.includes('/')&&<span>{file.path.slice(0,file.path.lastIndexOf('/')+1)}</span>}<b>{fileName(file)}</b></span>
+          <span className="code-path" title={file.path} tabIndex={-1} onContextMenu={event=>{if(window.getSelection()?.isCollapsed!==false)showFileMenu(event,file);}}>{file.path.includes('/')&&<span>{file.path.slice(0,file.path.lastIndexOf('/')+1)}</span>}<b>{fileName(file)}</b></span>
           {(format||content?.binary||file.binary)&&<button type="button" aria-label="파일 렌더링" disabled={!format||!onDocument||rendering} onClick={()=>void render()} title={!format?'렌더링을 지원하지 않는 파일 형식입니다':file.status==='deleted'?'삭제 전 버전 렌더링':'선택한 파일 렌더링'}>{rendering?'렌더링 중…':'렌더링'}</button>}
           {position>=0&&<small>{position+1} / {ordered.length}</small>}{counts(file)}
           {hunks.length>1&&<span className="code-hunks"><button aria-label="이전 헝크" title="이전 헝크 (p)" disabled={hunk<=0} onClick={()=>goHunk(-1)}><ChevronUp size={15}/></button><small>헝크 {hunk+1} / {hunks.length}</small><button aria-label="다음 헝크" title="다음 헝크 (n)" disabled={hunk>=hunks.length-1} onClick={()=>goHunk(1)}><ChevronDown size={15}/></button></span>}
           {!browse&&!commit&&!base&&!target&&isCodeFile(file.path)&&<button disabled={loading||file.status==='unchanged'} aria-label={content?.source!==undefined?'diff 보기':'파일 원문 보기'} onClick={()=>setViewMode(content?.source!==undefined?'diff':'source')}>{content?.source!==undefined?'diff':'원문'}</button>}
           <button aria-label="긴 줄 줄바꿈" aria-pressed={wrap} title="긴 줄 줄바꿈" onClick={()=>setDiffWrap(!wrap)}><WrapText size={15}/></button>
         </div>}
+        {fileNotice&&<p role="status">{fileNotice}</p>}
         {error&&<p role="alert">{error}</p>}
         {loading&&<p role="status">파일을 불러오는 중…</p>}
         <div className="code-diff-area">
@@ -602,5 +613,6 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
       </section>
     </div>
     </>}
+    {fileMenu}
   </aside>;
 });

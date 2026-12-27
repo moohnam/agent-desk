@@ -8,6 +8,7 @@ import { TablePreview } from './TablePreview.tsx';
 import { Markdown } from './Markdown.tsx';
 import { previewLink, previewCodeLink } from './documentLinks.ts';
 import { DocumentLink } from './DocumentLink.tsx';
+import { useFileMenu } from './FileMenu.tsx';
 import { splitId } from './federation.ts';
 import { ReferenceMoveButtons, ReferenceSection, pinMenu } from './ReferenceMoveButtons.tsx';
 import { CopyButton } from './CopyButton.tsx';
@@ -143,8 +144,9 @@ export const DocumentPreview = memo(function DocumentPreview({taskId,href,visibl
     void archiveDocument(taskId,href,preview.url.split('/')[2]).then(onError,error=>onError(error instanceof Error?error.message:String(error)));
   }:undefined;
   const actions={archive,first,last,onMove:(direction:-1|1)=>onMove(href,direction),refresh,loading,onRemove:remove};
+  const snapshotMenu=useFileMenu(close=>pinMenu(actions,close));
   return <ReferenceSection visible={visible} actions={actions} data-selection-task={taskId} data-selection-source={href} ref={ref} className="reference-card document-card">
-    <div className="reference-tools"><FileText/>{snapshot?<strong>{preview?.name??decodeURIComponent(href.split('/').at(-1)??'')}</strong>:<DocumentLink extraMenu={close=>pinMenu(actions,close)} path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink>}<span className="spacer"/>
+    <div className="reference-tools"><FileText/>{snapshot?<><strong tabIndex={-1} onContextMenu={event=>snapshotMenu.open(event,{taskId,path:href,unavailable:'이전 버전의 사본입니다. 현재 파일은 코드뷰에서 열 수 있습니다.'})}>{preview?.name??decodeURIComponent(href.split('/').at(-1)??'')}</strong>{snapshotMenu.menu}</>:<DocumentLink extraMenu={close=>pinMenu(actions,close)} path={href} taskId={taskId} previewId={preview?.url.split('/')[2]} onPreview={()=>openLink(href)}><strong>{preview?.name??href.split('/').at(-1)}</strong></DocumentLink>}<span className="spacer"/>
       {preview?.kind === 'markdown' && typeof preview.text === 'string' && <CopyButton text={preview.text} label="문서 Markdown 원문 복사" onNotice={onError} />}
       <ReferenceMoveButtons first={first} last={last} onMove={actions.onMove}/>
       <button className="icon-btn" title="원본 파일 다시 가져오기" aria-label="문서 새로고침" disabled={loading} onClick={refresh}><RotateCw/></button>

@@ -29,7 +29,7 @@ async function fixture(deleted=false, browse=false, context, quoteSeparator){
  });
  const base={root:project,githubRepo:'example/repo',head:'a'.repeat(40),files:[{path:'a.ts',status:'modified',additions:1,deletions:1}],branches:[{ref:'refs/heads/feat/account-menu',id:'b'.repeat(40)},{ref:'refs/heads/main',id:'a'.repeat(40)}],worktrees:[],commits:[{id:'e765797'.padEnd(40,'0'),subject:'GitHub 계정 메뉴'}]};
  const diff=quoteSeparator?'@@ -1,2 +1,3 @@\n+foo\n hi\n \n@@ -20,2 +21,3 @@\n \n+bar\n bye\n':'@@ -1,2 +1,2 @@\n-const value1 = 0;\n+const value1 = 1;\n const value2 = 2;\n';
- const calls=[],downloads=[],opens=[];let origin;
+ const calls=[],downloads=[],opens=[],finder={on:false};let origin;
  const server=createServer(async(req,res)=>{
   try{
    const url=new URL(req.url,origin);
@@ -65,7 +65,7 @@ async function fixture(deleted=false, browse=false, context, quoteSeparator){
      const value=await taskCodeView(hub,{...input,renderFile:true});
      body={href:await previews.snapshot(input.source,input.task_id,value.rendered.name,Buffer.from(value.rendered.base64,'base64'),()=>true)};
     }
-    if(url.pathname==='/api/file-path')body={path:await workspaceDocumentPath(hub,url.searchParams.get('task_id'),url.searchParams.get('href'))};
+    if(url.pathname==='/api/file-path')body={path:await workspaceDocumentPath(hub,url.searchParams.get('task_id'),url.searchParams.get('href')),...(finder.on&&{canReveal:true})};
     if(url.pathname==='/api/file-download'){
      const href=url.searchParams.get('href'),value=await workspaceFile(hub,url.searchParams.get('task_id'),href);downloads.push(href);
      try{res.writeHead(200,{'content-type':'application/octet-stream'});res.end(await value.file.readFile());}finally{await value.file.close();}return;
@@ -91,7 +91,7 @@ async function fixture(deleted=false, browse=false, context, quoteSeparator){
   }
  });
  await new Promise(done=>server.listen(0,'127.0.0.1',done));origin=`http://127.0.0.1:${server.address().port}`;
- return {origin,calls,downloads,opens,sourceHref,project,close:async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));await previews.close();await rm(project,{recursive:true,force:true})}};
+ return {origin,calls,downloads,opens,finder,sourceHref,project,close:async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));await previews.close();await rm(project,{recursive:true,force:true})}};
 }
 
 test('code links reveal a source line, preserve quoting and switch back to diff; non-Git files open in the same panel',{timeout:30_000},async()=>{
@@ -143,10 +143,12 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   await page.waitForFunction(()=>[...document.querySelectorAll('[role=menuitem]')].filter(node=>!node.disabled).length===2);
   await page.evaluate(()=>[...document.querySelectorAll('[role=menuitem]')].find(node=>node.textContent==='원본 파일 다운로드').click());
   await page.waitForFunction(()=>window.__sourceDownloaded===true);assert.deepEqual(f.downloads,[f.sourceHref]);
+  // An older hub without app choices still opens its own files; running in the app is not evidence of that.
+  f.finder.on=true;
   await page.evaluate(()=>{window.__TAURI__={};[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100}));});
   await page.waitForFunction(()=>[...document.querySelectorAll('[role=menuitem]')].some(node=>node.textContent==='기본 앱으로 열기'&&!node.disabled));
   await page.evaluate(()=>[...document.querySelectorAll('[role=menuitem]')].find(node=>node.textContent==='기본 앱으로 열기').click());
-  await page.waitForFunction(()=>!document.querySelector('[role=menu]'));assert.equal(f.opens.at(-1).href,f.project+'/a.ts');await page.evaluate(()=>delete window.__TAURI__);
+  await page.waitForFunction(()=>!document.querySelector('[role=menu]'));assert.equal(f.opens.at(-1).href,f.project+'/a.ts');f.finder.on=false;await page.evaluate(()=>delete window.__TAURI__);
   await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t9',href}})),f.project+'/guide.md');
   await page.waitForFunction(()=>[...document.querySelectorAll('.document-card a.local-link')].some(link=>link.textContent==='문서 안 코드'));
   await page.evaluate(()=>[...document.querySelectorAll('.document-card a.local-link')].find(link=>link.textContent==='문서 안 코드').click());
