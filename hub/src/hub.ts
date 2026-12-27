@@ -85,6 +85,7 @@ export class Hub extends DeskCore {
   private connectorIdentity = new AsyncLocalStorage<ConnectorIdentity|undefined>();
   connectorBroker?: ConnectorBroker;
   connectorQueriesPending?: () => boolean;
+  sharedTurnBlockers?: () => string[];
   connectorMcpUrl?: string;
   ipv6DeskMcpUrl?: string;
   /** Only the colocated journal runtime can use this workspace's loopback MCP endpoint. */

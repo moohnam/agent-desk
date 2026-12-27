@@ -121,6 +121,7 @@ class Link {
       return result;
     }finally{this.requests--;}
   }
+  blockers(){return this.client.runner.blockers();}
   get busy(){return this.requests>0||this.client.runner.busy||!!this.pending;}
   close(){
     this.stopped=true;
@@ -155,6 +156,7 @@ export class CollaborationLinks {
     this.timer.unref();
   }
   list(){return [...this.links.values()].map(link=>link.view);}
+  blockers(){return [...this.links.values()].flatMap(link=>link.blockers());}
   private async config(b:Body){
     const config=validateLink(b.address,b.port,b.workspace);
     const key=(await agentPublicKeys()).find(k=>k.fingerprint===b.fingerprint)?.key;

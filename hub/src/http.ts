@@ -120,6 +120,7 @@ $('send').onclick = async () => {
 export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
   const collaboration=new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'));
+  hub.sharedTurnBlockers=()=>collaboration.blockers();
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
   const updates = options.updates ?? new UpdateService();
   hub.defaultInstructions = () => instructions.read().text;

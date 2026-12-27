@@ -9,6 +9,11 @@ import {setImmediate} from 'node:timers/promises';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {claudeResult,PersonalRunner,prompt} from '../../hub/src/collaboration/runner.ts';
 import {Commands} from '../../hub/src/collaboration/commands.ts';
+import {CollaborationLinks} from '../../hub/src/collaboration/links.ts';
+import {controlRequest,hubBlockers,registerRuntimeControl} from '../../hub/src/runtime-control.ts';
+import {Store} from '../../hub/src/db.ts';
+import {Hub} from '../../hub/src/hub.ts';
+import {SkillStore} from '../../hub/src/skills.ts';
 
 const a={id:'a',device:'one'},b={id:'b',device:'two'};
 test('공유 스레드 번호는 참여자와 공개 범위에 관계없이 프로젝트에서 한 번 부여한다',t=>{
@@ -214,6 +219,78 @@ test('unconfirmed cleanup never blocks unrelated polls or settles another proces
   await runner.poll();await setImmediate();
   assert.deepEqual(actions,['stopped1','finish2','claim4']);
   assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=3').get()?.settled,0);
+});
+
+test('an update waits for shared turns and approvals but not for polling or an unreachable server',async t=>{
+  const {db,s,p,thread,input}=fixture(t);
+  const root=mkdtempSync(join(tmpdir(),'desk-shared-update-')),socket=join(root,'ctl.sock');
+  const x=s.submit(a,p,{...input,text:'#write first'});
+  const {HttpError}=await import('../../hub/src/errors.ts');
+  let online=true,polling:PromiseWithResolvers<void>|undefined,calls=0;
+  let model=Promise.withResolvers<{native:string;output:string}>();
+  const rpc=async(r:Record<string,unknown>)=>{
+    if(!online)throw new HttpError(502,'offline');
+    if(r.action==='pending'){await polling?.promise;return s.state(a,p).turns.filter(t=>['queued','running','stopping'].includes(t.state));}
+    if(r.action==='claim')return s.claim(a,p,thread,0,Number(r.seq),String(r.attempt));
+    if(r.action==='check')return s.active(a,Number(r.seq),String(r.lease));
+    if(r.action==='finish')return s.finish(a,Number(r.seq),String(r.lease),String(r.result),!!r.failed);
+    throw Error('unexpected');
+  };
+  const runner=new PersonalRunner(db,rpc,()=>{calls++;return model.promise;});
+  const links=new CollaborationLinks(new DatabaseSync(':memory:'),root);
+  (links as unknown as {links:Map<string,unknown>}).links.set('one',{blockers:()=>runner.blockers(),close(){}});
+  const store=new Store(':memory:');
+  const hub=new Hub(store,{skills:new SkillStore(join(root,'skills')),runner:()=>({connected:true,id:'test',engines:new Set(),has:()=>false,handle(){}})});
+  hub.sharedTurnBlockers=()=>links.blockers();
+  const control=(await registerRuntimeControl({role:'hub',socket,commit:'a'.repeat(40),ready:()=>true,blockers:()=>hubBlockers(hub),stop(){}}))!;
+  t.after(async()=>{
+    await new Promise(r=>control.close(r));links.close();hub.dispose();store.database.close();rmSync(root,{recursive:true,force:true});
+  });
+  const {instance}=(await controlRequest(socket,{action:'status'})).status;
+  const prepare=()=>controlRequest(socket,{action:'prepare',instance});
+
+  // A poll in flight does not hold the update, and a held update starts nothing.
+  polling=Promise.withResolvers();
+  const poll=runner.poll();
+  assert.equal(runner.busy,true);
+  const held=await prepare();
+  assert.equal(held.ok,true,held.error??'');
+  polling.resolve();await poll;polling=undefined;await setImmediate();
+  assert.equal(calls,0);
+  assert.equal(s.state(a,p).turns[0].state,'queued');
+  await controlRequest(socket,{action:'cancel',instance,lease:held.lease});
+
+  await runner.poll();await setImmediate();
+  assert.equal(calls,1);
+  assert.deepEqual(hubBlockers(hub),['실행 중인 턴']);
+  const refused=await prepare();
+  assert.equal(refused.ok,false);
+  // The settings screen shows this exact message as waiting for work.
+  assert.equal(refused.error,'작업이 유휴 상태가 아닙니다');
+
+  model.resolve({native:'one',output:'{"action":"command","command":"true"}'});await setImmediate();
+  assert.deepEqual(hubBlockers(hub),['승인 대기']);
+  online=false;
+  await assert.rejects(runner.poll());
+  assert.deepEqual(hubBlockers(hub),['승인 대기']);
+  const now=Date.now();
+  t.mock.method(Date,'now',()=>now+121_000);
+  assert.deepEqual(hubBlockers(hub),[]);
+  // Stopping now leaves the turn ready to be finished, not stuck, after the restart.
+  runner.abort();await setImmediate();
+  assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=?').get(x.seq)?.settled,1);
+  t.mock.restoreAll();
+  online=true;
+  await new PersonalRunner(db,rpc,async()=>{throw Error('unexpected');}).poll();
+  assert.equal(s.state(a,p).turns[0].state,'failed');
+
+  // An ordinary turn releases the update when it ends.
+  model=Promise.withResolvers();
+  s.submit(a,p,{...input,key:'second'});
+  await runner.poll();await setImmediate();
+  assert.deepEqual(hubBlockers(hub),['실행 중인 턴']);
+  model.resolve({native:'two',output:'done'});await setImmediate();
+  assert.deepEqual(hubBlockers(hub),[]);
 });
 
 test('Claude accepts a result object and an event array, never a partial or failed answer',()=>{

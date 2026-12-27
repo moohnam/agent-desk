@@ -3,7 +3,11 @@ import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {atomic} from './queue.ts';
 import {HttpError} from '../errors.ts';
+import {maintenanceActive} from '../runtime-control.ts';
 import type {InheritedRequest,CollaborationEngine,SharedTurn,RecordEntry} from '../../../shared/collaboration.ts';
+
+/** An approval cannot be answered while its server is unreachable, so it stops holding updates after this long. */
+const OFFLINE_MS=120_000;
 
 type Rpc=(body:Record<string,unknown>)=>Promise<any>;
 type Session={native:string;cursor:number};
@@ -90,6 +94,7 @@ export class PersonalRunner {
   private model:RunModel;
   private polling=false;
   private active=new Map<number,AbortController>();
+  private contact=0;
   private waiting=new Map<string,{info:Approval;decide:(ok:boolean)=>void}>();
   constructor(db:DatabaseSync,call:Rpc,model:RunModel){
     this.db=db;this.call=call;this.model=model;
@@ -98,6 +103,12 @@ export class PersonalRunner {
       CREATE TABLE IF NOT EXISTS attempts(seq INTEGER PRIMARY KEY,lease TEXT NOT NULL,settled INTEGER NOT NULL DEFAULT 0);`);
   }
   get busy(){return this.active.size>0||this.polling;}
+  /** Work an update must wait for. Unlike busy, this leaves out polling the server. */
+  blockers():string[]{
+    const waiting=new Set(this.approvals().map(a=>a.seq));
+    return [[...this.active.keys()].some(seq=>!waiting.has(seq))?'실행 중인 턴':'',
+      waiting.size&&Date.now()-this.contact<OFFLINE_MS?'승인 대기':''].filter(Boolean);
+  }
   abort(){for(const controller of this.active.values())controller.abort();}
   approvals(){return [...this.waiting.values()].map(w=>w.info);}
   decide(id:string,ok:boolean){
@@ -202,10 +213,13 @@ export class PersonalRunner {
       // A concurrent runner may claim a new request before the reply arrives.
       const prior=this.db.prepare('SELECT seq,lease FROM attempts WHERE seq NOT IN (SELECT seq FROM local_runs)').all();
       const rows:Pending[]=await this.call({action:'pending'});
+      this.contact=Date.now();
       for(const r of rows)if(r.state==='stopping')this.active.get(r.seq)?.abort();
       for(const row of rows){
         if(this.active.has(row.seq)||row.state==='confirm')continue;
         if(row.state==='queued'){
+          // An update already checked that nothing was running.
+          if(maintenanceActive())continue;
           if(rows.some(r=>r.thread===row.thread&&r.seq<row.seq))continue;
           void this.execute(row).catch(()=>{/* poll reconciles durable state */});
           continue;
