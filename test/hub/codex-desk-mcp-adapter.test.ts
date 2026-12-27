@@ -28,9 +28,10 @@ for await(const line of createInterface({input:process.stdin})){
   write({method:'item/started',params:{threadId,turnId:'turn',item:{id:'active-tool',type:'mcpToolCall',server:'agent-desk-runtime',pluginId:null,environmentId:null,status:'inProgress',tool:'desk_request',arguments:{query:'example'}}}});
   // Order captured from codex-cli 0.179.0: a call starts between two approvals of earlier calls.
   if(scenario==='auto_parallel'){
-   const begin=q=>write({method:'item/started',params:{threadId,turnId:'turn',item:{id:'call-'+q,type:'mcpToolCall',server:'agent-desk-runtime',pluginId:null,environmentId:null,status:'inProgress',tool:'desk_request',arguments:{query:q}}}});
-   const ask=q=>write({id:'ask-'+q,method:'mcpServer/elicitation/request',params:{...params,_meta:{...params._meta,tool_params:{query:q}}}});
-   begin('a');begin('b');ask('a');begin('c');ask('b');ask('c');ask('other');continue;
+   const begin=(q,id=q)=>write({method:'item/started',params:{threadId,turnId:'turn',item:{id:'call-'+id,type:'mcpToolCall',server:'agent-desk-runtime',pluginId:null,environmentId:null,status:'inProgress',tool:'desk_request',arguments:{query:q}}}});
+   const ask=(q,id=q)=>write({id:'ask-'+id,method:'mcpServer/elicitation/request',params:{...params,_meta:{...params._meta,tool_params:{query:q}}}});
+   begin('a');begin('b');ask('a');begin('c');ask('b');ask('c');ask('other');
+   begin('same','s1');begin('same','s2');ask('same','s2');write({method:'item/completed',params:{threadId,turnId:'turn',item:{id:'call-s2',type:'mcpToolCall',status:'completed'}}});ask('same','s1');continue;
   }
   // A sub-agent may outlive the parent's turn; a call from another turn proves nothing.
   if(scenario==='auto_child_late')write({method:'turn/completed',params:{threadId:'fixture',turn:{id:'turn',status:'completed'}}});
@@ -58,7 +59,7 @@ const engine=startCodex({mcp,mcpObserver:new McpRegistrationStore(db).session(),
 try{
  await wait(()=>events.some(e=>e.type==='approval_request'));
  if(scenario==='auto_parallel'){
-  const asked=()=>events.filter(e=>e.type==='approval_request');await wait(()=>asked().length===4);
+  const asked=()=>events.filter(e=>e.type==='approval_request');await wait(()=>asked().length===6);
   const verified=asked().filter(e=>e.permission.supported);
   assert.deepEqual(verified.map(e=>[e.permission.toolUseId,e.permission.input.query]).sort(),[['call-a','a'],['call-b','b'],['call-c','c']]);
   for(const e of verified){
@@ -67,6 +68,9 @@ try{
    assert.equal(rows().find(r=>r.id===id&&r.result).result.action,'accept','각 요청은 자신의 호출로 확인합니다');
    assert.equal(rows().filter(r=>String(r.id).startsWith('ask-')&&r.result).length,verified.indexOf(e)+1);
   }
+  for(const e of asked().filter(e=>!e.permission.supported))engine.resolveApproval(e.approvalId,true);
+  await wait(()=>rows().filter(r=>String(r.id).startsWith('ask-')&&r.result).length===6);
+  assert.ok(rows().filter(r=>r.result).every(r=>r.result.action==='accept'),'구분할 수 없는 같은 호출도 허용하면 실행됩니다');
   engine.close();process.exit(0);
  }
  const request=events.find(e=>e.type==='approval_request');

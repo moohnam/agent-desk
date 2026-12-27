@@ -89,7 +89,7 @@ export const startCodex: StartEngine = (opts) => {
   const fileChanges = new Map<string, Json>();
   let directMcp:ReturnType<typeof codexDirectRegistrations>['direct']=new Map();
   /** Active MCP calls and undecided approvals of every thread in this process, sub-agents included. */
-  const mcpItems=new Map<string,{threadId:string;turnId:string;item:Json;askedBy?:string}>();
+  const mcpItems=new Map<string,{threadId:string;turnId:string;item:Json;askedBy?:string;ambiguous?:boolean}>();
   const resolvingMcp=new Map<string,string>();
   const trackMcp=(method:string,p:Json)=>{
     if(method==='turn/completed'){
@@ -223,11 +223,13 @@ export const startCodex: StartEngine = (opts) => {
         // Codex asks once, before the call reaches the server. The running server can send a lookalike
         // later, so each request takes one call and any further one stays manual. Parallel calls are
         // told apart by tool_params; the input that rules see still comes from the started call.
+        // Codex may ask out of start order, so identical calls in progress together stay manual.
         const args=(v:unknown)=>{try{return canonicalInput(v??{});}catch{return undefined;}};
         const asked=args(p._meta?.tool_params);
-        const taken=asked===undefined?undefined:[...mcpItems.values()].find(call=>!call.askedBy&&call.threadId===p.threadId&&call.turnId===p.turnId&&
+        const matching=asked===undefined?[]:[...mcpItems.values()].filter(call=>!call.askedBy&&call.threadId===p.threadId&&call.turnId===p.turnId&&
           call.item.server===p.serverName&&call.item.tool===p._meta?.tool_name&&args(call.item.arguments)===asked);
-        if(taken)taken.askedBy=requestKey;
+        if(matching.length===1&&!matching[0].ambiguous)matching[0].askedBy=requestKey;
+        else for(const call of matching)call.ambiguous=true;
         if(opts.mcpObserver&&threadId&&(turnId||child)){
           // A sub-agent's turn is proven by its own started call (claimed above), and its connection by its own inventory.
           recheck=()=>mcpInventory(child?p.threadId:threadId!,p.serverName).then(inventory=>verifiedCodexToolPermission(p,{threadId:child?p.threadId:threadId!,turnId:child?p.turnId:turnId!,child,cwd:opts.cwd,
