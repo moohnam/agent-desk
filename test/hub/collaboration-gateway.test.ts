@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {request,type IncomingHttpHeaders,type RequestListener,type Server} from 'node:http';
-import type {AddressInfo} from 'node:net';
+import {connect,type AddressInfo} from 'node:net';
 import {hostname} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -17,7 +17,9 @@ import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {Store} from '../../hub/src/db.ts';
 import {createHttpServer} from '../../hub/src/http.ts';
 import {Hub} from '../../hub/src/hub.ts';
+import {controlRequest,hubBlockers,registerRuntimeControl} from '../../hub/src/runtime-control.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
+import type {CatalogModel} from '../../shared/model-catalog.ts';
 import type {RunnerToHub} from '../../shared/protocol.ts';
 import {publicKey as fingerprint} from '../../hub/src/ssh-signature.ts';
 
@@ -105,7 +107,7 @@ async function fixture(t:TestContext){
     const {seq}=s.submit(who,project,{thread:on,key:randomUUID(),engine:'claude',text});
     s.finish(who,seq,s.claim(who,project,on,0,seq)!.lease,result);
   };
-  return {hello,dir,data,far,s,me:{id:me,device:'seed'},project,thread,store,hub,collaboration,id,http,open,phone,run,routes,farDb,
+  return {port,hello,dir,data,far,s,me:{id:me,device:'seed'},project,thread,store,hub,collaboration,id,http,open,phone,run,routes,farDb,
     base:'/api/workspaces/'+id,identity:{workspace:auth.ssh.workspaceId,fingerprint:fingerprint(publicKey).fingerprint},slow:(ms:number)=>{wait=ms;}};
 }
 
@@ -212,9 +214,10 @@ test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서
   const read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
   const engines=async()=>(await f.http('/api/collaboration/'+f.id,{method:'POST',body:{action:'engines'}})).json;
   assert.deepEqual((await engines()).engines.map((e:any)=>e.models.length),[0,0,0],'러너가 목록을 보내기 전');
-  f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex','pi'],close:true,modelCatalogs:{
+  const hello=(models?:CatalogModel[]):RunnerToHub=>({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex','pi'],close:true,modelCatalogs:{
     claude:{engine:'claude',...read,models:[{id:'opus-1',label:'Opus',aliases:['opus'],efforts:['low','max']}]},
-    pi:{engine:'pi',...read,models:[{id:model,label:'민지 모델',efforts:['low']}]}}}});
+    ...(models&&{pi:{engine:'pi',...read,models}})}}});
+  f.hello(hello([{id:model,label:'민지 모델',efforts:['low']}]));
   const choices=await engines();
   assert.equal(choices.engineChoice,true);
   assert.deepEqual(choices.engines.map((e:any)=>[e.engine,e.available,e.models.map((m:any)=>m.id)]),[['codex',true,[]],['claude',true,['opus-1']],['pi',true,[model]]]);
@@ -228,6 +231,11 @@ test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서
   const sent=await post(messages,pi,'operation-pi');
   assert.equal(sent.status,200,sent.text);
   assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
+  // As after a restart, before the model list is read: only the request already sent can go again.
+  f.hello(hello());
+  assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
+  assert.equal((await post(messages,pi,'operation-pi-other')).status,400);
+  f.hello(hello([{id:model,label:'민지 모델',efforts:['low']}]));
   const started=await post('/tasks',{project_id:f.project,text:'#opus 새 일',engine:'claude',effort:'max',shown_write:false},'operation-new');
   assert.equal(started.status,200,started.text);
   const own=await post('/tasks',{project_id:f.project,...pi},'operation-pi-new');
@@ -239,6 +247,82 @@ test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서
   // This computer runs them; the reason stays here.
   await until(async()=>(await f.http(f.base+'/state')).json.tasks.find((x:any)=>x.id===started.json.task_id)?.shared.problem);
   assert.doesNotMatch(JSON.stringify(f.s.state(other,f.project,started.json.task_id).entries),/로그인/);
+});
+
+test('공유 요청의 승인을 기다리는 동안에는 허브를 업데이트하지 않는다',{timeout:60_000},async t=>{
+  const bin=realpathSync(mkdtempSync('/tmp/desk-gw-bin-')),{PATH}=process.env;
+  // Stands in for Claude: always asks to run a command.
+  const answer=JSON.stringify([{type:'result',session_id:'one',is_error:false,result:'{"action":"command","command":"true"}'}]);
+  writeFileSync(join(bin,'claude'),`#!/bin/sh\ncat >/dev/null\necho '${answer}'\n`,{mode:0o755});
+  process.env.PATH=bin+':/usr/bin:/bin';
+  t.after(()=>{process.env.PATH=PATH;rmSync(bin,{recursive:true,force:true});});
+  const f=await fixture(t),socket=join(f.dir,'ctl.sock');
+  const control=(await registerRuntimeControl({role:'hub',socket,commit:'a'.repeat(40),ready:()=>true,blockers:()=>hubBlockers(f.hub),stop(){}}))!;
+  t.after(()=>new Promise(r=>control.close(r)));
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const {instance}=(await controlRequest(socket,{action:'status'})).status;
+  const prepare=()=>controlRequest(socket,{action:'prepare',instance});
+  const free=await prepare();
+  assert.equal(free.ok,true,free.error??'');
+  await controlRequest(socket,{action:'cancel',instance,lease:free.lease});
+  const sent=await f.http(f.base+`/tasks/${f.thread}/messages`,{method:'POST',headers:{'x-desk-operation-id':'operation-update'},
+    body:{text:'#write 실행해줘',engine:'claude',shown_write:true}});
+  assert.equal(sent.status,200,sent.text);
+  let approval:{id:string}|undefined;
+  await until(async()=>approval=(await f.http(f.base+'/state')).json.approvals[0]);
+  assert.deepEqual(hubBlockers(f.hub),['승인 대기']);
+  assert.equal((await prepare()).ok,false);
+  assert.equal((await f.http(`${f.base}/approvals/${approval!.id}`,{method:'POST',body:{allow:false}})).status,200);
+  await until(()=>!hubBlockers(f.hub).length);
+  const after=await prepare();
+  assert.equal(after.ok,true,after.error??'');
+  await controlRequest(socket,{action:'cancel',instance,lease:after.lease});
+});
+
+test('공유 경로로 온 비정상 요청은 그 요청만 끝내고 허브는 계속 답한다',{timeout:60_000},async t=>{
+  // The hub logs each request that was cut short.
+  t.mock.method(console,'error',()=>{});
+  const f=await fixture(t);
+  f.run(f.me,'질문','답변'.repeat(9_000));
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  /** Sends raw bytes and leaves after `ms`; Node fails this test on any unhandled rejection. */
+  const raw=(text:string,ms?:number)=>new Promise<string>(resolve=>{
+    let reply='';
+    const socket=connect(f.port,'127.0.0.1',()=>{
+      socket.write(text);
+      if(ms!==undefined)setTimeout(()=>{if(ms%2)socket.destroy();else socket.resetAndDestroy();},ms);
+    }).on('data',chunk=>{reply+=chunk;}).on('error',()=>{}).on('close',()=>resolve(reply));
+  });
+  const message=(method:string,path:string,body='',length=Buffer.byteLength(body))=>
+    `${method} ${path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\nx-desk-operation-id: operation-raw\r\ncontent-length: ${length}\r\n\r\n${body}`;
+  const thread=`/tasks/${f.thread}`,requests:[string,string][]=[['GET','/state'],['GET',thread+'/events'],['GET','/feed'],['POST',thread+'/messages'],['POST','/tasks'],
+    ['POST',thread+'/interrupt'],['POST','/approvals/x'],['DELETE',thread+'/queue/1']];
+  const status=async(method:string,path:string,body?:string)=>Number(/^HTTP\/1\.1 (\d+)/.exec(await raw(message(method,path,body)))?.[1]);
+  for(const [method,path] of requests){
+    if(method!=='GET')for(const body of ['','{','null','[]','7','{"text":{}}']){
+      const code=await status(method,f.base+path,body);
+      assert.ok(code>=400&&code<500,`${method} ${path} ${body} ${code}`);
+    }
+  }
+  for(const path of ['/%zz','/tasks/%zz/messages','/tasks/%E0%A4%A/interrupt','//','/tasks//messages'])for(const method of ['GET','POST']){
+    const code=await status(method,f.base+path,'{}');
+    assert.ok(code>=400&&code<500,`${method} ${path} ${code}`);
+  }
+  assert.equal(await status('GET','//'),400);
+  const {n}=f.farDb.prepare('SELECT count(*) AS n FROM turns').get()!;
+  // Pages leave at any moment: before the body is complete, while the server is asked, and while the answer is sent.
+  f.slow(15);
+  await Promise.all(requests.flatMap(([method,path])=>[0,1,4,9,20,41].flatMap(ms=>{
+    const body=JSON.stringify({seq:1,allow:true});
+    return [raw(message(method,f.base+path,method==='GET'?'':body),ms),...(method==='GET'?[]:[raw(message(method,f.base+path,'{"text":',500),ms)])];
+  })));
+  f.slow(0);
+  await delay(300);
+  assert.equal(f.farDb.prepare('SELECT count(*) AS n FROM turns').get()!.n,n);
+  assert.equal((await f.http(f.base+'/state')).status,200);
+  assert.equal((await f.http('/api/state')).status,200);
 });
 
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{

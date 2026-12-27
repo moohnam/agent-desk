@@ -28,7 +28,7 @@ function fixture(t:TestContext){
   const s=new Collaboration(db),p=s.create('demo',join(dir,'one'),a.id,'민지');
   const thread=s.state(a,p).threads[0].id;
   s.change(a,p,b.id,'준호','Editor');
-  const f={s,p,thread,db,dir,calls:[] as Body[],sent:[] as Body[],checked:[] as Body[],problems:[] as {seq:number;text:string}[],online:true,approvals:[] as Pending[],decided:[] as [string,boolean][],messages:[] as HubMessage[],
+  const f={s,p,thread,db,dir,calls:[] as Body[],sent:[] as Body[],checked:[] as Body[],problems:[] as {seq:number;text:string}[],online:true,guards:true,approvals:[] as Pending[],decided:[] as [string,boolean][],messages:[] as HubMessage[],
     before:async(_body:Body):Promise<unknown>=>undefined,after:async(_body:Body)=>{}};
   const call=async(body:Body)=>{
     f.calls.push(body);
@@ -37,7 +37,8 @@ function fixture(t:TestContext){
     const {project,thread,seq}=body;
     const result=body.action==='sync'?s.sync(b,body.tag):body.action==='cancel'?(s.cancel(b,seq),true)
       :body.action==='source'?s.file(b,project,body.path):body.action==='submit'?s.submit(b,project,body.input)
-      :body.action==='createThread'?s.fork(b,project,body.title,undefined,body.visibility,body.users):s.thread(b,project,thread,body.after);
+      :body.action==='createThread'?s.fork(b,project,body.title,undefined,body.visibility,body.users,body.key)
+      :body.action==='catalog'?{requestGuards:f.guards}:s.thread(b,project,thread,body.after);
     await f.after(body);
     return JSON.parse(JSON.stringify(result));
   };
@@ -656,6 +657,18 @@ test('중단은 됐지만 답을 받지 못했으면, 다시 눌렀을 때 멈�
   await assert.rejects(f.act('POST','/tasks/%E0%A4%A/interrupt',{seq}),status(400));
 });
 
+test('시작하기 전에 취소한 요청은 다시 중단해도 멈췄다고 답한다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const seq=send(s,b,p,thread),done=answer(s,b,p,s.fork(b,p,'다른 글'));
+  await f.synced();
+  const stop=(n:number,id=thread)=>f.act('POST',`/tasks/${id}/interrupt`,{seq:n});
+  assert.deepEqual(await stop(seq),{ok:true,stopped:true});
+  assert.deepEqual(await stop(seq),{ok:true,stopped:true});
+  assert.equal(f.calls.filter(c=>c.action==='cancel').length,1);
+  const other=f.state().tasks.find(x=>x.id!==thread)!.id;
+  assert.deepEqual(await stop(done,other),{ok:true,stopped:false},'끝난 요청은 그대로');
+});
+
 test('Owner는 누구의 요청인지 밝혀야 다른 멤버의 요청을 멈춘다',async t=>{
   const f=fixture(t),{s,p,thread}=f;
   s.change(a,p,b.id,'','Owner');
@@ -824,6 +837,36 @@ test('쓰기는 고른 때의 권한이 그대로일 때만 보낸다',async t=>
   assert.deepEqual(f.db.prepare('SELECT writing FROM turns ORDER BY seq DESC LIMIT 2').all().map(x=>x.writing),[0,1]);
 });
 
+test('고른 때의 확인값을 서버에 보내고, 다시 보낸 요청은 서버가 비교한다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  await f.synced();
+  const reply=(operation:string,over:Body={})=>f.act('POST',`/tasks/${thread}/messages`,{text:'고쳐줘',engine:'claude',write:true,shown_write:true,...over},operation);
+  const {write_epoch}=f.project(),count=()=>f.db.prepare('SELECT count(*) AS n FROM turns').get()!.n;
+  // The server does not compare a missing value, so none may pass.
+  for(const bad of [undefined,null,-1,1.5,'0',NaN])await assert.rejects(reply('write-bad-operation',{write_epoch:bad}),status(400),String(bad));
+  assert.equal(f.sent.length,0);
+  const first=await reply('write-one-operation',{write_epoch});
+  assert.equal(f.sent.at(-1)!.input.writeEpoch,write_epoch);
+  await reply('write-typed-operation',{text:'#write 고쳐줘',write_epoch});
+  await reply('write-read-operation',{write:false,shown_write:false,write_epoch});
+  assert.ok(f.sent.slice(-2).every(x=>!('writeEpoch' in x.input)),'직접 쓴 #write와 읽기에는 비교할 선택이 없다');
+  // Changed and back again before this hub looked: only the server can tell.
+  f.before=async body=>{if(body.action==='submit'&&body.input.key==='write-late-operation'){s.change(a,p,b.id,'','Viewer');s.change(a,p,b.id,'','Editor');}return undefined;};
+  await assert.rejects(reply('write-late-operation',{write_epoch}),/다시 고르세요/);
+  assert.equal(f.sent.at(-1)!.input.writeEpoch,write_epoch,'허브의 최신 값이 아니라 화면이 보낸 값');
+  await f.synced();
+  assert.notEqual(f.project().write_epoch,write_epoch);
+  assert.deepEqual(await reply('write-one-operation',{write_epoch}),first,'이미 접수된 요청');
+  await assert.rejects(reply('write-new-operation',{write_epoch}),status(409));
+  // An earlier server ignores the value, so this hub compares, also right after the server went back to one.
+  f.guards=false;
+  const {length}=f.sent.filter(x=>x.action==='submit');
+  await assert.rejects(reply('write-old-operation',{write_epoch}),/다시 고르세요/);
+  await assert.rejects(reply('write-one-operation',{write_epoch}),status(409));
+  assert.equal(f.sent.filter(x=>x.action==='submit').length,length);
+  assert.equal(count(),3);
+});
+
 test('엔진과 모델은 고른 값이나 태그로 정하고, 다른 엔진의 선택은 섞지 않는다',async t=>{
   const f=fixture(t),{thread}=f;
   await f.synced();
@@ -852,12 +895,20 @@ test('새 스레드는 다시 보내도 하나만 만들고, 보낼 수 없으�
   const threads=()=>f.db.prepare('SELECT id,title FROM threads').all().slice(1);
   for(const over of [{text:'#now 일'},{engine:'codex'},{project_id:'없음'},{write:true,text:'일',write_epoch:-1}])await assert.rejects(start(over));
   assert.equal(threads().length,0);
+  // An old choice to write makes no thread, though the server would refuse it too.
+  const {write_epoch}=f.project();
+  s.change(a,p,b.id,'','Viewer');s.change(a,p,b.id,'','Editor');
+  await f.synced();
+  await assert.rejects(start({text:'일',write:true,write_epoch},'stale-operation'),status(409));
+  assert.equal(threads().length,0);
   // Made, but its first request did not arrive.
   let lost=true;
   f.before=async body=>{if(body.action==='submit'&&lost){lost=false;throw Error('ECONNRESET');}return undefined;};
   await assert.rejects(start(),status(502));
   const [one,two]=await Promise.all([start(),start()]);
   assert.deepEqual(one,two);
+  assert.ok(f.checked.slice(-3).every(x=>x.key==='thread-operation'),'다시 보낸 요청인지 알 수 있게 요청 ID를 넘긴다');
+  assert.ok(f.sent.filter(x=>x.action==='createThread').every(x=>x.key==='thread-operation'));
   assert.deepEqual(threads().map(x=>({...x})),[{id:one.task_id,title:'새 일 자세히'}]);
   await assert.rejects(start({text:'다른 일',shown_write:false}),status(409));
   await until(()=>!!f.task(one.task_id));
@@ -866,6 +917,23 @@ test('새 스레드는 다시 보내도 하나만 만들고, 보낼 수 없으�
   const own=await start({text:'혼자 볼 일',shown_write:false,visibility:'private'},'private-operation');
   assert.equal(s.state(b,p).threads.find(x=>x.id===own.task_id)!.access!.visibility,'private');
   assert.ok(!s.state(a,p).threads.some(x=>x.id===own.task_id));
+});
+
+test('스레드를 만들고 응답을 잃어도 하나만 남고, 접수 안내는 답장과 새 스레드에 모두 전한다',async t=>{
+  const f=fixture(t),{p,thread}=f;
+  await f.synced();
+  const start=()=>f.act('POST','/tasks',{project_id:p,text:'새 일',engine:'claude',shown_write:false},'lost-operation');
+  const count=()=>f.db.prepare('SELECT count(*) AS n FROM threads').get()!.n,was=Number(count());
+  let lost=true;
+  f.after=async body=>{if(body.action==='createThread'&&lost){lost=false;throw Error('ECONNRESET');}};
+  await assert.rejects(start(),status(502));
+  assert.equal(count(),was+1);
+  const made=await start();
+  assert.equal(count(),was+1);
+  assert.equal('notice' in made,false);
+  f.before=async body=>body.action==='submit'?{...f.s.submit(b,body.project,body.input),notice:'기본값으로 실행될 수 있습니다'}:undefined;
+  assert.deepEqual(await start(),{...made,notice:'기본값으로 실행될 수 있습니다'});
+  assert.equal((await f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false},'notice-operation')).notice,'기본값으로 실행될 수 있습니다');
 });
 
 test('이 컴퓨터에서 실패한 이유는 마지막 요청에만 보인다',async t=>{

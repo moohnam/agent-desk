@@ -427,10 +427,10 @@ test('Claude accepts a result object and an event array, never a partial or fail
   // At the output limit Claude tells itself to go on, and the result holds only the last piece.
   const said=(text:string)=>({type:'assistant',message:{content:[{type:'text',text}]}}),user=(content:unknown)=>({type:'user',message:{content}});
   const limit='Output token limit hit. Resume directly';
-  for(const [go,reason] of [[limit,/출력 한도/],[[{type:'text',text:limit}],/출력 한도/],['words of a later version',/중간에 끊겨/]] as const)
+  for(const [go,reason] of [[limit,/출력 한도/],[[{type:'text',text:limit}],/출력 한도/],['words of a later version',/중간에 끊겨.*않았으니 다시 보내세요/]] as const)
     assert.throws(()=>claudeResult(JSON.stringify([said('ans'),user(go),said('wer'),{...msg,result:'wer'}])),e=>e instanceof LocalProblem&&reason.test(e.message));
   assert.throws(()=>claudeResult(JSON.stringify([said('ans'),user([{type:'text',text:'Your response above was stopped by a safety classifier'}]),said('wer'),msg])),
-    e=>e instanceof LocalProblem&&/안전 분류기/.test(e.message));
+    e=>e instanceof LocalProblem&&/안전 분류기.*요청을 바꿔/.test(e.message));
   // Nothing is missing when nothing was said before, whatever the words are.
   for(const before of [[],[said(' ')],[{type:'assistant',message:{content:[{type:'thinking',thinking:limit}]}}],[said('reading'),user([{type:'tool_result',content:limit}])]])
     assert.deepEqual(claudeResult(JSON.stringify([...before,user(limit),said('answer'),msg])),expected);

@@ -46,7 +46,9 @@ function claudeCut(items:any[]){
     if(type!=='user')continue;
     const own=content.find(c=>c.type==='text')?.text;
     if(said&&own!==undefined)return own.startsWith('Output token limit hit')?cut('Claude')
-      :new LocalProblem(`${/^Your response above was stopped by a safety classifier/.test(own)?'Claude의 안전 분류기가 답을 중간에 멈춰':'Claude의 답이 중간에 끊겨'} 앞부분이 빠졌습니다. 완료하지 않았으니 요청을 바꿔 다시 보내세요.`);
+      :new LocalProblem(/^Your response above was stopped by a safety classifier/.test(own)
+        ?'Claude의 안전 분류기가 답을 중간에 멈춰 앞부분이 빠졌습니다. 완료하지 않았으니 요청을 바꿔 다시 보내세요.'
+        :'Claude의 답이 중간에 끊겨 앞부분이 빠졌습니다. 완료하지 않았으니 다시 보내세요.');
     said=false;
   }
 }

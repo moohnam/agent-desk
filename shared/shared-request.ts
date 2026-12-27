@@ -71,7 +71,8 @@ export function readSharedRequest(input: string, options: SharedRequestOptions):
   }
   const rest = source.slice(at), start = at + rest.search(/\S/);
   // Code keeps the indent that makes it code: without it, its first `#write` would ask the server to write.
-  const isCode = start >= at && code.mask[start] !== source[start];
+  // On the tag's own line it is inline code, which needs none.
+  const isCode = start >= at && code.mask[start] !== source[start] && (at === 0 || source.slice(at, start).includes('\n'));
   // Left behind by `#later {…}` and `#repeat:…`, which only a scheduled reply understands.
   if (!isCode && /^\s*(?:\{|#(?:later\s*\{|repeat[(:{]))/i.test(rest) && /#(?:later|repeat)/i.test(input)) problem ??= UNSUPPORTED.repeat;
   if (model) {

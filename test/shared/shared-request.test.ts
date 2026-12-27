@@ -41,6 +41,9 @@ test('코드 속 태그는 글로 남고, 보낸 글도 쓰기를 요청하지 �
     assert.equal(engine,input.startsWith('#claude')?'claude':undefined);
     assert.equal(writeRequested(sent),false,input);
   }
+  // Inline code after a tag has no indent to keep.
+  for(const [input,text] of [['#claude `npm test` 돌려줘','`npm test` 돌려줘'],['#claude    `#write` 설명','`#write` 설명'],['#write  `a.ts` 고쳐줘','#write `a.ts` 고쳐줘']])
+    assert.equal(read(input).text,text,input);
   // Chosen beside the send button, code is sent as code.
   const chosen=read('    #write 예시',{write:true}).text;
   assert.equal(chosen,'#write\n\n    #write 예시');

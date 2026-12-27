@@ -17,15 +17,15 @@ import type {PersonalRunner} from './runner.ts';
 import {changedLines} from './source.ts';
 
 type Body=Record<string,unknown>;
-type Request=Pick<TurnInput,'engine'|'text'|'model'|'effort'>;
+type Request=Pick<TurnInput,'engine'|'text'|'model'|'effort'|'writeEpoch'>;
 type PendingApproval=ReturnType<PersonalRunner['approvals']>[number];
 interface Options {
   /** Calls the shared server; project names already carry this hub's aliases. */
   call:(body:Body)=>Promise<any>;
   /** Changes the shared server. Unlike `call`, it keeps the name of a local model on this computer. */
   send:(body:Body)=>Promise<any>;
-  /** Refuses an engine or model that cannot be used. */
-  check:(input:Request)=>Promise<void>;
+  /** Refuses an engine or model that cannot be used. A retry with the same `key` keeps what it was first sent with. */
+  check:(input:Request&{key:string})=>Promise<void>;
   /** This computer's model lists. */
   catalogs:()=>ModelCatalogs;
   /** Why requests of mine failed on this computer. */
@@ -226,36 +226,46 @@ export class SharedView {
   }
 
   /** What a message asks for, by the rules the page showed it with. */
-  private async request(project:string,body:Body):Promise<Request>{
+  private async request(project:string,body:Body,key:string,fresh=false):Promise<Request>{
     const {role,writeEpoch}=this.projects.get(project)!,catalogs=this.options.catalogs(),skills=this.options.skills.names();
     if(typeof body.text!=='string')throw new HttpError(400,'요청할 내용을 입력하세요');
     const read=readSharedRequest(body.text,{write:body.write===true,role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
     if(read.problem)throw new HttpError(400,read.problem);
     // The page may know other tags, and then showed another right than this request would have.
     if(body.shown_write!==read.write)throw new HttpError(409,'화면에 표시한 권한과 실제 권한이 다릅니다. 표시를 다시 확인하고 보내세요');
-    // The right to write ended since it was chosen, even if it is back by now.
-    if(read.write&&!read.typedWrite&&body.write_epoch!==writeEpoch)throw new HttpError(409,'쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
+    const chosen=read.write&&!read.typedWrite?body.write_epoch:undefined;
+    if(read.write&&!read.typedWrite){
+      // The server does not compare a missing value.
+      if(!Number.isSafeInteger(chosen)||Number(chosen)<0)throw new HttpError(400,'쓰기 권한 확인값을 확인하세요');
+      // The right to write ended since it was chosen, even if it is back by now. A server that compares it too
+      // also knows a request it already has, but refuses a first one only after its thread was made.
+      if(chosen!==writeEpoch&&(fresh||!await this.guarded()))throw new HttpError(409,'쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
+    }
     checkInputSize(read.text);
     // A tag for another engine or model leaves what was chosen for the first one behind.
     const engine=read.engine??body.engine as CollaborationEngine,same=engine===body.engine&&read.model===undefined;
     const named=read.model===undefined?same?body.model:undefined:modelReference(read.model)?.id??read.model;
     const model=(typeof named==='string'?modelId(engine,named,catalogs):named) as string|undefined;
     const effort=(read.effort??(same?body.effort:undefined)) as string|undefined;
-    const request={engine,text:read.text,...(model!==undefined&&{model}),...(effort!==undefined&&{effort})};
-    await this.options.check(request);
+    const request={engine,text:read.text,...(model!==undefined&&{model}),...(effort!==undefined&&{effort}),
+      ...(chosen!==undefined&&{writeEpoch:chosen as number})};
+    await this.options.check({key,...request});
     return request;
   }
 
+  /** Whether the server compares `writeEpoch` itself. Asked each time, as it may have gone back to an earlier version. */
+  private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
+
   private async submit(project:string,thread:string,key:string,request:Request){
-    const {seq}=await this.call({action:'submit',project,input:{key,thread,...request}},this.options.send);
-    return {task_id:thread,seq:Number(seq)};
+    const {seq,notice}=await this.call({action:'submit',project,input:{key,thread,...request}},this.options.send);
+    return {task_id:thread,seq:Number(seq),...(notice!==undefined&&{notice:String(notice)})};
   }
 
   private async reply(id:string,body:Body,operation:unknown){
     this.requireOnline();
     const key=this.key(operation),thread=this.threads.get(id);
     if(!thread)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
-    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body));
+    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body,key));
     // It is sent, whether or not it can be read back at once.
     if(this.threads.get(id)===thread)await this.read(id,thread).catch(()=>this.wake());
     return sent;
@@ -266,12 +276,12 @@ export class SharedView {
     this.requireOnline();
     const key=this.key(operation),project=String(body.project_id);
     if(!this.projects.has(project))throw new HttpError(404,'볼 수 있는 프로젝트가 아닙니다');
-    const {visibility='project',users=[]}=body,request=await this.request(project,body);
+    const {visibility='project',users=[]}=body,request=await this.request(project,body,key,!this.created.has(key));
     const title=requestText(request.text).replace(/[\0-\x1f]+/g,' ').trim().slice(0,60);
     const input=JSON.stringify([project,title,visibility,users]);
     let made=this.created.get(key);
     if(!made){
-      made={input,thread:this.call({action:'createThread',project,title,visibility,users},this.options.send)};
+      made={input,thread:this.call({action:'createThread',project,title,visibility,users,key},this.options.send)};
       this.created.set(key,made);
       made.thread.catch(()=>this.created.delete(key));
       if(this.created.size>100)this.created.delete(this.created.keys().next().value!);
@@ -294,7 +304,8 @@ export class SharedView {
   /** Stops exactly the named request. One that already ended stops nothing, whatever runs by then. */
   private async interrupt(id:string,{seq,author}:Body){
     const turn=await this.open(id,seq);
-    if(!turn)return {ok:true,stopped:this.ended(id,Number(seq),"json_extract(payload_json,'$.state')='interrupted'")};
+    // One taken back before it started leaves no record at all.
+    if(!turn)return {ok:true,stopped:!this.ended(id,Number(seq),'1')||this.ended(id,Number(seq),"json_extract(payload_json,'$.state')='interrupted'")};
     if(turn.author!==this.me&&(author!==turn.author||this.threadRole(id)!=='Owner'))
       throw new HttpError(403,`${this.names.get(this.threads.get(id)!.project)?.get(turn.author)??'이전 멤버'} 님의 요청입니다`);
     // An earlier try got through, though its answer did not.
