@@ -23,9 +23,9 @@ function fixture(t:TestContext){
   const s=new Collaboration(db),p=s.create('demo',join(dir,'one'),a.id,'민지');
   const thread=s.state(a,p).threads[0].id;
   s.change(a,p,b.id,'준호','Editor');
-  const f={s,p,thread,db,dir,calls:[] as Body[],watched:true,online:true,approvals:[] as {seq:number}[],messages:[] as HubMessage[],
+  const f={s,p,thread,db,dir,calls:[] as Body[],online:true,approvals:[] as {seq:number}[],messages:[] as HubMessage[],
     before:async(_body:Body):Promise<unknown>=>undefined,after:async(_body:Body)=>{}};
-  const view=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>f.online,watched:()=>f.watched,approvals:()=>f.approvals,
+  const view=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,
     call:async body=>{
       f.calls.push(body);
       const early=await f.before(body);
@@ -34,7 +34,7 @@ function fixture(t:TestContext){
       await f.after(body);
       return JSON.parse(JSON.stringify(result));
     }});
-  t.after(()=>{f.watched=false;view.close();db.close();rmSync(dir,{recursive:true,force:true});});
+  t.after(()=>{view.close();db.close();rmSync(dir,{recursive:true,force:true});});
   const get=<T>(path:string)=>view.api('GET',new URL('http://x'+path)).body as T;
   const state=()=>get<DeskState>('/state');
   return Object.assign(f,{view,get,state,
@@ -89,7 +89,8 @@ test('공유 스레드를 데스크의 작업과 글로 바꾼다',async t=>{
   assert.deepEqual(events.map(e=>e.id),s.state(b,p,thread).entries.map(e=>e.id),'글 번호는 서버의 번호를 그대로 쓴다');
   assert.equal(events[0].payload.text,'고쳐줘');
   assert.equal(events[0].payload.shared.write,true);
-  assert.equal(events[1].payload.shared.author.name,'민지');
+  assert.equal(events[1].payload.shared.author,'a');
+  assert.deepEqual(task.shared!.members,[{id:'a',name:'민지'},{id:'b',name:'준호'}]);
   assert.match(events[3].payload.input.diff,/바뀜/);
   assert.equal(events[3].payload.input.file_path,'src');
   assert.deepEqual({...f.get<object>('/feed/count')},{posts:3,tasks:1});
@@ -215,7 +216,7 @@ test('준비되기 전에는 없다고 답하지 않고, 스레드 하나의 실
   };
   void f.view.watch();
   await until(()=>f.calls.some(c=>c.thread===thread));
-  assert.throws(f.state,status(503));assert.throws(f.feed,status(503));
+  assert.throws(f.state,status(503));assert.throws(f.feed,/준비하고 있습니다/);
   assert.deepEqual([f.view.live,f.view.info.state],[false,'loading']);
   gate.resolve();
   await until(()=>f.view.live);
@@ -287,7 +288,7 @@ test('글을 받는 도중 로그인이 거절되면 늦게 온 응답을 버린
   await until(()=>asked);
   // The connection's own polling learns of it first.
   f.view.deny();
-  f.watched=false;late.resolve();
+  f.view.rest();late.resolve();
   await delay(50);
   assert.deepEqual([f.view.info.state,f.view.info.events,f.view.live],['denied',0,false]);
   assert.throws(f.state,status(403));
@@ -340,16 +341,26 @@ test('나눠 받는 도중에 생긴 변경을 놓치지 않는다',async t=>{
   assert.deepEqual(f.events().map(e=>e.id),s.state(b,p,thread).entries.map(e=>e.id));
 });
 
+test('목록보다 글을 먼저 받아도 갱신 시각은 최신이다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  await f.synced();
+  let once=true;
+  f.before=async body=>{if(body.action==='thread'&&once){once=false;await delay(20);send(s,a,p,thread,'나중 질문');}return undefined;};
+  send(s,a,p,thread);
+  await f.synced();await f.synced();
+  assert.equal(f.task().queued.length,2);
+  assert.equal(Date.parse(f.task().updated_at),s.sync(b).projects![0].threads[0].updated);
+});
+
 test('화면이 없으면 묻지 않고, 닫으면 아무것도 남지 않는다',async t=>{
   const f=fixture(t),{s,p,thread}=f;
   await f.synced();
-  f.watched=false;f.view.wake();
-  await until(()=>!f.view.live);
+  f.view.rest();
+  assert.equal(f.view.live,false);
   const {length}=f.calls;
   answer(s,a,p,thread);
   await delay(100);
   assert.equal(f.calls.length,length);
-  f.watched=true;
   await f.synced();
   assert.equal(f.events().length,2);
   // Closing while a response is on its way must not write to the closed copy.
@@ -363,4 +374,235 @@ test('화면이 없으면 묻지 않고, 닫으면 아무것도 남지 않는다
   await delay(30);
   assert.ok(ended);
   assert.equal(f.view.live,false);
+});
+
+test('느린 스레드가 있어도 회수와 다른 스레드의 변경은 바로 나타난다',{timeout:30_000},async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  // More slow threads than are read at once.
+  const slow=Array.from({length:6},(_,i)=>s.fork(a,p,'느린 '+i)),hidden=s.fork(a,p,'회수할 스레드');
+  answer(s,a,p,hidden,'비밀');
+  await f.synced();
+  await until(()=>f.view.live);
+  const gate=Promise.withResolvers<void>();
+  f.before=async body=>{if(slow.includes(body.thread))await gate.promise;return undefined;};
+  for(const id of slow)answer(s,a,p,id,'느린 질문');
+  await f.synced();
+  await until(()=>f.calls.some(c=>c.thread===slow[3]&&c.after===0));
+  s.setAccess(a,p,hidden,'private',[],1);
+  answer(s,a,p,thread,'빠른 질문');
+  const started=Date.now();
+  f.view.wake();
+  await until(()=>!f.state().tasks.some(x=>x.id===hidden));
+  assert.ok(Date.now()-started<500,'회수는 스레드 읽기를 기다리지 않는다');
+  assert.equal(f.get<any[]>('/feed?q='+encodeURIComponent('비밀')).length,0);
+  await until(()=>f.events().length===2);
+  assert.ok(Date.now()-started<4000,'느린 스레드는 자리를 넘겨준다');
+  assert.equal(f.view.live,true);
+  assert.equal(f.events(slow[0]).length,0);
+  gate.resolve();
+  await until(()=>slow.every(id=>f.events(id).length===2));
+});
+
+test('창을 모두 닫은 사이 회수된 글은 다시 열어도 보이지 않는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  answer(s,a,p,thread,'비밀');
+  const other=s.fork(a,p,'남는 스레드');
+  await f.synced();
+  assert.equal(f.events().length,2);
+  // A check that began before the pages closed must not count as one made after they reopened.
+  const late=Promise.withResolvers<void>(),next=Promise.withResolvers<void>();
+  let asked=0;
+  f.after=async body=>{if(body.action==='sync')await (asked++?next:late).promise;};
+  f.view.wake();
+  await until(()=>asked===1);
+  f.view.rest();
+  assert.throws(f.state,status(503));
+  s.setAccess(a,p,thread,'private',[],1);
+  void f.view.watch();
+  late.resolve();
+  await until(()=>asked===2);await delay(30);
+  for(const path of ['/state','/feed','/feed/count',`/tasks/${thread}/events`])assert.throws(()=>f.get(path),/연결을 기다리고/,path);
+  next.resolve();
+  await until(()=>f.view.live);
+  assert.deepEqual(f.state().tasks.map(x=>x.id),[other]);
+  assert.throws(()=>f.events(),status(404));
+});
+
+test('서버가 끊긴 채 다시 열면 이전 글 대신 연결을 기다린다고 알린다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  answer(s,a,p,thread);
+  await f.synced();
+  f.view.rest();
+  f.online=false;
+  void f.view.watch();
+  await delay(50);
+  assert.deepEqual([f.view.info.state,f.view.info.connected,f.view.live],['loading',false,false]);
+  assert.throws(f.state,/연결을 기다리고/);
+  f.online=true;f.view.wake();
+  await until(()=>f.view.live);
+  assert.equal(f.events().length,2);
+  assert.equal(f.calls.filter(c=>c.action==='thread').length,1,'바뀌지 않은 글은 다시 받지 않는다');
+});
+
+test('멤버 이름은 프로젝트마다 따로이고, 바뀌면 새 이름을 보낸다',async t=>{
+  const f=fixture(t),{s,p,thread,dir}=f,c={id:'c',device:'three'};
+  mkdirSync(join(dir,'two'));
+  s.change(a,s.create('둘째',join(dir,'two'),a.id,'다른 민지'),b.id,'준호','Editor');
+  await f.synced();
+  f.listen();
+  const names=()=>f.task().shared!.members.map(m=>m.name);
+  assert.deepEqual(names(),['민지','준호']);
+  // Someone who joined after the list was made.
+  let once=true;
+  f.before=async body=>{if(body.action==='thread'&&once){once=false;s.change(a,p,c.id,'서연','Editor');answer(s,c,p,thread);}return undefined;};
+  answer(s,a,p,thread);
+  await f.synced();await f.synced();
+  assert.equal(f.events().at(-1).payload.shared.author,'c');
+  assert.deepEqual(names(),['민지','준호','서연']);
+  f.messages.length=0;
+  s.change(a,p,c.id,'',null);
+  await f.synced();
+  assert.deepEqual(f.messages.flatMap(m=>m.type==='task'?[m.task.shared!.members.length]:[]),[2]);
+});
+
+test('형식이 잘못된 응답은 정상 연결로 보지 않고, 서명 실패는 스레드 실패로 보지 않는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  f.before=async body=>body.action==='sync'?{}:undefined;
+  void f.view.watch();
+  await delay(50);
+  assert.deepEqual([f.view.info.state,f.view.info.connected],['loading',false]);
+  f.before=async()=>undefined;
+  await f.synced();
+  answer(s,a,p,thread);
+  let failed=false;
+  f.before=async body=>{if(body.action==='thread')failed=true;if(failed)throw new HttpError(503,'ssh-agent');return undefined;};
+  f.view.wake();
+  await until(()=>failed);await delay(30);f.view.wake();
+  await until(()=>!f.view.info.connected);
+  assert.equal(f.task().shared!.failed,false);
+  f.before=async()=>undefined;
+  await f.synced();
+  assert.equal(f.events().length,2);
+});
+
+test('아주 큰 글은 실시간으로 보내지 않고 화면이 다시 읽게 한다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  await f.synced();
+  let ended=false;
+  void f.view.stream(new AbortController().signal,()=>{},m=>f.messages.push(m)).then(()=>{ended=true;});
+  answer(s,a,p,thread);
+  // Only a recorded change can be this large.
+  f.before=async body=>{
+    if(body.action!=='thread')return undefined;
+    const page=s.thread(b,p,thread,body.after);
+    return {...page,entries:page.entries.map(e=>({...e,text:'가'.repeat(3*1024*1024)}))};
+  };
+  await f.synced();
+  assert.ok(ended);
+  assert.ok(JSON.stringify(f.messages).length<100_000);
+  assert.equal(f.events().at(-1).payload.text.length,3*1024*1024);
+});
+
+/** What a page keeps. It reads everything when its stream opens, and a thread again when it first sees it or its records became readable. */
+function pageModel(f:ReturnType<typeof fixture>){
+  const tasks=new Map<string,TaskView>(),events=new Map<string,Set<number>>(),problems:string[]=[];
+  const read=(id:string)=>events.set(id,new Set(f.events(id).map(e=>e.id)));
+  const end=new AbortController();
+  void (async()=>{
+    for(;!end.signal.aborted;await delay(2)){
+      if(!f.view.live)continue;
+      await f.view.stream(end.signal,()=>{
+        tasks.clear();events.clear();
+        for(const task of f.state().tasks){tasks.set(task.id,task);read(task.id);}
+      },m=>{try{
+        if(m.type==='access_revoked')for(const id of m.taskIds){tasks.delete(id);events.delete(id);}
+        if(m.type==='task'){
+          const before=tasks.get(m.task.id);
+          tasks.set(m.task.id,m.task);
+          if(!before||before.shared!.failed&&!m.task.shared!.failed)read(m.task.id);
+        }
+        if(m.type==='event'){
+          const known=events.get(m.event.task_id!);
+          if(!known||known.has(m.event.id))problems.push((known?'중복 ':'없는 스레드 ')+m.event.id);
+          known?.add(m.event.id);
+        }
+      }catch(error){problems.push(String(error));}});
+    }
+  })();
+  return {tasks,events,problems,close:()=>end.abort()};
+}
+
+test('무작위 변경과 장애 뒤에도 새로 연 화면과 같다',{timeout:120_000},async t=>{
+  const rounds=Number(process.env.SHARED_FUZZ??6),first=Number(process.env.SHARED_SEED??1);
+  for(let seed=first;seed<first+rounds;seed++)await t.test('시드 '+seed,async t=>{
+    let x=seed*2654435761>>>0;
+    const random=(n:number)=>{x^=x<<13;x>>>=0;x^=x>>>17;x^=x<<5;x>>>=0;return x%n;};
+    const pick=<T>(list:T[])=>list[random(list.length)];
+    const f=fixture(t),{s,p,dir}=f,c={id:'c',device:'three'};
+    mkdirSync(join(dir,'two'));
+    const projects=[p,s.create('둘째',join(dir,'two'),a.id,'다른 민지')];
+    const threads=projects.map(id=>[s.state(a,id).threads[0].id]);
+    let faults=true;
+    f.before=async()=>{
+      if(!faults)return undefined;
+      const kind=random(12);
+      if(kind<5)await delay(random(25));
+      if(kind===5)throw new HttpError(500,'읽기 오류');
+      if(kind===6)throw Error('ECONNRESET');
+      if(kind===7)throw new HttpError(401,'만료');
+      if(kind===8&&!random(3))throw new LoginRefused(401,'거절');
+      return undefined;
+    };
+    f.after=async()=>{if(faults&&!random(3))await delay(random(25));};
+    void f.view.watch();
+    await until(()=>{f.view.wake();for(const x of (f.view as any).threads.values())x.retry=0;return f.view.live;});
+    const page=pageModel(f);t.after(page.close);
+    const running:{who:typeof a;seq:number;lease:string}[]=[];
+    for(let i=0;i<120;i++){
+      const at=random(2),project=projects[at],thread=pick(threads[at]),who=pick([a,b,c]);
+      // The server refuses some of these, as it would from a page that is out of date.
+      try{switch(random(11)){
+        case 0:case 1:send(s,who,project,thread,pick(['','#write '])+'질문 '+i);break;
+        case 2:case 3:{
+          const seq=send(s,who,project,thread,'질문 '+i),lease=s.claim(who,project,thread,0,seq)?.lease;
+          if(lease)running.push({who,seq,lease});
+          break;
+        }
+        case 4:case 5:{const r=running.shift();if(r)s.finish(r.who,r.seq,r.lease,'답 '+i,!random(4));break;}
+        case 6:{const row=pick(f.db.prepare("SELECT seq FROM turns WHERE state='queued'").all());if(row)s.cancel(who,Number(row.seq));break;}
+        case 7:{
+          const access=s.state(a,project).threads.find(x=>x.id===thread)!.access!;
+          s.setAccess(a,project,thread,pick(['private','project','selected'] as const),[pick(['b','c'])],access.version);
+          break;
+        }
+        case 8:s.change(a,project,pick(['b','c']),'이름 '+i,pick(['Editor','Viewer',null] as const));break;
+        case 9:if(threads[at].length<6)threads[at].push(s.fork(a,project,'스레드 '+i,pick([thread,undefined])));break;
+        case 10:if(!random(4)){f.view.rest();void f.view.watch();}
+      }}catch(error){if(!(error instanceof HttpError))throw error;}
+      if(!random(3)){f.view.wake();await delay(random(15));}
+    }
+    faults=false;
+    for(const x of (f.view as any).threads.values())x.retry=0;
+    await f.synced();
+    for(const x of (f.view as any).threads.values())x.retry=0;
+    await f.synced();
+    await until(()=>[...(f.view as any).threads.values()].every(x=>x.rev===x.info.rev&&!x.loading));
+    await until(()=>f.view.live);await delay(20);
+    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],
+      call:async body=>JSON.parse(JSON.stringify(body.action==='sync'?s.sync(b,body.tag):s.thread(b,String(body.project),String(body.thread),Number(body.after))))});
+    void fresh.watch();
+    try{
+      await until(()=>fresh.live);
+      const want=<T>(path:string)=>fresh.api('GET',new URL('http://x'+path)).body as T;
+      const byId=<T extends {id:string|number}>(list:T[])=>list.toSorted((m,n)=>m.id<n.id?-1:1);
+      const now=f.state(),expected=want<DeskState>('/state');
+      assert.deepEqual(byId(now.tasks),byId(expected.tasks));
+      assert.deepEqual(byId(now.projects),byId(expected.projects));
+      assert.deepEqual(f.feed(),want('/feed?before_ts=9999-12-31T23:59:59.999Z&edited_order=1'));
+      for(const {id} of expected.tasks)assert.deepEqual(f.events(id),want<{events:any[]}>(`/tasks/${id}/events`).events);
+      assert.deepEqual(page.problems,[]);
+      assert.deepEqual(byId([...page.tasks.values()]),byId(now.tasks),'실시간으로 받은 스레드');
+      for(const {id} of now.tasks)assert.deepEqual([...page.events.get(id)!].toSorted((m,n)=>m-n),f.events(id).map(e=>e.id),'실시간으로 받은 글');
+    }finally{fresh.close();}
+  });
 });

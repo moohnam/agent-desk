@@ -111,7 +111,8 @@ export interface SharedPerson { id:string; name:string }
 export interface SharedEventInfo {
   /** The request this record belongs to. */
   seq:number;
-  author:SharedPerson;
+  /** Its present name is in the task's `members`; someone missing there has left. */
+  author:string;
   engine?:CollaborationEngine;
   write?:boolean;
   reference?:LineReference;
@@ -122,6 +123,7 @@ export interface SharedEventInfo {
 export interface SharedTaskInfo {
   role:MemberRole;
   me:string;
+  members:SharedPerson[];
   access?:{visibility:ThreadVisibility;users:SharedPerson[];creator:SharedPerson};
   /** Requests running or waiting, in the order they run. */
   requests:(Pick<SharedTurn,'seq'|'engine'|'write'|'state'>&{author:SharedPerson})[];

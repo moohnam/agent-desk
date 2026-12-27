@@ -121,10 +121,11 @@ class Link {
     }
   }
   /** This server as a desk workspace, made when a page first asks for shared work. */
-  workspace(skills:SkillStore,watched:()=>boolean){
-    return this.shared??=new SharedView({skills,watched,online:()=>this.view.connected,
+  workspace(skills:SkillStore){
+    return this.shared??=new SharedView({skills,online:()=>this.view.connected,
       call:aliasClient(this.db,input=>this.client.call(input)),approvals:()=>this.client.runner.approvals()});
   }
+  rest(){this.shared?.rest();}
   async ui(input:Body){
     this.requests++;
     try{
@@ -180,17 +181,17 @@ export class CollaborationLinks {
   /** The shared servers as desk workspaces. Kept apart from `WorkspaceLinks`, which agents can search. */
   workspaces(){
     return [...this.links.values()].map(link=>{
-      const workspace=link.workspace(this.skills,()=>this.watching>0);
+      const workspace=link.workspace(this.skills);
       if(this.watching)void workspace.watch();
       return {link:link.view,workspace};
     });
   }
-  workspace(id:string){return this.links.get(id)?.workspace(this.skills,()=>this.watching>0);}
+  workspace(id:string){return this.links.get(id)?.workspace(this.skills);}
   /** Keeps shared work current until the returned function is called. */
   watch(){
     this.watching++;
     this.workspaces();
-    return ()=>{this.watching--;};
+    return ()=>{if(!--this.watching)for(const link of this.links.values())link.rest();};
   }
   private async config(b:Body){
     const config=validateLink(b.address,b.port,b.workspace);

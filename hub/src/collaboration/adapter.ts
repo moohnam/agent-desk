@@ -17,8 +17,6 @@ interface Options {
   approvals:()=>{seq:number}[];
   /** Whether the connection itself is up; without it there is nothing to ask. */
   online:()=>boolean;
-  /** Whether any desk page shows shared work. Nothing is fetched while none does. */
-  watched:()=>boolean;
   skills:SkillStore;
 }
 interface Thread {
@@ -31,11 +29,15 @@ interface Thread {
   loaded:boolean;
   failed:boolean;
   retry:number;
+  /** The round whose answer is on its way. */
+  loading?:number;
   last?:TimedEntry['kind'];
   engine?:CollaborationEngine;
 }
 
 const INTERVAL=2000,RETRY=10_000,PARALLEL=4;
+/** Half of what a page's connection may hold back before it is dropped together with local work. */
+const STREAM_BYTES=4*1024*1024;
 const waiting=(state:string)=>state==='queued'||state==='confirm';
 const active=(state:string)=>state==='running'||state==='stopping';
 const iso=(at:number)=>new Date(at).toISOString();
@@ -59,7 +61,8 @@ export class SharedView {
   private hub:SharedHub;
   private projects=new Map<string,SyncProject>();
   private threads=new Map<string,Thread>();
-  private names=new Map<string,string>();
+  /** Names of each project's present members; a member may use another name in another project. */
+  private names=new Map<string,Map<string,string>>();
   private me='';
   private tag?:string;
   private ready=false;
@@ -67,13 +70,17 @@ export class SharedView {
   private problem?:'denied'|'outdated';
   private checked:number|null=null;
   private size?:Pick<SharedConnection,'events'|'bytes'>;
-  private running=false;
-  /** Raised when everything is dropped, so answers to earlier calls are not applied. */
+  /** Present while a page is open. */
+  private session?:AbortController;
+  /** Raised when nothing kept may be shown until the next check, so answers to earlier calls are not applied. */
   private round=0;
+  private queue:[string,Thread][]=[];
+  private slots=PARALLEL;
   private stopped=new AbortController();
   private pause=new AbortController();
+  private streams=new AbortController();
   /** Pages may subscribe: everything readable is here and the last check succeeded. */
-  live=false;
+  get live(){return this.ready&&this.connected;}
 
   constructor(options:Options){
     this.options=options;
@@ -91,28 +98,37 @@ export class SharedView {
       checked_at:this.checked===null?null:iso(this.checked),...this.size};
   }
 
-  /** Starts checking for changes while a page is open; safe to call at any time. */
+  /** Checks for changes until `rest`; call it when a page opens. */
   async watch(){
-    if(this.running)return;
-    this.running=true;
-    try{
-      while(!this.stopped.signal.aborted&&this.options.watched()){
-        this.pause=new AbortController();
-        try{await this.check();}
-        catch(error){
-          if(this.stopped.signal.aborted)return;
-          this.connected=this.live=false;
-          if(error instanceof LoginRefused)this.deny();
-        }
-        await delay(INTERVAL,undefined,{signal:AbortSignal.any([this.pause.signal,this.stopped.signal])}).catch(()=>{});
+    if(this.session||this.stopped.signal.aborted)return;
+    const session=this.session=new AbortController();
+    while(session===this.session){
+      this.pause=new AbortController();
+      try{await this.check();}
+      catch(error){
+        if(session!==this.session)return;
+        if(error instanceof LoginRefused)this.deny();
+        // What was sent says the connection is up, so pages read again once it is.
+        else if(this.connected){this.connected=false;this.restream();}
       }
-    }finally{this.running=this.live=false;}
+      await delay(INTERVAL,undefined,{signal:AbortSignal.any([this.pause.signal,session.signal])}).catch(()=>{});
+    }
+  }
+
+  /** No page is open: access may end unnoticed, so nothing is shown again before the next successful check. */
+  rest(){
+    this.round++;
+    this.session?.abort();
+    this.session=undefined;
+    this.queue=[];
+    this.ready=this.connected=false;
+    this.restream();
   }
 
   api(method:string,url:URL):WorkspaceResult{
     if(this.problem==='denied')throw new HttpError(403,'접근이 거절됐습니다');
     if(this.problem==='outdated'&&!this.ready)throw new HttpError(503,'공유 서버를 업데이트해야 합니다');
-    if(!this.ready)throw new HttpError(503,'공유 서버를 준비하고 있습니다');
+    if(!this.ready)throw new HttpError(503,this.connected?'공유 서버를 준비하고 있습니다':'공유 서버 연결을 기다리고 있습니다');
     if(method==='GET'){
       if(url.pathname==='/state')return {status:200,body:this.hub.state()};
       if(url.pathname==='/feed'||url.pathname==='/feed/count')return workspaceApi(this.hub,method,url);
@@ -125,25 +141,30 @@ export class SharedView {
     throw new HttpError(405,'공유 작업공간에서 지원하지 않는 요청입니다');
   }
 
-  /** Delivers changes until the page or this connection closes. */
+  /** Delivers changes until the page closes or has to read everything again. */
   stream(signal:AbortSignal,opened:()=>void,receive:(message:HubMessage)=>void){
     return new Promise<void>(resolve=>{
-      const end=AbortSignal.any([signal,this.stopped.signal]);
-      if(end.aborted)return resolve();
+      const end=AbortSignal.any([signal,this.streams.signal]);
+      if(!this.live||end.aborted)return resolve();
       this.hub.bus.on('message',receive);
       end.addEventListener('abort',()=>{this.hub.bus.off('message',receive);resolve();},{once:true});
       opened();
     });
   }
 
+  /** Pages connect again and read what is here then. */
+  private restream(){this.streams.abort();this.streams=new AbortController();}
+
   /** The server no longer accepts this key: keep nothing it showed before. */
   deny(){
     if(this.stopped.signal.aborted)return;
     this.problem='denied';
     this.round++;
-    this.ready=this.connected=this.live=false;
+    this.queue=[];
+    this.ready=this.connected=false;
     this.tag=undefined;
     this.remove([...this.threads.keys()],[...this.projects.keys()]);
+    this.restream();
     this.names.clear();
   }
 
@@ -154,7 +175,7 @@ export class SharedView {
 
   close(){
     if(this.stopped.signal.aborted)return;
-    this.live=false;
+    this.rest();
     this.stopped.abort();
     this.hub.dispose();
     this.store.database.close();
@@ -165,11 +186,8 @@ export class SharedView {
   private async call(body:Body){
     const {round}=this;
     const attempt=async()=>{
-      this.stopped.signal.throwIfAborted();
-      const result=await this.options.call(body);
-      this.stopped.signal.throwIfAborted();
-      if(round!==this.round)throw new Error('접근이 거절된 뒤에 도착한 응답입니다');
-      return result;
+      try{return await this.options.call(body);}
+      finally{if(round!==this.round)throw new Error('더는 필요 없는 응답입니다');}
     };
     try{return await attempt();}
     catch(error){
@@ -186,16 +204,19 @@ export class SharedView {
       if(error instanceof HttpError&&error.status===404)this.problem='outdated';
       throw error;
     }
+    if(typeof list?.tag!=='string'||(list.projects?!Array.isArray(list.projects)||typeof list.me!=='string':list.tag!==this.tag))
+      throw new HttpError(502,'공유 서버의 응답을 확인하세요');
     if(list.projects){
       this.apply(list.me!,list.projects);
       this.tag=list.tag;
     }
-    await this.loadChanged();
     // Approvals exist only on this computer, so no `rev` announces them.
     for(const [id,thread] of this.threads)if(thread.turns.some(t=>t.author===this.me&&active(t.state)))this.settle(id,thread,false);
     this.problem=undefined;
-    this.ready=this.connected=this.live=true;
+    this.connected=true;
     this.checked=Date.now();
+    this.queue=[...this.threads].filter(([,t])=>t.loading!==this.round&&(!t.loaded||t.rev!==t.info.rev)&&t.retry<=Date.now());
+    this.pump();
   }
 
   private apply(me:string,projects:SyncProject[]){
@@ -209,7 +230,7 @@ export class SharedView {
       for(const project of projects){
         const known=this.projects.get(project.id);
         this.projects.set(project.id,project);
-        for(const member of project.members)this.names.set(member.id,member.name);
+        this.names.set(project.id,new Map(project.members.map(m=>[m.id,m.name])));
         if(!known)this.store.createProject({id:project.id,name:project.name,root_path:'',created_at:iso(project.at??0)});
         else if(known.name!==project.name)this.store.renameProject(project.id,project.name);
         if(known?.name!==project.name)this.hub.publish({type:'project',project:this.store.getProject(project.id)!});
@@ -218,8 +239,10 @@ export class SharedView {
         const thread=this.threads.get(id);
         if(!thread)this.threads.set(id,{project:project.id,info,cursor:0,turns:[],loaded:false,failed:false,retry:0});
         else{
+          // Its records may have been read already, when they came after the last list.
+          const later=thread.rev===info.rev&&thread.info.updated!==info.updated;
           thread.info=info;
-          if(this.described(thread)!==before.get(id))this.settle(id,thread,true);
+          if(later||this.described(thread)!==before.get(id))this.settle(id,thread,true);
         }
       }
     });
@@ -228,7 +251,7 @@ export class SharedView {
   /** What a thread shows besides its records, to publish it only when that changed. */
   private described({project,info}:Thread){
     const {name,role}=this.projects.get(project)!;
-    return JSON.stringify([name,role,info.title,info.number,info.access,info.access&&this.names.get(info.access.creator)]);
+    return JSON.stringify([name,role,info.title,info.number,info.access,[...this.names.get(project)!]]);
   }
 
   /** Access that ended can come back, so these are not announced as deleted. */
@@ -240,28 +263,48 @@ export class SharedView {
       this.hub.publish({type:'access_revoked',taskIds:threads,projectIds:projects});
     });
     for(const id of threads)this.threads.delete(id);
-    for(const id of projects)this.projects.delete(id);
+    for(const id of projects){this.projects.delete(id);this.names.delete(id);}
     this.size=undefined;
   }
 
-  private async loadChanged(){
-    const due=[...this.threads].filter(([,t])=>(!t.loaded||t.rev!==t.info.rev)&&t.retry<=Date.now());
-    let failure:unknown;
-    // Every worker ends before the next check starts, so an old page never lands after a newer list.
-    await Promise.all(Array.from({length:PARALLEL},async()=>{
-      for(let next;!failure&&(next=due.shift());){
-        try{await this.load(...next);}
-        catch(error){failure??=error;}
-      }
-    }));
-    if(failure)throw failure;
+  /** Reads changed threads without holding up the next check, so ended access shows even while one is slow. */
+  private pump(){
+    while(this.slots>0&&this.queue.length){
+      const [id,thread]=this.queue.shift()!;
+      if(this.threads.get(id)===thread)void this.fetch(id,thread);
+    }
+    // Until every thread was read once, a missing one would look deleted.
+    if(!this.ready&&this.connected&&!this.queue.length&&[...this.threads.values()].every(t=>t.loaded||t.failed))this.ready=true;
+  }
+
+  private async fetch(id:string,thread:Thread){
+    const {round}=this;
+    thread.loading=round;
+    this.slots--;
+    let held=true;
+    const release=()=>{if(held){held=false;this.slots++;}};
+    // Slow threads give their place to others; the time limit of a call bounds how many wait at once.
+    const slow=setTimeout(()=>{release();this.pump();},INTERVAL);
+    try{await this.load(id,thread);}
+    catch(error){if(round===this.round&&error instanceof LoginRefused)this.deny();}
+    finally{
+      clearTimeout(slow);
+      if(thread.loading===round)thread.loading=undefined;
+      release();
+      this.pump();
+    }
   }
 
   private async load(id:string,thread:Thread){
+    const {round}=this;
+    const gone=()=>round!==this.round||this.threads.get(id)!==thread;
     try{
       let rev:number|undefined;
       for(let more=true;more;){
         const page:ThreadPage=await this.call({action:'thread',project:thread.project,thread:id,after:thread.cursor});
+        if(gone())return;
+        if(!Array.isArray(page?.entries)||!Array.isArray(page.turns)||page.more&&!page.entries.length)
+          throw new HttpError(502,'공유 서버의 응답을 확인하세요');
         // A change after the first page raises `rev` again, so this thread is read once more.
         rev??=page.rev;
         this.record(id,thread,page);
@@ -270,12 +313,12 @@ export class SharedView {
       Object.assign(thread,{rev,loaded:true,failed:false,retry:0});
       this.settle(id,thread,true);
     }catch(error){
-      this.stopped.signal.throwIfAborted();
-      if(error instanceof LoginRefused||this.threads.get(id)!==thread)throw error;
+      if(gone()||error instanceof LoginRefused)throw error;
       // Access ended after the list was made; the next list no longer has it.
       if(error instanceof HttpError&&error.status===403)return;
       // One unreadable thread must not hold back the others, but a lost connection is not its fault.
-      if(!(error instanceof HttpError))await this.call({action:'sync',tag:this.tag});
+      await this.call({action:'sync',tag:this.tag});
+      if(gone())return;
       thread.retry=Date.now()+RETRY;
       if(!thread.failed){thread.failed=true;this.settle(id,thread,true);}
     }
@@ -283,14 +326,16 @@ export class SharedView {
 
   private record(id:string,thread:Thread,page:ThreadPage){
     const insert=this.store.database.prepare('INSERT OR IGNORE INTO event(id,session_id,task_id,ts,kind,payload_json) VALUES(?,?,?,?,?,?)');
+    // Old records of a thread that just became readable are not news.
+    const large=page.entries.reduce((sum,e)=>sum+Buffer.byteLength(e.text),0)>STREAM_BYTES,publish=thread.loaded&&!large;
     this.hub.atomic(()=>{
       for(const entry of page.entries){
         const event=this.event(id,thread,entry);
         const added=insert.run(event.id,event.session_id,id,event.ts,event.kind,JSON.stringify(event.payload)).changes;
-        // Old records of a thread that just became readable are not news.
-        if(added&&thread.loaded)this.hub.publish({type:'event',event:feedEvent(event)});
+        if(added&&publish)this.hub.publish({type:'event',event:feedEvent(event)});
       }
     });
+    if(thread.loaded&&large)this.restream();
     const last=page.entries.at(-1);
     if(last){
       thread.cursor=last.id;thread.last=last.kind;thread.engine=last.engine??thread.engine;
@@ -305,7 +350,7 @@ export class SharedView {
 
   private event(id:string,thread:Thread,entry:TimedEntry):Event{
     const {seq,author,engine,kind,text,reference,at}=entry;
-    const shared:SharedEventInfo={seq,author:this.person(author),engine,...(at===null&&{time_unknown:true})};
+    const shared:SharedEventInfo={seq,author,engine,...(at===null&&{time_unknown:true})};
     const event=(kind:Event['kind'],payload:object)=>
       ({id:entry.id,session_id:id,task_id:id,ts:this.since(thread,at),kind,payload:{...payload,shared}});
     switch(kind){
@@ -318,7 +363,7 @@ export class SharedView {
     }
   }
 
-  private person(id:string){return {id,name:this.names.get(id)??'이전 멤버'};}
+  private person(project:string,id:string){return {id,name:this.names.get(project)?.get(id)??'이전 멤버'};}
 
   private status(thread:Thread):TaskStatus{
     const mine=thread.turns.filter(t=>t.author===this.me);
@@ -348,8 +393,8 @@ export class SharedView {
     return {...view,source:'app',engine:open.at(-1)?.engine??thread.engine??null,runner_connected:this.connected,
       last_turn_input_id:view.last_user_message_id,
       queued:open.filter(t=>waiting(t.state)).map(t=>({id:String(t.seq),text:requestText(t.text),created_at:this.since(thread,t.at)})),
-      shared:{role,me:this.me,failed:thread.failed,actions:[],time_unknown:info.updated===null,
-        access:info.access&&{visibility:info.access.visibility,users:info.access.users.map(u=>this.person(u)),creator:this.person(info.access.creator)},
-        requests:open.map(({seq,author,engine,write,state})=>({seq,author:this.person(author),engine,write,state}))}};
+      shared:{role,me:this.me,members:[...this.names.get(thread.project)!.keys()].map(u=>this.person(thread.project,u)),failed:thread.failed,actions:[],time_unknown:info.updated===null,
+        access:info.access&&{visibility:info.access.visibility,users:info.access.users.map(u=>this.person(thread.project,u)),creator:this.person(thread.project,info.access.creator)},
+        requests:open.map(({seq,author,engine,write,state})=>({seq,author:this.person(thread.project,author),engine,write,state}))}};
   }
 }

@@ -245,6 +245,10 @@ test('창 여러 개가 같은 변경을 받고, 마지막 창을 닫으면 더 
   const last=await checked();
   await delay(2500);
   assert.equal(await checked(),last);
+  assert.equal((await f.http(f.base+'/state')).status,503,'창이 없는 동안에는 회수를 알 수 없어 글을 주지 않는다');
+  const again=f.open('/api/streams?shared=1');
+  await until(()=>from(again).some(p=>p.connected));
+  assert.equal((await f.http(f.base+'/state')).status,200);
 });
 
 test('화면 순번은 연결마다 하나이고 다시 연결해도 바뀌지 않는다',{timeout:60_000},async t=>{
