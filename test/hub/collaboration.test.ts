@@ -282,7 +282,10 @@ test('the prompt explains escaped characters and still does after escaping',t=>{
   // Each escaped form in the note decodes to the character it names.
   const named=[...note.matchAll(/(\\u00\d\d)(?:은|는) ([^(]+)\(/g)].map(m=>[m[2],JSON.parse(`"${m[1]}"`)]);
   assert.deepEqual(named,[['골뱅이','@'],['달러 기호','$']]);
-  assert.match(note,/원래 문자를 쓰세요/);
+  assert.match(note,/원문의 문자를 쓰세요/);
+  // The text's own \\u0040 is told apart by its second backslash.
+  assert.match(note,/역슬래시가 두 개인 표기는 .*그대로 두세요/);
+  assert.match(lines.at(-1)!,/a\\u0040b\.c costs \\u00245 \\\\u0040 /);
   assert.equal(JSON.parse(lines.at(-1)!).currentRequest.text,text);
 });
 
