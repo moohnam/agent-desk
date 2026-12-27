@@ -9,6 +9,8 @@ import {setImmediate} from 'node:timers/promises';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {claudeResult,escapeSigils,LocalProblem,personalModel,PersonalRunner,prompt} from '../../hub/src/collaboration/runner.ts';
 import {Commands} from '../../hub/src/collaboration/commands.ts';
+import {LoginRefused} from '../../hub/src/collaboration/client.ts';
+import {HttpError} from '../../hub/src/errors.ts';
 import {CollaborationLinks} from '../../hub/src/collaboration/links.ts';
 import {controlRequest,hubBlockers,registerRuntimeControl} from '../../hub/src/runtime-control.ts';
 import {Store} from '../../hub/src/db.ts';
@@ -383,6 +385,31 @@ test('an open page neither keeps an unreachable approval waiting nor delays it a
   listed=false;polls=0;
   for(let i=0;i<4;i++)await step();
   assert.equal(polls,1);
+});
+
+test('a login refused only while polling also ends what the page shows',async t=>{
+  const {db}=fixture(t);
+  const root=mkdtempSync(join(tmpdir(),'desk-shared-refused-'));
+  let refuse:Error|undefined;
+  const rpc=async(r:Record<string,unknown>)=>{
+    if(r.action==='catalog')return {projects:[]};
+    if(r.action!=='pending')return;
+    if(refuse)throw refuse;
+    return [];
+  };
+  const runner=new PersonalRunner(db,rpc,async()=>{throw Error('unexpected');});
+  const links=new CollaborationLinks(new DatabaseSync(':memory:'),root,new SkillStore(join(root,'skills')));
+  t.after(()=>{links.close();rmSync(root,{recursive:true,force:true});});
+  const {tick}=connectedLink(t,links,runner,rpc);
+  const {workspace}=links.workspaces()[0];
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  await tick();
+  // An expired session signs in again; it is not a refusal.
+  refuse=new HttpError(401,'expired');now+=1500;await tick();
+  assert.equal(workspace.info.state,'loading');
+  refuse=new LoginRefused(401,'refused');now+=6000;await tick();
+  assert.equal(workspace.info.state,'denied');
 });
 
 test('a turn the server no longer lists stops waiting, unless it started after the list was asked for',async t=>{

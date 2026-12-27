@@ -232,7 +232,11 @@ export class SharedView {
     const read=readSharedRequest(body.text,{write:body.write===true,role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
     if(read.problem)throw new HttpError(400,read.problem);
     // The page may know other tags, and then showed another right than this request would have.
-    if(body.shown_write!==read.write)throw new HttpError(409,'화면에 표시한 권한과 실제 권한이 다릅니다. 표시를 다시 확인하고 보내세요');
+    if(body.shown_write!==read.write){
+      // A `#write` after a model's tag goes unread with it.
+      await this.options.check({key,engine:body.engine as CollaborationEngine,text:read.text});
+      throw new HttpError(409,'화면에 표시한 권한과 실제 권한이 다릅니다. 표시를 다시 확인하고 보내세요');
+    }
     const chosen=read.write&&!read.typedWrite?body.write_epoch:undefined;
     if(read.write&&!read.typedWrite){
       // The server does not compare a missing value.

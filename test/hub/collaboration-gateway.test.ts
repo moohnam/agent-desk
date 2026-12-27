@@ -325,6 +325,56 @@ test('공유 경로로 온 비정상 요청은 그 요청만 끝내고 허브는
   assert.equal((await f.http('/api/state')).status,200);
 });
 
+test('오류 응답을 만들다 실패한 요청도 그 요청만 끝난다',{timeout:60_000},async t=>{
+  const f=await fixture(t);
+  t.mock.method(console,'error',()=>{});
+  // Its message cannot be read, so the usual error reply fails too.
+  const error=Object.defineProperty(Error(),'message',{get(){throw Error('unreadable');}});
+  const broken=t.mock.method(f.collaboration,'workspace',()=>{throw error;});
+  const reply=await f.http(f.base+'/state');
+  assert.deepEqual([reply.status,reply.json],[500,{error:'요청을 처리하지 못했습니다'}]);
+  broken.mock.restore();
+  assert.equal((await f.http('/api/state')).status,200);
+});
+
+test('모델 목록이 없는 동안 다시 보낸 요청은 다른 요청이라고 하지 않고 기다리게 한다',{timeout:60_000},async t=>{
+  const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const hello=(listed:boolean)=>f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex'],close:true,modelCatalogs:listed?{
+    claude:{engine:'claude',...read,models:[{id:'opus-1',label:'Opus',aliases:['opus'],efforts:['low']},{id:'claude-nova-1',label:'Nova',efforts:['low']}]},
+    codex:{engine:'codex',...read,models:[{id:'gpt-1',label:'GPT',efforts:['low']}]}}:{}}});
+  hello(true);
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const post=(path:string,body:object,operation:string)=>f.http(f.base+path,{method:'POST',headers:{'x-desk-operation-id':operation},body:{engine:'codex',shown_write:false,...body}});
+  const reply=`/tasks/${f.thread}/messages`,start={project_id:f.project};
+  const requests:[string,object][]=[[reply,{text:'#opus 일'}],[reply,{engine:'claude',model:'opus',text:'일'}],[reply,{text:'#nova #low 일'}],
+    [reply,{text:'#nova #write 일',shown_write:true}],[reply,{text:'#write #nova 일',shown_write:true}],['/tasks',{...start,text:'#nova 새 일'}]];
+  const first=[];
+  for(const [i,[path,body]] of requests.entries()){
+    const sent=await post(path,body,'operation-'+i);
+    assert.equal(sent.status,200,sent.text);
+    first.push(sent.json);
+  }
+  const count=()=>['turns','threads'].map(table=>f.farDb.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n),were=count();
+  hello(false);
+  for(const [i,[path,body]] of requests.entries()){
+    const again=await post(path,body,'operation-'+i);
+    assert.equal(again.status,503,again.text);
+    assert.match(again.json.error,/그대로 다시 시도/);
+  }
+  // A request with its model's own ID needs no list, and a tag that is only text is not held back.
+  const exact={engine:'claude',model:'opus-1',text:'#123 이슈'};
+  hello(true);
+  const known=(await post(reply,exact,'operation-exact')).json;
+  hello(false);
+  assert.deepEqual((await post(reply,exact,'operation-exact')).json,known);
+  hello(true);
+  for(const [i,[path,body]] of requests.entries())assert.deepEqual((await post(path,body,'operation-'+i)).json,first[i]);
+  assert.deepEqual(count(),[Number(were[0])+1,were[1]]);
+  // Another request is refused as before.
+  for(const other of [{text:'#nova 일'},{text:'#opus 다른 일'},{text:'일'}])assert.equal((await post(reply,other,'operation-0')).status,409);
+});
+
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{
   const f=await fixture(t);
   const hidden=f.s.fork(other,f.project,'준호의 스레드');

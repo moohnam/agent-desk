@@ -238,7 +238,12 @@ test('응답을 잃은 요청은 모델 목록이 없어도 다시 보낼 수 �
     x.mode.lists={};
     const {seq}=await x.submit(again);
     assert.equal(seq,i+1);
-    await assert.rejects(x.submit({...again,model:'luna'}),{status:409});
+    // Whether another name is the same model is known only with the list.
+    await assert.rejects(x.submit({...again,model:'luna'}),{status:503});
+    await assert.rejects(x.submit({...again,effort:i?'high':'low'}),{status:409});
+    x.mode.lists=catalogs;
+    await assert.rejects(x.submit({...again,model:i?'omlx/minji-tuned':'luna'}),{status:409});
+    x.mode.lists={};
     await assert.rejects(x.submit({...input,text:'요청'}),{status:400});
     await assert.rejects(x.submit({...again,effort:'extreme'}),{status:400});
   }
