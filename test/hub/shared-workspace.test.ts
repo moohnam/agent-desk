@@ -369,11 +369,12 @@ async function fileRunner(t:TestContext,send:(res:ServerResponse)=>void,receiver
  });
  const sourceUrl=await listen(source),store=new Store(join(dir,'gateway.db')),links=new WorkspaceLinks(store);
  const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:()=>({connected:false,id:null,engines:new Set(),has:()=>false,handle:()=>{}})});
- const server=createHttpServer(hub,new Access(join(dir,'token'),4317),join(dir,'uploads'),{workspaces:links,receiverIdleMs}),url=await listen(server);
+ const access=new Access(join(dir,'token'),4317);
+ const server=createHttpServer(hub,access,join(dir,'uploads'),{workspaces:links,receiverIdleMs}),url=await listen(server);
  t.after(async()=>{await stop(server);await links.close();hub.dispose();store.database.close();await stop(source);rmSync(dir,{recursive:true,force:true});});
  const link=await links.attach({name:'runner',url:sourceUrl,token:'x'.repeat(32)});
  links.fileIdleMs=150;
- return {links,id:link.id,download:url+'/api/file-download?'+new URLSearchParams({source:link.id,task_id:'t',href:'big.pdf'})};
+ return {links,access,url,id:link.id,download:url+'/api/file-download?'+new URLSearchParams({source:link.id,task_id:'t',href:'big.pdf'})};
 }
 const fileHead=(res:ServerResponse,size:number)=>res.writeHead(200,{'content-type':'application/octet-stream','content-length':size,'x-desk-filename':'big.pdf','x-desk-reveal':'0'});
 
@@ -412,6 +413,44 @@ test('a slow browser does not make the source look stopped, but one that takes n
  const strict=await fileRunner(t,send,300);
  const left=await pause(strict.download,1500);
  assert.equal(left.during,0,'its source is let go while it is still connected');assert.ok(left.received<size);
+});
+
+/** Requests from a phone the desk has let in, until `remove` takes that back. */
+function phone(f:Awaited<ReturnType<typeof fileRunner>>) {
+ f.access.isLocal=()=>false;f.access.hostAllowed=()=>true;
+ const headers={cookie:f.access.addDevice('phone','test')[0].split(';')[0],'content-type':'application/json'};
+ return {headers,remove:()=>f.access.removeDevice(f.access.view().devices[0].id),
+  preview:(href:string,signal?:AbortSignal)=>fetch(f.url+'/api/preview',{method:'POST',headers,signal,body:JSON.stringify({source:f.id,task_id:'t',href})})};
+}
+
+test('removing a device ends the download that still waits for its source',async t=>{
+ const asked=Promise.withResolvers<ServerResponse>(),f=await fileRunner(t,asked.resolve),device=phone(f);
+ const download=fetch(f.download,{headers:device.headers}).then(r=>r.text()),ended=assert.rejects(download);
+ const source=await asked.promise,released=once(source,'close');device.remove();
+ fileHead(source,4);source.end('file');
+ await Promise.all([ended,released]);
+});
+
+test('removing a device ends the preview file it is receiving',async t=>{
+ const size=30_000_000,f=await fileRunner(t,res=>{fileHead(res,size);res.end(Buffer.alloc(size,1));}),device=phone(f);
+ const {url}=await (await device.preview('big.pdf')).json() as {url:string};
+ const reader=(await fetch(f.url+url)).body!.getReader();await reader.read();
+ device.remove();
+ await assert.rejects(async()=>{while(!(await reader.read()).done);});
+});
+
+test('closing the only screen that waits for a slow document lets the next one from its runner through',async t=>{
+ let asked=0,open=0;const slow=Promise.withResolvers<void>();
+ const f=await fileRunner(t,res=>{
+  if(asked++){fileHead(res,4);res.end('next');return;}
+  open++;fileHead(res,1000);const timer=setInterval(()=>res.write('x'),20);res.on('close',()=>{open--;clearInterval(timer);});slow.resolve();
+ }),device=phone(f),errors=t.mock.method(console,'error',()=>{});
+ const closing=new AbortController(),closed=assert.rejects(device.preview('slow.pdf',closing.signal));
+ await slow.promise;const next=device.preview('next.pdf');await delay(100);
+ assert.equal(asked,1,'one file at a time from a runner');
+ closing.abort();await closed;
+ assert.equal((await next).status,200);await wait(()=>open===0);
+ assert.equal(errors.mock.callCount(),0,'closing a screen is not an error');
 });
 
 // Exercise each engine's hub/journal contract without a model call. CLI protocols are tested separately.

@@ -61,8 +61,8 @@ test('approved preview cache stays separate, revalidates each prepare and blocks
     await assert.rejects(open('runner-b'), DocumentPermissionError);
     await assert.rejects(open('runner-a', 'task-b'), DocumentPermissionError);
     const before = calls.length;
-    await assert.rejects(cache.serve(approved.url.split('/')[2], 'style.css', {} as ServerResponse, 'http://localhost'), /부속 파일/);
-    await assert.rejects(cache.serve(approved.url.split('/')[2], 'neighbor.html', {} as ServerResponse, 'http://localhost'), /부속 파일/);
+    await assert.rejects(cache.serve(approved.url.split('/')[2], 'style.css', {once() {}} as unknown as ServerResponse, 'http://localhost'), /부속 파일/);
+    await assert.rejects(cache.serve(approved.url.split('/')[2], 'neighbor.html', {once() {}} as unknown as ServerResponse, 'http://localhost'), /부속 파일/);
     assert.equal(calls.length, before, 'assets must be rejected before any source read');
     canonical = '/outside/changed.html';
     await assert.rejects(open('runner-a', 'task-a', '/outside/report.html'), error => error instanceof DocumentPermissionError && error.path === canonical);

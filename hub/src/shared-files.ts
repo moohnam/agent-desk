@@ -109,7 +109,9 @@ async function workspaceFileLocation(hub: Hub, taskId: string, href: string, bas
 /**
  * Sends a stream as the rest of a response. The client may leave at any moment, which only ends its
  * request: nothing is opened for one already gone, and an open source is closed. Read errors still throw.
- * A client that takes nothing for `idleMs` counts as gone; 0 waits for as long as it stays connected.
+ * A client that takes nothing counts as gone; 0 waits for as long as it stays connected. `idleMs` is Node's
+ * socket timeout, not an exact limit: with data left to send it has been seen to pass two or three times
+ * over before the connection ends, so the default lets go after about 4 to 6 minutes.
  */
 export async function sendStream(open: () => Readable | AsyncIterable<Uint8Array>, res: ServerResponse, idleMs = 120_000) {
   if (res.destroyed) return;

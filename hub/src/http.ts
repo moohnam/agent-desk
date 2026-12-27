@@ -19,7 +19,7 @@ import { ConnectorAuthority, executeConnectorJob } from './connector-authority.t
 import { connectorInputScopes } from '../../shared/connector-tags.ts';
 import { SharedWorkspace, connectorUserInput } from './shared-workspace.ts';
 import { handleConnectorMcp } from './connector-mcp.ts';
-import { DocumentPreviews, type PreviewReader } from './document-previews.ts';
+import { DocumentPreviews, requestSignal, type PreviewReader } from './document-previews.ts';
 import { DiagramBrowser } from './diagram-browser.ts';
 import { loadMarkdownImage } from './markdown-images.ts';
 import { DiagramCache } from './diagram-cache.ts';
@@ -197,8 +197,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   const diagramBrowser=new DiagramBrowser(WEB_DIST,config.diagramBrowser);
   let fetchingImages = 0;
   const diagrams=new DiagramCache((source,signal)=>diagramBrowser.render(source,signal));
-  const readPreview: PreviewReader = async(source,task,href,base,receive,approvedPath)=>{
-    if(source || localAuthorityId)return workspaces.previewFile(source||localAuthorityId!,task,href,base,receive,approvedPath);
+  const readPreview: PreviewReader = async(source,task,href,base,receive,approvedPath,signal)=>{
+    if(source || localAuthorityId)return workspaces.previewFile(source||localAuthorityId!,task,href,base,receive,approvedPath,signal);
     const {file,stat,target,identity}=await workspaceFile(hub,task,href,base,approvedPath);
     try {return await receive(new Response(await file.readFile(),{headers:{'content-length':String(stat.size),'x-desk-filename':encodeURIComponent(target.path.split('/').at(-1)!),...(identity&&{'x-desk-document-identity':identity})}}));}
     finally {await file.close();}
@@ -215,6 +215,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
     const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
     const route = `${req.method} /${parts.slice(1).map((p, i) => (i % 2 === 1 ? ':id' : p)).join('/')}`;
     const id = parts[2];
+    /** Cuts this response off when the device's access is removed. */
+    const endWithAccess = (device: string) => { if (!res.destroyed) res.once('close', access.connect(device, ipOf(req), () => res.destroy())); };
 
     // Runner credentials authorize this exchange only, never the desk UI, MCP or management API.
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'runners' && parts[3] === 'exchange') {
@@ -250,7 +252,9 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       try {
         if(req.method!=='GET'||parts.length<3)throw new HttpError(404,'문서가 없습니다');
         if(!/^[a-zA-Z0-9.:[\]-]+$/.test(req.headers.host??''))throw new HttpError(400,'잘못된 호스트입니다');
-        await previews.serve(parts[1],parts.slice(2).join('/'),res,`http://${req.headers.host}`);
+        await previews.serve(parts[1],parts.slice(2).join('/'),res,`http://${req.headers.host}`,owner=>{
+          if(owner?.startsWith('device/'))endWithAccess(owner.slice('device/'.length));
+        });
       } catch(error) {
         if(!res.headersSent)send(res,error instanceof HttpError?error.status:500,{error:error instanceof Error?error.message:'문서를 읽지 못했습니다'});
         else { console.error(error); res.destroy(); }
@@ -468,7 +472,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '문서 요청 형식이 잘못되었습니다.');
         if (typeof body.id!=='string'||typeof body.version!=='string'||!/^[a-f0-9]{64}$/.test(body.version))
           throw new HttpError(400,'확인한 문서 버전이 필요합니다.');
-        const document=await previews.interactive(body.id,body.version,clientPrincipal);
+        const document=await previews.interactive(body.id,body.version,clientPrincipal,requestSignal(res));
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         res.setHeader('cache-control','no-store');
         return send(res,200,document);
@@ -528,7 +532,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const token=access.token;
         const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))
           && (!source||workspaces.list().some(w=>w.id===source));
-        const document=await previews.prepare(b.href.startsWith('/_code_snapshot/')?b.source:source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,clientPrincipal);
+        const document=await previews.prepare(b.href.startsWith('/_code_snapshot/')?b.source:source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,clientPrincipal,requestSignal(res));
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         return send(res,200,document);
       }
@@ -538,6 +542,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const source = url.searchParams.get('source') || workspaces.legacyOwner('task', task) || '';
         if (!source && !localAuthorityId && remoteLocation(hub.taskCwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
         const approved = previews.approvedPath(url.searchParams.get('preview_id'), source, task, href);
+        // Before waiting for the source, so removing the device meanwhile ends the download too.
+        if (client.kind === 'device') endWithAccess(client.device.id);
         await readPreview(source, task, href, undefined, async response => {
           const name = response.headers.get('x-desk-filename') ?? 'document';
           const length = response.headers.get('content-length');
@@ -560,8 +566,6 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           res.writeHead(200, {'content-type':'application/octet-stream','cache-control':'no-store',
             'content-disposition':"attachment; filename*=UTF-8''" + encodeURIComponent(decodeURIComponent(name)).replace(/'/g,'%27'),
             'x-content-type-options':'nosniff','content-length':length});
-          // Long transfers end with the device's access, as its other open connections do.
-          if (client.kind === 'device' && !res.destroyed) res.on('close', access.connect(client.device.id, ipOf(req), () => res.destroy()));
           await sendStream(chunks, res, options.receiverIdleMs);
           return '';
         }, approved);
@@ -635,8 +639,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       }
       if(req.method==='GET'&&url.pathname==='/api/streams') {
         const token=access.token;
-        const leave=client.kind==='device'?access.connect(client.device.id,ipOf(req),()=>res.destroy()):()=>{};
-        res.once('close',leave);
+        if(client.kind==='device')endWithAccess(client.device.id);
         multiplexStream(res,{
           allowed:()=>client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token),
           sources:()=>workspaces.list().map(link=>({id:link.id===localAuthorityId?'':link.id,linkId:link.id,view_index:link.id===localAuthorityId?0:link.view_index})),

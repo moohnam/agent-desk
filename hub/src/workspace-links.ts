@@ -478,14 +478,14 @@ export class WorkspaceLinks {
   }
 
   /** A bounded preview transfer; the runner must enforce the document-directory boundary. */
-  async previewFile(id:string, taskId:string, href:string, base:string|undefined, receive:(r:Response)=>Promise<string>, approvedPath?:string) {
+  async previewFile(id:string, taskId:string, href:string, base:string|undefined, receive:(r:Response)=>Promise<string>, approvedPath?:string, signal?:AbortSignal) {
     const link=this.link(id);
-    const identity=await this.request(link,'/v1/identity');
+    const identity=await this.request(link,'/v1/identity',{signal});
     if(!('status' in identity)||identity.status!==200||identity.body.capabilities?.file_preview!==1)
       throw new HttpError(409,'문서 미리보기를 사용하려면 해당 러너를 업데이트해야 합니다');
     if(approvedPath!==undefined&&identity.body.capabilities?.file_permission!==1)
       throw new HttpError(409,'파일별 문서 허용을 사용하려면 해당 러너를 업데이트해야 합니다');
-    const reply=await this.request(link,'/v1/file?'+new URLSearchParams({task_id:taskId,href,...(base?{base}:{}),...(approvedPath!==undefined?{approved_path:approvedPath}:{})}),{},true);
+    const reply=await this.request(link,'/v1/file?'+new URLSearchParams({task_id:taskId,href,...(base?{base}:{}),...(approvedPath!==undefined?{approved_path:approvedPath}:{})}),{signal},true);
     if(!('response' in reply))throw new HttpError(502,'파일 응답을 받지 못했습니다');
     const response=idleLimited(reply.response,this.fileIdleMs);
     try {
