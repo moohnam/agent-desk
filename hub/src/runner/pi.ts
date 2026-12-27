@@ -8,6 +8,7 @@ import type { RunnerEvent } from '../../../shared/protocol.ts';
 import type { Effort } from '../../../shared/compose.ts';
 import { config } from '../config.ts';
 import { StderrTail, clipResult, type StartEngine } from './engine.ts';
+import { ReplyStream } from './reply-stream.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import { claudeMcpOptions } from './managed-mcp.ts';
@@ -28,6 +29,9 @@ type Input={text:string;skills?:string[];home?:string;steer?:boolean;id?:string}
 export const startPi:StartEngine=(opts)=>{
   const {sessionId,emit}=opts;
   const event=(e:RunnerEvent)=>emit({type:'event',sessionId,event:e});
+  const reply=new ReplyStream(event,opts.assistantStreaming);
+  /** The text block being written; blocks are joined as in the final text. */
+  let block:number|undefined;
   let child:ChildProcess|undefined,dir:string|undefined,ready=false,starting=false,stopping=false,closed=false,active=false,aborting=false,failed=false;
   let generation=0;
   // A prompt can still be running after its RPC reply, or while its reply is pending.
@@ -69,7 +73,7 @@ export const startPi:StartEngine=(opts)=>{
     }else cleanup();
   };
   const fail=(error:unknown)=>{
-    if(closed)return;closed=true;dispose();
+    if(closed)return;closed=true;reply.finish();dispose();
     emit({type:'closed',sessionId,error:error instanceof Error?error.message:String(error)});
   };
   const request=(msg:Json)=>new Promise<Json>((resolve,reject)=>{
@@ -169,8 +173,12 @@ export const startPi:StartEngine=(opts)=>{
       const i=submitted.findIndex(v=>body(v)===textOf(m.message));
       if(i>=0){const [v]=submitted.splice(i,1);if(v.id)opts.onRequestStarted?.(v.id);}return;
     }
+    if(m.type==='message_update'&&m.assistantMessageEvent?.type==='text_delta'&&typeof m.assistantMessageEvent.delta==='string'){
+      const {contentIndex,delta}=m.assistantMessageEvent;
+      reply.append((block!==undefined&&block!==contentIndex?'\n':'')+delta);block=contentIndex;return;
+    }
     if(m.type==='message_end'&&m.message?.role==='assistant'){
-      const text=textOf(m.message);if(text.trim())event({kind:'assistant',text});
+      reply.finish(textOf(m.message));block=undefined;
       if(m.message.stopReason==='error'&&!aborting){failed=true;event({kind:'status',state:'error',detail:{message:m.message.errorMessage??'로컬 모델 오류'}});}
       return;
     }
@@ -183,7 +191,7 @@ export const startPi:StartEngine=(opts)=>{
     }
     if(m.type==='extension_error'){fail(`pi 승인 확장 오류: ${m.error??''}`);return;}
     if(m.type==='agent_settled'&&nativeRunning){
-      nativeRunning=false;
+      nativeRunning=false;reply.finish();block=undefined;
       const interrupted=aborting||m.aborted;active=false;aborting=false;cancelApprovals();if(!starting)release();
       for(const id of tools)event({kind:'tool_result',toolUseId:id,isError:true,text:interrupted?'중단됨':'완료 결과 없음'});tools.clear();
       event({kind:'status',state:interrupted?'interrupted':failed?'error':'turn_done',detail:{subtype:interrupted?'interrupted':failed?'failed':'completed'}});

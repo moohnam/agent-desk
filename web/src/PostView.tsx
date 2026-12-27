@@ -19,6 +19,7 @@ import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
 import { modeSummary, relTime, toolSummary } from './format.ts';
 import { useNow } from './clock.ts';
 import { useReadingClass } from './reading.ts';
+import { useSteadyText } from './steadyText.ts';
 import { LongText, Markdown } from './Markdown.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { ChannelSources } from './ChannelSources.tsx';
@@ -136,7 +137,7 @@ function PostViewInner(props: Props) {
   const { post, task, model, approval, question, selected, expanded, working, flash, inThread, up, down } = props;
   const p = post.event.payload;
   const isNote = task?.kind === 'note' && post.kind === 'user';
-  const text = String(p.text ?? '');
+  const text = useSteadyText(String(p.text ?? ''), post.id, post.kind === 'assistant' && !!p.streamId);
   // FeedColumn passes false explicitly. Auxiliary views omit inThread.
   const reading = useReadingClass(inThread === undefined ? false : inThread ? 'chat' : 'column');
   const canEditNote = !!inThread && isNote && !p.clipped;

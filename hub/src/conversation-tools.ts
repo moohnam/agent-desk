@@ -27,7 +27,13 @@ function splitsCharacter(text: string, offset: number) {
   return /[\uD800-\uDBFF]/.test(text.charAt(offset - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(offset));
 }
 
-export function searchMessages(store: Store, args: Record<string, unknown>) {
+/** A reply still being written: people the workspace is shared with see it once it is whole. */
+function unfinished(event: Event | undefined) {
+  const { streamId, streamComplete } = (event?.payload ?? {}) as {streamId?: string; streamComplete?: true};
+  return event?.kind === 'assistant' && !!streamId && !streamComplete;
+}
+
+export function searchMessages(store: Store, args: Record<string, unknown>, shared = false) {
   const query = stringArg(args.query, 'query', queryLimit);
   const task = args.task_id === undefined ? undefined : stringArg(args.task_id, 'task_id', 256);
   const project = args.project_id === undefined ? undefined : stringArg(args.project_id, 'project_id', 256);
@@ -42,7 +48,7 @@ export function searchMessages(store: Store, args: Record<string, unknown>) {
   }
   const page = store.conversationMatches(query, limit + 1, task, project, before);
   const parsed = parseSearchQuery(query);
-  const results = page.slice(0, limit).map(({text: message, ...metadata}) => {
+  const results = page.slice(0, limit).filter(row => !shared || !unfinished(store.eventsByIds(row.task_id, [row.event_id])[0])).map(({text: message, ...metadata}) => {
     let start = Math.max(0, searchExcerptPosition(parsed, message) - 80);
     if (splitsCharacter(message, start)) start--;
     let end = Math.min(message.length, start + 320);
@@ -50,16 +56,17 @@ export function searchMessages(store: Store, args: Record<string, unknown>) {
     return {...metadata, excerpt: message.slice(start, end),
       truncated: start > 0 || message.length > end};
   });
-  const last = results.at(-1);
+  const last = page.slice(0, limit).at(-1);
   return {results, next_before: last && page.length > limit ? {ts:last.ts,event_id:last.event_id} : null};
 }
 
-export function readMessage(store: Store, args: Record<string, unknown>) {
+export function readMessage(store: Store, args: Record<string, unknown>, shared = false) {
   const task = stringArg(args.task_id, 'task_id', 256);
   const id = integerArg(args.event_id, 'event_id', 1);
   const offset = args.offset === undefined ? 0 : integerArg(args.offset, 'offset', 0);
   const [event] = store.eventsByIds(task, [id]);
   if (!event || !conversationKinds.includes(event.kind)) throw new HttpError(404, '이 작업에서 해당 대화 메시지를 찾을 수 없습니다');
+  if (shared && unfinished(event)) throw new HttpError(409, '아직 작성 중인 답변입니다. 완료된 뒤 다시 조회하세요');
   const message = body(event);
   const version = createHash('sha256').update(message, 'utf16le').digest('hex');
   if (offset > 0 && args.message_version === undefined)

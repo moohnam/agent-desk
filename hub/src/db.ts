@@ -709,6 +709,12 @@ export class Store {
       AND json_valid(payload_json) AND json_extract(payload_json,'$.streamId')=? ORDER BY id LIMIT 1`).get(sessionId, streamId) as EventRow | undefined;
     return row && readEventRow(row);
   }
+  /** Replies a session has not finished writing. */
+  openAssistantStreams(sessionId: string): Event[] {
+    return (this.db.prepare(`SELECT * FROM event WHERE session_id=? AND kind='assistant' AND json_valid(payload_json)
+      AND json_extract(payload_json,'$.streamId') IS NOT NULL AND json_extract(payload_json,'$.streamComplete') IS NULL ORDER BY id`)
+      .all(sessionId) as unknown as EventRow[]).map(readEventRow);
+  }
   updateAssistantEvent(id: number, payload: unknown) {
     this.db.prepare("UPDATE event SET payload_json=? WHERE id=? AND kind='assistant'").run(JSON.stringify(payload), id);
   }

@@ -338,6 +338,7 @@ export class Hub extends DeskCore {
     }
     // App sessions the runner no longer has died with it (runner restart, crash): say so instead of going quiet.
     for (const r of lost) {
+      this.finishStreams(r.id);
       this.addEvent(r.id, r.task_id, 'status', { kind: 'status', state: 'error', detail: {
         message: '세션이 비정상 종료되었습니다. 메시지를 전송하면 이어서 재개합니다.', reason: 'session_lost',
       } });
@@ -1871,6 +1872,7 @@ export class Hub extends DeskCore {
         this.connectorBroker?.deactivate(session.id);
         this.busy.delete(session.id);
         this.background.delete(session.id);
+        this.finishStreams(session.id);
         this.subagents.stopped(session, this.eventTime);
         if (session.source !== 'app') break;
         this.requests.answerRequests(session.id, '대상 작업의 세션이 끝나');

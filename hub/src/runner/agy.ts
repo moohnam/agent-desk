@@ -10,6 +10,7 @@ import { config } from '../config.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import { StderrTail, TurnQueue, clipResult, type StartEngine } from './engine.ts';
+import { ReplyStream } from './reply-stream.ts';
 import { agyMcpServers } from './managed-mcp.ts';
 import { latestOfFamily, catalogModel, catalogProblem } from '../../../shared/model-catalog.ts';
 import { runnerModelCatalogs } from './model-catalog.ts';
@@ -143,31 +144,13 @@ export const startAgy: StartEngine = (opts) => {
   let turnSeq = 0;
   const messageTurns = new Map<string, number>();
   let steerActive: ((input: Turn) => void) | undefined;
-  let assistantText = '';
   let messageId: string | undefined;
-  let streamId: string | undefined;
-  let revision = 0;
-  let publishedLength = 0;
-  let publishTimer: NodeJS.Timeout | undefined;
-  const publishText = (complete = false) => {
-    publishTimer = undefined;
-    if ((!complete && publishedLength === assistantText.length) || !assistantText.trim()) return;
-    if (opts.assistantStreaming && (!complete || streamId)) {
-      streamId ??= randomUUID();
-      event({kind:'assistant', text:assistantText, streamId, revision:++revision, ...(complete && {streamComplete:true as const})});
-    } else {
-      event({kind:'assistant', text:assistantText});
-    }
-    publishedLength = assistantText.length;
-  };
+  const reply = new ReplyStream(event, opts.assistantStreaming);
   const tools = new Map<string, string>();
   const turnTools = new Set<string>();
   const flushText = () => {
-    clearTimeout(publishTimer);
-    publishText(true);
-    messageId = streamId = undefined;
-    revision = publishedLength = 0;
-    assistantText = '';
+    reply.finish();
+    messageId = undefined;
   };
   const cancelApprovals = () => {
     for (const [approvalId, request] of pending) {
@@ -232,13 +215,7 @@ export const startAgy: StartEngine = (opts) => {
         messageId = u.messageId;
       }
       if (typeof u.content.text === 'string' && u.content.text.trim()) markRequestStarted();
-      assistantText += u.content.text;
-      // Coalesce token deltas. For long answers grow snapshot sizes geometrically.
-      if (opts.assistantStreaming && !publishTimer &&
-          (!publishedLength || assistantText.length - publishedLength >= Math.floor(publishedLength / 8))) {
-        publishTimer = setTimeout(() => publishText(), 250);
-        publishTimer.unref();
-      }
+      reply.append(u.content.text);
       return;
     }
     if (!['tool_call','tool_call_update'].includes(u?.sessionUpdate) || typeof u.toolCallId !== 'string') return;

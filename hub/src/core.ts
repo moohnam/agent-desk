@@ -162,12 +162,14 @@ export class DeskCore {
         const previous = this.store.assistantStreamEvent(sessionId, snapshot.streamId);
         if (previous) {
           const held = previous.payload as EventPayloads['assistant'];
-          if (held.streamComplete || snapshot.revision <= (held.revision ?? 0)) return previous;
+          // A stream the hub ended (finishStreams) still takes its whole text, should the runner deliver it later.
+          if (snapshot.revision <= (held.revision ?? 0) || held.streamComplete && !snapshot.streamComplete) return previous;
           this.store.updateAssistantEvent(previous.id, payload);
           const event = {...previous, payload};
-          this.store.touchTask(taskId);
+          // Nothing else about the task changes until the reply is whole.
+          if (snapshot.streamComplete) this.store.touchTask(taskId);
           this.publish({type:'event_updated', event:feedEvent(event)});
-          this.publishTask(taskId);
+          if (snapshot.streamComplete) this.publishTask(taskId);
           return event;
         }
       }
@@ -181,6 +183,15 @@ export class DeskCore {
     this.publish({ type: 'event', event: feedEvent(event) });
     this.publishTask(taskId);
     return event;
+  }
+
+  /** Ends what a closed or lost session was still writing. */
+  finishStreams(sessionId: string) {
+    for (const held of this.store.openAssistantStreams(sessionId)) {
+      const event = {...held, payload: {...held.payload as EventPayloads['assistant'], streamComplete: true as const}};
+      this.store.updateAssistantEvent(event.id, event.payload);
+      this.publish({type: 'event_updated', event: feedEvent(event)});
+    }
   }
 
   requireRunner(sessionId?: string) {
