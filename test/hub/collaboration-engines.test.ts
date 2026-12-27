@@ -110,7 +110,7 @@ test('서버는 선택을 지원한다고 표시하고 대기 요청의 선택�
   await once(server,'listening');
   const call=async(body:object)=>(await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/rpc`,{method:'POST',
     headers:{'content-type':'application/json',authorization:'Bearer a'},body:JSON.stringify({device:'d',...body})})).json();
-  assert.deepEqual(await call({action:'catalog'}),{admin:false,projects:[{id:p,name:'demo'}],engineChoice:true});
+  assert.deepEqual(await call({action:'catalog'}),{admin:false,projects:[{id:p,name:'demo'}],engineChoice:true,requestGuards:true});
   assert.deepEqual(await call({action:'pending'}),[{seq:1,project:p,thread,engine:'codex',state:'queued',model:'m',effort:null,key:'k'}]);
   assert.deepEqual(await call({action:'pending',device:'other'}),[]);
 });

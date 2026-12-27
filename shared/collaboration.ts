@@ -27,6 +27,8 @@ export interface TurnInput extends ModelChoice {
   text: string;
   reference?: LineReference;
   takeover?: number;
+  /** The project's `writeEpoch` the choice to write was made in. A new request to write is refused once it differs. */
+  writeEpoch?: number;
 }
 export interface SharedTurn extends ModelChoice {
   takeover?:number;

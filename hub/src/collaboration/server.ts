@@ -39,7 +39,8 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
     };
     switch(b.action){
       // `engineChoice`: requests may name any engine, a model and an effort. A server without it ignores the last two.
-      case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a),engineChoice:true};
+      // `requestGuards`: `createThread` takes a `key` and `submit` a `writeEpoch`. A server without it ignores both.
+      case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a),engineChoice:true,requestGuards:true};
       case 'startProject':return startProject(s,registration,a,b);
       case 'register':return registerProject(s,registration,a.id,b);
       case 'projects':return s.projects(a);
@@ -68,7 +69,7 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
         commands.cancelStopped(s);return;
       case 'createThread':
         if(!b.visibility||!Array.isArray(b.users))throw new HttpError(400,'공개 범위를 선택하세요');
-        return s.fork(a,p,b.title,undefined,b.visibility,b.users);
+        return s.fork(a,p,b.title,undefined,b.visibility,b.users,b.key);
       case 'fork':return s.fork(a,p,b.title,b.parent);
       case 'source':return s.file(a,p,b.path);
       case 'browse':return s.browse(a,p,b.folder,b.after);

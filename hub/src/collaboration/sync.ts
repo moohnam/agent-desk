@@ -20,11 +20,23 @@ export function installSync(db:DatabaseSync){
         db.exec(`ALTER TABLE ${table} ADD COLUMN at INTEGER`);
     db.exec(`CREATE TABLE IF NOT EXISTS thread_meta(
       thread TEXT PRIMARY KEY,at INTEGER,updated INTEGER,rev INTEGER NOT NULL DEFAULT 0)`);
+    // The request that made the thread. Kept with it, so these never outnumber the threads.
+    const columns=new Set(db.prepare('PRAGMA table_info(thread_meta)').all().map(c=>c.name));
+    for(const name of ['request_key','payload'])if(!columns.has(name))db.exec(`ALTER TABLE thread_meta ADD COLUMN ${name} TEXT`);
+    db.exec('CREATE INDEX IF NOT EXISTS thread_request ON thread_meta(request_key) WHERE request_key IS NOT NULL');
     for(const [name,event] of [['timeline_insert','INSERT ON timeline'],['turn_insert','INSERT ON turns'],['turn_update','UPDATE ON turns']])
       db.exec(`CREATE TRIGGER IF NOT EXISTS thread_rev_${name} AFTER ${event} BEGIN
         INSERT INTO thread_meta(thread,updated,rev) VALUES(NEW.thread,CAST(unixepoch('subsec')*1000 AS INTEGER),1)
           ON CONFLICT(thread) DO UPDATE SET updated=excluded.updated,rev=rev+1; END`);
   });
+}
+
+/**
+ * How often this member lost the right to write.
+ * `members.epoch` moves only when someone joins again; changing it with the role would end running requests.
+ */
+export function writeEpoch(db:DatabaseSync,project:string,user:string){
+  return Number(db.prepare("SELECT count(*) AS n FROM changes WHERE project=? AND subject=? AND action IN ('Viewer','revoked')").get(project,user)!.n);
 }
 
 /** Everything `user` can read now, or only the tag when it equals `known`. Threads they cannot read never affect it. */
@@ -35,8 +47,7 @@ export function syncProjects(db:DatabaseSync,user:string,known?:unknown):SyncRes
   const projects=rows.map(({id,name,role})=>({id,name,role,
     // Creating a project always records its owner first.
     at:db.prepare('SELECT at FROM changes WHERE project=? ORDER BY id LIMIT 1').get(id)?.at??null,
-    // `members.epoch` moves only when someone joins again; changing it with the role would end running requests.
-    writeEpoch:Number(db.prepare("SELECT count(*) AS n FROM changes WHERE project=? AND subject=? AND action IN ('Viewer','revoked')").get(id,user)!.n),
+    writeEpoch:writeEpoch(db,String(id),user),
     members:db.prepare('SELECT user AS id,name,role FROM members WHERE project=? AND role IS NOT NULL ORDER BY rowid')
       .all(id) as unknown as ProjectMember[],
     threads:[...threadList(db,String(id)).values()].filter(t=>canRead(t,user)).map(({readers,...thread})=>{
