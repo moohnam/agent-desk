@@ -1,5 +1,6 @@
 import { useId, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { ShieldPlus } from 'lucide-react';
 import {Modal} from './Modal.tsx';
 import {api,workspaceOperationId} from './api.ts';
 import type {McpConnectionReview,McpRegistration} from '../../shared/mcp-consent.ts';
@@ -45,8 +46,8 @@ export function PermissionApproval({ approval, task, disabled, tabIndex, onAllow
     {connectable&&<button className={mode==='default'?'btn':'btn primary'} disabled={disabled} tabIndex={tabIndex} aria-describedby={id} onClick={e=>{e.stopPropagation();setConnectionOpen(true)}}>MCP 연결 승인…</button>}
     {connectionOpen&&<McpConnectionDialog key={approval.id} approval={approval} mode={mode} onAllow={onAllow} onClose={()=>setConnectionOpen(false)}/>}
     <button className="btn" disabled={disabled || !!reason} tabIndex={tabIndex} aria-describedby={reason || turn ? id : undefined}
-      title={reason ?? '허용 대상과 적용 범위를 확인합니다'}
-      onClick={e => { e.stopPropagation(); openPermissionPanel(approval.task_id, approval.id); }}>Whitelist 추가…</button>
+      title="Whitelist에 추가" aria-label="Whitelist에 추가"
+      onClick={e => { e.stopPropagation(); openPermissionPanel(approval.task_id, approval.id); }}><ShieldPlus aria-hidden="true" /></button>
     {(reason || turn || once) && <span id={id} className="permission-approval-note small muted">
       {turn && '허가하면 현재 턴 동안 권한이 유지됩니다. '}{once}{reason}
     </span>}
