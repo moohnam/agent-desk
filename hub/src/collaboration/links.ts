@@ -7,8 +7,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import type {CollaborationLink} from '../../../shared/collaboration.ts';
 import {sshAddressKey} from '../../../shared/remote.ts';
 import {HttpError} from '../errors.ts';
+import type {SkillStore} from '../skills.ts';
 import {agentPublicKeys,publicKey} from '../ssh-signature.ts';
-import {personalClient,requestMembership} from './client.ts';
+import {SharedView} from './adapter.ts';
+import {LoginRefused,personalClient,requestMembership} from './client.ts';
 import {personalModel} from './runner.ts';
 import {aliasClient} from './aliases.ts';
 
@@ -60,10 +62,14 @@ class Tunnel {
   }
 }
 
+type Route=Pick<Tunnel,'socket'|'open'|'close'>;
+type OpenRoute=(target:Pick<Config,'address'|'port'>,disconnected:()=>void)=>Route;
+
 class Link {
   readonly view:CollaborationLink;
-  readonly tunnel:Tunnel;
+  readonly tunnel:Route;
   private db:DatabaseSync;
+  private shared?:SharedView;
   private client:ReturnType<typeof personalClient>;
   private request:ReturnType<typeof aliasClient>;
   private pending?:Promise<void>;
@@ -71,13 +77,13 @@ class Link {
   private requests=0;
   private lastCatalog=0;
   private next=0;
-  constructor(root:string,config:Config){
+  constructor(root:string,config:Config,route:OpenRoute){
     const {id,address,port,workspace,key}=config;
     const dir=join(root,id);
     mkdirSync(join(dir,'model'),{recursive:true,mode:0o700});
     this.db=new DatabaseSync(join(dir,'runner.sqlite'));
     this.view={id,address,port,workspace,fingerprint:publicKey(key).fingerprint,admin:false,connected:false,projects:[]};
-    this.tunnel=new Tunnel(this.view,()=>{this.view.connected=false;});
+    this.tunnel=route(this.view,()=>{this.view.connected=false;});
     this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},personalModel(join(dir,'model')));
     this.request=aliasClient(this.db,input=>this.client.ui(input));
   }
@@ -89,10 +95,12 @@ class Link {
       if(!Array.isArray(result?.projects))throw new HttpError(502,'워크스페이스 서버를 업데이트하세요');
       this.view.projects=result.projects;
       this.view.admin=result.admin===true;
+      if(!this.view.connected)this.shared?.wake();
       this.view.connected=true;
       delete this.view.error;
       this.lastCatalog=Date.now();
     })().catch(e=>{
+      if(e instanceof LoginRefused)this.shared?.deny();
       this.next=Date.now()+10000;
       this.view.connected=false;
       this.view.projects=[];
@@ -107,7 +115,15 @@ class Link {
     try{
       if(!this.view.connected||Date.now()-this.lastCatalog>15000)await this.refresh();
       if(!this.stopped)await this.client.runner.poll();
-    }catch{this.view.connected=false;this.next=Date.now()+5000;}
+    }catch(e){
+      if(e instanceof LoginRefused)this.shared?.deny();
+      this.view.connected=false;this.next=Date.now()+5000;
+    }
+  }
+  /** This server as a desk workspace, made when a page first asks for shared work. */
+  workspace(skills:SkillStore,watched:()=>boolean){
+    return this.shared??=new SharedView({skills,watched,online:()=>this.view.connected,
+      call:aliasClient(this.db,input=>this.client.call(input)),approvals:()=>this.client.runner.approvals()});
   }
   async ui(input:Body){
     this.requests++;
@@ -117,6 +133,7 @@ class Link {
       const result=await this.request(input);
       if(input.action==='startProject')
         this.view.projects=[...this.view.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}];
+      if(input.action==='startProject')this.shared?.reload();
       if(input.action==='register')await this.refresh().catch(()=>{});
       return result;
     }finally{this.requests--;}
@@ -124,6 +141,7 @@ class Link {
   get busy(){return this.requests>0||this.client.runner.busy||!!this.pending;}
   close(){
     this.stopped=true;
+    this.shared?.close();
     this.tunnel.close();
     this.client.runner.abort();
     const finish=()=>{
@@ -139,22 +157,41 @@ export class CollaborationLinks {
   private root:string;
   private links=new Map<string,Link>();
   private adding=new Set<Link>();
-  private joining=new Set<Tunnel>();
+  private joining=new Set<Route>();
+  private route:OpenRoute;
   private timer:NodeJS.Timeout;
   private closed=false;
-  constructor(db:DatabaseSync,root:string){
-    this.db=db;this.root=root;
+  private watching=0;
+  private skills:SkillStore;
+  /** `route` reaches the server; tests replace the SSH tunnel. */
+  constructor(db:DatabaseSync,root:string,skills:SkillStore,route:OpenRoute=(target,lost)=>new Tunnel(target,lost)){
+    this.db=db;this.root=root;this.skills=skills;this.route=route;
     db.exec(`CREATE TABLE IF NOT EXISTS collaboration_links(
       id TEXT PRIMARY KEY,address TEXT NOT NULL UNIQUE,workspace TEXT NOT NULL UNIQUE,
       port INTEGER NOT NULL,key TEXT NOT NULL,enabled INTEGER NOT NULL)`);
     for(const row of db.prepare('SELECT * FROM collaboration_links WHERE enabled=1').all()){
       const config=row as unknown as Config;
-      this.links.set(config.id,new Link(root,config));
+      this.links.set(config.id,new Link(root,config,route));
     }
     this.timer=setInterval(()=>{for(const link of this.links.values())void link.tick();},1500);
     this.timer.unref();
   }
   list(){return [...this.links.values()].map(link=>link.view);}
+  /** The shared servers as desk workspaces. Kept apart from `WorkspaceLinks`, which agents can search. */
+  workspaces(){
+    return [...this.links.values()].map(link=>{
+      const workspace=link.workspace(this.skills,()=>this.watching>0);
+      if(this.watching)void workspace.watch();
+      return {link:link.view,workspace};
+    });
+  }
+  workspace(id:string){return this.links.get(id)?.workspace(this.skills,()=>this.watching>0);}
+  /** Keeps shared work current until the returned function is called. */
+  watch(){
+    this.watching++;
+    this.workspaces();
+    return ()=>{this.watching--;};
+  }
   private async config(b:Body){
     const config=validateLink(b.address,b.port,b.workspace);
     const key=(await agentPublicKeys()).find(k=>k.fingerprint===b.fingerprint)?.key;
@@ -172,7 +209,7 @@ export class CollaborationLinks {
     if(current&&(sshAddressKey(current.view.address)!==sshAddressKey(config.address)
       ||current.view.port!==config.port||current.view.fingerprint!==b.fingerprint))
       throw new HttpError(409,'기존 서버 주소, 포트와 개인 키를 확인하세요');
-    const tunnel=current?.tunnel??new Tunnel(config,()=>{});
+    const tunnel=current?.tunnel??this.route(config,()=>{});
     if(!current)this.joining.add(tunnel);
     try{
       await tunnel.open();
@@ -188,7 +225,7 @@ export class CollaborationLinks {
     if(previous.length&&(previous.length>1||previous[0].enabled||previous[0].workspace!==config.workspace||previous[0].key!==key))
       throw new HttpError(409,'이미 등록된 서버입니다. 재연결에는 기존 서버 ID와 개인 키를 사용하세요');
     const id=previous.length?String(previous[0].id):randomUUID();
-    const link=new Link(this.root,{...config,id});
+    const link=new Link(this.root,{...config,id},this.route);
     this.adding.add(link);
     try{
       await link.refresh();

@@ -40,6 +40,7 @@ import { readEngineUsage, readUsage } from './usage.ts';
 import { remoteLocation, sshAddressKey, type RemoteRunnerView } from '../../shared/remote.ts';
 import { isNoteInput, workspaceApi, workspaceRoute } from './workspace-api.ts';
 import { WorkspaceLinks } from './workspace-links.ts';
+import type { SharedWorkspaceView } from '../../shared/workspace.ts';
 import { handleBrokerMcp } from './request-broker.ts';
 import { ENGINES, parseCompose, parseNoteCompose, type EngineName } from '../../shared/compose.ts';
 import { UpdateService } from './update-service.ts';
@@ -117,9 +118,9 @@ $('send').onclick = async () => {
 </script></body></html>`;
 
 /** `uploadsDir`: where files sent from other devices (a phone) are saved. */
-export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
+export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; collaboration?: CollaborationLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
-  const collaboration=new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'));
+  const collaboration=options.collaboration??new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'),hub.skills);
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
   const updates = options.updates ?? new UpdateService();
   hub.defaultInstructions = () => instructions.read().text;
@@ -361,6 +362,17 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if(parts.length===3)return send(res,200,await collaboration.dispatch(parts[2],body)??null);
         throw new HttpError(404,'워크스페이스 서버를 찾을 수 없습니다');
       }
+      const sharedWorkspace = parts[0] === 'api' && parts[1] === 'workspaces' && parts.length > 2 ? collaboration.workspace(id) : undefined;
+      if (sharedWorkspace) {
+        permissions.require('personal');
+        res.setHeader('cache-control', 'no-store');
+        const target = new URL(url);
+        target.pathname = '/' + parts.slice(3).join('/');
+        const reply = sharedWorkspace.api(req.method ?? '', target);
+        return send(res, reply.status, reply.body);
+      }
+      // `shared=1` only says the page can show shared threads; who may see them is decided here.
+      const showShared = url.searchParams.get('shared') === '1' && permissions.allows('personal');
       if (parts[0] === 'api' && parts[1] === 'github') {
         permissions.require('github');
         res.setHeader('cache-control','no-store');
@@ -633,12 +645,15 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       }
       if(req.method==='GET'&&url.pathname==='/api/streams') {
         const token=access.token;
+        if(showShared)res.once('close',collaboration.watch());
+        const shared=()=>showShared?collaboration.workspaces().filter(({workspace})=>workspace.live)
+          .map(({link})=>({id:link.id,linkId:link.id,view_index:workspaces.viewIndex(link.id)})):[];
         const leave=client.kind==='device'?access.connect(client.device.id,ipOf(req),()=>res.destroy()):()=>{};
         res.once('close',leave);
         multiplexStream(res,{
           allowed:()=>client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token),
-          sources:()=>workspaces.list().map(link=>({id:link.id===localAuthorityId?'':link.id,linkId:link.id,view_index:link.id===localAuthorityId?0:link.view_index})),
-          stream:(id,signal,opened,receive)=>workspaces.stream(id,signal,opened,message=>{if(message.type!=='access')receive(message);}),
+          sources:()=>[...workspaces.list().map(link=>({id:link.id===localAuthorityId?'':link.id,linkId:link.id,view_index:link.id===localAuthorityId?0:link.view_index})),...shared()],
+          stream:(id,signal,opened,receive)=>collaboration.workspace(id)?.stream(signal,opened,receive)??workspaces.stream(id,signal,opened,message=>{if(message.type!=='access')receive(message);}),
           ...(!localAuthorityId?{local:(receive:(message:HubMessage)=>void)=>{
             const handler=(message:HubMessage)=>{if(message.type!=='access')receive(message);};
             hub.bus.on('message',handler);return()=>{hub.bus.off('message',handler);};
@@ -664,7 +679,15 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           ...links.filter(link => link.id !== localAuthorityId).map(link => ({ sourceId: link.id, workspaceId: link.workspace_id })) ]);
       }
       if (parts[1] === 'workspaces') {
-        if (parts.length === 2 && req.method === 'GET') return send(res,200,workspaces.list().filter(link=>link.id!==localAuthorityId));
+        if (parts.length === 2 && req.method === 'GET') {
+          const links: SharedWorkspaceView[] = workspaces.list().filter(link=>link.id!==localAuthorityId);
+          if (showShared) {
+            res.setHeader('cache-control','no-store');
+            links.push(...collaboration.workspaces().map(({link,workspace})=>({id:link.id,name:link.address,url:'',workspace_id:link.workspace,
+              pending:0,view_index:workspaces.viewIndex(link.id),shared:workspace.info})));
+          }
+          return send(res,200,links);
+        }
         if (parts.length === 3 && ['ssh-keys','ssh-requests','ssh-outgoing'].includes(id)) {
           permissions.require('ssh');
           if (req.method==='GET' && id==='ssh-keys') return send(res,200,await agentPublicKeys());

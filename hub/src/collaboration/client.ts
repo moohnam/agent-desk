@@ -9,6 +9,8 @@ import {PersonalRunner,type RunModel} from './runner.ts';
 
 type Transport={port:number}|{socketPath:string};
 type Body=Record<string,unknown>;
+/** The server does not know this key, or no longer accepts it. An expired session or a failed signature is not this. */
+export class LoginRefused extends HttpError {}
 
 function rpc(transport:Transport,body:Body,token?:string){
   return new Promise<any>((resolve,reject)=>{
@@ -58,6 +60,7 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
   const device=identity.device;
   let session:{token:string;expires:number}|undefined,signing:Promise<any>|undefined;
   const post=(body:Body,token?:string)=>rpc(transport,{...body,device},token).catch(error=>{
+    if(body.action==='challenge'&&error instanceof HttpError&&error.status===401)throw new LoginRefused(401,error.message);
     if(error instanceof HttpError&&error.status===401&&token===session?.token)session=undefined;
     throw error;
   });

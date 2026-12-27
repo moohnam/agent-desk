@@ -231,6 +231,12 @@ export class WorkspaceLinks {
     },{} as Record<string,unknown>),
     view_index:Number((this.db.prepare('SELECT seq FROM workspace_view_index WHERE link_id=?').get(link.id) as {seq:number}).seq),
     pending:Number((this.db.prepare('SELECT count(*) n FROM workspace_delivery WHERE link_id=? AND status IS NULL').get(link.id) as {n:number}).n)}));}
+  /** The never reused position of a source in the pages' event IDs, also for shared servers. */
+  viewIndex(id:string) {
+    const find=this.db.prepare('SELECT seq FROM workspace_view_index WHERE link_id=?');
+    if(!find.get(id))this.db.prepare('INSERT INTO workspace_view_index(link_id) VALUES(?)').run(id);
+    return (find.get(id) as {seq:number}).seq;
+  }
   private async connectionToken(link:Link, signal:AbortSignal) {
     if(!link.publicKey)return link.token;
     const key=JSON.stringify([link.url,link.workspace_id,link.publicKey]);

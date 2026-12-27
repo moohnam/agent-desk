@@ -18,6 +18,7 @@ export function aliasClient(db:DatabaseSync,send:(input:Body)=>Promise<any>){
         .run(result.id,name);
     if(input.action==='startProject'||input.action==='state')return display(result);
     if(input.action==='projects')return result.map(display);
+    if(input.action==='sync'&&result.projects)return {...result,projects:result.projects.map(display)};
     if(input.action==='catalog')return {...result,projects:result.projects.map(display)};
     return result;
   };

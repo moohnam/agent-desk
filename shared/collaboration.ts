@@ -34,7 +34,7 @@ export function inheritedRequests(seq:number,lookup:(seq:number)=>SharedTurn|und
     if(!prior||prior.seq!==next||(prior.takeover!==undefined&&prior.takeover>=next))
       throw Error('인수할 요청 기록을 확인하세요');
     const {author,text,reference}=prior;
-    requests.push({seq:next,author,text:writeRequested(text)?text.slice(6).trimStart():text,reference});
+    requests.push({seq:next,author,text:requestText(text),reference});
     next=prior.takeover;
   }
   return requests.reverse();
@@ -97,6 +97,46 @@ export interface ThreadPage { rev:number; turns:(SharedTurn & Timed)[]; entries:
 // Never scan a model response, the context, quoted material or a draft.
 export function writeRequested(input:string) {
   return /^#write(?:\s|$)/.test(input);
+}
+
+/** What was asked, without the tag that granted writing. */
+export function requestText(input:string) {
+  return writeRequested(input)?input.slice(6).trimStart():input;
+}
+
+export interface SharedPerson { id:string; name:string }
+/** What a shared record adds to the payload of a desk event. */
+export interface SharedEventInfo {
+  /** The request this record belongs to. */
+  seq:number;
+  author:SharedPerson;
+  engine?:CollaborationEngine;
+  write?:boolean;
+  reference?:LineReference;
+  /** Written before the server kept times; `ts` is only a sort position. */
+  time_unknown?:boolean;
+}
+/** What a shared thread adds to a desk task. Pages offer only what `actions` lists. */
+export interface SharedTaskInfo {
+  role:MemberRole;
+  me:string;
+  access?:{visibility:ThreadVisibility;users:SharedPerson[];creator:SharedPerson};
+  /** Requests running or waiting, in the order they run. */
+  requests:(Pick<SharedTurn,'seq'|'engine'|'write'|'state'>&{author:SharedPerson})[];
+  actions:string[];
+  /** Its records could not be read; they are tried again. */
+  failed:boolean;
+  time_unknown:boolean;
+}
+/** The connection behind a shared workspace. */
+export interface SharedConnection {
+  /** `loading`: not everything is here yet, so nothing missing may be taken as deleted. */
+  state:'loading'|'ready'|'outdated'|'denied';
+  connected:boolean;
+  checked_at:string|null;
+  /** What this connection keeps in memory. */
+  events:number;
+  bytes:number;
 }
 
 export interface CollaborationLink {
