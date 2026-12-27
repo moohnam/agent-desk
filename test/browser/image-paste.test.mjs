@@ -253,7 +253,17 @@ for (const mode of ['emacs','vim']) test(`reply attachment control belongs to th
   const f=await fixture(mode);try{
     await f.page.click('.cmp-head [aria-label="닫기"]');await f.page.keyboard.press('r');f.field=mode==='vim'?'.reply-box [data-desk-input]':'.reply-box textarea';
     await f.page.waitForSelector(f.field);await f.page.focus(f.field);
+    const hint='.inline-reply .send-hint';
+    await f.page.waitForSelector(hint);
+    assert.ok(await f.page.$eval(hint,el=>{
+      const button=el.nextElementSibling.getBoundingClientRect(), rect=el.getBoundingClientRect();
+      return el.nextElementSibling.matches('.stop-btn') && rect.width>0 && button.left>=rect.right && button.left-rect.right<=8 &&
+        Math.abs(rect.top+rect.bottom-button.top-button.bottom)<2;
+    }));
+    if(mode==='vim') assert.equal(await f.page.$('.inline-reply .cm-placeholder'),null);
     await paste(f,'설명');await wait(()=>f.uploads.length===1);
+    assert.equal(await f.page.$(hint),null);
+    assert.notEqual(await f.page.$eval(f.field,el=>getComputedStyle(el).textAlign),'right');
     await f.page.waitForSelector('.reply-tools .attachment-trigger');
     assert.equal(await f.page.$eval('.attachment-trigger',el=>el.innerText.trim()),'');
     assert.equal(await f.page.$eval('.attachment-bubble header strong',el=>el.innerText),'첨부 이미지 1개');

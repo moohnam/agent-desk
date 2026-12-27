@@ -78,16 +78,45 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
     });
     const initial = await buttonPosition();
     assert.equal(await page.$eval('.inline-reply textarea',el=>el.rows),1);
+    await page.focus('.inline-reply .compose-height-grip');
+    await page.keyboard.press('ArrowUp');
+    const oneStep = (await buttonPosition()).height;
+    await page.keyboard.press('Home');
+    await page.focus('.inline-reply textarea');
     await page.keyboard.type('first');
+    await page.focus('.inline-reply .compose-height-grip');
+    await page.keyboard.press('Home');
+    await page.focus('.inline-reply textarea');
     await page.keyboard.press('Enter');
     await page.keyboard.type('second');
-    assert.deepEqual(await buttonPosition(),initial);
+    assert.equal((await buttonPosition()).height,oneStep);
+    assert.ok(await page.$eval('.inline-reply textarea',el=>el.rows === 2 && el.scrollHeight <= el.clientHeight+1));
+    for (let i=0; i<7; i++) await page.keyboard.press('Backspace');
+    assert.equal((await buttonPosition()).height,initial.height,'removing the line break restores one row');
+    await page.focus('.inline-reply .compose-height-grip');
+    await page.keyboard.press('ArrowUp');
+    await page.focus('.inline-reply textarea');
+    await page.keyboard.type('!');
+    assert.equal((await buttonPosition()).height,oneStep,'manual height survives short input');
+    await page.focus('.inline-reply .compose-height-grip');
+    for (const [key,rows] of [['ArrowDown',1],['Home',1]]) {
+      await page.keyboard.press(key);
+      assert.equal(await page.$eval('.inline-reply textarea',el=>el.rows),rows);
+    }
     await page.$eval('.reply-box textarea',el=>el.select());
     await page.keyboard.press('Backspace');
     const field = '.inline-reply textarea';
+    assert.equal((await buttonPosition()).height,initial.height);
+    await page.keyboard.sendCharacter('긴 문장 '.repeat(80));
+    await page.waitForSelector('.inline-reply .multiline');
+    await page.$eval(field,el=>el.setSelectionRange(2,el.value.length));
+    await page.keyboard.press('Backspace');
+    assert.equal((await buttonPosition()).height,initial.height,'a shortened wrapped line fits again');
+    await page.$eval(field,el=>el.select());
+    await page.keyboard.press('Backspace');
     const key = await page.evaluate(()=> /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter');
-    const placeholder = await page.$eval(field,el=>el.placeholder);
-    assert.equal(placeholder,key);
+    const hint = '.inline-reply .send-hint';
+    assert.equal(await page.$eval(hint,el=>el.textContent),key);
     assert.equal(await page.$('.inline-reply .primary kbd'),null);
     for (const value of ['on','off']) {
       await page.evaluate(newValue=>{
@@ -95,7 +124,7 @@ test('스레드 내용 필터의 키보드·선택·빈 결과·터치 회귀', 
         localStorage.setItem(key,newValue);
         window.dispatchEvent(new StorageEvent('storage',{key,newValue}));
       },value);
-      await page.waitForFunction((s,v)=>document.querySelector(s)?.placeholder===v,{},field,value==='on'?'Enter':key);
+      await page.waitForFunction((s,v)=>document.querySelector(s)?.textContent===v,{},hint,value==='on'?'Enter':key);
     }
     await page.type('.reply-box textarea','#later {+5m} test');
     await page.waitForSelector('.inline-reply .primary[aria-label="예약"]');

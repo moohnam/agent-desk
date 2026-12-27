@@ -254,7 +254,7 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     await f.page.waitForSelector(input);
     assert.equal(await f.page.$('.reply-box .reply-note'),null,'no extra row for delivery hints');
     const key=await f.page.evaluate(()=>/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ + ↩':'Ctrl + Enter');
-    const hint=()=>f.page.$eval(input,el=>el.placeholder);
+    const hint=()=>f.page.evaluate(()=>document.querySelector('.inline-reply .send-hint')?.textContent);
     assert.equal(await hint(),`대기열에 추가 ${key} · 중단 s`);
     await f.page.focus(input);
     assert.equal(await hint(),`대기열에 추가 ${key}`);
@@ -278,7 +278,7 @@ test('running replies keep stop beside queue and offer delivery tags above the i
     assert.ok(await f.page.$('.thread-head .badge.running[aria-label="실행 중"]'));
     assert.ok(await f.page.$('.reply-tools .stop-btn + .primary[aria-label="대기"] svg.lucide-arrow-up-to-line'));
     assert.equal(await f.page.$('.inline-reply .primary kbd'),null);
-    assert.equal(await hint(),`대기열에 추가 ${key}`);
+    assert.equal(await hint(),undefined);
     assert.equal(await f.page.$('.reply-box .tag-strip'),null);
     const editorTop=()=>f.page.$eval(input,el=>el.getBoundingClientRect().top);
     const before=await editorTop();
