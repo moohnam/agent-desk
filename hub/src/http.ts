@@ -32,7 +32,9 @@ import { config } from './config.ts';
 import { HttpError } from './errors.ts';
 import type { Hub } from './hub.ts';
 import { handleMcp, readMcpBody } from './mcp.ts';
-import { linkTarget, localOrigin, openTarget } from './open.ts';
+import { linkTarget, localOrigin, openTarget, type LinkTarget } from './open.ts';
+import { FileApps, type queryMacApps } from './file-apps.ts';
+import { openLocation, type FileLocation, type OpenLocation } from './open-location.ts';
 import { readImageUpload, saveUpload, saveImageUpload } from './uploads.ts';
 import { readEngineUsage, readUsage } from './usage.ts';
 import { remoteLocation, sshAddressKey, type RemoteRunnerView } from '../../shared/remote.ts';
@@ -115,7 +117,7 @@ $('send').onclick = async () => {
 </script></body></html>`;
 
 /** `uploadsDir`: where files sent from other devices (a phone) are saved. */
-export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
+export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
   const collaboration=new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'));
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
@@ -150,6 +152,15 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       return body.action === 'joinRequest' ? await collaboration.join(body) : await collaboration.add(body);
     } finally { addingServers.delete(key); }
   }
+  const fileApps = new FileApps(join(dirname(uploadsDir), 'file-open-apps.json'), options.openTarget ?? openTarget, options.queryApps);
+  /** One answer to "which local file is this", from whichever process owns the tasks. */
+  const locate = async (href: string, taskId: string | undefined, literal = false): Promise<OpenLocation | LinkTarget> => {
+    if (!localAuthorityId) return openLocation(hub, taskId, href, literal);
+    const response = await workspaces.read(localAuthorityId, '/open-target?' + new URLSearchParams({ href, ...(taskId !== undefined && { task_id: taskId }), ...(literal && { literal: '1' }) }));
+    if (response.status !== 200) throw new HttpError(response.status, response.body?.error ?? '링크를 열지 못했습니다');
+    return response.body;
+  };
+  const located = (target: OpenLocation | LinkTarget): target is FileLocation => 'resolved' in target && target.resolved === true;
   const connectors = options.connectors ?? new Connectors({ directory: join(dirname(uploadsDir), 'connectors'),
     slackClientFile: config.connectors.slackClientFile });
   const connectorAuthority = new ConnectorAuthority(workspaces.database, connectors);
@@ -554,6 +565,43 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         }, approved);
         return;
       }
+      if (['/api/file-open-options', '/api/file-open-apps', '/api/file-open-editor', '/api/file-open-with'].includes(url.pathname)) {
+        permissions.require('reveal');
+        if (process.platform !== 'darwin') throw new HttpError(403, '앱 선택은 허브가 macOS에서 실행 중일 때만 사용할 수 있습니다.');
+        const query = url.searchParams, route = `${req.method} ${url.pathname.slice('/api/file-open-'.length)}`;
+        const locateFile = async (task: unknown, href: unknown, literal: boolean) => {
+          if (typeof task !== 'string' || !task || typeof href !== 'string' || !href || href.length > 4096) throw new HttpError(400, '작업과 파일 경로가 필요합니다');
+          if (workspaces.legacyOwner('task', task)) throw new HttpError(403, '다른 기기에 있는 파일입니다.');
+          const outdated = () => new HttpError(409, '앱을 선택하려면 로컬 러너를 업데이트해 주세요');
+          const target = await locate(href, task, literal).catch(async error => {
+            // An older local authority reads some links differently, so its "not found" proves nothing.
+            const root = localAuthorityId && await locate('/', undefined, true).catch(() => undefined);
+            throw root && !located(root) ? outdated() : error;
+          });
+          if (target.kind === 'url') throw new HttpError(400, '파일 링크가 필요합니다');
+          if (!located(target)) throw outdated();
+          return target;
+        };
+        if (route === 'GET options') return send(res, 200, await fileApps.options(await locateFile(query.get('task_id'), query.get('href'), query.get('literal') === '1')));
+        if (route === 'GET apps') return send(res, 200, await fileApps.list(query.has('href') ? await locateFile(query.get('task_id'), query.get('href'), query.get('literal') === '1') : undefined));
+        if (route === 'GET editor') return send(res, 200, { editor: fileApps.editor() });
+        if (route === 'PATCH apps') {
+          const b = await readJson(req);
+          if ('editor' in b) fileApps.setEditor(await fileApps.find(b.editor));
+          else if (typeof b.ext === 'string' && /^\.[^/]{1,63}$/.test(b.ext) && b.app === null) fileApps.link(b.ext, null);
+          else throw new HttpError(400, '변경할 앱 연결을 확인해 주세요');
+          return send(res, 200, { ok: true });
+        }
+        if (route === 'POST with') {
+          const b = await readJson(req);
+          const target = await locateFile(b.task_id, b.href, b.literal === true);
+          // For comparison only: the menu showed this file, and the link may lead elsewhere by now.
+          if (typeof b.expected_path !== 'string') throw new HttpError(400, '확인한 파일 경로가 필요합니다');
+          if (b.expected_path !== target.path) throw new HttpError(409, '파일 위치가 바뀌었습니다. 메뉴를 다시 열어 확인해 주세요.');
+          return send(res, 200, { ok: true, ...await fileApps.open(target, b.app, b.remember) });
+        }
+        throw new HttpError(404, `no route for ${req.method} ${url.pathname}`);
+      }
       const reveal = req.method === 'POST' && (url.pathname === '/api/file-reveal' || /^\/api\/workspaces\/[^/]+\/file-reveal$/.test(url.pathname));
       if (reveal || req.method === 'GET' && (url.pathname === '/api/file-path' || /^\/api\/workspaces\/[^/]+\/file-path$/.test(url.pathname))) {
         const input = reveal ? await readJson(req) : {
@@ -566,14 +614,19 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if (reveal && !canReveal) throw new HttpError(403, 'Finder에서는 이 Mac의 파일만 볼 수 있습니다.');
         const approved = previews.approvedPath(typeof previewId === 'string' ? previewId : null, source, task, href);
         if (!source && !localAuthorityId && remoteLocation(hub.taskCwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
-        const path = source || localAuthorityId ? await workspaces.documentPath(source || localAuthorityId!, task, href, approved)
-          : await workspaceDocumentPath(hub, task, href, approved);
+        // A shared file opens here only as a temporary copy (POST /workspaces/:id/open), whatever its format.
+        const canOpenCopy = process.platform === 'darwin' && parts[1] === 'workspaces' && permissions.allows('reveal');
+        const path = source || localAuthorityId ? await workspaces.documentPath(source || localAuthorityId!, task, href, approved).catch(error => {
+          if (!reveal && canOpenCopy && error instanceof HttpError && error.status === 400) return undefined;
+          throw error;
+        }) : await workspaceDocumentPath(hub, task, href, approved);
+        if (path === undefined) return send(res, 200, { canOpenCopy });
         if (canReveal && localAuthorityId) {
           // The split local authority also knows whether an old task belongs to a legacy remote runner.
           const target = await workspaces.read(localAuthorityId, '/open-target?' + new URLSearchParams({href,task_id:task})).catch(() => undefined);
           canReveal = target?.status === 200 && target.body?.kind === 'file';
         }
-        if (!reveal) return send(res, 200, { path, ...(canReveal && { canReveal }) });
+        if (!reveal) return send(res, 200, { path, ...(canReveal && { canReveal }), ...(canOpenCopy && { canOpenCopy }) });
         if (!canReveal) throw new HttpError(403, 'Finder에서는 이 Mac의 파일만 볼 수 있습니다.');
         await (options.openTarget ?? openTarget)({ kind: 'file', path, reveal: true });
         return send(res, 200, { ok: true });
@@ -864,16 +917,11 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           if (!localOrigin(req.headers.origin)) throw new HttpError(403, 'forbidden');
           const b = await readJson(req);
           if (typeof b.href !== 'string' || !b.href) throw new HttpError(400, 'href is required');
-          if (!localAuthorityId && typeof b.task_id === 'string' && remoteLocation(hub.taskCwdOf(b.task_id) ?? '') && !/^(akb|lectern):/i.test(b.href)) throw new HttpError(409, '원격 머신의 파일입니다. 해당 머신에서 이 경로를 열어 주세요');
-          const target = localAuthorityId
-            ? await (async()=>{
-              const path='/open-target?'+new URLSearchParams({href:b.href,...(typeof b.task_id==='string'?{task_id:b.task_id}:{})});
-              const response=await workspaces.read(localAuthorityId,path);
-              if(response.status!==200)throw new HttpError(response.status,response.body?.error??'링크를 열지 못했습니다');
-              return response.body as ReturnType<typeof linkTarget>;
-            })()
-            : linkTarget(b.href, typeof b.task_id === 'string' ? hub.taskCwdOf(b.task_id) : undefined);
-          await (options.openTarget ?? openTarget)(target);
+          if (typeof b.task_id === 'string' && !/^(akb|lectern):/i.test(b.href) && workspaces.legacyOwner('task', b.task_id)) throw new HttpError(409, '다른 기기에 있는 파일입니다. 해당 기기에서 열어 주세요');
+          const location = await locate(b.href, typeof b.task_id === 'string' ? b.task_id : undefined);
+          const target: LinkTarget = location.kind === 'url' ? location : { kind: 'file', path: location.path, reveal: location.reveal };
+          if (process.platform === 'darwin' && located(location) && fileApps.linked(location)) await fileApps.open(location, 'primary');
+          else await (options.openTarget ?? openTarget)(target);
           return send(res, 200, { ok: true, ...target });
         }
         default:

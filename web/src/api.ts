@@ -1,4 +1,5 @@
 import { validateRule, permissionRulesContainInput, type PermissionView } from '../../shared/permissions.ts';
+import type { FileApp, FileAppList, FileOpenOptions } from '../../shared/file-open.ts';
 import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
 import { feedParams, type FeedFilter } from '../../shared/api.ts';
 import type { AccessView, ChannelMessageInput, MessageReceipt, NoteContext, Subagent } from '../../shared/api.ts';
@@ -291,6 +292,9 @@ async function accountRequest(path:string,body:unknown,source='') {
   },undefined,(input.action??input.request?.action)==='list'?'GET':'POST',45000);
 }
 
+const fileQuery = (href: string, taskId: string, literal?: boolean) =>
+  new URLSearchParams({ href, task_id: splitId(taskId)[1], ...(literal && { literal: '1' }) });
+
 export const api = {
   mcpConnections:(taskId:string,revoke?:{key:string;generation:number},signal?:AbortSignal)=>call<{registration:import('../../shared/mcp-consent.ts').McpRegistration;state:string}[]>(revoke?'POST':'GET',`/tasks/${taskId}/mcp-consents`,revoke,signal),
   mcpConnectionReview:(approvalId:string,signal?:AbortSignal)=>call<import('../../shared/mcp-consent.ts').McpConnectionReview>('GET',`/approvals/${approvalId}/mcp-consent`,undefined,signal),
@@ -486,10 +490,20 @@ export const api = {
   open: (href: string, taskId?: string) => call<{ ok: true }>('POST', '/open', { href, task_id: taskId }),
   filePath: (href: string, taskId: string, previewId?: string, signal?: AbortSignal) => {
     const [source, task] = splitId(taskId);
-    return call<{path:string;canReveal?:boolean}>('GET', '/file-path?' + new URLSearchParams({ href, task_id: task, ...(previewId ? {preview_id:previewId} : {}) }), undefined, signal, source);
+    return call<{path?:string;canReveal?:boolean;canOpenCopy?:boolean}>('GET', '/file-path?' + new URLSearchParams({ href, task_id: task, ...(previewId ? {preview_id:previewId} : {}) }), undefined, signal, source);
   },
   revealFile: (href: string, taskId: string, previewId?: string) =>
     call<{ok:true}>('POST', '/file-reveal', { href, task_id: taskId, preview_id: previewId }),
+  /** Apps on the hub's Mac; these fail elsewhere, for other machines' files and on older hubs. */
+  fileOpenOptions: (href: string, taskId: string, literal?: boolean, signal?: AbortSignal) =>
+    call<FileOpenOptions>('GET', '/file-open-options?' + fileQuery(href, taskId, literal), undefined, signal),
+  fileApps: (file?: {href: string; taskId: string; literal?: boolean}, signal?: AbortSignal) =>
+    call<FileAppList>('GET', '/file-open-apps' + (file ? '?' + fileQuery(file.href, file.taskId, file.literal) : ''), undefined, signal),
+  openFileWith: (file: {href: string; taskId: string; literal?: boolean; path: string}, app: string, remember?: 'extension' | 'editor') =>
+    call<{ok: true; saved: boolean}>('POST', '/file-open-with', { href: file.href, task_id: file.taskId, literal: file.literal, expected_path: file.path, app, remember }),
+  fileEditor: () => call<{editor: FileApp | null}>('GET', '/file-open-editor'),
+  setFileEditor: (editor: string) => call<{ok: true}>('PATCH', '/file-open-apps', { editor }),
+  unlinkFileApp: (ext: string) => call<{ok: true}>('PATCH', '/file-open-apps', { ext, app: null }),
   /** Addresses (with QR codes) other devices open the desk at; only on the hub's own machine. */
   access: () => call<{ urls: { url: string; qr: string }[] } & AccessView>('GET', '/access'),
   answerAccess: (id: string, allow: boolean) => call<AccessView>('POST', `/access-requests/${id}`, { allow }),

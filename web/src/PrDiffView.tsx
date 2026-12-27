@@ -1,11 +1,11 @@
 import {previewFormat} from '../../shared/file-preview.ts';
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState,type MouseEvent} from 'react';
 import {WrapText} from 'lucide-react';
 import {CodeFileDivider} from './CodeFileDivider.tsx';
 import {setDiffWrap,useDiffWrap} from './diffWrap.ts';
 import {parsePrDiff} from './prDiff.ts';
 
-export function PrDiffView({text,onRender}:{text:string;onRender?:(path:string,signal:AbortSignal)=>Promise<void>}){
+export function PrDiffView({text,onRender,onFileMenu}:{text:string;onFileMenu?:(event:MouseEvent<HTMLElement>,path:string)=>void;onRender?:(path:string,signal:AbortSignal)=>Promise<void>}){
  const files=useMemo(()=>{
   const occurrences=new Map<string,number>();
   return parsePrDiff(text).map(file=>{
@@ -23,7 +23,7 @@ export function PrDiffView({text,onRender}:{text:string;onRender?:(path:string,s
  if(selected!==file?.id)setSelected(file?.id);
  if(!file)return <pre aria-label="PR 변경 내용" className="code-pr-diff">{text||'표시할 변경이 없습니다.'}</pre>;
  return <div className="code-main" aria-label="PR 변경 내용">
-  <nav className="code-files" aria-label="PR 변경 파일">{files.map(entry=><button type="button" className="code-file" key={entry.id} aria-pressed={entry===file} title={entry.path} onClick={()=>setSelected(entry.id)}>
+  <nav className="code-files" aria-label="PR 변경 파일">{files.map(entry=><button type="button" className="code-file" key={entry.id} aria-pressed={entry===file} title={entry.path} onClick={()=>setSelected(entry.id)} onContextMenu={event=>onFileMenu?.(event,entry.path)}>
    <span className="code-file-name">{entry.path}</span><span className="code-count">+{entry.additions} −{entry.deletions}</span>
   </button>)}</nav>
   <CodeFileDivider/>

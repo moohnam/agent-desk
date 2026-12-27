@@ -13,7 +13,7 @@ import { registeredWorktrees, resolveRegisteredWorktree, storedCodeContext } fro
 import { remoteLocation } from '../../shared/remote.ts';
 import { expandHome } from './paths.ts';
 import { HttpError } from './errors.ts';
-import { filePath, linkTarget, type LinkTarget } from './open.ts';
+import { filePath, fileTarget, linkTarget, type LinkTarget } from './open.ts';
 
 export const SHARED_FILE_LIMIT = 50 * 1024 * 1024;
 const CACHE_LIMIT = 250 * 1024 * 1024;
@@ -276,7 +276,7 @@ export class TemporaryFiles {
       } finally { await file.close().catch(() => {}); }
       if (received !== size) throw new HttpError(502, '파일을 끝까지 받지 못했습니다');
       if (this.stopped) throw new HttpError(503, '허브가 종료 중입니다');
-      const target = linkTarget(path, undefined);
+      const target = fileTarget(path);
       if (target.kind === 'file' && response.headers.get('x-desk-reveal') === '1') target.reveal = true;
       const identity=this.options.managed?await this.identity(path):undefined;
       if(identity)await writeFile(this.marker(dir,identity),'',{flag:'wx',mode:0o600});

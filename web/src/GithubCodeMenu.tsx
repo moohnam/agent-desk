@@ -1,5 +1,6 @@
 import {splitId} from './federation.ts';
 import {PrDiffView} from './PrDiffView.tsx';
+import {useFileMenu} from './FileMenu.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
@@ -128,6 +129,7 @@ export function GithubCodeMenu({pr,repositories,refreshKey,outlet,taskId,onDocum
     }
   }
 
+  const fileMenu=useFileMenu();
   return <><details className="code-github" onToggle={e=>{
     if (!e.currentTarget.open && !pr) { current.current?.abort(); setDiff(undefined); setAccounts(undefined); }
     setOpen(e.currentTarget.open);
@@ -153,10 +155,11 @@ export function GithubCodeMenu({pr,repositories,refreshKey,outlet,taskId,onDocum
   </details>{pr && outlet && createPortal(<>
     {busy && <p role="status">PR 변경 내용 확인 중…</p>}{!open && error && <p role="alert">{error}</p>}
     {!open && reauthNotice && <p role="alert">{reauthNotice}</p>}
-    {diff?.url===pr && <PrDiffView key={pr} text={diff.text} onRender={diff.renderId&&onDocument?async (path,signal)=>{
+    {diff?.url===pr && <PrDiffView key={pr} text={diff.text} onFileMenu={(event,path)=>fileMenu.open(event,{taskId,path,unavailable:'PR 화면에서는 작업 폴더의 어느 파일인지 확인할 수 없어 열 수 없습니다.'})} onRender={diff.renderId&&onDocument?async (path,signal)=>{
       const [source,task_id]=splitId(taskId);
       const result=await github<{href:string}>('render',{id:diff.renderId,path,login:diff.login,source,task_id},signal);
       if(!signal.aborted)onDocument(result.href);
     }:undefined}/>}
+    {fileMenu.menu}
   </>,outlet)}</>;
 }

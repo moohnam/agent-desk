@@ -16,7 +16,7 @@ import type { HubMessage } from '../../shared/api.ts';
 import { DocumentPermissionError, sendWorkspaceFile, workspaceDocumentPath } from './shared-files.ts';
 import { isAbsolute } from 'node:path';
 import { handleMcp } from './mcp.ts';
-import { linkTarget } from './open.ts';
+import { openLocation } from './open-location.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { handleWorkspaceBroker } from './request-broker.ts';
 import { ConnectorBroker, type ConnectorExecutionContext, type ConnectorCompletion } from './connector-broker.ts';
@@ -216,10 +216,7 @@ export class SharedWorkspace {
     if (this.localAuthority && url.pathname === '/open-target') {
       const href=url.searchParams.get('href');
       if(!href)throw new HttpError(400,'href is required');
-      const taskId=url.searchParams.get('task_id');
-      const cwd=taskId?this.hub.taskCwdOf(taskId):undefined;
-      if(cwd && remoteLocation(cwd) && !/^(akb|lectern):/i.test(href))throw new HttpError(409,'원격 머신의 파일입니다. 해당 머신에서 이 경로를 열어 주세요');
-      return linkTarget(href,cwd);
+      return openLocation(this.hub,url.searchParams.get('task_id')??undefined,href,url.searchParams.get('literal')==='1');
     }
     if (url.pathname === '/state') return {...this.hub.state(),client:{local:false}};
     if (url.pathname === '/skills') return peer&&!this.localAuthority?listPeerSkills(this.db,this.hub.skills,peer):this.hub.skills.list();
@@ -387,7 +384,7 @@ export class SharedWorkspace {
             assertAuthorized();
             return json(res,200,result);
           }
-          return json(res,200,this.read(path,peer));
+          return json(res,200,await this.read(path,peer));
         }
         if (req.method === 'POST' && url.pathname === '/v1/operation') {
           const body=await readBody(req,MAX_PROMPT_TEMPLATES_BODY,body => {

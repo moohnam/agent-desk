@@ -143,7 +143,7 @@ test('local and remote HTTP previews require explicit canonical approval and kee
       const grant = allowed.body.url.split('/')[2];
       assert.equal((await metadata(alias)).status,403,'outside metadata needs the existing document grant');
       const localFinder = !owner && process.platform === 'darwin';
-      assert.deepEqual(await metadata(alias,grant),{status:200,body:{path:first,...(localFinder && {canReveal:true})}},'return the source, with Finder capability only for local Mac files');
+      assert.deepEqual(await metadata(alias,grant),{status:200,body:{path:first,...(localFinder ? {canReveal:true} : process.platform === 'darwin' && {canOpenCopy:true})}},'return the source, with Finder capability only for local Mac files');
       assert.equal((await reveal(alias)).status,403,'Finder respects document approval');
       assert.equal((await reveal(alias,grant,{origin:'https://other.example'})).status,403);
       assert.equal((await reveal(alias,grant)).status,localFinder ? 200 : 403);
