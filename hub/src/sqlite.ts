@@ -12,6 +12,9 @@ const SQL_LENGTH = 8_000;
  * - `get`, `all` and `run` finish with the statement before they return, so sharing it is safe.
  *   `iterate` does not: it runs on a statement of its own.
  * - SQLite recompiles a kept statement by itself after the schema changes.
+ * - A function given to SQLite must not run the SQL text that is calling it: that statement is busy, and
+ *   using it again throws.
+ * - `columns()` read after a schema change but before the statement runs again still has the old names.
  * - Statements with options (or ones whose settings a caller changes) are never shared.
  */
 export class ReusingDatabase extends DatabaseSync {
