@@ -37,6 +37,6 @@ export function firstCodeFile(files: CodeViewResult['files']) {
 /** File kinds that can be read as source in the code panel, shared by dispatch and the server. */
 export function isCodeFile(path: string) {
   const name = path.split('/').at(-1)?.toLowerCase() ?? '';
-  return /\.(?:[cm]?[jt]sx?|py|pyi|rb|rs|go|sh|zsh|bash|fish|sql|c|h|cc|hh|cpp|hpp|cs|java|kt|kts|swift|m|mm|php|vue|svelte|css|scss|sass|less|xml|svg|json|jsonc|json5|ya?ml|toml|ini|conf|cfg|properties|env|txt|proto|graphql|gql|tf|hcl|ex|exs|erl|hrl|hs|lua|pl|r|dart|lock|cmake)$/.test(name)
+  return /\.(?:[cm]?[jt]sx?|py|pyi|rb|rs|go|sh|zsh|bash|fish|sql|c|h|cc|hh|cpp|hpp|cxx|hxx|cs|java|kt|kts|swift|m|mm|php|vue|svelte|css|scss|sass|less|xml|svg|json|jsonc|json5|ya?ml|toml|ini|conf|cfg|properties|env|txt|proto|graphql|gql|tf|hcl|ex|exs|erl|hrl|hs|lua|pl|r|dart|lock|cmake)$/.test(name)
     || /^(?:dockerfile(?:\..+)?|makefile|gnumakefile|cmakelists\.txt|gemfile|rakefile|procfile|justfile|\.(?:gitignore|gitattributes|gitmodules|editorconfig|npmrc|nvmrc|prettierrc|eslintrc|env(?:\..+)?))$/.test(name);
 }
