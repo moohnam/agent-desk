@@ -14,7 +14,7 @@ export interface CodeOpeningPlan {
   version:1;revision:string;mode:'folder'|'working'|'commit'|'pr'|'unavailable'|'ambiguous';
   handle?:string;worktree?:string;commit?:string;pr?:string;paths?:string[];
   prRepositories?:string[];
-  partial?:boolean;
+  /** The notice says what could not be confirmed; shown, not only on hover. */ estimated?:boolean;partial?:boolean;
   notice?:string;reason?:string;evidence?:'native'|'reported';
   choices?:{id:string;label:string}[];
 }

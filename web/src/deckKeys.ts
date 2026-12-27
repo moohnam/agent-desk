@@ -6,7 +6,7 @@ import { api } from './api.ts';
 import type { DeckColumn } from './FeedColumn.tsx';
 import { pickable, toggleHandoff, togglePick, type HandoffState } from './Handoff.tsx';
 import type { QueueItem } from './ApprovalQueue.tsx';
-import { imeKey, isEditingTarget, latinKey, nextMineIndex, nextTaskIndex, nextUserIndex, onResponseQueueKey, replyTaskId } from './keys.ts';
+import { imeKey, isEditingTarget, latinKey, paneToggle, nextMineIndex, nextTaskIndex, nextUserIndex, onResponseQueueKey, replyTaskId } from './keys.ts';
 import { SEARCH, THREAD } from './layout.ts';
 import { modalOpen } from './Modal.tsx';
 import { isNarrow } from './media.ts';
@@ -56,7 +56,8 @@ export const KEY_GROUPS: { title: string; keys: [string, string, string?][] }[] 
   ] },
   { title: '고정창·코드뷰', keys: [
     ['[ / ]', '이전 / 다음 고정 항목', '고정창이 열려 있을 때 글과 문서를 표시 순서대로 이동합니다.'],
-    ['Ctrl ;', '고정 글·문서 창 열기 / 닫기', '스레드에 입력하는 중에도 사용할 수 있습니다.'],
+    ['Ctrl ;', '고정 글·문서 창 열기 / 닫기', '스레드에 입력하는 중에도 사용할 수 있습니다. 코드뷰가 열려 있으면 고정창으로 바꿉니다.'],
+    ['Ctrl /', '코드뷰 열기 / 닫기', '이 스레드의 마지막 작업을 엽니다. 스레드에 입력하는 중에도 사용할 수 있습니다. 고정창이 열려 있으면 코드뷰로 바꿉니다.'],
     ['⌘F / Ctrl+F', '고정창 검색', '고정창 안에서 고정한 글과 문서를 모두 찾습니다. Enter는 다음, Shift+Enter는 이전 결과, Esc는 검색 닫기입니다.'],
     ['Shift + F', '고정창·코드뷰·서브 에이전트 창 확대 / 복원', '넓은 화면에서 현재 열린 창을 확대합니다. 고정창이 닫혀 있으면 바로 확대하고, Esc로 원래 크기로 돌아갑니다.'],
     ['f', '선택한 스레드 글 고정 / 해제', '스레드를 오른쪽에 나눠 볼 때 사용합니다. 보기 방식은 설정에서 바꿀 수 있습니다.'],
@@ -159,6 +160,7 @@ export interface DeckKeyContext {
   cycleThreadFilter?: (direction:1|-1) => void;
   stepReference?: (direction: -1 | 1) => void;
   toggleReferences?: () => void;
+  toggleCode?: () => void;
   closeCode?: () => void;
   paneExpanded?: boolean;
   togglePaneSize?: () => void;
@@ -205,10 +207,10 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     const canDeleteNote = noteKey && !help && !menu && !queueActive && !dialogOpen
       && !(ev.target instanceof Element && ev.target.closest('input, textarea, select, [data-desk-input], [data-desk-select]'));
     if (!canDeleteNote) pendingNoteDelete.current = null;
-    const references = ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !ev.altKey && ev.code === 'Semicolon';
+    const toggling = paneToggle(ev);
     const detach = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === 'KeyO';
     // Any open dialog, not a list of them that a new one can be left out of; help handles its own keys below.
-    if ((dialogOpen && !help) || menu || ev.metaKey || (ev.ctrlKey && !mine && !references) || (ev.altKey && !detach)) return;
+    if ((dialogOpen && !help) || menu || ev.metaKey || (ev.ctrlKey && !mine && !toggling) || (ev.altKey && !detach)) return;
     if (ev.key === 'Escape') {
       if (ev.repeat) return;
       const target = ev.target instanceof Element ? ev.target : null;
@@ -225,13 +227,14 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     }
     if ((ev.key === 'Enter' || ev.key === ' ') && ev.target instanceof Element &&
         ev.target.closest('.thread-references button')) return;
-    if (c.paneExpanded && !help && !queueActive && !references &&
+    if (c.paneExpanded && !help && !queueActive && !toggling &&
         !(c.subagentPane && !ev.altKey && !ev.ctrlKey && ['h','j','k','l','ArrowLeft','ArrowRight','ArrowDown','ArrowUp','g','G','o',' ','<','>','b'].includes(key)) &&
         !['[', ']', 'r', 'i', 'a', '/', '?', 'F'].includes(key)) return;
-    if (references) {
-      if (!help && threadTask && c.toggleReferences) {
+    if (toggling) {
+      const toggle = toggling === 'code' ? c.toggleCode : c.toggleReferences;
+      if (!help && threadTask && toggle) {
         ev.preventDefault();
-        if (!ev.repeat) c.toggleReferences();
+        if (!ev.repeat) toggle();
       }
       return;
     }

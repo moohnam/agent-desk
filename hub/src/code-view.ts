@@ -363,6 +363,11 @@ export async function taskCodeView(hub: Hub, input: Record<string,unknown>, shar
     return {root:value.root,head:null,files:[],rendered:{name:basename(path),base64:bytes.toString('base64'),revision:value.revision}};
   }
   const result=await taskCodeViewCore(hub,input,shared,owner);
+  if(input.path===undefined&&input.renewOpening!==true&&input.releaseOpening!==true){
+    // The folder picker names both, also while an activity in another worktree is open.
+    result.registeredWorktree=storedCodeContext(hub,String(input.task_id)).worktree;
+    result.sessionRoot=await realpath(taskCodeRoot(hub,String(input.task_id),shared)).catch(()=>undefined);
+  }
   if(result.rendered?.revision&&typeof input.path==='string'){
     const id=randomUUID();
     renderResources.set(id,{task:String(input.task_id),owner,cwd:taskCodeRoot(hub,String(input.task_id),shared),root:result.root,path:input.path,revision:result.rendered.revision,at:Date.now()});

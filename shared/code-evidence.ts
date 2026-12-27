@@ -24,7 +24,7 @@ function words(command:string):string[]|undefined {
  if(quote)return;if(active)out.push(word);return out;
 }
 /** Codex records `zsh -lc '<script>'`; the script is what matters. */
-function script(command:string):string {
+export function script(command:string):string {
  const match=/^\S*sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(command);
  if(!match)return command;
  return match[1]==="'"?match[2].replaceAll(`'"'"'`,"'"):match[2].replace(/\\(["\\$`])/g,'$1');

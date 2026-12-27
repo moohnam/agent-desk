@@ -23,7 +23,7 @@ test('opaque scripts, mixed commands and ambiguous output cannot invent a result
  assert.equal(codeIntent('Edit',{changes:[{path:'/repo/a.ts'},{path:'/other/b.ts'}]},'/repo').paths?.length,2);
 });
 
-import {mkdtempSync,writeFileSync,rmSync,realpathSync,mkdirSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,realpathSync,mkdirSync,symlinkSync,utimesSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -31,6 +31,7 @@ import {Store} from '../../hub/src/db.ts';
 import {Hub} from '../../hub/src/hub.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
 import {codeActivities} from '../../hub/src/code-activities.ts';
+import {commitCommand} from '../../hub/src/code-reflog.ts';
 import {taskCodeView} from '../../hub/src/code-view.ts';
 import {CodeCollector} from '../../hub/src/runner/code-collector.ts';
 import {observedCodeFact} from '../../hub/src/code-activity-location.ts';
@@ -579,8 +580,9 @@ test('existing thread uses verified command worktree despite a stale subagent sc
  git('worktree','add','--detach',review);
  const activities=codeActivities(hub);
  activities.accept(session,{version:1,epoch:'test',seq:1,operation:'done:agent:review:probe',fact:{kind:'edit',cwd:root,paths:[join(root,'..','scratch','probe.ts')],observed:{root,checkout:'old'}}});
- const record=(toolUseId:string,cwd:string,command:string,commits?:string[],isError=false)=>{
+ const record=(toolUseId:string,cwd:string,command:string,make?:()=>string[],isError=false)=>{
   hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{cwd,command}});
+  const commits=make?.();
   hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError,text:'',codeEvidence:{commits}});
  };
  record('bad',review,'python3 fix.py',undefined,true);
@@ -595,18 +597,18 @@ test('existing thread uses verified command worktree despite a stale subagent sc
  record('review',review,'node --test');
  assert.notEqual((await activities.opening(task,'test')).worktree,review);
  writeFileSync(join(feature,'b.ts'),'commit\n');
- git('-C',feature,'commit','-am','fix');
  const sub=join(feature,'src');mkdirSync(sub);
- record('commit',sub,'git diff --check; tail log; git add b.ts && git commit -m fix',[git('-C',feature,'rev-parse','--short','HEAD')]);
+ record('commit',sub,'git diff --check; tail log; git add b.ts && git commit -m fix',()=>{git('-C',feature,'commit','-am','fix');return [git('-C',feature,'rev-parse','--short','HEAD')];});
  record('main',root,'node --test');
  const after=await taskCodeView(hub,{task_id:task,openingContext:true});
  assert.equal(after.root,feature);
  assert.equal(after.opening?.worktree,feature);
- assert.equal(after.opening?.mode,'folder');
- assert.equal(after.folder?.path,'');
+ assert.equal(after.opening?.mode,'commit');
+ assert.equal(after.commit,git('-C',feature,'rev-parse','HEAD'));
  assert.equal(hub.store.database.prepare('SELECT count(*) n FROM code_activity WHERE task=?').get(task)!.n,1);
+ const mine=git('-C',feature,'rev-parse','HEAD');
  writeFileSync(join(feature,'b.ts'),'new head\n');git('-C',feature,'commit','-am','other');
- assert.equal((await activities.opening(task,'test')).worktree,undefined);
+ assert.equal((await activities.opening(task,'test')).commit,mine,'a later commit by someone else does not replace it');
  accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'a.ts')]}),2);
  activities.accept(session,{version:1,epoch:'test',seq:3,operation:'done:agent:review:probe2',fact:{kind:'edit',cwd:root,paths:[join(root,'..','scratch','probe.ts')],observed:{root,checkout:'old'}}});
  assert.equal((await activities.opening(task,'test')).worktree,root);
@@ -633,8 +635,8 @@ test('legacy worktree hints follow completion order across concurrent commands',
  for(const cwd of [feature,review]){
   git('worktree','add','-b',cwd===feature?'feature':'review',cwd);
   writeFileSync(join(cwd,'b.ts'),cwd+'\n');
-  git('-C',cwd,'commit','-am','fix');
   hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:cwd,name:'Bash',input:{cwd,command:'git add b.ts && git commit -m fix'}});
+  git('-C',cwd,'commit','-am','fix');
  }
  for(const cwd of [review,feature]){
   const commits=[git('-C',cwd,'rev-parse','--short','HEAD')];
@@ -733,9 +735,10 @@ test('scratch files written by the main agent keep the last confirmed worktree, 
 test('folder hints need work in the worktree, not a look at it',()=>fixture(async({root,git,hub,task,session})=>{
  const feature=join(root,'feature'),next=join(root,'next');
  git('worktree','add','-b','feature',feature);git('worktree','add','-b','next',next);
- let n=0;const record=(cwd:string,command:string,commits?:string[])=>{
+ let n=0;const record=(cwd:string,command:string,make?:()=>string[])=>{
   const toolUseId='look-'+(++n);
   hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{cwd,command}});
+  const commits=make?.();
   hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:'',codeEvidence:{commits}});
  };
  const open=async()=>(await taskCodeView(hub,{task_id:task,openingContext:true})).root;
@@ -747,27 +750,31 @@ test('folder hints need work in the worktree, not a look at it',()=>fixture(asyn
  assert.equal(await open(),feature,'reading the main folder keeps the worktree');
  record(root,'python3 fix.py');
  assert.equal(await open(),root,'newer work in the main folder wins');
- writeFileSync(join(feature,'b.ts'),'x\n');git('-C',feature,'commit','-am','x');
- record(feature,'git add b.ts && git commit -m x',[git('-C',feature,'rev-parse','--short','HEAD')]);
+ writeFileSync(join(feature,'b.ts'),'x\n');
+ record(feature,'git add b.ts && git commit -m x',()=>{git('-C',feature,'commit','-am','x');return [git('-C',feature,'rev-parse','--short','HEAD')];});
  record(root,'python3 deploy.py');record(root,'cd "$X" && python3 deploy.py');
  assert.equal(await open(),feature,'a verified commit outweighs main folder commands');
  record(next,'python3 fix.py');
- assert.equal(await open(),root,'work in a second worktree is unconfirmed');
+ assert.equal(await open(),feature,'the confirmed commit outweighs a command elsewhere');
+ later(join(next,'c.ts'),'new\n');
+ assert.equal(await open(),next,'changes in the newer worktree come first');
 }));
 
 test('folder hints treat a subfolder workspace as its own checkout and resolve aliases',()=>fixture(async({root,git,hub,session,task})=>{
  const sub=join(root,'sub'),feature=join(root,'feature'),alias=root+'-alias';mkdirSync(join(sub,'x'),{recursive:true});
  git('worktree','add','-b','feature',feature);
  const project=hub.createProject('sub',sub),child=hub.createTask(project.id,'context','start','default','claude').id,childSession=hub.store.latestSession(child)!.id;
- let n=0;const record=(s:string,t:string,cwd:string,command:string,commits?:string[])=>{
+ let n=0;const record=(s:string,t:string,cwd:string,command:string,make?:()=>string[])=>{
   const toolUseId='sub-'+(++n);
   hub.store.addEvent(s,t,'tool',{kind:'tool',toolUseId,name:'Bash',input:{cwd,command}});
+  const commits=make?.();
   hub.store.addEvent(s,t,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:'',codeEvidence:{commits}});
  };
  record(childSession,child,join(sub,'x'),'node --test');
  assert.equal((await codeActivities(hub).opening(child,'o')).worktree,undefined);
- record(childSession,child,sub,'git add . && git commit -m base',[git('rev-parse','--short','HEAD')]);
- assert.equal((await codeActivities(hub).opening(child,'o')).worktree,undefined);
+ record(childSession,child,sub,'git commit --allow-empty -m next',()=>{git('commit','--allow-empty','-m','next');return [git('rev-parse','--short','HEAD')];});
+ const own=await codeActivities(hub).opening(child,'o');
+ assert.deepEqual([own.mode,own.worktree,own.commit],['commit',root,git('rev-parse','HEAD')]);
  symlinkSync(root,alias,'dir');
  try{
   record(session,task,join(alias,'feature'),'node --test');
@@ -807,9 +814,10 @@ test('worktree sessions ignore the main checkout and a leading cd beats the reco
  const thread=()=>{
   const task=hub.createTask(project.id,'context','start','default','claude').id,session=hub.store.latestSession(task)!.id;
   return {open:async()=>(await taskCodeView(hub,{task_id:task,openingContext:true})).root,
-   record:(command:string,cwd?:string,commits?:string[])=>{
+   record:(command:string,cwd?:string,make?:()=>string[])=>{
     const toolUseId='wt-'+(++n);
     hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{command,...(cwd&&{cwd})}});
+    const commits=make?.();
     hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:'',codeEvidence:{commits}});
    }};
  };
@@ -818,8 +826,8 @@ test('worktree sessions ignore the main checkout and a leading cd beats the reco
  const codex=thread();codex.record("/bin/zsh -lc 'cd "+next+" && python3 fix.py'",feature);
  assert.equal(await codex.open(),next);
  // A piped or heredoc commit is still confirmed by the worktree now at that commit.
- writeFileSync(join(next,'b.ts'),'x\n');git('-C',next,'commit','-am','x');
- const piped=thread();piped.record("git add -A && git commit -F - <<'E' | tail -3\nx\nE",undefined,[git('-C',next,'rev-parse','--short','HEAD')]);
+ writeFileSync(join(next,'b.ts'),'x\n');
+ const piped=thread();piped.record("git add -A && git commit -F - <<'E' | tail -3\nx\nE",undefined,()=>{git('-C',next,'commit','-am','x');return [git('-C',next,'rev-parse','--short','HEAD')];});
  assert.equal(await piped.open(),next);
 }));
 
@@ -849,3 +857,205 @@ test('recorded edits without collected activity count as folder evidence',()=>fi
  codex(join(feature,'a.ts'),join(next,'a.ts'));
  assert.equal(await open(),root,'one edit across two worktrees');
 }));
+
+const quietThread=(hub:Hub,task:string,session:string,root:string)=>{
+ let n=0;
+ const record=(command:string,options:{ran?:()=>void;isError?:boolean;cwd?:string}={})=>{
+  const toolUseId='quiet-'+(++n);
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Bash',input:{command,...(options.cwd&&{cwd:options.cwd})}});
+  options.ran?.();
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError:!!options.isError,text:''});
+  return toolUseId;
+ };
+ // Runs the recorded script for real, as an engine whose shell stays in `cwd` does.
+ const run=(cwd:string,command:string)=>record(command,{ran:()=>{execFileSync('bash',['-c',command],{cwd,stdio:'pipe'});}});
+ const open=async()=>{const view=await taskCodeView(hub,{task_id:task,openingContext:true});return {mode:view.opening?.mode,root:view.root,commit:view.commit,files:view.files.map(file=>file.path),notice:view.opening?.notice};};
+ return {record,run,open,root};
+};
+const later=(path:string,text:string)=>{writeFileSync(path,text);const at=Date.now()/1000+5;utimesSync(path,at,at);};
+
+test('a quiet commit opens in its worktree even when the shell was already there',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ const {run,open}=quietThread(hub,task,session,root);
+ run(root,'cd '+root+'; git worktree list');
+ writeFileSync(join(feature,'b.ts'),'one\n');
+ run(feature,'git add b.ts && git commit -qm "fix: accept \\"quoted\\" approval shape\n\nbody"');
+ let view=await open();
+ assert.deepEqual([view.mode,view.root,view.commit,view.files],['commit',feature,git('-C',feature,'rev-parse','HEAD'),['b.ts']]);
+ assert.equal(view.notice,undefined,'nothing ran after the commit');
+ writeFileSync(join(feature,'a.ts'),'two\n');
+ run(root,'cd '+feature+"\ngit add -u\ngit commit -qF - <<'E'\n파일을 원하는 앱으로 여는 메뉴 추가\n\n본문\nE");
+ view=await open();
+ assert.deepEqual([view.mode,view.root,view.commit,view.files],['commit',feature,git('-C',feature,'rev-parse','HEAD'),['a.ts']]);
+ run(feature,'git commit -q --amend --no-edit --date=now');
+ assert.equal((await open()).commit,git('-C',feature,'rev-parse','HEAD'),'an amended commit keeps its subject');
+ git('commit','--allow-empty','-m','base moved');
+ run(feature,'git rebase -q '+git('rev-parse','HEAD'));
+ assert.equal((await open()).commit,git('-C',feature,'rev-parse','HEAD'),'a rebased commit keeps its subject');
+}));
+
+test('commits by others, viewed commits and undone commits are not this thread\'s work',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),other=join(root,'other');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','other',other);
+ const {record,run,open}=quietThread(hub,task,session,root);
+ writeFileSync(join(other,'b.ts'),'other\n');
+ record('git log -1 && sleep 1; echo "git commit"',{ran:()=>git('-C',other,'commit','-am','someone else fixed this')});
+ record('git show '+git('-C',other,'rev-parse','HEAD')+' # someone else fixed this commit');
+ assert.deepEqual((await open()).commit,undefined);
+ // A short subject is not enough to tell two concurrent commits apart.
+ writeFileSync(join(other,'b.ts'),'again\n');
+ record('git commit -qam "fix it"; git status',{isError:true,ran:()=>git('-C',other,'commit','-am','fix')});
+ assert.equal((await open()).commit,undefined);
+ writeFileSync(join(feature,'b.ts'),'mine\n');
+ run(feature,'git commit -qam "my own finished change"');
+ assert.equal((await open()).commit,git('-C',feature,'rev-parse','HEAD'));
+ run(feature,'git reset -q --hard HEAD~1');
+ assert.equal((await open()).commit,undefined,'an undone commit');
+}));
+
+test('edits after a quiet commit come first, and a later look or main folder command keeps the commit',()=>fixture(async({root,git,hub,task,session,accept})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ const {record,run,open}=quietThread(hub,task,session,root);
+ writeFileSync(join(feature,'a.ts'),'left over\n');const old=Date.now()/1000-60;utimesSync(join(feature,'a.ts'),old,old);
+ writeFileSync(join(feature,'b.ts'),'mine\n');
+ run(feature,'git add b.ts && git commit -qm "my own finished change"');
+ record('cd '+root+' && python3 deploy.py');
+ let view=await open();
+ assert.deepEqual([view.mode,view.root,view.files],['commit',feature,['b.ts']],'an older leftover change does not hide the commit');
+ assert.match(view.notice!,/이후 작업/);
+ later(join(feature,'c.ts'),'new\n');
+ view=await open();
+ assert.deepEqual([view.mode,view.root,view.files],['working',feature,['c.ts']]);
+ assert.match(view.notice!,/확인하지 못했습니다/);
+}));
+
+test('a quiet commit after a confirmed edit is newer, and a confirmed edit after it wins',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ const {run,open}=quietThread(hub,task,session,root);let seq=0;
+ const fact=(operation:string,value:CodeFact)=>codeActivities(hub).accept(session,{version:1,epoch:'test',seq:++seq,operation:'done:'+operation,fact:value});
+ const edit=(toolUseId:string,path:string)=>{
+  hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId,name:'Edit',input:{file_path:path}});
+  hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId,isError:false,text:''});
+  fact(toolUseId,observedCodeFact({kind:'edit',cwd:root,paths:[path]}));
+ };
+ writeFileSync(join(root,'a.ts'),'main edit\n');edit('first',join(root,'a.ts'));
+ writeFileSync(join(feature,'b.ts'),'mine\n');
+ fact(run(feature,'git add b.ts && git commit -qm "my own finished change"'),{kind:'unknown',cwd:root});
+ assert.deepEqual([(await open()).mode,(await open()).root],['commit',feature]);
+ edit('second',join(root,'a.ts'));
+ assert.deepEqual([(await open()).mode,(await open()).root],['working',root]);
+}));
+
+test('work without a commit opens the uncommitted changes of its only worktree as an estimate',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ const {record,open}=quietThread(hub,task,session,root);
+ record('cd '+feature+' && python3 fix.py');
+ assert.equal((await open()).mode,'folder');
+ later(join(feature,'b.ts'),'changed\n');
+ const view=await open();
+ assert.deepEqual([view.mode,view.root,view.files],['working',feature,['b.ts']]);
+ assert.match(view.notice!,/확인하지 못했습니다/);
+}));
+
+test('a look-alike commit is not mistaken for this thread\'s, and rewrites of its own are followed',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),other=join(root,'other');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','other',other);
+ const {record,run,open}=quietThread(hub,task,session,root);
+ const tick=()=>new Promise(done=>setTimeout(done,1100)); // Git records whole seconds.
+ const change=(file:string)=>writeFileSync(join(feature,file),String(performance.now()));
+ // Its own command failed while someone else committed a subject that begins the same way.
+ record('git commit -qam "fix: menu width on narrow"',{isError:true,ran:()=>git('-C',other,'commit','--allow-empty','-m','fix: menu width')});
+ assert.equal((await open()).commit,undefined);
+ // Reading a log that mentions a commit.
+ const seen='seen';
+ hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:seen,name:'Bash',input:{command:'cat /tmp/other.log'}});
+ hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:seen,isError:false,text:'',codeEvidence:{commits:[git('-C',other,'rev-parse','--short','HEAD')]}});
+ assert.equal((await open()).commit,undefined);
+ change('a.ts');run(feature,'git -c user.name="A B" commit -qam "docs: update changelog"');
+ const mine=git('-C',feature,'rev-parse','HEAD');
+ assert.equal((await open()).commit,mine);
+ hub.store.addEvent(session,task,'tool',{kind:'tool',toolUseId:'read',name:'Read',input:{file_path:join(feature,'a.ts')}});
+ hub.store.addEvent(session,task,'tool_result',{kind:'tool_result',toolUseId:'read',isError:false,text:''});
+ assert.equal((await open()).notice,undefined,'reading a file is not later work');
+ await tick();
+ change('b.ts');git('-C',feature,'add','b.ts');git('-C',feature,'commit','-m','docs: update changelog');
+ assert.equal((await open()).commit,mine,'the same subject used again by someone else');
+ await tick();
+ git('commit','--allow-empty','-m','base moved');
+ change('c.ts');git('-C',feature,'add','c.ts');run(feature,'git commit -qm "feat: work to be rebased"');
+ await tick();
+ git('-C',feature,'pull','-q','--rebase','.',git('branch','--show-current'));
+ assert.equal((await open()).commit,git('-C',feature,'rev-parse','HEAD'),'pull --rebase makes it again');
+}));
+
+test('a commit stays found after a switch and stash, and an aborted rebase returns to it',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature'),other=join(root,'other');
+ git('worktree','add','-b','feature',feature);git('worktree','add','-b','other',other);
+ const {record,run,open}=quietThread(hub,task,session,root);
+ writeFileSync(join(feature,'b.ts'),'mine\n');
+ run(feature,"git add b.ts && git commit -qm 'handle \\n escapes in names'");
+ const mine=git('-C',feature,'rev-parse','HEAD');
+ assert.equal((await open()).commit,mine);
+ git('commit','--allow-empty','-m','base moved');
+ assert.throws(()=>git('-C',feature,'rebase','-x','false',git('rev-parse','HEAD')));
+ git('-C',feature,'rebase','--abort');
+ assert.equal((await open()).commit,mine,'not the copy the rebase left behind');
+ git('-C',feature,'switch','-q','-c','elsewhere','HEAD~1');
+ writeFileSync(join(feature,'a.ts'),'dirty\n');git('-C',feature,'stash','-q');
+ assert.equal((await open()).commit,mine,'still on its own branch');
+ // Only a part of the message, or a path, matches the commit made elsewhere meanwhile.
+ for(const [command,subject] of [['git commit -qm "refactor and update docs"','update docs'],['git add x/refactor && git commit -qm "$MSG"','refactor'],['git commit -qm "refactor parser module"','refactor']]){
+  record(command,{isError:true,ran:()=>git('-C',other,'commit','--allow-empty','-m',subject)});
+  assert.equal((await open()).commit,mine,command);
+ }
+ for(const command of [
+  'git commit -q --allow-empty -m "message with a trailing space "',
+  'bash -lc "git commit -q --allow-empty -m \\"message inside double quotes\\""',
+  'git -c user.name=X \\\n  commit -q --allow-empty -m "message after a continued line"',
+  '(git commit -q --allow-empty -m parenthesized); true',
+ ]){
+  run(other,command);
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+  assert.deepEqual([view.commit,view.opening?.estimated],[git('-C',other,'rev-parse','HEAD'),undefined],command);
+ }
+ // A script edit elsewhere stays in view when a check runs after it.
+ record('cd '+feature+' && python3 fix.py');later(join(feature,'a.ts'),'fixed\n');
+ const edited=Date.now()/1000+.02;utimesSync(join(feature,'a.ts'),edited,edited);
+ await new Promise(done=>setTimeout(done,60));
+ record('cd '+feature+' && npm test');
+ const view=await open();
+ assert.deepEqual([view.mode,view.root,view.files],['working',feature,['a.ts']]);
+ run(other,'git commit -q --allow-empty -m standalone');
+ assert.equal((await open()).commit,git('-C',other,'rev-parse','HEAD'),'an unquoted one-word message');
+}));
+
+test('a commit whose message is not in the command is offered as a guess only in its own folder',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ const {run}=quietThread(hub,task,session,root);
+ writeFileSync(join(root,'message'),'subject kept in a file\n');writeFileSync(join(feature,'b.ts'),'mine\n');
+ run(root,'cd '+feature+' && git add b.ts && git commit -qF '+join(root,'message'));
+ const view=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(view.commit,git('-C',feature,'rev-parse','HEAD'));
+ assert.equal(view.opening?.estimated,true);assert.match(view.opening!.notice!,/만든 커밋인지는 확인하지 못했습니다/);
+}));
+
+test('a script edit after a confirmed commit comes first, as after a quiet one',()=>fixture(async({root,git,hub,task,session})=>{
+ const feature=join(root,'feature');git('worktree','add','-b','feature',feature);
+ const {record,open}=quietThread(hub,task,session,root);
+ writeFileSync(join(feature,'b.ts'),'mine\n');git('-C',feature,'add','b.ts');
+ const id=record('cd '+feature+' && git commit -m "my own finished change"',{ran:()=>git('-C',feature,'commit','-m','my own finished change')});
+ codeActivities(hub).accept(session,{version:1,epoch:'test',seq:1,operation:'done:'+id,fact:{kind:'commit',cwd:feature,commit:git('-C',feature,'rev-parse','HEAD')}});
+ assert.deepEqual((await open()).files,['b.ts']);
+ const script=record('cd '+feature+' && python3 fix.py');
+ codeActivities(hub).accept(session,{version:1,epoch:'test',seq:2,operation:'done:'+script,fact:{kind:'unknown',cwd:feature}});
+ later(join(feature,'a.ts'),'fixed\n');
+ const view=await open();
+ assert.deepEqual([view.mode,view.root,view.files],['working',feature,['a.ts']]);
+}));
+
+test('looking for commit commands stays fast on long option lists',()=>{
+ const started=performance.now();
+ commitCommand('rsync -a --exclude=.git '+Array.from({length:4000},(_,i)=>'--exclude=dir'+i).join(' ')+' a/ b/');
+ commitCommand('git '.repeat(30_000));
+ assert.ok(performance.now()-started<500);
+});

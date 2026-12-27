@@ -1869,7 +1869,11 @@ export function App() {
   };
   const toggleReferences = () => {
     if (attachmentImage) { setAttachmentImage(null); references.show(true); return; }
-    if (codeVisible) { closeCode(); references.show(true); return; }
+    if (codeVisible) {
+      // Nothing pinned: there is no pane to change to, so the code view just closes.
+      if (!references.ids.length && !references.files?.length) { closeFilePane(); return; }
+      closeCode(); references.show(true); return;
+    }
     if (!canRead || !threadTask) return;
     if (phone && !references.ids.length && !references.files?.length) {
       setToast('고정한 항목이 없습니다. 글의 고정 버튼을 누르거나 파일 링크를 여세요.');
@@ -1992,7 +1996,8 @@ export function App() {
       closeReferences: referencesVisible ? closeFilePane : undefined,
       toggleSubagents: subagentsShown ? toggleSubagents : undefined,
       subagentPane: subagentsVisible ? subagentKeys : undefined,
-      setWidth, widthOf, toggleReferences: codeVisible ? closeFilePane : canRead ? toggleReferences : undefined,
+      setWidth, widthOf, toggleReferences: canRead ? toggleReferences : undefined,
+      toggleCode: hub.tasks.has(threadTask ?? '') ? toggleThreadCode : undefined,
       togglePostReference: canPinPosts ? togglePostReference : undefined,
     };
     const onKey = (ev: KeyboardEvent) => {
@@ -2136,8 +2141,11 @@ export function App() {
       } : undefined;
   const toggleThreadCode = () => {
     setAttachmentImage(null);
-    if (codeVisible) closeFilePane();
-    else if (threadTask) setCodeRequest(startCodeOpening(threadTask));
+    if (codeVisible) { closeFilePane(); return; }
+    if (!threadTask) return;
+    if (drawerOverlays) setDrawer(false);
+    setActive(threadSlot(threadAfter));
+    setCodeRequest(startCodeOpening(threadTask));
   };
   const searchCovered = !!attachmentImage || codeVisible || referencesVisible || subagentsVisible || (activeCol?.id === THREAD && (!floatThread || paneCover));
   /** One deck column; the thread is drawn outside the deck when it floats. */

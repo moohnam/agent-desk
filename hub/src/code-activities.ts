@@ -7,9 +7,10 @@ import {realpath,stat} from 'node:fs/promises';
 import {dirname,isAbsolute,relative,resolve,sep} from 'node:path';
 import type {Hub} from './hub.ts';
 import type {HubToRunner,RunnerToHub} from '../../shared/protocol.ts';
-import {codeIntent,onlyLooks,treesAt,workFolder} from './code-activity-evidence.ts';
+import {codeIntent,onlyLooks,workFolder} from './code-activity-evidence.ts';
 import {storedCodeContext,taskCodeRoot,registeredWorktrees,resolveRegisteredWorktree} from './code-context.ts';
 import {validCodeFact,type CodeFact,type CodeReceipt,type CodeOpeningPlan} from '../../shared/code-activity.ts';
+import {changedSince,commitCommand,madeCommit,type CommitRun} from './code-reflog.ts';
 import {HttpError,retryableStatus} from './errors.ts';
 const exec=promisify(execFile);
 async function git(cwd:string,...args:string[]){return (await exec('git',['--no-optional-locks','-c','core.fsmonitor=false','-C',cwd,...args],{timeout:5000,maxBuffer:1024*1024,env:{...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_TERMINAL_PROMPT:'0',LC_ALL:'C'}})).stdout.trim();}
@@ -80,6 +81,8 @@ export async function validatedTarget(hub:Hub,task:string,fact:CodeFact,shared:b
  }
 }
 interface Row {id:number;visible:number;task:string;session:string;epoch:string;seq:number;operation:string;fact:string;target:string|null;error:string|null;evidence:'native'|'reported'}
+/** Work inferred from this thread's own commands rather than a collected receipt. */
+interface RecentWork {worktree:string;order:number;settled:boolean;guessed?:boolean;commitFound?:boolean;commit?:string;paths?:string[]}
 interface Handle extends Pick<CodeOpeningPlan,'notice'|'evidence'> {task:string;owner:string;target:ActivityTarget;created:number;expires:number;paths?:string[];partial?:boolean}
 const instances=new WeakMap<object,CodeActivities>();
 export function codeActivities(hub:Hub){let store=instances.get(hub);if(!store){store=new CodeActivities(hub);instances.set(hub,store);}return store;}
@@ -330,14 +333,19 @@ export class CodeActivities {
   if(target.kind==='commit'||target.kind==='pr') {target.root=original;target.checkout=originalIds.checkout;return;}
   throw new Error('마지막 작업 폴더가 삭제되거나 변경되었습니다');
  }
- // Folder hints never create an edit/commit receipt or widen a handle's scope.
- // Use only completed shell operations from this task's own local app session.
- private async recentFolder(task:string,shared:boolean):Promise<string|undefined>{
+ /** When a confirmed activity finished, in the order of the task's events. */
+ private eventOrder(row:Row):number|undefined {
+  const id=this.hub.store.database.prepare("SELECT max(id) id FROM event WHERE task_id=? AND kind='tool_result' AND json_valid(payload_json) AND json_extract(payload_json,'$.toolUseId')=?").get(row.task,row.operation.replace(/^done:/,''))?.id;
+  return typeof id==='number'?id:undefined;
+ }
+ // Hints from events never create a receipt. Use only shell operations and
+ // edits from this task's own local app session.
+ private async recentWork(task:string,shared:boolean):Promise<RecentWork|undefined>{
   const session=this.hub.store.latestSession(task);
-  if(shared||session?.source!=='app'||session.runner_id!==this.hub.runnerId||storedCodeContext(this.hub,task).worktree)return;
+  if(shared||session?.source!=='app'||session.runner_id!==this.hub.runnerId)return;
   const root=taskCodeRoot(this.hub,task);
   const rows=this.hub.store.database.prepare(`
-   SELECT id,kind,ts,json_extract(payload_json,'$.toolUseId') tool,
+   SELECT id,kind,ts,json_extract(payload_json,'$.toolUseId') tool,json_extract(payload_json,'$.name') name,
     CASE WHEN kind='tool' AND json_extract(payload_json,'$.name')='Bash'
       THEN json_extract(payload_json,'$.input.cwd') END cwd,
     CASE WHEN kind='tool' AND json_extract(payload_json,'$.name')='Bash'
@@ -352,12 +360,14 @@ export class CodeActivities {
     AND json_valid(payload_json) ORDER BY id DESC
   `).all(task,session.id);
   interface Use {cwd?:string;at:number;order:number}
-  const done=new Map<string,{order:number;sha?:string}>(),uses=new Map<string,Use>();
-  let commit:Use&{sha:string}|undefined,lost=0;
+  // The newest use of each folder, with every earlier one: a test run after an edit must not hide it.
+  interface Place extends Use {all:Use[]}
+  const done=new Map<string,{order:number;end:number;failed:boolean;sha?:string}>(),uses=new Map<string,Place>(),runs:CommitRun[]=[];
+  let lost=0,last=0;
   for(const row of rows){
    if(typeof row.tool!=='string'||!row.tool)continue;
    if(row.kind==='tool_result'){
-    if(row.failed==='false')done.set(row.tool,{order:Number(row.id),sha:typeof row.sha==='string'?row.sha:undefined});
+    done.set(row.tool,{order:Number(row.id),end:Date.parse(String(row.ts)),failed:row.failed!=='false',sha:typeof row.sha==='string'?row.sha:undefined});
     continue;
    }
    const result=done.get(row.tool);
@@ -368,14 +378,22 @@ export class CodeActivities {
    const command=typeof row.command==='string'?row.command:undefined;
    const place=command===undefined?undefined:workFolder(command,typeof row.cwd==='string'&&isAbsolute(row.cwd)?row.cwd:undefined,resolve);
    const cwd=place??undefined;
-   if(sha&&/^[0-9a-f]{7,64}$/.test(sha)&&order>(commit?.order??0))commit={cwd,at,order,sha};
+   const printed=sha&&/^[0-9a-f]{7,64}$/.test(sha)?sha:undefined;
+   const looked=command===undefined?typeof row.name==='string'&&codeIntent(row.name,{},root).kind==='read':onlyLooks(command);
+   if(!looked)last=Math.max(last,order);
+   // A later step of the same command may fail after its commit succeeded.
+   if(command!==undefined&&!looked&&runs.length<64&&Number.isFinite(result.end)&&(printed||commitCommand(command)))runs.push({command,sha:printed,failed:result.failed,start:at,end:result.end,order,tree:()=>treeOf({cwd,at,order})});
+   if(result.failed)continue;
    // Looking around in another checkout is not work in it.
-   if(command!==undefined&&onlyLooks(command))continue;
+   if(looked)continue;
    if(place===null)lost=Math.max(lost,order);
    const folders=typeof row.edit==='string'?(codeIntent('Edit',JSON.parse(row.edit),root).paths??[]).map(path=>dirname(path)):cwd?[cwd]:[];
-   for(const cwd of folders)if(order>(uses.get(cwd)?.order??0))uses.set(cwd,{cwd,at,order});
+   for(const cwd of new Set(folders)){
+    const use={cwd,at,order},all=[...uses.get(cwd)?.all??[],use];
+    uses.set(cwd,{...all.reduce((a,b)=>b.order>a.order?b:a),all});
+   }
   }
-  if(!uses.size&&!commit)return;
+  if(!uses.size&&!runs.length)return;
   const trees=await registeredWorktrees(root).catch(()=>[]);
   if(!trees.length)return;
   const roots=trees.map(t=>t.path).sort((a,b)=>b.length-a.length);
@@ -401,42 +419,54 @@ export class CodeActivities {
    const created=(await stat(resolve(path,'.git')).catch(()=>undefined))?.birthtimeMs;
    return created&&Math.floor(created)<=at?path:undefined;
   };
-  // Only linked worktrees are candidates; the main checkout is where threads
-  // fetch and deploy from.
-  const linked=(tree:string|undefined)=>tree!==home&&tree!==trees[0].path;
-  let path:string|undefined,newest=0;
-  try{
-   if(commit){
-    const heads=treesAt(await git(root,'worktree','list','--porcelain','-z'),commit.sha);
-    path=heads.length===1?heads[0]:await treeOf(commit);
-    if(!path||!heads.includes(path)||!linked(path))return;
+  const main=trees[0].path,registered=async(path:string)=>await resolveRegisteredWorktree(root,path).catch(()=>undefined)===path;
+  const common=await git(root,'rev-parse','--path-format=absolute','--git-common-dir').catch(()=>'');
+  const made=common?await madeCommit(git,common,runs):undefined;
+  if(made&&await registered(made.worktree)){
+   // The main checkout collects everyone's uncommitted files.
+   let worktree=made.worktree,paths:string[]=[],next:string|undefined,since=Infinity;
+   for(const use of [...uses.values()].filter(use=>use.order>made.order).sort((a,b)=>b.order-a.order)){
+    const tree=await treeOf(use).catch(()=>undefined);
+    if(!tree||tree===main||tree===made.worktree||tree!==(next??=tree))continue;
+    since=Math.min(since,...use.all.filter(use=>use.order>made.order).map(use=>use.at));
    }
-   // Newest first. A commit outweighs later commands in the main folder, but
-   // work in a second worktree leaves the current one unconfirmed.
+   if(next)paths=await changedSince(git,next,since);
+   if(next&&paths.length)worktree=next;
+   if(!paths.length&&worktree!==main)paths=await changedSince(git,worktree,made.at+1000);
+   return {worktree,order:made.order,settled:made.order>=last,commitFound:true,guessed:made.guessed,...(paths.length?{paths}:{commit:made.commit})};
+  }
+  if(storedCodeContext(this.hub,task).worktree)return;
+  // Without a commit only linked worktrees are candidates; the main checkout is
+  // where threads fetch and deploy from.
+  let path:string|undefined,newest=0,since=0;
+  try{
    for(const use of [...uses.values()].sort((a,b)=>b.order-a.order)){
-    if(commit&&use.order<=commit.order)break;
     const tree=await treeOf(use);
-    if(!tree||tree===path)continue;
-    if(linked(tree)){if(path)return;path=tree;newest=use.order;}
-    else if(!path)return;
+    if(!tree)continue;
+    const first=Math.min(...use.all.map(use=>use.at));
+    if(tree===path){since=Math.min(since,first);continue;}
+    if(tree===home||tree===main){if(path)continue;return;}
+    if(path)return;
+    path=tree;newest=use.order;since=first;
    }
   }catch{return;}
-  // Later work somewhere unreadable may have moved to another checkout. A commit
-  // still at HEAD stands on its own.
-  if(!commit&&lost>newest)return;
-  return path&&await resolveRegisteredWorktree(root,path).catch(()=>undefined)===path?path:undefined;
+  // Later work somewhere unreadable may have moved to another checkout.
+  if(!path||lost>newest||!await registered(path))return;
+  const paths=await changedSince(git,path,since);
+  return {worktree:path,order:newest,settled:false,...(paths.length&&{paths})};
  }
  async opening(task:string,owner:string,shared=false,retry=false):Promise<CodeOpeningPlan>{
   taskCodeRoot(this.hub,task,shared);
   const revision=this.revision(task),rows=this.rows(task);
-  let notice='',chosen:Row|undefined;
+  const UNCONFIRMED='마지막으로 확인된 작업입니다. 이후 작업은 확인되지 않았습니다.';
+  let notice='',chosen:Row|undefined,unconfirmed=false;
   const completed=new Set<string>();
   const lastSession=this.hub.store.latestSession(task);
   for(const row of rows){const fact=JSON.parse(row.fact) as CodeFact;
    if(fact.kind==='read'){completed.add(row.operation.replace(/^done:/,''));continue;}
    if(fact.kind==='running'){if(!completed.has(row.operation.replace(/^start:/,'')))notice='작업 진행 중입니다. 마지막으로 확인된 작업을 표시합니다.';continue;}
    completed.add(row.operation.replace(/^done:/,''));
-   if(fact.kind==='unknown'){notice='마지막으로 확인된 작업입니다. 이후 작업은 확인되지 않았습니다.';continue;}
+   if(fact.kind==='unknown'){notice=UNCONFIRMED;unconfirmed=true;continue;}
    // Older collectors attributed unrelated non-Git scratch files to the main folder. Keep looking for a confirmed task change.
    if(row.evidence==='native'&&scratchEdit(fact))continue;
    chosen=row;break;
@@ -450,23 +480,40 @@ export class CodeActivities {
   const runner=lastSession&&this.hub.store.database.prepare('SELECT capabilities_json FROM runner WHERE id=?').get(lastSession.runner_id);
   if(runner&&JSON.parse(String(runner.capabilities_json)).codeOpeningContext!==1)notice='최근 작업 자동 열기에는 러너 업데이트가 필요합니다.';
   if(lastSession?.source==='external')notice='마지막 등록 작업입니다. 이후 활동은 자동 확인되지 않았습니다.';
-  if(!chosen){
-   const worktree=await this.recentFolder(task,shared);
-   if(worktree)notice=[notice,'최근 명령을 실행한 워크트리입니다. 수정 파일은 확인하지 못했습니다.'].filter(Boolean).join(' ');
-   return {version:1,revision,mode:'folder',...(worktree&&{worktree}),...(notice&&{notice})};
+  let work=!chosen||unconfirmed?await this.recentWork(task,shared):undefined;
+  if(chosen&&work){
+   // Only a commit, or an edit on top of it, can be newer than a confirmed activity.
+   const order=this.eventOrder(chosen);
+   if(order===undefined||work.order<order||work.order===order&&!work.paths||!work.commitFound)work=undefined;
   }
-  await this.validate(chosen,shared,retry);
-  if(chosen.error){const pending=this.hub.store.database.prepare('SELECT retry_at FROM code_activity_validation WHERE activity=?').get(chosen.id)?.retry_at;return {version:1,revision:this.revision(task),mode:'unavailable',reason:pending?chosen.error+' 일시적인 오류로 재확인 중입니다. 최근 작업 버튼으로 다시 확인할 수 있습니다.':chosen.error,notice};}
-  const target=JSON.parse(chosen.target!) as ActivityTarget;
-  try{await this.check(target,task,shared);}catch(e){return {version:1,revision,mode:'unavailable',reason:(e as Error).message};}
+  let target:ActivityTarget|undefined;
+  if(work?.commit||work?.paths){
+   const fact:CodeFact=work.commit?{kind:'commit',cwd:work.worktree,commit:work.commit}:{kind:'edit',cwd:work.worktree,paths:work.paths};
+   target=await this.probe(this.hub,task,fact,shared).catch(()=>undefined);
+   const known=notice===UNCONFIRMED?'':notice;
+   if(target)notice=work.paths?[known,'이 스레드가 작업한 워크트리의 미커밋 변경입니다. 이 스레드가 수정한 파일인지는 확인하지 못했습니다.'].filter(Boolean).join(' '):
+    work.guessed?[known,'이 스레드의 명령이 실행되는 동안 생긴 커밋입니다. 이 스레드가 만든 커밋인지는 확인하지 못했습니다.'].filter(Boolean).join(' '):
+    work.settled?known:notice||UNCONFIRMED;
+  }
+  if(!target&&!chosen){
+   if(work)notice=[notice,'최근 명령을 실행한 워크트리입니다. 수정 파일은 확인하지 못했습니다.'].filter(Boolean).join(' ');
+   return {version:1,revision,mode:'folder',...(work&&{worktree:work.worktree,estimated:true}),...(notice&&{notice})};
+  }
+  const evidence=target?'native':chosen!.evidence,estimated=!!target&&!!work?.paths,unsure=estimated||!!target&&!!work?.guessed;
+  if(!target){
+   await this.validate(chosen!,shared,retry);
+   if(chosen!.error){const pending=this.hub.store.database.prepare('SELECT retry_at FROM code_activity_validation WHERE activity=?').get(chosen!.id)?.retry_at;return {version:1,revision:this.revision(task),mode:'unavailable',reason:pending?chosen!.error+' 일시적인 오류로 재확인 중입니다. 최근 작업 버튼으로 다시 확인할 수 있습니다.':chosen!.error,notice};}
+   target=JSON.parse(chosen!.target!) as ActivityTarget;
+   try{await this.check(target,task,shared);}catch(e){return {version:1,revision,mode:'unavailable',reason:(e as Error).message};}
+  }
   const pendingEdits=this.hub.store.database.prepare("SELECT * FROM code_activity WHERE task=? AND visible>0 AND target IS NULL AND error IS NULL AND json_extract(fact,'$.kind')='edit' ORDER BY visible DESC LIMIT 32").all(task) as unknown as Row[];
   await Promise.all(pendingEdits.map(row=>this.validate(row,shared)));
-  this.withWorkingFiles(task,target);
+  if(!estimated)this.withWorkingFiles(task,target);
   const partial=target.kind==='edit'&&!!this.hub.store.database.prepare('SELECT 1 FROM code_activity_partial WHERE task=?').get(task);
   this.prune();
   const owned=[...this.handles].filter(([,v])=>v.owner===owner);if(owned.length>=16)throw new HttpError(429,'열린 코드뷰가 많습니다. 기존 코드뷰를 닫고 다시 시도해 주세요');
-  const handle=randomUUID(),now=Date.now();this.handles.set(handle,{task,owner,target,created:now,expires:now+30*60_000,partial,notice:notice||undefined,evidence:chosen.evidence});
-  return {version:1,revision:this.revision(task),handle,...(partial?{partial:true}:{}),mode:target.choices?'ambiguous':target.kind==='edit'?'working':target.kind,worktree:target.root,paths:target.paths,commit:target.commit,pr:target.pr,prRepositories:target.prRepositories,evidence:chosen.evidence,...(target.choices?{choices:target.choices.map((choice,i)=>({id:String(i),label:choice.root}))}:{}),...(notice&&{notice})};
+  const handle=randomUUID(),now=Date.now();this.handles.set(handle,{task,owner,target,created:now,expires:now+30*60_000,partial,notice:notice||undefined,evidence});
+  return {version:1,revision:this.revision(task),handle,...(partial?{partial:true}:{}),...(unsure?{estimated:true}:{}),mode:target.choices?'ambiguous':target.kind==='edit'?'working':target.kind,worktree:target.root,paths:target.paths,commit:target.commit,pr:target.pr,prRepositories:target.prRepositories,evidence,...(target.choices?{choices:target.choices.map((choice,i)=>({id:String(i),label:choice.root}))}:{}),...(notice&&{notice})};
  }
  private prune(){for(const [key,h] of this.handles)if(h.expires<Date.now()||Date.now()-h.created>24*3600_000)this.handles.delete(key);}
  async handle(task:string,owner:string,id:string,shared=false){

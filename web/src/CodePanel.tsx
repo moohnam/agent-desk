@@ -2,7 +2,7 @@ import { PaneSizeButton } from './PaneSizeButton.tsx';
 import { Select } from './Select.tsx';
 import {CodeSourceButton,type SourceChoice} from './CodeSourcePicker.tsx';
 import { GithubCodeMenu } from './GithubCodeMenu.tsx';
-import { imeKey, latinKey } from './keys.ts';
+import { imeKey, latinKey, paneToggle } from './keys.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { writeClipboardText } from './clipboard.ts';
 import { previewFormat } from '../../shared/file-preview.ts';
@@ -12,7 +12,7 @@ import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { SelectionPopup, type SelectionPoint } from './SelectionPopup.tsx';
 import { CodeActions, quoteLines } from './CodeActions.tsx';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { X, RefreshCw, ChevronUp, ChevronDown, WrapText, Quote } from 'lucide-react';
+import { FolderGit2, X, RefreshCw, ChevronUp, ChevronDown, WrapText, Quote } from 'lucide-react';
 import hljs from 'highlight.js/lib/common';
 import { api } from './api.ts';
 import type { CodeSendResult } from './codeSend.ts';
@@ -46,7 +46,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
   const [directLink,setDirectLink]=useState(opening.href);
   const [directory,setDirectory]=useState('');
   const savedFile=useRef<string|undefined>(undefined);
-  const [pickerRequested,setPickerRequested]=useState(false);
+  const [pickerRequested,setPickerRequested]=useState(true);
   const pickerNeedsRefresh=useRef(false);
   const [metadata,setMetadata]=useState<CodeViewResult>();
   const [commit,setCommit]=useState(initial.opening?.commit??'');
@@ -110,9 +110,10 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
     }catch(e){if(!controller.signal.aborted)setError((e as Error).message);}finally{if(!controller.signal.aborted)setRendering(false);}
   };
   const loading=listing||reading;
-  // Folder browsing itself never probes Git. Opening the selector obtains its local choices.
+  // A folder listing or a PR says nothing about Git, so the choices are read once beside it and kept.
+  const needsChoices=browse||!!pr||!!openingReason||!!snapshot&&snapshot.data.git!==false&&!snapshot.data.branches&&!snapshot.data.worktrees;
   useEffect(()=>{
-    if((!browse&&!pr&&!openingReason)||!pickerRequested||metadata&&!pickerNeedsRefresh.current)return;
+    if(!needsChoices||!pickerRequested||metadata&&!pickerNeedsRefresh.current)return;
     const controller=new AbortController();
     setPickerError('');
     void api.codeView(taskId,undefined,controller.signal,undefined,undefined,{
@@ -123,7 +124,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
       setMetadata(data);setBranches(data.branches??[]);setHistory(data.commits??[]);setWorktrees(data.worktrees??[]);
     }).catch(e=>{if(!controller.signal.aborted){setPickerError(e.message);setPickerRequested(false);}});
     return ()=>controller.abort();
-  },[browse,pr,openingReason,pickerRequested,taskId,worktree,metadata]);
+  },[needsChoices,pickerRequested,taskId,worktree,metadata,revision]);
   useEffect(()=>{
     const controller=new AbortController();
     setListing(true);setReading(false);setError('');setListError('');setPickerError('');
@@ -228,12 +229,23 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
     return fence+(content?.source!==undefined?(language(path)??'text'):'diff')+'\n'+body+'\n'+fence;
   };
   const lang=path&&language(path);
-  const changeWorktree=(path:string|null)=>{setActivityHandle(undefined);setOpeningReason(undefined);setPr(undefined);setDirectLink(undefined);setDirectory('');savedFile.current=undefined;setMetadata(undefined);setBranches([]);setHistory([]);setWorktrees([]);setWorktree(path);setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);};
+  const changeWorktree=(path:string|null)=>{if(pr)setBrowse(false);setActivityHandle(undefined);setOpeningReason(undefined);setPr(undefined);setDirectLink(undefined);setDirectory('');savedFile.current=undefined;setMetadata(undefined);setPickerRequested(true);setBranches([]);setHistory([]);setCommit('');setBase('');setTarget('');setWorktree(path);setSnapshot(undefined);setContent(undefined);setSelected(undefined);setViewMode('auto');setRevision(n=>n+1);};
   const stats=snapshot?.data.files.reduce((sum,file)=>({
     added:sum.added+(file.additions??0),deleted:sum.deleted+(file.deletions??0),
     binary:sum.binary+(file.binary?1:0),unknown:sum.unknown+(file.status!=='unchanged'&&!file.binary&&(file.additions===undefined||file.deletions===undefined)?1:0),
   }),{added:0,deleted:0,binary:0,unknown:0});
   const sessionWorktree = 'session-worktree';
+  const treeName=(path:string)=>worktrees.find(item=>item.path===path)?.branch?.replace('refs/heads/','')??path.split('/').at(-1)??path;
+  // Kept while another folder loads.
+  const folders=useRef<{registered?:string|null;session?:string}>({});
+  if(snapshot)folders.current={registered:snapshot.data.registeredWorktree,session:snapshot.data.sessionRoot};
+  const {registered,session}=folders.current;
+  const defaultRoot=registered??session;
+  const folderOption=(root:string|undefined,label:string)=>root?`${treeName(root)} · ${label}`:label;
+  // Each folder has one entry, and the one in view always has one, even before the list arrives.
+  const shownTree=worktree===defaultRoot||worktree===null&&!registered?'':worktree===session?null:worktree;
+  const trees=[...worktrees,...(shownTree&&!worktrees.some(item=>item.path===shownTree)?[{path:shownTree,branch:undefined}]:[])]
+    .filter(item=>item.path!==defaultRoot&&item.path!==session);
   // Files grouped by folder in the order they first appear; the tree and [ ] follow this order.
   const [filter,setFilter]=useState('');
   const groups=useMemo(()=>{
@@ -451,14 +463,14 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
     setMetadata(current=>current?.githubRepo?{...current,githubRepo:undefined}:current);
     if(browse){
       if(folder)setDirectory(folder.path);
-      setPickerRequested(false);
+      setPickerRequested(true);
       pickerNeedsRefresh.current=true;
     }
     refreshRevision.current=revision+1;
     setRevision(revision+1);
   }
   const contextNotice=(activityHandle||browse&&revision===0)?initial.opening?.notice:undefined;
-  const openingWarning=openingReason||(contextNotice?.includes('러너 연결이 끊겨')?'러너 연결이 끊겼습니다. 다시 연결한 뒤 최근 작업을 눌러 주세요.':contextNotice?.includes('러너 업데이트')?'최근 작업을 열려면 러너를 업데이트하세요.':undefined);
+  const openingWarning=openingReason||(initial.opening?.estimated?contextNotice:undefined)||(contextNotice?.includes('러너 연결이 끊겨')?'러너 연결이 끊겼습니다. 다시 연결한 뒤 최근 작업을 눌러 주세요.':contextNotice?.includes('러너 업데이트')?'최근 작업을 열려면 러너를 업데이트하세요.':undefined);
   const comparisonLabel=pr?pr.value.replace('https://github.com/',''):browse?(folder?.path||'작업 폴더'):snapshot?.data.git===false?'Git 없는 작업 폴더':base&&target?`${base.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.baseId??snapshot?.data.baseId??'').slice(0,12)}) → ${target.replace(/^refs\/(heads|remotes)\//,'')} (${(content?.targetId??snapshot?.data.targetId??'').slice(0,12)})`:`${commit?'첫 번째 부모 대비':'HEAD 대비 미커밋'} · ${(commit||content?.head||snapshot?.data.head)?.slice(0,12)??'첫 커밋 전'}`;
   // tabIndex -1: a click on plain text in the panel keeps focus here, so its keys and Escape order still apply.
   return <aside ref={root} className="code-panel" aria-label="코드뷰" tabIndex={-1} onKeyDown={e=>{
@@ -483,8 +495,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
     if(!typing && e.shiftKey && e.code==='KeyF')return;
     if(e.key!=='Escape'){
       const help=e.key==='?'&&!e.ctrlKey&&!e.metaKey&&!e.altKey;
-      const references=e.code==='Semicolon'&&e.ctrlKey&&!e.shiftKey&&!e.metaKey&&!e.altKey;
-      if(e.target!==e.currentTarget||!(help||references))e.stopPropagation();
+      if(!paneToggle(e)&&(e.target!==e.currentTarget||!help))e.stopPropagation();
       return;
     }
     if(e.defaultPrevented||e.repeat)return;
@@ -512,7 +523,12 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
       {!pr && target && <label>기준 <Select searchable aria-label="기준 브랜치" value={base} onChange={e=>selectLocal('',e.target.value,target)}>
         {branches.filter(b=>b.ref!==target).map(b=><option key={b.ref} value={b.ref}>{branchLabel(b.ref)}</option>)}
       </Select></label>}
-      {!!worktrees.length&&<Select searchable aria-label="코드 worktree" value={worktree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}><option value="">{snapshot?.data.registeredWorktree?`등록된 작업 폴더 · ${snapshot.data.registeredWorktree}`:'작업 세션 폴더'}</option>{(worktree===null||snapshot?.data.registeredWorktree)&&<option value={sessionWorktree}>세션 작업 폴더</option>}{worktrees.map(item=><option key={item.path} value={item.path} data-description={item.path}>{item.branch?item.branch.replace('refs/heads/',''):item.path}</option>)}</Select>}
+      {snapshot?.data.git!==false&&metadata?.git!==false&&<Select searchable icon={<FolderGit2 size={14}/>} aria-label="코드 worktree" title={pr?'워크트리를 고르면 그 폴더의 변경을 엽니다':snapshot?.data.root} value={pr?'pr':shownTree??sessionWorktree} onChange={e=>changeWorktree(e.target.value===sessionWorktree?null:e.target.value)}>
+        {pr&&<option value="pr" disabled>워크트리 선택</option>}
+        <option value="" data-description={defaultRoot}>{folderOption(defaultRoot,registered?'등록된 작업 폴더':'세션 작업 폴더')}</option>
+        {(shownTree===null||registered&&registered!==session)&&<option value={sessionWorktree} data-description={session}>{folderOption(session,'세션 작업 폴더')}</option>}
+        {trees.map(item=><option key={item.path} value={item.path} data-description={item.path}>{treeName(item.path)}</option>)}
+      </Select>}
       {!pr&&stats&&snapshot?.data.files.some(file=>file.status!=='unchanged')&&<span className="code-stats" aria-label="비교 범위 변경량">{snapshot!.data.files.filter(file=>file.status!=='unchanged').length}개 변경 파일 <b className="add">+{stats.added}</b> <b className="del">−{stats.deleted}</b>{stats.binary>0&&` · 바이너리 ${stats.binary}개`}{stats.unknown>0&&` · 미집계 ${stats.unknown}개 (합계 제외)`}</span>}
       <div className="code-scope">
         <span className="code-root" title={snapshot?.data.root}>{snapshot?.data.root??'작업 폴더 확인 중…'}</span>
@@ -520,7 +536,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
       </div>
     </div>
     {pr?<section className={wrap?"code-pr-pane wrap":"code-pr-pane"} ref={setOutlet}/>:<>
-    {pickerError&&<p role="alert">커밋·브랜치 목록 갱신 실패: {pickerError}</p>}
+    {pickerError&&!listError&&!openingReason&&<p role="alert">커밋·브랜치 목록 갱신 실패: {pickerError}</p>}
     {listError&&<p role="alert">목록 갱신 실패: {listError}{snapshot?' · 마지막으로 읽은 목록입니다.':''}</p>}
     {(listError===REGISTERED_WORKTREE_UNAVAILABLE || (listError && worktree && !snapshot))&&<button onClick={()=>changeWorktree(null)}>세션 작업 폴더 보기</button>}
     <div className="code-main">

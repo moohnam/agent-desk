@@ -10,6 +10,12 @@ export function imeKey(e: KeyboardEvent): boolean {
   return e.isComposing || e.keyCode === 229 || e.key === 'Process';
 }
 
+/** The pane a shortcut opens or closes, by key position: Ctrl+; the pins, Ctrl+/ the code view. Works while typing. */
+export function paneToggle(e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'shiftKey' | 'metaKey' | 'altKey'>): 'references' | 'code' | undefined {
+  if (!e.ctrlKey || e.shiftKey || e.metaKey || e.altKey) return;
+  return e.code === 'Semicolon' ? 'references' : e.code === 'Slash' ? 'code' : undefined;
+}
+
 /** Cap the hold so a lost keyup cannot make Escape stop working. */
 export function startEscapeStroke(event: KeyboardEvent) {
   return event.timeStamp + 1000;
