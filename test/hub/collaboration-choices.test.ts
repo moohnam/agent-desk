@@ -263,3 +263,20 @@ test('서버가 선택을 받지 않고 접수하면 알려 주고 다시 보내
   assert.equal((await x.submit({engine:'pi',model:'omlx/plain'})).notice,undefined);
   assert.equal(count(),before+5);
 });
+
+test('선택 기록은 최근 것과 아직 끝나지 않은 요청의 것만 남긴다',async t=>{
+  const x=await connect(t);
+  const rows=()=>x.local.prepare('SELECT key FROM local_choices ORDER BY rowid').all().map(r=>String(r.key));
+  await x.submit({engine:'codex',model:'sol',key:'done'});await x.settle();
+  await x.submit({engine:'codex',key:'ahead'});
+  await x.submit({engine:'pi',model:'omlx/plain',key:'waiting'});
+  x.local.exec("INSERT INTO local_choices(key) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<999) SELECT 'n'||i FROM n");
+  assert.deepEqual(rows().slice(0,2),['done','waiting']);
+  x.local.exec("INSERT INTO local_choices(key) VALUES('n1000')");
+  await x.settle();
+  assert.deepEqual([rows().slice(0,2),rows().length],[['waiting','n1'],1001]);
+  await x.settle();
+  assert.equal(x.runs.at(-1)!.choice?.model,'omlx/plain');
+  await x.settle();
+  assert.deepEqual([rows()[0],rows().length],['n1',1000]);
+});

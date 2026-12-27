@@ -169,6 +169,49 @@ test(`Claude gets no tools, attached files or personal context and resumes${unse
   clean(x);
 });
 
+test('Claude going on by itself completes only when nothing it said is missing',{skip:!real.claude&&'claude not installed',timeout:110_000},async t=>{
+  let steps=[],used=1,summaries=0;
+  const x=await setup(t,'claude',({body},res)=>{
+    if(!body?.messages){res.writeHead(404,{'content-type':'application/json'});return res.end('{}');}
+    const summary=JSON.stringify(body.messages.at(-1)).includes('<summary>');
+    if(summary)summaries++;
+    const [stop,text='',thinking='',tokens=used]=summary?['end_turn','<summary>SUMMARY</summary>','',1]:steps.shift()??['end_turn','UNEXPECTED'];
+    if(stop==='too long'){
+      res.writeHead(400,{'content-type':'application/json'});
+      return res.end(JSON.stringify({type:'error',error:{type:'invalid_request_error',message:'prompt is too long: 1000001 tokens > 1000000 maximum'}}));
+    }
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    const send=(type,data)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
+    send('message_start',{message:{id:'m'+x.requests.length,type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,usage:{input_tokens:tokens,output_tokens:1}}});
+    [...(thinking?[[{type:'thinking',thinking:'',signature:''},{type:'thinking_delta',thinking},{type:'signature_delta',signature:'c2ln'}]]:[]),
+      ...(text?[[{type:'text',text:''},{type:'text_delta',text}]]:[])].forEach(([content_block,...deltas],index)=>{
+      send('content_block_start',{index,content_block});
+      for(const delta of deltas)send('content_block_delta',{index,delta});
+      send('content_block_stop',{index});
+    });
+    send('message_delta',{delta:{stop_reason:stop},usage:{output_tokens:1}});send('message_stop',{});res.end();
+  });
+  const ask=async(native,...answers)=>{
+    steps=answers;
+    const result=await x.ask(native).catch(e=>e.message);
+    assert.deepEqual(steps,[],'every prepared answer was asked for');
+    return result.output??result;
+  };
+  // Nothing was visible before it went on, so the last answer is whole.
+  for(const [name,first] of [['no answer',['end_turn']],['only thinking',['end_turn','','hm']],['cut while thinking',['max_tokens','','hm']],['stopped before any text',['refusal']]])
+    assert.equal(await ask(undefined,first,['end_turn',ACTION]),ACTION,name);
+  // The result leaves out what was said before.
+  assert.match(await ask(undefined,['max_tokens','ans'],['end_turn','wer']),/출력 한도/);
+  assert.match(await ask(undefined,['refusal','ans'],['end_turn','wer']),/안전 분류기/);
+  // A long conversation is summarised first, before a request or after the server refuses it.
+  const session=async tokens=>{used=tokens;steps=[['end_turn','one']];const {native}=await x.ask();used=1;return native;};
+  assert.equal(await ask(await session(990_000),['end_turn',ACTION]),ACTION);
+  assert.equal(summaries,1);
+  assert.equal(await ask(await session(1),['too long'],['end_turn',ACTION]),ACTION);
+  assert.equal(summaries,2);
+  clean(x);
+});
+
 test('Pi gets no tools or personal context, hides this computer\'s paths and resumes with another model',{skip:!real.pi&&'pi not installed',timeout:90_000},async t=>{
   let broken=false,finish='stop',overflow=0,answer=ACTION;
   const x=await setup(t,'pi',({url,body,count,root},res)=>{
