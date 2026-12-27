@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { hostname } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { ReusingDatabase } from '../sqlite.ts';
 import type { Sequenced } from '../../../shared/remote.ts';
 import type { HubToRunner, RunnerToHub } from '../../../shared/protocol.ts';
 import { checkHubToRunner } from '../../../shared/protocol.ts';
@@ -16,7 +17,7 @@ export class RemoteJournal {
   constructor(path: string) {
     this.path = path;
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(path);
+    this.db = new ReusingDatabase(path);
     if (path !== ':memory:') chmodSync(path, 0o600);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

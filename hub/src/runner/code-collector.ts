@@ -1,5 +1,6 @@
 import {observedCodeFact} from '../code-activity-location.ts';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import { ReusingDatabase } from '../sqlite.ts';
 import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
@@ -14,7 +15,7 @@ export class CodeCollector {
  private limit:number;
  constructor(path:string,limit=1024){
   this.limit=limit;
-  mkdirSync(dirname(path),{recursive:true});this.db=new DatabaseSync(path);if(path!==':memory:')chmodSync(path,0o600);
+  mkdirSync(dirname(path),{recursive:true});this.db=new ReusingDatabase(path);if(path!==':memory:')chmodSync(path,0o600);
   this.db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS stream(session TEXT PRIMARY KEY,seq INTEGER NOT NULL DEFAULT 0,acked INTEGER NOT NULL DEFAULT 0,blocked INTEGER NOT NULL DEFAULT 0);
    CREATE TABLE IF NOT EXISTS seen(session TEXT,id TEXT,PRIMARY KEY(session,id));

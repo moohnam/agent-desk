@@ -5,7 +5,8 @@ import {homedir} from 'node:os';
 import {AccountProfiles} from './account-profiles.ts';
 import {usageIdentities,type ProfileAction} from '../../../shared/account-profiles.ts';
 import { signRequest } from '../request-proof.ts';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { ReusingDatabase } from '../sqlite.ts';
 import { dirname, join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { runnerModelCatalogs } from './model-catalog.ts';
@@ -556,7 +557,7 @@ export class Runner {
   private receiptStore() {
       if (!this.receipts) {
         mkdirSync(dirname(this.receiptPath),{recursive:true});
-        this.receipts = new DatabaseSync(this.receiptPath);
+        this.receipts = new ReusingDatabase(this.receiptPath);
         this.receipts.exec('CREATE TABLE IF NOT EXISTS receipt(session TEXT,id TEXT,started INTEGER DEFAULT 0,PRIMARY KEY(session,id))');
       }
       return this.receipts;
