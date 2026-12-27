@@ -15,7 +15,7 @@
 .permission-editor {margin-top:12px;border:1px solid var(--border);border-radius:7px;padding:10px}.permission-body .form-actions{flex-wrap:wrap;margin-top:14px}
 @media(max-width:680px){.thread.permission-open{grid-template-columns:minmax(0,1fr) minmax(200px,55%)}.permission-heading{padding:8px}.permission-body{padding:8px}}
 
-.permission-editor input[type=checkbox]{display:inline;width:auto;margin-right:6px}.permission-required{font-size:12px;overflow-wrap:anywhere}
+.permission-editor input[type=checkbox],.permission-required input[type=checkbox]{display:inline;width:auto;margin-right:6px}.permission-required{font-size:12px;overflow-wrap:anywhere}
 
 .thread.permission-open > .thread-head{grid-column:1/-1}.permission-panel{grid-row:2/4}.thread.permission-open .reply-tools{flex-wrap:wrap}.whitelist-mark{color:var(--good,#15803d)}.permission-conflict{border:1px solid var(--border);padding:8px}
 
@@ -25,5 +25,18 @@
 .permission-approval { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .permission-approval-note { overflow-wrap: anywhere; }
 .queue-row .acts { flex-wrap: wrap; }
-.queue-row .permission-approval { flex: 1 1 100%; justify-content: flex-end; }
+.queue-row .permission-approval { justify-content: flex-end; }
+/* An explanation needs its own line; the icon alone sits beside the decision buttons. */
+.queue-row .permission-approval:has(.permission-approval-note) { flex: 1 1 100%; }
 .queue-row.compact .permission-approval-note { max-width: 280px; }
+/* Beside the title an explanation would squeeze it out, so the whole action row moves below. */
+.queue-row.compact:has(.permission-approval-note) .acts { grid-column: 1 / -1; grid-row: 2; }
+/* The icon button is as tall as the text buttons next to it. */
+.approve-actions .permission-approval .btn:has(> svg.lucide:only-child) { padding: 6px 7px; }
+.queue-row.compact .permission-approval .btn:has(> svg.lucide:only-child) { padding: 4px 5px; }
+
+.permission-consent-scope { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+.permission-consent-scope p { margin: 4px 0; }
+/* The card containers restyle every button; keep the way to stop asking visible. */
+.permission-approval .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+@media (hover: none) and (pointer: coarse) { .permission-approval .btn { min-width: 36px; justify-content: center; } }

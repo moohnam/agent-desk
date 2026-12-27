@@ -1,5 +1,5 @@
 import { isThreadPrompt } from './threadFilter.ts';
-import {PermissionApproval, PermissionProofView, permissionAllowLabel} from './PermissionApproval.tsx';
+import {ApprovalBasis, PermissionApproval, permissionAllowLabel} from './PermissionApproval.tsx';
 import { MessageLinkMenu } from './MessageLinkMenu.tsx';
 import { createPortal } from 'react-dom';
 import { imeKey } from './keys.ts';
@@ -275,7 +275,7 @@ function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDe
 }) {
   const p = post.event.payload;
   const r = post.resolution?.payload;
-  const outcome = approval ? null : r ? (r.decision === 'allowed' ? '✓ 승인함' : r.decision === 'cancelled' ? (r.reason==='expired'?'만료됨':r.reason==='session_lost'?'세션 유실':'취소됨') : '✕ 거절함')
+  const outcome = approval ? null : r ? (r.decision === 'allowed' ? r.mcpConsent ? '✓ 자동 허가' : '✓ 승인함' : r.decision === 'cancelled' ? (r.reason==='expired'?'만료됨':r.reason==='session_lost'?'세션 유실':'취소됨') : '✕ 거절함')
     // No longer pending, decided past the end of a cut message window or expired without a word.
     : unsettled ? '처리됨' : '만료됨';
   return (
@@ -292,11 +292,12 @@ function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDe
       <div className="approve-actions">
         {outcome ? (
           <span className={`resolution ${r?.decision === 'allowed' ? 'ok' : 'no'}`}>
-            {outcome}{r?.message ? ` — ${r.message}` : ''}{r?.whitelist&&<PermissionProofView proof={r.whitelist}/>}
+            {outcome}{r?.message ? ` — ${r.message}` : ''}{/* A rule never shows a card first: older records kept a rule saved from its card as `whitelist`. */}
+            {r&&<ApprovalBasis payload={r.whitelist?{savedRules:r.whitelist}:r}/>}
           </span>
         ) : (
           <>
-            {approval&&<PermissionApproval approval={approval} task={task}/>}
+            {approval&&<PermissionApproval approval={approval} task={task} onAllow={onAllow}/>}
             <button className="yes" title="승인 (y)" onClick={(e) => { e.stopPropagation(); onAllow(); }}>{permissionAllowLabel(approval)} <kbd>y</kbd></button>
             <button className="no" title="불허 (n)" onClick={(e) => { e.stopPropagation(); onDeny(); }}>불허 <kbd>n</kbd></button>
           </>
@@ -454,7 +455,7 @@ const modelSwitch = (d: { model?: ModelName | null; effort?: string | null }) =>
 
 function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded: boolean; onToggle: () => void }) {
   const tools = events.filter((e) => e.kind === 'tool');
-  const grants = new Map(events.filter(e=>(e.kind==='approval'||e.kind==='tool')&&e.payload.whitelist&&e.payload.toolUseId).map(e=>[e.payload.toolUseId,e.payload.whitelist]));
+  const grants = new Map(events.filter(e=>(e.kind==='approval'||e.kind==='tool')&&(e.payload.whitelist||e.payload.mcpConsent)&&e.payload.toolUseId).map(e=>[e.payload.toolUseId,e.payload]));
   const results = new Map(events.filter((e) => e.kind === 'tool_result').map((e) => [e.payload.toolUseId, e]));
   const done = events.find((e) => e.kind === 'status' && e.payload.state === 'turn_done');
   const modes = events.filter((e) => e.kind === 'status' && (e.payload.state === 'mode' || e.payload.state === 'model'));
@@ -491,9 +492,9 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
               return (
                 <li key={e.id} className={res?.payload.isError ? 'err' : ''}>
                   <details>
-                    <summary>{grants.has(e.payload.toolUseId)&&<span className="whitelist-mark" title="Whitelist 규칙으로 허가됨 · 실행 성공 여부와 별개" aria-label="Whitelist 허가됨">✓ </span>}<span className="tool mono">{e.payload.name}</span>
+                    <summary>{grants.has(e.payload.toolUseId)&&<span className="whitelist-mark" title={`${grants.get(e.payload.toolUseId)?.whitelist?'Whitelist 규칙':'MCP 연결 승인'}으로 허가됨 · 실행 성공 여부와 별개`} aria-label={grants.get(e.payload.toolUseId)?.whitelist?'Whitelist 허가됨':'MCP 연결 승인으로 허가됨'}>✓ </span>}<span className="tool mono">{e.payload.name}</span>
                       <span className="sum mono">{toolSummary(e.payload.name, e.payload.input)}{res?.payload.isError ? ' ✕' : ''}</span></summary>
-                    {grants.has(e.payload.toolUseId)&&<PermissionProofView proof={grants.get(e.payload.toolUseId)!}/>}
+                    {grants.has(e.payload.toolUseId)&&<ApprovalBasis payload={grants.get(e.payload.toolUseId)!}/>}
                     <pre>{JSON.stringify(e.payload.input, null, 2)}</pre>
                     {res && <pre className="result">{res.payload.text}</pre>}
                     {(e.payload.clipped || res?.payload.clipped) && <p className="clip-note">피드에는 일부만 옵니다. 스레드에서 전체를 볼 수 있습니다.</p>}
@@ -521,8 +522,8 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
               );
             }
             if (e.kind === 'approval') {
-              if(e.payload.whitelist&&toolIds.has(e.payload.toolUseId))return null;
-              return <li key={e.id} className="note">{e.payload.toolName} {e.payload.decision === 'allowed' ? '승인함' : e.payload.decision==='cancelled'?(e.payload.reason==='expired'?'만료됨':e.payload.reason==='session_lost'?'세션 유실':'취소됨'):'거절함'}{e.payload.whitelist&&<PermissionProofView proof={e.payload.whitelist}/>}</li>;
+              if((e.payload.whitelist||e.payload.mcpConsent)&&toolIds.has(e.payload.toolUseId))return null;
+              return <li key={e.id} className="note">{e.payload.toolName} {e.payload.decision === 'allowed' ? e.payload.mcpConsent||e.payload.whitelist?'자동 허가':'승인함' : e.payload.decision==='cancelled'?(e.payload.reason==='expired'?'만료됨':e.payload.reason==='session_lost'?'세션 유실':'취소됨'):'거절함'}<ApprovalBasis payload={e.payload}/></li>;
             }
             return null;
           })}

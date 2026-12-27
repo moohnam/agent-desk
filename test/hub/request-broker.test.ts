@@ -616,7 +616,8 @@ test('a timed local request grant applies only to a verified caller and the appr
     assert.throws(()=>approve(first.approval_id!,0),/기간/);
     assert.throws(()=>approve(first.approval_id!,60,Date.now()-1),/기한/);
     const deadline=Date.now()+60*60_000;
-    approve(first.approval_id!,60,deadline);
+    // The picked expiry is kept to the millisecond even when the minutes sent along reach further.
+    approve(first.approval_id!,60+1440,deadline);
     const [grant]=hub.requests.listGrants(task.id);
     assert.deepEqual(api('GET','/tasks/'+task.id+'/request-grants').body,{grants:[grant]});
     assert.equal(grant.to.task_id,to.id);

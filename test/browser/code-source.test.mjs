@@ -1264,6 +1264,26 @@ for(const width of [1440,1000])test(`워크트리 버튼이 바로 보이고 모
  }finally{await close();}
 });
 
+test('이름과 경로가 여러 줄이어도 워크트리 목록의 첫 항목이 검색창에 가리지 않는다',{timeout:30_000},async()=>{
+ const {feature,page,close}=await worktreePage(1000);
+ try{
+  // Fonts differ between machines; wider letters wrap these names onto more lines everywhere.
+  await page.addStyleTag({content:'.select-options *{letter-spacing:.6px}'});
+  await page.click('button.code-view-toggle');
+  await page.waitForFunction(selector=>document.querySelector(selector)?.textContent.includes('main · 세션 작업 폴더'),{},treeButton);
+  await pickTree(page,feature);
+  await page.waitForFunction(root=>document.querySelector('.code-root')?.textContent===root,{},feature);
+  await page.click(treeButton);
+  const {first,search,menu}=await page.evaluate(()=>Object.fromEntries(Object.entries({first:'.select-options [role="option"]',search:'.select-search',menu:'.menu'}).map(([key,selector])=>{
+   const {top,bottom}=document.querySelector(selector).getBoundingClientRect();return [key,{top,bottom}];
+  })));
+  assert.ok(first.top>=search.bottom,`the list opens with room for every row: ${first.top} >= ${search.bottom}`);
+  assert.ok(menu.bottom<=900);
+  await page.click('.select-options [role="option"][data-value=""]');
+  await page.waitForFunction(selector=>document.querySelector(selector)?.textContent.includes('main · 세션 작업 폴더'),{},treeButton);
+ }finally{await close();}
+});
+
 test('마지막 커밋으로 열려도 워크트리 버튼에 그 폴더가 보이고 세션 폴더로 바꿀 수 있다',{timeout:30_000},async()=>{
  const {f,git,feature,page,close}=await worktreePage();
  try{
