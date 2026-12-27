@@ -139,12 +139,12 @@ export function agyMcpServers(mcp?: RunnerMcp, connector?: ConnectorMcp): AcpHtt
 
 /** Match the effective config to the exact connection injected into this engine process. */
 export function codexDeskRegistrations(result: any, mcp?: RunnerMcp, connector?: ConnectorMcp) {
-  const registrations = new Map<string, {source:'desk';sourceId:string;target:unknown}>();
+  const registrations = new Map<string, {source:'desk';sourceId:string;target:unknown;environmentId:string|null}>();
   const {managedServers:expected} = codexMcpProcess(mcp, connector);
   for(const [name, fields] of expected) {
     const actual=result?.config?.mcp_servers?.[name];
-    if(!actual || Object.entries(fields).some(([field,value])=>(actual[field]===undefined||canonicalInput(actual[field])!==canonicalInput(value))))continue;
-    registrations.set(name,{source:'desk',sourceId:name,target:{url:new URL(String(fields.url)).href,
+    if(!actual || (actual.environment_id!=null&&typeof actual.environment_id!=='string') || Object.entries(fields).some(([field,value])=>(actual[field]===undefined||canonicalInput(actual[field])!==canonicalInput(value))))continue;
+    registrations.set(name,{source:'desk',sourceId:name,environmentId:actual.environment_id??null,target:{url:new URL(String(fields.url)).href,environmentId:actual.environment_id??null,
       ...(name===SERVER&&mcp?.workspaceId?{workspaceId:mcp.workspaceId}:{})}});
   }
   return registrations;

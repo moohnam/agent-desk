@@ -18,6 +18,7 @@ for await(const line of createInterface({input:process.stdin})){
  const result=r.method==='thread/start'||r.method==='thread/resume'?{thread:{id:'fixture'}}:r.method==='turn/start'?{turn:{id:'turn'}}:r.method==='config/read'?JSON.parse(process.env.TOOL_CONFIG):r.method==='mcpServerStatus/list'?{data:[{name:'agent-desk-runtime',pluginId:null,environmentId:null,runtimeStatus:'connected',tools:{desk_request:{name:'desk_request'}}}],nextCursor:null}:r.method.endsWith('/list')?{data:[],nextCursor:null}:{};
  write({id:r.id,result});
  if(r.method==='turn/start'){
+  write({method:'turn/started',params:{threadId:'fixture',turn:{id:'turn'}}});
   const threadId=scenario.includes('child')?'child':scenario==='auto_missing'?null:'fixture';
   const params={mode:'form',threadId,turnId:'turn',environmentId:null,serverName:'agent-desk-runtime',message:'fixture',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'desk_request',tool_params:{query:'example'}}};
   if(scenario==='auto_general'){params._meta={};params.requestedSchema.properties={answer:{type:'string'}};}

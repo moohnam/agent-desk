@@ -71,6 +71,11 @@ test('Desk-injected runtime approvals reuse consent, but names alone and questio
   inventory:[{...server(),name,pluginId:null,tools:{desk_request:{name:'desk_request'}}}],direct};
  const permission=await verifiedCodexToolPermission(req,ctx);
  assert.equal(permission.supported,true);assert.equal(permission.mcp?.source,'desk');
+ for(const [environmentId,httpOrigin] of [['remote-other','http://127.0.0.1:4317'],[null,'https://other.invalid'],['remote-other','https://other.invalid']]){
+  assert.equal((await verifiedCodexToolPermission({...req,environmentId},{...ctx,
+   items:ctx.items.map(i=>({...i,environmentId})),inventory:ctx.inventory.map(i=>({...i,environmentId,httpOrigin}))})).supported,false);
+ }
+
  assert(!JSON.stringify(permission.mcp).includes(mcp.sessionCredential));
  assert.equal((await verifiedCodexToolPermission(req,{...ctx,direct:new Map()})).supported,false);
  assert.equal((await verifiedCodexToolPermission({...req,requestedSchema:{type:'object',properties:{answer:{type:'string'}}}},ctx)).supported,false);
