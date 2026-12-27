@@ -35,6 +35,8 @@ test('다른 멤버의 요청은 내 질문이 아니고, 오래 걸리는 공�
 test('승인할 변경의 보이지 않는 차이를 글자로 드러낸다',()=>{
   assert.equal(visibleText('a\u202Eb\u200Bc\r'),'aU+202EbU+200Bc\\r');
   assert.equal(visibleText('끝 공백 \t\r\n다음\u00A0칸'),'끝 공백·→\\r\n다음U+00A0칸');
+  assert.equal(visibleText('a\u2800b\u{1D159}c\uE000d\u{16FE4}'),'aU+2800bU+1D159cU+E000dU+16FE4');
+  assert.equal(visibleText('漢字 ñ é 한글 العربية नमस्ते ∑ ─ 👩‍👩‍👧'.normalize('NFD').replaceAll('\u200d','')),'漢字 ñ é 한글 العربية नमस्ते ∑ ─ 👩👩👧'.normalize('NFD'));
   assert.equal(visibleText('보통 글\t그대로 👍\n둘째 줄'),'보통 글\t그대로 👍\n둘째 줄');
   const shared={seq:1,server:'서버'},rows=(before:string,after:string)=>
     sharedRows({file_path:'a @@:3 @@',diff:changedLines('a @@:3 @@',before,after).diff,shared}).map(({kind,text,...at})=>[kind,text,'old' in at?at.old:at.next]);

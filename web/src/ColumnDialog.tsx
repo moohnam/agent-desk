@@ -1,5 +1,6 @@
 import { taskColor } from './task-colors.ts';
 import { Select } from './Select.tsx';
+import { missingTaskName } from './federation.ts';
 import { imeKey } from './keys.ts';
 import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -140,7 +141,7 @@ function TaskPicker({ tasks, value, onChange }: { tasks: TaskView[]; value: stri
           return words.every((w) => hay.includes(w));
         }).map(item);
       }}
-      chip={(id) => { const t = byId.get(id); return t ? item(t) : { id, label: '삭제된 작업', desc: '', color: 'var(--faint)' }; }} />
+      chip={(id) => { const t = byId.get(id); return t ? item(t) : { id, label: missingTaskName(id), desc: '', color: 'var(--faint)' }; }} />
   );
 }
 

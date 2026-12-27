@@ -1,7 +1,11 @@
 import type {SharedApprovalInput} from '../../shared/collaboration.ts';
 
-/** Characters that look like nothing, or like a plain space, or that reorder what is read around them. */
-const HIDDEN=/(?![\n\t ])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}]|[ \t]+(?=\r?(?:\n|$))/gu;
+/**
+ * Characters that look like nothing, or like a plain space, or that reorder what is read around them:
+ * control, format, unassigned and private characters, separators, and what Unicode itself lets a font leave out.
+ * The rest are the blanks it counts as symbols, letters or marks: no property tells them.
+ */
+const HIDDEN=/(?![\n\t ])[\p{C}\p{Default_Ignorable_Code_Point}\p{Z}\u2800\uFFFC\u{1107F}\u{13441}\u{13442}\u{16FE4}\u{1D159}]|[ \t]+(?=\r?(?:\n|$))/gu;
 const label=(found:string)=>found==='\r'?'\\r':/^[ \t]/.test(found)?found.replaceAll(' ','·').replaceAll('\t','→')
   :'U+'+found.codePointAt(0)!.toString(16).toUpperCase().padStart(4,'0');
 

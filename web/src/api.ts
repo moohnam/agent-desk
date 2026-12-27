@@ -6,7 +6,7 @@ import type { AccessView, ChannelMessageInput, MessageReceipt, NoteContext, Suba
 import type { UpdateView } from '../../shared/update.ts';
 import type { Channel, ChannelEntryPage, ChannelInput, ChannelTokenReceipt, DeskState, EngineUsage, HubEvent, HubMessage, Project, Settings, Skill, TaskView } from './types.ts';
 import { workspaceId, SharedPending } from './workspace.ts';
-import { composeSource, compareEvents, discoverSources, eventSourceIndex, getSources, mapEvent, mapState, mapSubagent, mapTask, nativeEventId, readable, scopeId, type Source, sourceBase, sourceConnected, sourceFilter, sourceIndex, splitId } from './federation.ts';
+import { composeSource, compareEvents, discoverSources, endedSources, eventSourceIndex, getSources, mapEvent, mapState, mapSubagent, mapTask, nativeEventId, readable, scopeId, type Source, sourceBase, sourceConnected, sourceFilter, sourceIndex, splitId } from './federation.ts';
 import { noteRevision, onNoteChange, reportNoteChange } from './noteEvents.ts';
 
 const noteWrites = new Set<number>();
@@ -173,7 +173,8 @@ async function state(onProgress?: (value: DeskState) => void, scope?: string): P
   const combined = (): DeskState => {
     const local = values.get('') ?? { projects: [], tasks: [], approvals: [], questions: [], channels: [], runner: { connected: false } };
     const current = sources.filter(source => !source.id || getSources().some(s => s.id === source.id));
-    const all = current.flatMap(source => values.get(source.id) ?? []);
+    // A read from before the server refused this member shows nothing any more.
+    const all = current.flatMap(source => !endedSources().has(source.id) ? values.get(source.id) ?? [] : []);
     const fetchedProjects = all.flatMap(s => s.projects).filter(p => !removedProjects.has(p.id));
     projects = scope === undefined ? fetchedProjects
       : [...projects.filter(p => splitId(p.id)[0] !== scope), ...fetchedProjects];

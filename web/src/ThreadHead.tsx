@@ -251,9 +251,10 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onCloseMe
             aria-label={phone ? "컴팩션" : "컨텍스트 재구성"} onClick={onHandoff}><ListRestart /></button>
         )}
         </div>
-        <button className="icon-btn phone-thread-action" title={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-label={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-haspopup="menu" aria-expanded={menuOpen}
+        {/* On a narrow page this menu holds only what shared threads do not have. */}
+        {!(phone && shared) && <button className="icon-btn phone-thread-action" title={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-label={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-haspopup="menu" aria-expanded={menuOpen}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
-          onClick={event => onMenu(event.currentTarget)}><Ellipsis /></button>
+          onClick={event => onMenu(event.currentTarget)}><Ellipsis /></button>}
     </ThreadHeader>
   );
 }

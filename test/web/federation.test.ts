@@ -519,13 +519,15 @@ test('a shared server taken away or refused is remembered as ended across a relo
  try{
    rows=[link('gone','ready'),link('kept','loading'),link('refused','ready')];
    await discoverSources(true);
-   assert.deepEqual([...endedSources()],[]);
+   // Those of the tests above are gone too.
+   const ended=()=>[...endedSources()].filter(id=>id!=='shared-server').toSorted();
+   assert.deepEqual(ended(),[]);
    assert.deepEqual(JSON.parse(saved.get('agent-desk.sharedSources')!).toSorted(),['gone','kept','refused']);
    rows=[link('kept','loading'),link('refused','denied')];
    await discoverSources(true);
-   assert.deepEqual([...endedSources()].toSorted(),['gone','refused']);
+   assert.deepEqual(ended(),['gone','refused']);
    rows.push(link('gone','loading'));
    await discoverSources(true);
-   assert.deepEqual([...endedSources()],['refused'],'다시 연결하면 끝난 서버가 아니다');
+   assert.deepEqual(ended(),['refused'],'다시 연결하면 끝난 서버가 아니다');
  }finally{globalThis.fetch=original;delete (globalThis as {localStorage?:unknown}).localStorage;}
 });

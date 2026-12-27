@@ -1,62 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import {createServer} from 'node:net';
-import {once} from 'node:events';
 import {join} from 'node:path';
-import puppeteer from 'puppeteer-core';
-import {fixture,other,until} from '../hub/collaboration-fixture.ts';
-
-// Shared threads in the desk's own columns, with a real hub and a disposable shared server.
-const shots=process.env.SHARED_SHOTS;
-async function freePort(){
-  const server=createServer().listen(0,'127.0.0.1');
-  await once(server,'listening');
-  const {port}=server.address();
-  await new Promise(resolve=>server.close(resolve));
-  return port;
-}
-async function desk(t,seed){
-  const f=await fixture(t,{port:await freePort()});
-  const local=f.hub.createProject('로컬',join(f.dir,'local')),task=f.hub.createTask(local.id,'로컬 작업','로컬 질문','default','claude');
-  await seed?.(f);
-  const browser=await puppeteer.launch({headless:true,pipe:true,executablePath:process.env.CHROME_BIN??
-    (process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome')});
-  t.after(()=>browser.close());
-  const id=x=>`w:${f.id}:${x}`,errors=[];
-  const open=async(storage={})=>{
-    const page=await browser.newPage();
-    page.setDefaultTimeout(15_000);
-    page.on('pageerror',error=>errors.push(error.message));
-    await page.setViewport({width:1400,height:900});
-    await page.evaluateOnNewDocument(storage=>{
-      if(sessionStorage.seeded)return;
-      sessionStorage.seeded='1';
-      for(const [key,value] of Object.entries(storage))localStorage.setItem(key,JSON.stringify(value));
-    },storage);
-    await page.goto('http://127.0.0.1:'+f.port,{waitUntil:'domcontentloaded'});
-    return page;
-  };
-  const text=(page,wanted,shown=true)=>page.waitForFunction((wanted,shown)=>document.body.innerText.includes(wanted)===shown,{polling:100},wanted,shown);
-  return {...f,task,id,open,text,errors};
-}
-const columns=list=>({'agent-desk.columns.v2':list});
-const all={id:'all',title:'전체',filter:{}};
-const feed=(page,col='all')=>page.$$eval(`section[data-col="${col}"] article[data-post]`,list=>list.map(e=>e.innerText));
-const total=(page,wanted,col='all')=>page.waitForFunction((col,wanted)=>{
-  const found=/전체 (\d+)/.exec(document.querySelector(`section[data-col="${col}"] .count`)?.title??'')?.[1];
-  window.lastCount=found;return Number(found)===wanted;
-},{polling:100},col,wanted).catch(async()=>assert.fail(`${col} 개수 ${await page.evaluate(()=>window.lastCount)}, 기대 ${wanted}`));
-const shot=async(page,name)=>{
-  if(!shots)return;
-  mkdirSync(shots,{recursive:true});
-  for(const theme of ['light','dark']){
-    await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:theme}]);
-    await page.screenshot({path:join(shots,`${name}-${theme}.png`)});
-  }
-  await page.emulateMediaFeatures([]);
-};
+import {other,until} from '../hub/collaboration-fixture.ts';
+import {all,columns,desk,engine,feed,shot,total} from './shared-desk.mjs';
 
 test('공유 글이 기존 컬럼과 스레드에 로컬 글과 함께 보인다',{timeout:90_000},async t=>{
   let extra;
@@ -224,17 +172,10 @@ test('공유 스레드의 초안은 허브 재시작과 연결 끊김에는 남�
 
 test('내 요청의 변경은 보이지 않는 문자까지 보고 허용한다',{timeout:90_000},async t=>{
   // An engine of this computer that edits two files in turn, without a model.
-  const bin=realpathSync(mkdtempSync('/tmp/desk-gw-bin-')),{PATH}=process.env;
-  writeFileSync(join(bin,'claude'),`#!${process.execPath}
-    const fs=require('node:fs'),input=fs.readFileSync(0,'utf8'),at=${JSON.stringify(join(bin,'step'))};
-    const step=fs.existsSync(at)?Number(fs.readFileSync(at,'utf8')):0;fs.writeFileSync(at,String(step+1));
+  engine(t,`const at=dir+'/step',step=fs.existsSync(at)?Number(fs.readFileSync(at,'utf8')):0;fs.writeFileSync(at,String(step+1));
     const revision=/"revision":"([a-f0-9]{64})"/.exec(input)?.[1];
-    const result=[{action:'edit',path:'빈 파일.txt',revision:'new',text:''},{action:'source',path:'메모.txt'},
-      {action:'edit',path:'메모.txt',revision,text:'첫 줄\\r\\n관리자\\u202E\\u200B 확인\\n'}][step];
-    console.log(JSON.stringify({session_id:'demo',result:result?JSON.stringify(result):'모두 끝났습니다'}));
-  `,{mode:0o755});
-  process.env.PATH=bin+':/usr/bin:/bin';
-  t.after(()=>{process.env.PATH=PATH;rmSync(bin,{recursive:true,force:true});});
+    answer([{action:'edit',path:'빈 파일.txt',revision:'new',text:''},{action:'source',path:'메모.txt'},
+      {action:'edit',path:'메모.txt',revision,text:'첫 줄\\r\\n관리자\\u202E\\u200B 확인\\n'}][step]??'모두 끝났습니다');`);
   const d=await desk(t,f=>writeFileSync(join(f.far,'project','메모.txt'),'첫 줄\n관리자 확인\n'));
   const page=await d.open(columns([all]));
   await page.waitForFunction(async id=>(await fetch(`/api/workspaces/${id}/state`)).ok,{polling:200},d.id('').split(':')[1]);
@@ -281,5 +222,131 @@ test('늦게 온 스레드의 글은 이미 열린 컬럼과 스레드 화면에
   await d.text(thread,'글을 불러오지 못했습니다',false);
   await total(page,5);await total(page,2,'slow');
   assert.ok((await feed(page)).some(x=>x.includes('느린 답변'))&&(await feed(page,'slow')).some(x=>x.includes('느린 답변')));
+  assert.deepEqual(d.errors,[]);
+});
+
+/** Neither the page nor what it saved shows anything of the shared server. */
+const nothingLeft=async(page,secrets)=>{
+  await page.waitForFunction(secrets=>secrets.every(x=>!document.body.innerText.includes(x)&&!document.body.innerHTML.includes(x)),{polling:100},secrets)
+    .catch(async()=>assert.fail(await page.evaluate(secrets=>secrets.filter(x=>document.body.innerHTML.includes(x)).join()+document.body.innerText,secrets)));
+  await page.waitForFunction(secrets=>secrets.every(x=>!JSON.stringify(localStorage).includes(x)),{polling:100},secrets)
+    .catch(async()=>assert.fail(await page.evaluate(()=>JSON.stringify(localStorage))));
+};
+test('서버 연결을 해제하면 모든 창의 컬럼, 열린 스레드, 고정한 제목에서 공유 글이 사라진다',{timeout:90_000},async t=>{
+  let own;
+  const d=await desk(t,f=>{own=f.s.fork(f.me,f.project,'비밀 제목');f.run(f.me,'비밀 질문','비밀 답변',own);});
+  const pinned={id:'pin',title:'비밀 제목',filter:{taskIds:[d.id(own)]}};
+  const page=await d.open({...columns([all,pinned]),'agent-desk.drafts.v1':{['reply:'+d.id(own)]:{taskId:d.id(own),value:{text:'비밀 초안'},at:Date.now()},drawer:{value:'로컬 초안',at:Date.now()}}});
+  const second=await d.open();
+  for(const p of [page,second])await d.text(p,'비밀 답변');
+  await second.bringToFront();
+  await second.click('section[data-col="pin"] .task-key');
+  await second.waitForFunction(()=>document.querySelector('.thread')?.innerText.includes('비밀 답변'),{polling:100});
+  const ended=await d.http('/api/collaboration/'+d.id('').split(':')[1],{method:'POST',body:{action:'disconnect'}});
+  assert.equal(ended.status,200,ended.text);
+  for(const p of [page,second]){
+    await nothingLeft(p,['비밀']);
+    await d.text(p,'로컬 질문');await total(p,1);await total(p,0,'pin');
+    assert.match(await p.$eval('section[data-col="pin"] h2',e=>e.title),/^볼 수 없는 공유 스레드/);
+    assert.equal(await p.$('.thread'),null);
+  }
+  assert.ok(await page.evaluate(()=>localStorage.getItem('agent-desk.drafts.v1').includes('로컬 초안')));
+  await shot(page,'disconnected');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('접근이 거절된 순간 상태 조회가 실패해도 공유 글이 바로 사라진다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'비밀 질문','비밀 답변')),page=await d.open(columns([all]));
+  await d.text(page,'비밀 답변');
+  await page.evaluate(()=>{const real=window.fetch;window.fetch=(url,init)=>/\/api\/workspaces\/[^/]+\/state/.test(String(url))?Promise.reject(new TypeError('끊김')):real(url,init);});
+  d.farDb.exec('UPDATE workspace_peer SET revoked=1;DELETE FROM ssh_session');
+  await nothingLeft(page,['비밀']);
+  await total(page,1);
+  await new Promise(resolve=>setTimeout(resolve,3000));
+  await nothingLeft(page,['비밀']);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('회수된 스레드의 제목은 고정한 컬럼에도 남지 않고, 복구되면 다시 보인다',{timeout:60_000},async t=>{
+  let thread;
+  const d=await desk(t,f=>{thread=f.s.fork(other,f.project,'비밀 제목');f.run(other,'비밀 질문','비밀 답변',thread);});
+  const page=await d.open(columns([all,{id:'pin',title:'비밀 제목',filter:{taskIds:[d.id(thread)]}},{id:'mine',title:'내가 붙인 이름',filter:{taskIds:[d.id(thread)]}}]));
+  const head=(col='pin')=>page.$eval(`section[data-col="${col}"] h2`,e=>e.title.replace(/ \(더블클릭.*/,''));
+  await d.text(page,'비밀 답변');
+  assert.equal(await head(),'비밀 제목');
+  await page.waitForFunction(()=>!localStorage.getItem('agent-desk.columns.v2').includes('비밀'),{polling:100});
+  d.s.setAccess(other,d.project,thread,'private',[],1);
+  await nothingLeft(page,['비밀']);
+  assert.equal(await head(),'볼 수 없는 공유 스레드');
+  await d.text(page,'삭제된 작업',false);
+  assert.equal(await head('mine'),'내가 붙인 이름');
+  await shot(page,'pinned-revoked');
+  d.s.setAccess(other,d.project,thread,'project',[],2);
+  await d.text(page,'비밀 답변');
+  assert.equal(await head(),'비밀 제목');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('이전 글을 불러오는 중에 늦은 스레드가 와도 공유 글과 로컬 글이 빠지거나 겹치지 않는다',{timeout:120_000},async t=>{
+  let slow;const arrived=Promise.withResolvers();
+  const d=await desk(t,f=>{
+    slow=f.s.fork(other,f.project,'느린 작업');
+    f.farDb.exec('BEGIN');for(let i=0;i<200;i++)f.run(other,`느린 질문 ${i}`,`느린 답변 ${i}`,slow);f.farDb.exec('COMMIT');
+    f.farDb.exec("UPDATE timeline SET at="+Date.parse('2026-01-01T00:00:00Z'));
+    const read=f.s.thread.bind(f.s);
+    f.s.thread=(actor,project,thread,after)=>thread===slow?arrived.promise.then(()=>read(actor,project,thread,after)):read(actor,project,thread,after);
+    const add=f.store.database.prepare("INSERT INTO event(session_id,task_id,ts,kind,payload_json) SELECT session_id,task_id,?,'user',? FROM event WHERE task_id=? LIMIT 1");
+    const [{id}]=f.store.database.prepare('SELECT id FROM task').all();
+    for(let i=0;i<300;i++)add.run(new Date(Date.parse('2026-06-01T00:00:00Z')+i*1000).toISOString(),JSON.stringify({text:'로컬 글 '+i}),id);
+  });
+  const page=await d.open();
+  await page.evaluateOnNewDocument(()=>{
+    const real=window.fetch;window.held=[];
+    window.fetch=async(url,init)=>{
+      const r=await real(url,init),q=new URL(String(url),location.href);
+      if(q.pathname==='/api/feed'&&!q.searchParams.get('before_ts').startsWith('9999')&&!window.released){window.waiting=true;await new Promise(done=>window.held.push(done));}
+      return r;
+    };
+  });
+  await page.evaluate(list=>localStorage.setItem('agent-desk.columns.v2',JSON.stringify(list)),[all]);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await d.text(page,'로컬 글 299');
+  const down=()=>page.$eval('section[data-col="all"] .feed',e=>{e.scrollTop=e.scrollHeight;});
+  await until(async()=>{await down();return page.evaluate(()=>window.waiting);});
+  arrived.resolve();
+  await total(page,701);
+  await new Promise(resolve=>setTimeout(resolve,1000));
+  await page.evaluate(()=>{window.released=true;for(const done of window.held)done();});
+  const seen=new Map();
+  for(let i=0;i<500&&seen.size<701;i++){
+    for(const [id,text] of await page.$$eval('section[data-col="all"] article[data-post]',list=>list.map(e=>[e.dataset.post,e.innerText])))seen.set(id,text);
+    await down();await new Promise(resolve=>setTimeout(resolve,30));
+  }
+  const count=pattern=>new Set([...seen.values()].map(x=>pattern.exec(x)?.[0]).filter(Boolean)).size;
+  assert.deepEqual([count(/느린 (질문|답변) \d+/),count(/로컬 글 \d+/),seen.size],[400,300,701]);
+  const twice=await page.$$eval('section[data-col="all"] article[data-post]',list=>list.length-new Set(list.map(e=>e.dataset.post)).size);
+  assert.equal(twice,0);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('좁은 창의 공유 스레드에는 코드뷰로 가는 메뉴가 없다',{timeout:60_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));
+  await d.text(page,'공유 답변');
+  await page.click('.compose [aria-label="닫기"]');
+  const open=async text=>{
+    await page.setViewport({width:1400,height:900});
+    await page.waitForSelector('section[data-col="all"] article');
+    await page.evaluate(text=>[...document.querySelectorAll('section[data-col="all"] article')].find(e=>e.innerText.includes(text)).click(),text);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(text=>document.querySelector('.thread')?.innerText.includes(text),{polling:100},text);
+    await page.setViewport({width:390,height:800});
+    await page.waitForFunction(()=>document.querySelector('.thread .thread-details-toggle')&&!document.querySelector('.thread [aria-label="컬럼 메뉴"]'),{polling:100});
+  };
+  await open('공유 답변');
+  assert.equal(await page.$('.thread [aria-label="스레드 더보기"]'),null);
+  await shot(page,'narrow-thread');
+  await open('로컬 질문');
+  await page.click('.thread [aria-label="스레드 더보기"]');
+  await page.waitForFunction(()=>document.querySelector('.mobile-thread-menu')?.innerText.includes('코드뷰'),{polling:100});
   assert.deepEqual(d.errors,[]);
 });

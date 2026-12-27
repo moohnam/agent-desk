@@ -83,7 +83,7 @@ function ProjectForm({link,close,onOpenProject}:{link:CollaborationLink;close:()
 export function ServerRole({link,onOpenProject=showProject}:{link:CollaborationLink;onOpenProject?:OpenProject}){
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
   async function run(action:string){
-    if(action==='disconnect'&&!confirm('워크스페이스 연결을 끊을까요? 대기 요청은 재연결할 때까지 실행되지 않습니다. 원격 러너와 서버 파일은 유지됩니다.'))return;
+    if(action==='disconnect'&&!confirm('워크스페이스 연결을 끊을까요? 대기 요청은 재연결할 때까지 실행되지 않습니다. 이 서버의 공유 글과 아직 보내지 않은 답장 초안은 이 기기에서 지워집니다. 원격 러너와 서버 파일은 유지됩니다.'))return;
     setBusy(true);setError('');
     try{await linkRequest(link.id,{action});linksChanged();}
     catch(e){setError((e as Error).message);}

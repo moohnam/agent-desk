@@ -1,7 +1,7 @@
 import { openSourceStream } from './sourceStream.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { api, FEED_PAGE, type FeedQuery, type FeedTotal } from './api.ts';
-import { compareEvents, discoverSources, getSources, mapMessage, scopeId, sharedSource, sourceBase, sourceConnected, splitId, subscribeSources } from './federation.ts';
+import { compareEvents, discoverSources, endedSources, getSources, mapMessage, scopeId, sharedSource, sourceBase, sourceConnected, splitId, subscribeSources } from './federation.ts';
 import { mergeEvents, mergeTaskEvents, settleQuestions } from './posts.ts';
 import { assignProjectColors, forgetProjectColors } from './projects.ts';
 import { feedCursor, compactFeed, IDLE_FEED_LIMIT, IDLE_QUERY_LIMIT, LIVE_FEED_LIMIT } from './feedCache.ts';
@@ -218,6 +218,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
     let urgentFlush = false;
     let projectTimer:ReturnType<typeof setTimeout>|undefined;
     const flush = () => {
+      clearTimeout(timer);
       timer = undefined;
       urgentFlush = false;
       const ms = batch;
@@ -329,14 +330,25 @@ export function useHub(activeThread?: { readonly current: string | null }) {
       recovery.delete(id);
     };
     let openedLocal = false;
-    const refused = new Set<string>();
+    /** Ended shared servers whose threads were taken off the page. */
+    let lost: ReadonlySet<string> = new Set();
+    /** Access to a whole server ended: its threads go as when the server takes them away, without asking it again. */
+    const lose = (source: string) => {
+      flush();
+      const own = (id: string) => splitId(id)[0] === source;
+      const message: HubMessage = { type: 'access_revoked', taskIds: [...new Set([...knownTasks.current, ...currentTasks.current.keys()])].filter(own),
+        projectIds: currentProjects.current.filter(p => own(p.id)).map(p => p.id) };
+      api.remember(source, message);
+      batch.push(message);
+      flush();
+      setSourceSynced(prev => new Map(prev).set(source, (prev.get(source) ?? 0) + 1));
+    };
     const update=()=>{
       const sources=[{id:'',view_index:0},...getSources()];
       // The page may have missed the message that takes the posts away.
-      for(const {id,shared} of getSources()) {
-        if(shared?.state!=='denied')refused.delete(id);
-        else if(!refused.has(id)){refused.add(id);void refresh(true,id).catch(()=>{});}
-      }
+      const ended=endedSources(),fresh=[...ended].filter(id=>!lost.has(id));
+      lost=ended;
+      for(const id of fresh)lose(id);
       for(const [id,stream] of streams)if(!sources.some(s=>s.id===id)){
         cancelRecovery(id);stream.close();streams.delete(id);void refresh().catch(()=>{});
       }
@@ -483,6 +495,8 @@ interface FeedEntry extends ColumnFeed {
   sourceTotals?: Map<string, FeedTotal>;
   countVersions?: Map<string, number>;
   verifiedNewest?: Map<string, HubEvent>;
+  /** Counts the reads that brought a shared server's threads: an older page asked for before one may lack them. */
+  reread?: number;
   /** Live answers outside the query's kinds, for questions a page still being read brings. */
   answers?: HubEvent[];
 }
@@ -755,6 +769,11 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
     for (const [source, epoch] of sourceSynced ?? []) {
       if (previous?.get(source) === epoch) continue;
       for (const [key, entry] of cache.current) {
+        if (endedSources().has(source)) {
+          set(key, e => ({ ...e, events: e.events.filter(event => splitId(event.task_id)[0] !== source) }));
+          if (entry.live) count(key);
+          continue;
+        }
         if (!entry.live) continue;
         const notes = entry.events.filter(event => splitId(event.task_id)[0] === source && needsEventRefresh(event));
         request(key, async signal => {
@@ -765,6 +784,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
           let before: HubEvent | undefined, delay = 1000;
           let newest: HubEvent | undefined;
           for (;;) {
+            if (endedSources().has(source)) return newest;
             const page = await api.feedPage(NEWEST_FEED_PAGE, before, entry.q, signal, undefined, source).catch(() => null);
             if (!page?.complete) {
               await retryPause(delay, signal);
@@ -777,6 +797,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
             newest ??= page.events.at(-1);
             const boundary = shared && page.events.length >= NEWEST_FEED_PAGE ? oldest : undefined;
             set(key, e => ({ ...e, events: mergeEvents(e.events, visibleNoteEvents(page.events)),
+              ...(shared && { reread: (e.reread ?? 0) + 1 }),
               // Paging starts over from here; what is already loaded below stays.
               ...(boundary && (!e.olderCursor || compareEvents(boundary, e.olderCursor) > 0) && { olderCursor: boundary }),
               more: e.more || (!before && page.events.length >= NEWEST_FEED_PAGE) }));
@@ -899,6 +920,11 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
     set(key, (e) => ({ ...e, loading: true }));
     request(key, signal => api.feed(FEED_PAGE, before, cur.q, signal),
       (page) => {
+        if (cache.current.get(key)?.reread !== cur.reread) {
+          set(key, e => ({ ...e, loading: false }));
+          loadEarlier(id);
+          return;
+        }
         const saved = retained.current.get(id);
         if (saved && current.current.grouped.has(id)) for (const event of page) saved.add(event.id);
         set(key, e => ({ ...e, events: mergeEvents(e.events, visibleNoteEvents(page)), olderCursor: laterBoundary(e.olderCursor, cur.olderCursor, page[0] ?? e.olderCursor),

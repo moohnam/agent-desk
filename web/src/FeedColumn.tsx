@@ -5,7 +5,7 @@ import { memo, useEffect, useRef, useState, useSyncExternalStore, type CSSProper
 import { PostView } from './PostView.tsx';
 import { taskColor } from './task-colors.ts';
 import type { Approval, ColumnDef, PlacedPost, Post, Project, Question, TaskView } from './types.ts';
-import { visibleFeedGroups, filterLabel } from './layout.ts';
+import { visibleFeedGroups, columnTitle, filterLabel } from './layout.ts';
 import { SharedBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { ResizeHandle } from './handles.tsx';
 import { sharedSource, subscribeSources } from './federation.ts';
@@ -308,7 +308,8 @@ export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, pro
   const project = f.projectIds?.length === 1 && !def.note && !f.taskIds?.length && !f.kinds?.length && !f.statuses?.length && !f.query
     ? projects.get(f.projectIds[0]) : undefined;
   const key = single && `${single.project_name}#${single.seq}`;
-  const name = key && def.title.startsWith(key+' ') ? def.title.slice(key.length+1) : def.title;
+  const title = columnTitle(def, projects, tasks);
+  const name = key && title.startsWith(key+' ') ? title.slice(key.length+1) : title;
   const unit = def.byTask ? '작업' : '글';
   const size = total == null ? undefined : Math.max(total, loaded);
   const count = `불러온 ${unit} ${loaded}개` + (size == null ? '' : ` / 전체 ${size}개`);
@@ -319,16 +320,16 @@ export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, pro
           <span>{single.project_name}</span><span className="seq">#{single.seq}</span>
         </button>}
         {renaming ? (
-          <input className="input col-rename" defaultValue={def.title} aria-label="컬럼 이름" autoFocus
+          <input className="input col-rename" defaultValue={title} aria-label="컬럼 이름" autoFocus
             onFocus={(e) => e.currentTarget.select()}
             onKeyDown={(e) => {
               if (imeKey(e.nativeEvent)) return;
               if (e.key === 'Enter') e.currentTarget.blur();
-              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.currentTarget.value = def.title; e.currentTarget.blur(); }
+              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.currentTarget.value = title; e.currentTarget.blur(); }
             }}
-            onBlur={(e) => { const t = e.currentTarget.value.trim(); if (t && t !== def.title) onRename(t); onRenaming(false); }} />
+            onBlur={(e) => { const t = e.currentTarget.value.trim(); if (t && t !== title) onRename(t); onRenaming(false); }} />
         ) : (
-          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={name} /></h2>
+          <h2 title={`${title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={name} /></h2>
         )}
         {single && <>
           {single.shared && <SharedBadge />}

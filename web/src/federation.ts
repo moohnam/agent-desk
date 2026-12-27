@@ -98,6 +98,12 @@ export const getSources=()=>sources;
 export const getPeers=()=>peers;
 export const endedSources=()=>ended;
 export const sharedSource=(id:string)=>{const [source]=splitId(id);return source?sources.find(s=>s.id===source&&s.shared):undefined;};
+/** What stands for a thread that is not here. Access to a shared one may come back, so it is not called deleted. */
+export function missingTaskName(id:string,shared=false) {
+  const [source]=splitId(id),server=sharedSource(id);
+  if(server?.shared?.state==='loading')return '공유 스레드 확인 중';
+  return shared||server||ended.has(source)?'볼 수 없는 공유 스레드':'삭제된 작업';
+}
 /** A shared server answers only once everything readable is there. */
 export const readable=(s:Pick<Source,'shared'|'connected'>)=>!s.shared||s.connected===true||s.shared.state==='ready';
 export const subscribeSources=(fn:()=>void)=>{listeners.add(fn);return()=>{listeners.delete(fn);};};
@@ -117,13 +123,13 @@ function steady(shared:Source['shared']) {
 }
 /** Remembers which servers were shared, so one that is gone after a reload is noticed too. */
 function endMissing(next:Source[]) {
-  if(typeof localStorage==='undefined')return;
   const live=next.filter(s=>s.shared&&s.shared.state!=='denied').map(s=>s.id);
   let known:string[]=[];
-  try{const saved=JSON.parse(localStorage.getItem(SHARED_KEY)??'[]');if(Array.isArray(saved))known=saved.filter(id=>typeof id==='string');}catch{/* unreadable: start over */}
-  const gone=[...new Set([...ended,...known])].filter(id=>!live.includes(id));
+  const stored=typeof localStorage!=='undefined';
+  if(stored)try{const saved=JSON.parse(localStorage.getItem(SHARED_KEY)??'[]');if(Array.isArray(saved))known=saved.filter(id=>typeof id==='string');}catch{/* unreadable: start over */}
+  const gone=[...new Set([...ended,...known,...sources.filter(s=>s.shared).map(s=>s.id)])].filter(id=>!live.includes(id));
   if(gone.length!==ended.size||gone.some(id=>!ended.has(id))){ended=new Set(gone);queueMicrotask(()=>listeners.forEach(f=>f()));}
-  if(known.length!==live.length||known.some(id=>!live.includes(id)))try{localStorage.setItem(SHARED_KEY,JSON.stringify(live));}catch{/* private mode or full storage */}
+  if(stored&&(known.length!==live.length||known.some(id=>!live.includes(id))))try{localStorage.setItem(SHARED_KEY,JSON.stringify(live));}catch{/* private mode or full storage */}
 }
 let discovering:Promise<void>|undefined;
 let discoveredAt=0;

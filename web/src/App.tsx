@@ -68,7 +68,7 @@ import { useColumnFeeds, useHub, useTaskEvents } from './useHub.ts';
 import { SearchHead } from './Search.tsx';
 import { parseSearch, taskSearchQuery } from './search.ts';
 import { ORDERED, SORT_LABEL, VIEWS, VIEW_MAX, applyOrder, defaultColumn, viewColumns, viewColumnLimit, useView, type View, type ViewSort } from './views.ts';
-import { SEARCH, THREAD, firstPostBelow, isAllFilter, observeThreadSize } from './layout.ts';
+import { SEARCH, THREAD, columnTitle, firstPostBelow, isAllFilter, observeThreadSize, withoutSharedNames } from './layout.ts';
 import { NARROW, PHONE, isNarrow, useMedia } from './media.ts';
 import { FIXED_NOTE, onDeckKey, type DeckKeyContext } from './deckKeys.ts';
 import { Chip } from './badges.tsx';
@@ -504,6 +504,8 @@ export function App() {
   const models = useMemo(() => lookupModels(hub.events, threadEvents, ...[...feeds.values()].map((f) => f.events)),
     [hub.events, threadEvents, feeds, lookupModels]);
   const projectsById = useMemo(() => new Map(hub.projects.map((p) => [p.id, p])), [hub.projects]);
+  useEffect(() => setCustom(columns => withoutSharedNames(columns, projectsById, hub.tasks)), [custom, projectsById, hub.tasks]);
+  const titleOf = (def: ColumnDef) => columnTitle(def, projectsById, hub.tasks);
 
   // The newest post of a running task shows a "working" marker.
   const working = useMemo(() => {
@@ -1712,7 +1714,7 @@ export function App() {
     if (!col || col.channelId) return;
     if (editable) setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, byTask: !c.byTask } : c)));
     else setViewByTask((b) => ({ ...b, [colId]: !col.byTask }));
-    setToast(col.byTask ? `“${col.title}”: 글을 모두 봅니다.` : `“${col.title}”: 작업마다 최근 글 하나만 봅니다.`);
+    setToast(col.byTask ? `“${titleOf(col)}”: 글을 모두 봅니다.` : `“${titleOf(col)}”: 작업마다 최근 글 하나만 봅니다.`);
   };
   /**
    * "작업별 컬럼으로 나누기": a column per task shown in the column, right after it. Active tasks
@@ -1759,7 +1761,7 @@ export function App() {
       setCustom(custom.map((c) => (c.id === colId ? { ...c, filter: { ...c.filter, taskIds: [...col.filter.taskIds!, taskId] } } : c)));
     }
     setFocusCol(colId);
-    setToast(`“${col.title}” 컬럼에 추가했습니다.`);
+    setToast(`“${titleOf(col)}” 컬럼에 추가했습니다.`);
   };
   const deleteColumn = (id: string) => {
     if (id === SEARCH) { closeSearch(); return; }
@@ -2469,7 +2471,7 @@ export function App() {
           setMenu(null);setGrantListTask(threadTaskView.id);
         }:undefined} mobileThreadActions={phone && menu.colId === THREAD ? <>
           {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
-          <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>
+          {canCode && <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>}
         </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
           fixed={!editable} reorderable={reorderable}
           sort={editable || !reorderable ? undefined : typeof viewOrder[view] === 'string' ? viewOrder[view] as ViewSort : null}
@@ -2477,7 +2479,7 @@ export function App() {
           onSort={(k) => { sortColumns(k); setMenu(null); }}
           onRenameProject={menu.colId.startsWith('v:p:') && !projectsById.get(menu.colId.slice(4))?.shared ? () => { setRenamingProject(menu.colId.slice(4)); setMenu(null); } : undefined}
           onRename={menuDef >= 0 && editable ? () => { setRenaming(menu.colId); setMenu(null); } : undefined}
-          addTo={menu.colId === THREAD && threadTask ? custom.filter((c) => c.filter.taskIds?.length && !c.filter.taskIds.includes(threadTask)) : []}
+          addTo={menu.colId === THREAD && threadTask ? custom.filter((c) => c.filter.taskIds?.length && !c.filter.taskIds.includes(threadTask)).map((c) => ({ ...c, title: titleOf(c) })) : []}
           onAddTo={(colId) => { if (threadTask) addToColumn(colId, threadTask); setMenu(null); }}
           onPin={() => { if (threadTask) pinTask(threadTask); setMenu(null); }}
           onDetach={menu.colId === THREAD ? detachThread : undefined}
@@ -2515,7 +2517,7 @@ export function App() {
       {help && <Help onClose={() => setHelp(false)} />}
       {finder && (
         <ColumnFinder onClose={() => setFinder(false)}
-          items={finderColumns.map((c) => ({ id: c.id, title: c.title, sub: c.note, canOpenThread: !c.channelId && !c.note && c.filter.taskIds?.length === 1 && hub.tasks.has(c.filter.taskIds[0]) && !hub.gone.has(c.filter.taskIds[0]) }))}
+          items={finderColumns.map((c) => ({ id: c.id, title: titleOf(c), sub: c.note, canOpenThread: !c.channelId && !c.note && c.filter.taskIds?.length === 1 && hub.tasks.has(c.filter.taskIds[0]) && !hub.gone.has(c.filter.taskIds[0]) }))}
           onPick={(id, withThread) => {
             const column = finderColumns.find(c => c.id === id);
             const task = withThread && !column?.channelId && !column?.note && column?.filter.taskIds?.length === 1 ? column.filter.taskIds[0] : undefined;
