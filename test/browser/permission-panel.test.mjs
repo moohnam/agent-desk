@@ -229,6 +229,33 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   assert.equal(await page.$eval(dialog+' button.primary',el=>el.disabled),true);
   await page.type(dialog+' input[type=number]','90');
   assert.deepEqual(requestDecisions,[{allow:true}]);
+  // A picked date and time: an empty or past value blocks approval and says why, also when it passes while open.
+  const untilInput=dialog+' input[type=datetime-local]',approveUntil=dialog+' button.primary';
+  const setUntil=value=>page.$eval(untilInput,(el,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))},value);
+  const blocked=reason=>page.waitForFunction((dialog,reason)=>{const el=document.querySelector(dialog);return el.querySelector('button.primary').disabled&&!el.querySelector('time')&&el.querySelector('[role=status]')?.textContent.includes(reason)},{},dialog,reason);
+  await chooseSelect(page,dialog+' select','until');
+  await page.waitForSelector(approveUntil+':enabled');
+  assert.ok(Math.abs((await expiryTime())-Date.now()-3600000)<65000,'starts an hour ahead like the management dialog');
+  await setUntil('');await blocked('모두 입력');
+  await setUntil('2020-01-01T09:00');await blocked('지금보다 늦은');
+  const pickedUntil=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+3);d.setHours(18,30,0,0);return {value:new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16),at:d.getTime()}});
+  await setUntil(pickedUntil.value);await page.waitForSelector(approveUntil+':enabled');
+  assert.equal(await expiryTime(),pickedUntil.at);
+  if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:'tmp/shots/until-desktop.png'});
+  await page.evaluate(()=>{window.originalNow=Date.now;Date.now=()=>window.originalNow()+4*86400000});
+  await blocked('지금보다 늦은');
+  if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:'tmp/shots/until-desktop-past.png'});
+  await page.evaluate(()=>{Date.now=window.originalNow;delete window.originalNow});
+  await page.waitForSelector(approveUntil+':enabled');await page.click(approveUntil);await page.waitForSelector(dialog,{hidden:true});
+  const untilDecision=requestDecisions.pop();
+  assert.equal(untilDecision.requestGrantExpiresAt,pickedUntil.at,'the picked time is sent as it is');
+  assert.ok(untilDecision.requestGrantMinutes*60000>=pickedUntil.at-Date.now(),'the minutes never end before the picked time');
+  pushApproval({...inquiry,status:'allowed'});await page.waitForSelector('.queue-row',{hidden:true});
+  // The original choices still work on the next request.
+  inquiry.id='desk-recurring-2';pushApproval(inquiry);
+  await page.waitForSelector('.queue-row button[aria-label="일정 기간 전송 허용"]:enabled');
+  await page.click('.queue-row button[aria-label="일정 기간 전송 허용"]');await page.waitForSelector(dialog+' time');
+  await chooseSelect(page,dialog+' select','custom');await page.type(dialog+' input[type=number]','90');
   const displayedDeadline=await page.$eval(dialog,el=>{
    const end=Date.parse(el.querySelector('time').dateTime);el.querySelector('button.primary').click();return end;
   });
