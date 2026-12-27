@@ -3,10 +3,12 @@
 // Uses an empty home and fake logins. Other destinations go to a closed proxy port.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
+import {createServer as createSecureServer} from 'node:https';
+import {connect} from 'node:net';
 import {createHash} from 'node:crypto';
-import {chmodSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,readlinkSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -59,6 +61,8 @@ ${unset&&'unset '+unset}
 exec '${real[engine]}' ${engine==='codex'?`-c 'openai_base_url="${url}/v1"' -c 'chatgpt_base_url="${url}/backend-api"' -c analytics.enabled=false`:''} "$@"
 `);
   chmodSync(join(bin,engine),0o755);
+  // No Keychain entry, so Claude reads the login from a file and never this computer's own.
+  writeFileSync(join(bin,'security'),'#!/bin/sh\nexit 44\n',{mode:0o755});
   const saved={...process.env};
   for(const key of ['CODEX_HOME','CLAUDE_CONFIG_DIR','OPENAI_API_KEY','CLAUDE_CODE_OAUTH_TOKEN','DESK_CODEX_MODEL','DESK_CLAUDE_MODEL','PI_CODING_AGENT_DIR','PI_BIN'])delete process.env[key];
   Object.assign(process.env,{HOME:home,PATH:bin+':'+saved.PATH,ANTHROPIC_API_KEY:'fake'});
@@ -167,6 +171,155 @@ test(`Claude gets no tools, attached files or personal context and resumes${unse
   cut=0;
   assert.equal((await x.ask()).output,ACTION);
   clean(x);
+});
+
+/** A Claude that answers each request with ACTION. */
+const answers=({body},res)=>{
+  if(!body?.messages){res.writeHead(404,{'content-type':'application/json'});return res.end('{}');}
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  const send=(type,data)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
+  send('message_start',{message:{id:'m',type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,usage:{input_tokens:1,output_tokens:1}}});
+  send('content_block_start',{index:0,content_block:{type:'text',text:''}});
+  send('content_block_delta',{index:0,delta:{type:'text_delta',text:ACTION}});
+  send('content_block_stop',{index:0});
+  send('message_delta',{delta:{stop_reason:'end_turn'},usage:{output_tokens:1}});send('message_stop',{});res.end();
+};
+const EMAIL='member@example.invalid',PERSONAL=[EMAIL,'NAME-MARK','ORG-MARK','UUID-MARK'];
+/** Everything in a folder: path to content, a link to its target. */
+const contents=dir=>Object.fromEntries(readdirSync(dir,{recursive:true}).map(String).sort().flatMap(path=>{
+  const file=join(dir,path),at=lstatSync(file);
+  return at.isDirectory()?[]:[[path,at.isSymbolicLink()?'-> '+readlinkSync(file):readFileSync(file,'utf8')]];
+}));
+/**
+ * Claude signed in with a subscription, a login server and a keychain, all fake. A refresh token works once, as with
+ * the real server. `keychain`: logins are there, by the name of their entry, instead of in files.
+ */
+async function subscription(t,{keychain=false}={}){
+  const x=await setup(t,'claude',answers),tls=join(x.root,'tls'),entries=join(x.root,'keychain'),asked=[],reused=[];
+  for(const dir of [tls,entries])mkdirSync(dir);
+  const made=spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=desk-test','-keyout',join(tls,'key'),'-out',join(tls,'crt'),
+    '-addext','subjectAltName=DNS:api.anthropic.com,DNS:platform.claude.com,DNS:console.anthropic.com'],{encoding:'utf8'});
+  assert.equal(made.status,0,made.stderr);
+  let issued=0;
+  const spent=new Set();
+  // Stands in for the login server. Nothing leaves this computer.
+  const secure=createSecureServer({key:readFileSync(join(tls,'key')),cert:readFileSync(join(tls,'crt'))},(req,res)=>{
+    let raw='';
+    req.on('data',c=>{raw+=c;}).on('end',()=>{
+      const path=req.url.split('?')[0],reply=(status,value)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
+      if(path.endsWith('/oauth/profile')){
+        asked.push('profile');
+        return reply(200,{account:{uuid:'UUID-MARK',email:EMAIL,display_name:'NAME-MARK',full_name:'NAME-MARK',has_claude_max:true},organization:{uuid:'UUID-MARK',name:'ORG-MARK',organization_type:'claude_max'}});
+      }
+      if(!path.endsWith('/oauth/token'))return reply(404,{});
+      asked.push('token');
+      const token=(raw.startsWith('{')?JSON.parse(raw):Object.fromEntries(new URLSearchParams(raw))).refresh_token;
+      if(spent.has(token)){reused.push(token);return reply(400,{error:'invalid_grant',error_description:'Refresh token not found or invalid'});}
+      spent.add(token);
+      const n=++issued;
+      setTimeout(()=>reply(200,{token_type:'Bearer',access_token:'access-'+n,refresh_token:'refresh-'+n,expires_in:28800,scope:'user:inference user:profile',
+        account:{uuid:'UUID-MARK',email_address:EMAIL},organization:{uuid:'UUID-MARK',name:'ORG-MARK'}}),300);
+    });
+  });
+  const proxy=createServer((_,res)=>res.writeHead(502).end()).on('connect',(_,socket,head)=>{
+    const up=connect(secure.address().port,'127.0.0.1',()=>{socket.write('HTTP/1.1 200 OK\r\n\r\n');up.write(head);up.pipe(socket);socket.pipe(up);});
+    up.on('error',()=>socket.destroy());socket.on('error',()=>up.destroy());
+  });
+  for(const server of [secure,proxy])await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(()=>{for(const server of [secure,proxy]){server.closeAllConnections();server.close();}});
+  const bin=join(x.root,'bin','claude'),change=(from,to)=>{
+    const script=readFileSync(bin,'utf8');
+    assert.ok(script.match(from));
+    writeFileSync(bin,script.replace(from,to));
+  };
+  change('HTTPS_PROXY=http://127.0.0.1:1 ',`HTTPS_PROXY=http://127.0.0.1:${proxy.address().port} NODE_EXTRA_CA_CERTS='${join(tls,'crt')}' `);
+  delete process.env.ANTHROPIC_API_KEY;
+  if(keychain)writeFileSync(join(x.root,'bin','security'),`#!${process.execPath}
+const fs=require('fs'),dir='${entries}/';
+const run=args=>{
+  const of=name=>args[args.indexOf(name)+1],file=dir+encodeURIComponent(of('-s'));
+  fs.appendFileSync('${x.root}/keychain.log',args[0]+' '+of('-s')+'\\n');
+  if(args[0]==='find-generic-password'){if(!fs.existsSync(file))process.exit(44);process.stdout.write(fs.readFileSync(file,'utf8')+'\\n');}
+  else if(args[0]==='add-generic-password')fs.writeFileSync(file,args.includes('-X')?Buffer.from(of('-X'),'hex'):of('-w'));
+  else process.exit(args[0]==='show-keychain-info'?0:44);
+};
+const args=process.argv.slice(2);
+if(args[0]!=='-i')run(args);
+else for(const line of fs.readFileSync(0,'utf8').split('\\n').filter(Boolean))run([...line.matchAll(/"([^"]*)"|(\\S+)/g)].map(m=>m[1]??m[2]));
+`);
+  let signed=0;
+  return {...x,asked,reused,change,log:()=>readFileSync(join(x.root,'keychain.log'),'utf8').trim().split('\n'),entries,
+    login:(expiresAt)=>JSON.stringify({claudeAiOauth:{accessToken:'signed-in',refreshToken:'first-'+ ++signed,expiresAt,scopes:['user:inference','user:profile'],subscriptionType:'max',rateLimitTier:'x'}}),
+    unseen(){clean(x);for(const mark of PERSONAL)assert.equal(JSON.stringify(x.requests).includes(mark),false,mark);}};
+}
+const LIVE=()=>Date.now()+3600_000,EXPIRED=()=>Date.now()-1000;
+const profile={oauthAccount:{accountUuid:'UUID-MARK',emailAddress:EMAIL,organizationName:'ORG-MARK',displayName:'NAME-MARK'}};
+
+test('Claude gets no account email, also while it renews the login, and leaves the personal folder alone',{skip:!real.claude&&'claude not installed',timeout:90_000},async t=>{
+  const x=await subscription(t),personal=JSON.stringify(profile);
+  x.put('home/.claude.json',personal);
+  x.put('home/.claude/.credentials.json',x.login(LIVE()));
+  const {native}=await x.ask();
+  x.unseen();
+  x.put('home/.claude/.credentials.json',x.login(EXPIRED()));
+  const before=contents(join(x.home,'.claude'));
+  await x.ask(native);
+  x.unseen();
+  assert.equal(x.requests.length,2);
+  assert.deepEqual(new Set(x.asked),new Set(['token','profile']),'the login was renewed and its profile was read');
+  const {['.credentials.json']:login,...rest}=contents(join(x.home,'.claude')),{['.credentials.json']:_,...kept}=before;
+  assert.deepEqual(JSON.parse(login).claudeAiOauth.accessToken,'access-1','the renewed login is the personal one');
+  assert.deepEqual(rest,kept,'nothing but the login changes');
+  assert.equal(readFileSync(join(x.home,'.claude.json'),'utf8'),personal);
+  // A Claude that reads the profile anyway, or keeps it in another form: its answer is not used.
+  const bad=async(text,after=false)=>{
+    const script=readFileSync(join(x.root,'bin','claude'),'utf8');
+    x.change(/^exec (.*)$/m,after?`$1\nprintf %s '${text}' > "$CLAUDE_CONFIG_DIR/.claude.json"`:`printf %s '${text}' > "$CLAUDE_CONFIG_DIR/.claude.json"\nexec $1`);
+    await assert.rejects(x.ask(),e=>/이메일을 모델에 전달했을 수 있어/.test(e.message)&&!PERSONAL.some(mark=>e.message.includes(mark)));
+    writeFileSync(join(x.root,'bin','claude'),script);
+  };
+  await bad(personal);
+  assert.match(JSON.stringify(x.requests.at(-1)),/member@example/,'the checks above would notice');
+  for(const text of ['{}','broken',JSON.stringify({account:{email:EMAIL}}),JSON.stringify({oauthAccount:{email:EMAIL}})])await bad(text,true);
+  // Without its own folder it does not run at all, least of all in the personal one.
+  const count=x.requests.length,home=join(x.root,'link','claude');
+  rmSync(home,{recursive:true});writeFileSync(home,'');
+  await assert.rejects(x.ask(),/전용 폴더를 준비하지 못했습니다/);
+  assert.equal(x.requests.length,count);
+});
+
+test('Claude started by the user and for a shared request renew one login at the same time without losing it',{skip:!real.claude&&'claude not installed',timeout:90_000},async t=>{
+  const x=await subscription(t),file='home/.claude/.credentials.json';
+  const own=()=>new Promise(done=>{
+    const child=spawn('claude',['-p','--output-format','json','mine'],{cwd:x.home,env:{...process.env},stdio:['ignore','pipe','ignore']});
+    let out='';child.stdout.on('data',c=>{out+=c;});child.on('close',code=>done([code,out.includes(session)]));
+    const session='"is_error":false';
+  });
+  for(let round=1;round<=4;round++){
+    x.put(file,x.login(EXPIRED()));
+    const [mine,...shared]=await Promise.all([own(),x.ask(),x.ask()]);
+    assert.deepEqual(mine,[0,true]);
+    assert.deepEqual(shared.map(r=>r.output),[ACTION,ACTION]);
+    assert.deepEqual(x.reused,[],'no refresh token is used twice');
+    assert.equal(x.asked.filter(a=>a==='token').length,round,'one renewal serves all');
+    assert.equal(JSON.parse(readFileSync(join(x.root,file),'utf8')).claudeAiOauth.refreshToken,'refresh-'+round);
+  }
+});
+
+test('Claude uses only the login it was given, and a version that does not know where that is stops',{skip:(!real.claude||process.platform!=='darwin')&&'needs claude and a keychain',timeout:90_000},async t=>{
+  const x=await subscription(t,{keychain:true}),name='Claude Code-credentials';
+  writeFileSync(join(x.entries,encodeURIComponent(name)),x.login(EXPIRED()));
+  await x.ask();
+  x.unseen();
+  assert.equal(JSON.parse(readFileSync(join(x.entries,encodeURIComponent(name)),'utf8')).claudeAiOauth.refreshToken,'refresh-1');
+  assert.deepEqual(new Set(x.log().filter(line=>/find|add/.test(line)).map(line=>line.replace(/^\S+ /,''))).has(name),true);
+  const count=x.requests.length;
+  // As an earlier version would: the variable is not there for it.
+  x.change(/^exec /m,'unset CLAUDE_SECURESTORAGE_CONFIG_DIR\nexec ');
+  rmSync(join(x.root,'keychain.log'));
+  await assert.rejects(x.ask(),/Claude 실행에 실패/);
+  assert.equal(x.requests.length,count,'nothing was sent');
+  assert.equal(x.log().some(line=>line.endsWith(' '+name)),false,'the other login was not even read');
 });
 
 test('Claude going on by itself completes only when nothing it said is missing',{skip:!real.claude&&'claude not installed',timeout:110_000},async t=>{

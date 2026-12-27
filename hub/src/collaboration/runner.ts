@@ -1,9 +1,9 @@
 import {execFile,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync,lstatSync,mkdirSync,readlinkSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,lstatSync,mkdirSync,readFileSync,readlinkSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
-import {promisify} from 'node:util';
+import {isDeepStrictEqual,promisify} from 'node:util';
 import type {DatabaseSync} from 'node:sqlite';
 import {atomic} from './queue.ts';
 import {HttpError} from '../errors.ts';
@@ -102,6 +102,38 @@ async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal,mod
   return {env:isolated,login,args:['-c','model_catalog_json='+JSON.stringify(file)]};
 }
 
+/**
+ * A Claude home that shares only the login with the personal one, so sessions and settings stay apart.
+ * Claude tells the model the email address of a signed-in account, and no option stops that. It takes the
+ * address from the profile in this folder, and reads a new one only when this one looks old or incomplete.
+ */
+function claudeHome(cwd:string,env:NodeJS.ProcessEnv){
+  const home=join(dirname(cwd),'claude'),file=join(home,'.claude.json');
+  const empty={billingType:null,accountCreatedAt:null,subscriptionCreatedAt:null,ccOnboardingFlags:{}};
+  const read=()=>{try{return JSON.parse(readFileSync(file,'utf8'));}catch{/* missing or broken */}};
+  try{
+    mkdirSync(home,{recursive:true,mode:0o700});
+    const temp=file+'.'+randomUUID();
+    writeFileSync(temp,JSON.stringify({...read(),oauthAccount:{...empty,profileFetchedAt:Date.now()}}),{mode:0o600});
+    renameSync(temp,file);
+  }catch{
+    throw new LocalProblem(`공유 요청용 Claude 전용 폴더를 준비하지 못했습니다. 폴더의 권한과 저장 공간을 확인하세요: ${home}`);
+  }
+  return {
+    // Empty names the login of a Claude started without a folder of its own.
+    env:{...env,CLAUDE_CONFIG_DIR:home,CLAUDE_SECURESTORAGE_CONFIG_DIR:env.CLAUDE_CONFIG_DIR??''},
+    /**
+     * Another version may read the profile anyway, or keep it elsewhere. The model may have seen the address
+     * then, so its answer is not used. Only the profile exactly as written above counts as not read.
+     */
+    check(){
+      const {profileFetchedAt,...profile}=read()?.oauthAccount??{};
+      if(typeof profileFetchedAt!=='number'||!isDeepStrictEqual(profile,empty))
+        throw new LocalProblem('Claude가 계정 이메일을 모델에 전달했을 수 있어 답을 공개하지 않았습니다. Agent Desk가 이 Claude 버전을 지원하는지 확인하세요.');
+    },
+  };
+}
+
 export const escapeSigils=(input:string)=>input.replace(/[@$]/g,c=>c==='@'?'\\u0040':'\\u0024');
 // Goes through escapeSigils too, so it names the characters instead of showing them.
 const SIGIL_NOTE='입력에서 \\u0040은 골뱅이(at sign), \\u0024는 달러 기호(dollar sign) 문자입니다. 입력 JSON을 해석한 값이 원문이며, 역슬래시가 두 개인 표기는 원문에 있던 것이니 그대로 두세요. 답변, 파일 내용, 명령에는 원문의 문자를 쓰세요.';
@@ -116,7 +148,7 @@ export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({})):Ru
     let env:NodeJS.ProcessEnv={};
     for(const key of ['HOME','PATH','USER','LANG','LC_ALL','SHELL','TMPDIR','CODEX_HOME','CLAUDE_CONFIG_DIR','OPENAI_API_KEY','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_TOKEN'])
       if(process.env[key])env[key]=process.env[key];
-    let args:string[],login:string|undefined,folder=cwd,cleanup=()=>{};
+    let args:string[],login:string|undefined,folder=cwd,cleanup=()=>{},check=()=>{};
     if(engine==='codex'){
       const isolated=await codexHome(cwd,env,signal,model);
       ({env,login}=isolated);
@@ -126,6 +158,7 @@ export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({})):Ru
       const isolated=await piRun(cwd,native,choice,env).catch(e=>{throw new LocalProblem(`Pi를 실행하지 못했습니다. ${(e as Error).message}`);});
       ({env,args,cwd:folder,cleanup}=isolated);
     }else{
+      ({env,check}=claudeHome(cwd,env));
       // Claude adds context from this computer even with no tools.
       for(const name of ['ATTACHMENTS','GIT_INSTRUCTIONS','AUTO_MEMORY','ENVIRONMENT_INFO'])env['CLAUDE_CODE_DISABLE_'+name]='1';
       // Verbose lists every message, which is how claudeCut finds an answer in pieces.
@@ -134,7 +167,11 @@ export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({})):Ru
     }
     // CLIs give @ and $ a meaning of their own. Everything members or the server
     // supply is JSON, where the escaped form is the same value.
-    try{return await run(engine,args,folder,env,native,escapeSigils(input),signal);}
+    try{
+      const result=await run(engine,args,folder,env,native,escapeSigils(input),signal);
+      check();
+      return result;
+    }
     catch(e){
       if(login&&!existsSync(login))
         throw new LocalProblem('Codex 로그인 파일이 없습니다. 키체인에 저장한 로그인은 공유 요청에 쓸 수 없으니 파일에 저장하는 방식으로 로그인하세요.');
@@ -323,14 +360,15 @@ export class PersonalRunner {
   }
   private async execute(row:Pending){
     const {seq,thread,project,engine}=row;
-    // 2: sessions started before the model was isolated may hold personal
-    // context, so those threads start over from the public history.
+    // Sessions started before the model was isolated (2), or before Claude had a
+    // home of its own (3), may hold personal context, so those threads start
+    // over from the public history.
     // Resuming keeps the model of the last run, and Codex also its effort, when
     // the next request names none. So each choice has its own session, which
     // reads what it missed from the public history.
     const choice=engine==='pi'?this.localChoice(row.key??''):{model:row.model??undefined,effort:row.effort??undefined};
     const own=choice?.model?{model:choice.model}:engine==='codex'&&choice?.effort?{effort:choice.effort}:undefined;
-    const key=JSON.stringify([project,thread,engine,2,...(own?[own]:[])]);
+    const key=JSON.stringify([project,thread,engine,engine==='claude'?3:2,...(own?[own]:[])]);
     // Keep ownership through the finish response, which carries the session
     // cursor. Another process may already see the next turn on the server.
     const saved=atomic(this.db,()=>{
