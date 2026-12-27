@@ -13,7 +13,7 @@ let browser;
 before(async () => { browser = await puppeteer.launch({ timeout: 45000, executablePath: process.env.CHROME_BIN ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome'), headless: true, pipe: true, args: process.platform === 'linux' ? ['--no-sandbox'] : [] }); }, { timeout: 60000 });
 after(() => browser?.close());
 
-async function fixture({ feedSize = 40, width = 390 } = {}) {
+async function fixture({ feedSize = 40, width = 390, height = 844, pc } = {}) {
   const data = interactionData(feedSize, 'short'), dist = resolve(import.meta.dirname, '../../web/dist'), streams = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -40,12 +40,12 @@ async function fixture({ feedSize = 40, width = 390 } = {}) {
   try {
     context = await browser.createBrowserContext();
     const page = await context.newPage(); page.setDefaultTimeout(7000);
-    await page.setViewport({ width, height: 844, hasTouch: true, isMobile: true });
+    await page.setViewport(pc ? { width: 1400, height } : { width, height, hasTouch: true, isMobile: true });
     await page.evaluateOnNewDocument(columns => {
       if (!localStorage.getItem('agent-desk.columns.v2')) localStorage.setItem('agent-desk.columns.v2', columns);
-    }, JSON.stringify(PC_COLUMNS));
+    }, JSON.stringify(pc ?? PC_COLUMNS));
     await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('[data-col="phone"] .post');
+    await page.waitForSelector(`[data-col="${pc?.[0].id ?? 'phone'}"] .post`);
     const push = () => { for (const message of data.next()) for (const s of streams) s.write(`data: ${JSON.stringify({ source: '', message })}\n\n`); };
     return { page, push, close: async () => { try { await context.close(); } finally { await stop(); } } };
   } catch (error) { await context?.close(); await stop(); throw error; }
@@ -157,5 +157,74 @@ test('the phone menu fits narrow screens and leaves the PC columns alone', { tim
     // Search on a phone has its own header, without the menu.
     await page.tap('[aria-label="검색 열기"]'); await page.waitForSelector('.search-float input');
     assert.equal(await page.$('.search-float .phone-feed-action'), null);
+  } finally { await f.close(); }
+});
+
+/** Swipes up on the phone's feed, as a finger does. */
+async function swipe(page) {
+  const touch = await page.touchscreen.touchStart(180, 480);
+  for (let y = 440; y >= 120; y -= 40) await touch.move(180, y);
+  await touch.end(); await new Promise(r => setTimeout(r, 250));
+}
+const top = (page, col) => page.$eval(`[data-col="${col}"] .feed`, e => e.scrollTop);
+const drawn = (page, col) => page.$$eval(`[data-col="${col}"] .post`, n => n.length);
+const settle = () => new Promise(r => setTimeout(r, 400));
+
+test('grouping a phone feed read far down starts at its top, and older tasks still load', { timeout: 40000 }, async () => {
+  const f = await fixture({ height: 600 });
+  try {
+    const { page } = f;
+    for (let i = 0; i < 6; i++) await swipe(page);
+    assert.ok(await top(page, 'phone') > 1000);
+    await toggle(page); await count(page, '10'); await settle();
+    assert.equal(await top(page, 'phone'), 0);
+    assert.equal(await cards(page), 5);
+    for (let i = 0; i < 4; i++) await swipe(page);
+    assert.equal(await cards(page), 10, 'swiping down loads the older tasks');
+    await toggle(page); await count(page, '400'); await settle();
+    assert.equal(await top(page, 'phone'), 0);
+  } finally { await f.close(); }
+});
+
+for (const by of ['wheel', 'keyboard']) test(`grouping a PC column read far down starts at its top, and older tasks load by ${by}`, { timeout: 40000 }, async () => {
+  const f = await fixture({ height: 600, pc: [{ id: 'mine', title: '내 컬럼', filter: {} }, { id: 'other', title: '둘째', filter: {} }] });
+  try {
+    const { page } = f;
+    const wheel = async (col, n) => {
+      const r = await box(page, `[data-col="${col}"] .feed`); await page.mouse.move(r.left + 100, r.top + 200);
+      for (let i = 0; i < n; i++) { await page.mouse.wheel({ deltaY: 400 }); await new Promise(r => setTimeout(r, 120)); }
+    };
+    const selected = () => page.$$eval('[data-col="mine"] .post.selected', n => n.map(e => [Number(e.dataset.post), e.getBoundingClientRect().top >= e.closest('.feed').getBoundingClientRect().top, e.getBoundingClientRect().top < innerHeight]));
+    const newest = () => page.$eval('[data-col="mine"] .post', e => Number(e.dataset.post));
+    await wheel('other', 4); await settle();
+    const other = await top(page, 'other');
+    assert.ok(other > 500);
+    if (by === 'wheel') await wheel('mine', 6);
+    await page.keyboard.type('gg');
+    for (let i = 0; i < 12; i++) await page.keyboard.press('j');
+    await settle();
+    assert.ok(await top(page, 'mine') > 300);
+
+    await page.keyboard.press('v');
+    await page.waitForFunction(() => document.querySelector('[data-col="mine"] .count')?.textContent.endsWith('10')); await settle();
+    assert.equal(await top(page, 'mine'), 0);
+    assert.equal(await drawn(page, 'mine'), 5);
+    assert.deepEqual(await selected(), [[await newest(), true, true]], 'the selection is the top card, in view');
+    assert.equal(await page.$eval('.column.focused', e => e.dataset.col), 'mine');
+    assert.equal(await top(page, 'other'), other, 'other columns stay');
+
+    if (by === 'wheel') await wheel('mine', 4);
+    else for (let i = 0; i < 12; i++) { await page.keyboard.press('j'); await new Promise(r => setTimeout(r, 100)); }
+    assert.equal(await drawn(page, 'mine'), 10);
+
+    // The other way: back to every post.
+    await page.keyboard.type('gg'); await settle(); await page.keyboard.press('j'); await settle();
+    const [[second]] = await selected();
+    assert.notEqual(second, await newest());
+    await page.keyboard.press('v');
+    await page.waitForFunction(() => document.querySelector('[data-col="mine"] .count')?.textContent.endsWith('400')); await settle();
+    assert.equal(await top(page, 'mine'), 0);
+    assert.deepEqual(await selected(), [[await newest(), true, true]], 'its own card is now far below, so the top one is selected');
+    assert.equal(await top(page, 'other'), other);
   } finally { await f.close(); }
 });

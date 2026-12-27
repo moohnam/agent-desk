@@ -882,6 +882,18 @@ export function App() {
     deckRef.current?.scrollTo({ left: 0 });
     for (const f of deckRef.current?.querySelectorAll<HTMLElement>('section[data-col] .feed') ?? []) f.scrollTop = 0;
   }, [view]);
+  // Grouping makes a column start again at its top: a shorter list would leave it at its very bottom,
+  // where nothing scrolls further to load older tasks. A selection no longer in view goes to the top too.
+  const regrouped = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const colId = regrouped.current;
+    if (!colId) return;
+    regrouped.current = null;
+    const feed = document.querySelector(`section[data-col="${colId}"] .feed`);
+    if (feed) feed.scrollTop = 0;
+    const first = deck.find((c) => c.id === colId)?.posts[0], id = selection[colId];
+    if (first && id != null && !postInView(colId, id)) select(colId, first.id);
+  }, [deck]);
   // Keep the selected post (or column) visible. Coming into a column whose post selected last is out
   // of view (scrolled away from, or pushed down by new posts), the post at the top of its view is
   // selected instead: the feed stays where the user left it.
@@ -1702,6 +1714,7 @@ export function App() {
     if (!col || col.channelId) return;
     if (editable && !onPhone) setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, byTask: !c.byTask } : c)));
     else setViewByTask((b) => ({ ...b, [colId]: !col.byTask }));
+    regrouped.current = colId;
     setToast(col.byTask ? `“${col.title}”: 글을 모두 봅니다.` : `“${col.title}”: 작업마다 최근 글 하나만 봅니다.`);
   };
   /**
