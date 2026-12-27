@@ -327,6 +327,7 @@ async function capturePreview(cache:DocumentPreviews,url:string,path=url.split('
   const chunks:Buffer[]=[];let headers:Record<string,string|number>={};
   const response=Object.assign(new Writable({write(chunk,_encoding,callback){chunks.push(Buffer.from(chunk));callback();}}),{
    writeHead(status:number,value:Record<string,string|number>){assert.equal(status,200);headers=value;},
+   setTimeout(){},
   });
   await cache.serve(url.split('/')[2],path,response as unknown as ServerResponse,'http://preview.invalid');
   await finished(response);

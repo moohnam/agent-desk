@@ -116,7 +116,7 @@ $('send').onclick = async () => {
 </script></body></html>`;
 
 /** `uploadsDir`: where files sent from other devices (a phone) are saved. */
-export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
+export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService; receiverIdleMs?: number } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
   const collaboration=new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'));
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
@@ -560,7 +560,9 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           res.writeHead(200, {'content-type':'application/octet-stream','cache-control':'no-store',
             'content-disposition':"attachment; filename*=UTF-8''" + encodeURIComponent(decodeURIComponent(name)).replace(/'/g,'%27'),
             'x-content-type-options':'nosniff','content-length':length});
-          await sendStream(chunks, res);
+          // Long transfers end with the device's access, as its other open connections do.
+          if (client.kind === 'device' && !res.destroyed) res.on('close', access.connect(client.device.id, ipOf(req), () => res.destroy()));
+          await sendStream(chunks, res, options.receiverIdleMs);
           return '';
         }, approved);
         return;
@@ -929,7 +931,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       }
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
-      if (status === 500) console.error(err);
+      if (status === 500 || res.headersSent) console.error(err);
       // A file already being sent cannot turn into an error reply; cut it short instead.
       if (res.headersSent) return void res.destroy();
       send(res, status, { error: err instanceof Error ? err.message : String(err), ...(err instanceof DocumentPermissionError?{code:err.code,path:err.path}:{}) });

@@ -1,12 +1,13 @@
 import { DocumentPreviews } from '../../hub/src/document-previews.ts';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, truncateSync, symlinkSync, existsSync, statSync, utimesSync, realpathSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createServer, request, type Server, type ServerResponse } from 'node:http';
+import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { SharedRuntime } from '../../hub/src/runner/shared-runtime.ts';
 import { Store } from '../../hub/src/db.ts';
 import { Hub } from '../../hub/src/hub.ts';
@@ -17,6 +18,7 @@ import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
 import { ENGINES } from '../../shared/compose.ts';
 import type { StartOptions } from '../../hub/src/runner/engine.ts';
+import type { HttpError } from '../../hub/src/errors.ts';
 import { TemporaryFiles } from '../../hub/src/shared-files.ts';
 import type { LinkTarget } from '../../hub/src/open.ts';
 
@@ -356,6 +358,60 @@ test('shared file request times out on headers and honors cancellation',async()=
   await assert.rejects(links.fetchFile(link.id,'task','file.txt'),(e:any)=>e.status===504);
   assert.ok(Date.now()-started>=2500);
  } finally {await links.close();store.database.close();await stop(server);rmSync(dir,{recursive:true,force:true});}
+});
+
+/** A gateway whose linked runner answers file requests with `send`. */
+async function fileRunner(t:TestContext,send:(res:ServerResponse)=>void,receiverIdleMs?:number) {
+ const dir=mkdtempSync(join(tmpdir(),'desk-file-idle-'));
+ const source=createServer((req,res)=>{
+  if(req.url==='/v1/identity'){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({version:1,workspace_id:'idle-workspace',capabilities:{file_preview:1}}));return;}
+  if(req.url?.startsWith('/v1/file?'))send(res);else res.writeHead(404).end();
+ });
+ const sourceUrl=await listen(source),store=new Store(join(dir,'gateway.db')),links=new WorkspaceLinks(store);
+ const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:()=>({connected:false,id:null,engines:new Set(),has:()=>false,handle:()=>{}})});
+ const server=createHttpServer(hub,new Access(join(dir,'token'),4317),join(dir,'uploads'),{workspaces:links,receiverIdleMs}),url=await listen(server);
+ t.after(async()=>{await stop(server);await links.close();hub.dispose();store.database.close();await stop(source);rmSync(dir,{recursive:true,force:true});});
+ const link=await links.attach({name:'runner',url:sourceUrl,token:'x'.repeat(32)});
+ links.fileIdleMs=150;
+ return {links,id:link.id,download:url+'/api/file-download?'+new URLSearchParams({source:link.id,task_id:'t',href:'big.pdf'})};
+}
+const fileHead=(res:ServerResponse,size:number)=>res.writeHead(200,{'content-type':'application/octet-stream','content-length':size,'x-desk-filename':'big.pdf','x-desk-reveal':'0'});
+
+test('a file that keeps arriving is received whole, however long it takes',async t=>{
+ const f=await fileRunner(t,res=>{
+  fileHead(res,10);let sent=0;const timer=setInterval(()=>{if(++sent===10){clearInterval(timer);res.end('x');}else res.write('x');},50);res.on('close',()=>clearInterval(timer));
+ });
+ const started=Date.now();
+ const [downloaded,previewed,opened]=await Promise.all([fetch(f.download).then(r=>r.text()),
+  f.links.previewFile(f.id,'t','big.pdf',undefined,r=>r.text()),f.links.fetchFile(f.id,'t','big.pdf')]);
+ assert.deepEqual([downloaded,previewed,readFileSync((opened as {path:string}).path,'utf8')],Array(3).fill('x'.repeat(10)));
+ assert.ok(Date.now()-started>3*150);
+});
+
+test('a file whose source stops sending ends with an error, and its connection closes',async t=>{
+ let open=0;
+ const f=await fileRunner(t,res=>{open++;res.on('close',()=>open--);fileHead(res,10);res.write('x');}),errors=t.mock.method(console,'error',()=>{});
+ const stopped=(e:any)=>e.status===504;
+ await Promise.all([assert.rejects(f.links.previewFile(f.id,'t','big.pdf',undefined,r=>r.text()),stopped),assert.rejects(f.links.fetchFile(f.id,'t','big.pdf'),stopped),
+  assert.rejects(fetch(f.download).then(r=>r.text()))]);
+ await wait(()=>open===0&&errors.mock.callCount()===1);
+ assert.equal((errors.mock.calls[0].arguments[0] as HttpError).status,504,'a download cut short is logged');
+});
+
+test('a slow browser does not make the source look stopped, but one that takes nothing is let go',async t=>{
+ const size=20_000_000;let open=0;
+ const send=(res:ServerResponse)=>{open++;res.on('close',()=>open--);fileHead(res,size);res.end(Buffer.alloc(size,1));};
+ const pause=async(url:string,ms:number)=>{
+  const client=request(url,{agent:false});client.end();const [response]=await once(client,'response') as [IncomingMessage];
+  let received=0;response.on('data',(chunk:Buffer)=>{received+=chunk.length;});await once(response,'data');response.pause();
+  const closed=new Promise<number>(resolve=>{response.on('error',()=>{});response.once('close',()=>resolve(received));});
+  await delay(ms);const during=open;response.resume();return {during,received:await closed};
+ };
+ const patient=await fileRunner(t,send,5000);
+ assert.deepEqual(await pause(patient.download,600),{during:1,received:size});
+ const strict=await fileRunner(t,send,300);
+ const left=await pause(strict.download,1500);
+ assert.equal(left.during,0,'its source is let go while it is still connected');assert.ok(left.received<size);
 });
 
 // Exercise each engine's hub/journal contract without a model call. CLI protocols are tested separately.

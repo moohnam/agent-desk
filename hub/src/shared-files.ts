@@ -109,11 +109,37 @@ async function workspaceFileLocation(hub: Hub, taskId: string, href: string, bas
 /**
  * Sends a stream as the rest of a response. The client may leave at any moment, which only ends its
  * request: nothing is opened for one already gone, and an open source is closed. Read errors still throw.
+ * A client that takes nothing for `idleMs` counts as gone; 0 waits for as long as it stays connected.
  */
-export async function sendStream(open: () => Readable | AsyncIterable<Uint8Array>, res: ServerResponse) {
+export async function sendStream(open: () => Readable | AsyncIterable<Uint8Array>, res: ServerResponse, idleMs = 120_000) {
   if (res.destroyed) return;
+  if (idleMs) res.setTimeout(idleMs, () => res.destroy());
   try { await pipeline(open(), res); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error; }
+}
+
+/**
+ * A file response whose body fails once its source sends nothing for `idleMs`. Only waiting on the source
+ * counts: a receiver that is slow to take what already arrived does not make the source look stalled.
+ */
+export function idleLimited(response: Response, idleMs: number): Response {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  return new Response(new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const timer = setTimeout(() => {
+        controller.error(new HttpError(504, '파일을 보내는 쪽이 응답하지 않아 전송을 중단했습니다'));
+        void reader.cancel().catch(() => {});
+      }, idleMs);
+      try {
+        const part = await reader.read();
+        // After the limit the stream has already failed; its end or last piece no longer counts.
+        if (controller.desiredSize === null) return;
+        if (part.done) controller.close(); else controller.enqueue(part.value);
+      } finally { clearTimeout(timer); }
+    },
+    cancel: reason => reader.cancel(reason),
+  }, { highWaterMark: 0 }), { status: response.status, headers: response.headers });
 }
 
 /** Metadata only, with the same document boundary as preview reads; never return a temporary copy. */
@@ -157,7 +183,7 @@ export async function sendWorkspaceFile(hub: Hub, taskId: string, href: string, 
       'x-desk-reveal': target.reveal || (stat.mode & 0o111) !== 0 ? '1' : '0',
     });
     if (stat.size === 0) res.end();
-    else await sendStream(() => file.createReadStream({ autoClose: true, end: stat.size - 1 }), res);
+    else await sendStream(() => file.createReadStream({ autoClose: true, end: stat.size - 1 }), res, 0); // The hub reads on only as its own client does, and ends the request itself.
   } finally { await file.close().catch(() => {}); }
 }
 
