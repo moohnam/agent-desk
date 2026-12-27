@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {connectorTags,connectorInputScopes} from '../../shared/connector-tags.ts';
+import {connectorTags,connectorInputScopes,validatePromptInput} from '../../shared/connector-tags.ts';
 import {parseCompose,RESERVED_TAGS} from '../../shared/compose.ts';
 
 test('explicit service tags preserve readable service names and leading project routing',()=>{
@@ -49,7 +49,7 @@ test('explicit new lines and prices are not Markdown continuations',()=>{
  assert.deepEqual(connectorTags('> 인용한 내용\n#jira').scopes,['jira']);
  assert.deepEqual(connectorTags('$$\n#slack\n$$').scopes,['slack']);
  for(const [text,scopes] of [['@w - #slack 요약',['slack']],['@w 1. #jira 정리',['jira']],['@w > #slack 요약',['slack']]] as const) {
-  assert.deepEqual(connectorInputScopes('POST','/compose',{text}),scopes);
+  for(const path of ['/compose','/compose/new'])assert.deepEqual(connectorInputScopes('POST',path,{text}),scopes);
   assert.equal(parseCompose(text).body.includes('Slack')||parseCompose(text).body.includes('Jira'),scopes.length>0);
  }
 });
@@ -63,4 +63,10 @@ test('code masking allows service tags in subsequent quotes and lists',()=>{
 
 test('quoted-looking fence text inside code never grants a service',()=>{
  for(const prefix of ['> ','- '])assert.deepEqual(connectorTags('```\n'+prefix+'```\n#slack\n```').scopes,[]);
+});
+
+
+test('fresh compose validates original input before connector processing',()=>{
+ assert.throws(()=>validatePromptInput('POST','/compose/new',{text:'x'.repeat(65537)}));
+ assert.deepEqual(connectorInputScopes('POST','/compose/new',{text:'@demo #slack 요약'}),['slack']);
 });
