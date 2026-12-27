@@ -370,7 +370,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const target = new URL(url);
         target.pathname = '/' + parts.slice(3).join('/');
         const reply = req.method === 'GET' ? sharedWorkspace.api('GET', target)
-          : await sharedWorkspace.act(req.method ?? '', target, await readJson(req));
+          : await sharedWorkspace.act(req.method ?? '', target, await readJson(req), req.headers['x-desk-operation-id']);
         return send(res, reply.status, reply.body);
       }
       // `shared=1` only says the page can show shared threads; who may see them is decided here.

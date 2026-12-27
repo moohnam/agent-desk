@@ -125,7 +125,7 @@ export function requestText(input:string) {
 
 export interface SharedPerson { id:string; name:string }
 /** What a shared record adds to the payload of a desk event. */
-export interface SharedEventInfo {
+export interface SharedEventInfo extends ModelChoice {
   /** The request this record belongs to. */
   seq:number;
   /** Its present name is in the task's `members`; someone missing there has left. */
@@ -148,6 +148,20 @@ export interface SharedApprovalInput {
   content?:string;
   shared:{seq:number;server:string};
 }
+/** A request to a shared thread. The hub reads `text` with `readSharedRequest`, as the page did to show it. */
+export interface SharedMessageInput extends ModelChoice {
+  text:string;
+  engine:CollaborationEngine;
+  /** The choice beside the send button, and the `write_epoch` it was made in. */
+  write?:boolean;
+  write_epoch?:number;
+}
+/** The first request of a new thread; every member can read it unless `visibility` says otherwise. */
+export interface SharedThreadInput extends SharedMessageInput {
+  project_id:string;
+  visibility?:ThreadVisibility;
+  users?:string[];
+}
 /** What a shared thread adds to a desk task. Pages offer only what `actions` lists. */
 export interface SharedTaskInfo {
   role:MemberRole;
@@ -157,10 +171,12 @@ export interface SharedTaskInfo {
   members:SharedPerson[];
   access?:{visibility:ThreadVisibility;users:SharedPerson[];creator:SharedPerson};
   /** Requests running or waiting, in the order they run. */
-  requests:(Pick<SharedTurn,'seq'|'engine'|'write'|'state'>&{author:SharedPerson})[];
+  requests:(Pick<SharedTurn,'seq'|'engine'|'model'|'effort'|'write'|'state'>&{author:SharedPerson})[];
   actions:SharedAction[];
   /** Its records could not be read; they are tried again. */
   failed:boolean;
+  /** Why my last request failed on this computer. Members see only that it failed. */
+  problem?:string;
   time_unknown:boolean;
 }
 /** The connection behind a shared workspace. */

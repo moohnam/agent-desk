@@ -5,7 +5,7 @@ import {validModelId,type CatalogModel,type ModelCatalogs} from '../../../shared
 import {CHOICE_NAME,type CollaborationEngine,type ModelChoice,type SharedEngine} from '../../../shared/collaboration.ts';
 
 /** The engines that can run with no tools and no personal context. Antigravity cannot turn off personal MCP servers. */
-const ENGINES:CollaborationEngine[]=['codex','claude','pi'];
+export const ENGINES:CollaborationEngine[]=['codex','claude','pi'];
 export const isSharedEngine=(engine:string):engine is CollaborationEngine=>(ENGINES as string[]).includes(engine);
 export const engineName=(engine:CollaborationEngine)=>ENGINE_INFO[engine].tagLabel;
 export const engineBin=(engine:CollaborationEngine)=>engine==='pi'?process.env.PI_BIN||'pi':engine;
@@ -20,6 +20,10 @@ function installed(bin:string){
 }
 const effortsOf=(engine:CollaborationEngine,model?:CatalogModel):string[]=>model?.efforts??ENGINE_EFFORTS[engine];
 const find=(models:CatalogModel[],id?:string)=>id===undefined?models.find(m=>m.isDefault):models.find(m=>m.id===id||m.aliases?.includes(id));
+
+/** The model's own ID for a short name; anything unknown stays for `choiceProblem` to refuse. */
+export const modelId=(engine:string,model:string,catalogs:ModelCatalogs)=>
+  isSharedEngine(engine)?find(catalogs[engine]?.models??[],model)?.id??model:model;
 
 /** What this computer can run a shared request with, from the desk's model lists. */
 export function sharedEngines(catalogs:ModelCatalogs,engineChoice:boolean):SharedEngine[]{

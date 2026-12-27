@@ -5,17 +5,31 @@ import {Hub} from '../hub.ts';
 import type {SkillStore} from '../skills.ts';
 import {workspaceApi,type WorkspaceResult} from '../workspace-api.ts';
 import type {Approval,HubMessage,Task,TaskStatus,TaskView} from '../../../shared/api.ts';
+import {modelReference} from '../../../shared/compose.ts';
+import {checkInputSize} from '../../../shared/input-limits.ts';
+import {catalogModelTags,type ModelCatalogs} from '../../../shared/model-catalog.ts';
+import {readSharedRequest} from '../../../shared/shared-request.ts';
 import {requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,
-  type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry} from '../../../shared/collaboration.ts';
+  type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
 import {LoginRefused} from './client.ts';
+import {ENGINES,modelId} from './engines.ts';
 import type {PersonalRunner} from './runner.ts';
 import {changedLines} from './source.ts';
 
 type Body=Record<string,unknown>;
+type Request=Pick<TurnInput,'engine'|'text'|'model'|'effort'>;
 type PendingApproval=ReturnType<PersonalRunner['approvals']>[number];
 interface Options {
   /** Calls the shared server; project names already carry this hub's aliases. */
   call:(body:Body)=>Promise<any>;
+  /** Changes the shared server. Unlike `call`, it keeps the name of a local model on this computer. */
+  send:(body:Body)=>Promise<any>;
+  /** Refuses an engine or model that cannot be used. */
+  check:(input:Request)=>Promise<void>;
+  /** This computer's model lists. */
+  catalogs:()=>ModelCatalogs;
+  /** Why requests of mine failed on this computer. */
+  problems:()=>{seq:number;text:string}[];
   /** Requests of mine whose edit or command waits for my approval on this computer. */
   approvals:()=>PendingApproval[];
   /** Answers one of them; throws when it already ended. */
@@ -44,6 +58,7 @@ interface Thread {
   reads:number;
   applied:number;
   last?:TimedEntry['kind'];
+  lastSeq?:number;
   engine?:CollaborationEngine;
 }
 
@@ -89,6 +104,8 @@ export class SharedView {
   private queue:[string,Thread][]=[];
   private slots=PARALLEL;
   private preparing=new Set<string>();
+  /** Threads made for a first request, so sending it again does not make another. */
+  private created=new Map<string,{input:string;thread:Promise<string>}>();
   private stopped=new AbortController();
   private pause=new AbortController();
   private streams=new AbortController();
@@ -164,11 +181,13 @@ export class SharedView {
   }
 
   /** Changes something on the shared server, or answers an approval waiting on this computer. */
-  async act(method:string,url:URL,body:Body):Promise<WorkspaceResult>{
+  async act(method:string,url:URL,body:Body,operation?:unknown):Promise<WorkspaceResult>{
     this.requireReady();
     const [area,id,action,item,...more]=url.pathname.split('/').slice(1).map(decodeURIComponent);
     const route=more.length?'':[method,area,action].join(' ');
     try{
+      if(route==='POST tasks messages'&&item===undefined)return {status:200,body:await this.reply(id,body,operation)};
+      if(route==='POST tasks '&&id===undefined)return {status:200,body:await this.start(body,operation)};
       if(route==='POST approvals '&&item===undefined)return {status:200,body:this.decide(id,body)};
       if(route==='POST tasks interrupt'&&item===undefined)return {status:200,body:await this.interrupt(id,body)};
       if(route==='DELETE tasks queue')return {status:200,body:await this.withdraw(id,Number(item))};
@@ -183,6 +202,66 @@ export class SharedView {
 
   private requireOnline(){
     if(!this.connected||!this.options.online())throw new HttpError(503,'공유 서버와 연결이 끊겨 처리하지 못했습니다');
+  }
+
+  /** The same operation ID makes the server answer with the request it already has. */
+  private key(operation:unknown){
+    if(typeof operation!=='string'||!/^[\w-]{8,100}$/.test(operation))throw new HttpError(400,'요청 ID가 필요합니다');
+    return operation;
+  }
+
+  /** What a message asks for, by the rules the page showed it with. */
+  private async request(project:string,body:Body):Promise<Request>{
+    const {role,writeEpoch}=this.projects.get(project)!,catalogs=this.options.catalogs(),skills=this.options.skills.names();
+    if(typeof body.text!=='string')throw new HttpError(400,'요청할 내용을 입력하세요');
+    const read=readSharedRequest(body.text,{write:body.write===true,role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
+    if(read.problem)throw new HttpError(400,read.problem);
+    // The right to write ended since it was chosen, even if it is back by now.
+    if(read.write&&!read.typedWrite&&body.write_epoch!==writeEpoch)throw new HttpError(409,'쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
+    checkInputSize(read.text);
+    // A tag for another engine or model leaves what was chosen for the first one behind.
+    const engine=read.engine??body.engine as CollaborationEngine,same=engine===body.engine&&read.model===undefined;
+    const named=read.model===undefined?same?body.model:undefined:modelReference(read.model)?.id??read.model;
+    const model=(typeof named==='string'?modelId(engine,named,catalogs):named) as string|undefined;
+    const effort=(read.effort??(same?body.effort:undefined)) as string|undefined;
+    const request={engine,text:read.text,...(model!==undefined&&{model}),...(effort!==undefined&&{effort})};
+    await this.options.check(request);
+    return request;
+  }
+
+  private async submit(project:string,thread:string,key:string,request:Request){
+    const {seq}=await this.call({action:'submit',project,input:{key,thread,...request}},this.options.send);
+    return {task_id:thread,seq:Number(seq)};
+  }
+
+  private async reply(id:string,body:Body,operation:unknown){
+    this.requireOnline();
+    const key=this.key(operation),thread=this.threads.get(id);
+    if(!thread)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
+    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body));
+    // It is sent, whether or not it can be read back at once.
+    if(this.threads.get(id)===thread)await this.read(id,thread).catch(()=>this.wake());
+    return sent;
+  }
+
+  /** Makes a thread with its first request. It appears with the next check. */
+  private async start(body:Body,operation:unknown){
+    this.requireOnline();
+    const key=this.key(operation),project=String(body.project_id);
+    if(!this.projects.has(project))throw new HttpError(404,'볼 수 있는 프로젝트가 아닙니다');
+    const {visibility='project',users=[]}=body,request=await this.request(project,body);
+    const title=requestText(request.text).replace(/[\0-\x1f]+/g,' ').trim().slice(0,60);
+    const input=JSON.stringify([project,title,visibility,users]);
+    let made=this.created.get(key);
+    if(!made){
+      made={input,thread:this.call({action:'createThread',project,title,visibility,users},this.options.send)};
+      this.created.set(key,made);
+      made.thread.catch(()=>this.created.delete(key));
+      if(this.created.size>100)this.created.delete(this.created.keys().next().value!);
+    }
+    if(made.input!==input)throw new HttpError(409,'같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+    try{return await this.submit(project,await made.thread,key,request);}
+    finally{this.wake();}
   }
 
   /** The request as the server has it now, not as it was at the last check. */
@@ -214,7 +293,7 @@ export class SharedView {
   }
 
   private async cancel(id:string,seq:number){
-    await this.call({action:'cancel',seq});
+    await this.call({action:'cancel',seq},this.options.send);
     const thread=this.threads.get(id);
     if(thread)await this.read(id,thread);
     // It may have finished just before the server received this.
@@ -332,10 +411,10 @@ export class SharedView {
   }
 
   /** A rejected session may only have expired; the second attempt signs in again. */
-  private async call(body:Body){
+  private async call(body:Body,send=this.options.call){
     const {round}=this;
     const attempt=async()=>{
-      try{return await this.options.call(body);}
+      try{return await send(body);}
       finally{if(round!==this.round)throw new Error('더는 필요 없는 응답입니다');}
     };
     try{return await attempt();}
@@ -497,7 +576,7 @@ export class SharedView {
     if(thread.loaded&&large)this.restream();
     const last=page.entries.at(-1);
     if(last&&last.id>thread.cursor){
-      thread.cursor=last.id;thread.last=last.kind;thread.engine=last.engine??thread.engine;
+      thread.cursor=last.id;thread.last=last.kind;thread.lastSeq=last.seq;thread.engine=last.engine??thread.engine;
       this.size=undefined;
     }
   }
@@ -507,8 +586,8 @@ export class SharedView {
   }
 
   private event(id:string,thread:Thread,entry:TimedEntry):Event{
-    const {seq,author,engine,kind,text,reference,at}=entry;
-    const shared:SharedEventInfo={seq,author,engine,...(at===null&&{time_unknown:true})};
+    const {seq,author,engine,model,effort,kind,text,reference,at}=entry;
+    const shared:SharedEventInfo={seq,author,engine,model,effort,...(at===null&&{time_unknown:true})};
     const event=(kind:Event['kind'],payload:object)=>
       ({id:entry.id,session_id:id,task_id:id,ts:this.since(thread,at),kind,payload:{...payload,shared}});
     switch(kind){
@@ -548,6 +627,7 @@ export class SharedView {
     if(!thread)return view;
     const {info,turns}=thread,{role,writeEpoch}=this.projects.get(thread.project)!;
     const open=turns.filter(t=>waiting(t.state)||active(t.state));
+    const problem=thread.last==='failure'?this.options.problems().find(p=>p.seq===thread.lastSeq)?.text:undefined;
     const mine=open.filter(t=>t.author===this.me),actions:SharedAction[]=[];
     if(mine.some(t=>t.state==='running'))actions.push('interrupt');
     if(mine.some(t=>waiting(t.state)))actions.push('cancel');
@@ -556,8 +636,8 @@ export class SharedView {
       last_turn_input_id:view.last_user_message_id,
       queued:open.filter(t=>waiting(t.state)).map(t=>({id:String(t.seq),text:requestText(t.text),created_at:this.since(thread,t.at)})),
       shared:{role,write_epoch:writeEpoch,me:this.me,
-        members:[...this.names.get(thread.project)!.keys()].map(u=>this.person(thread.project,u)),failed:thread.failed,actions,time_unknown:info.updated===null,
+        members:[...this.names.get(thread.project)!.keys()].map(u=>this.person(thread.project,u)),failed:thread.failed,problem,actions,time_unknown:info.updated===null,
         access:info.access&&{visibility:info.access.visibility,users:info.access.users.map(u=>this.person(thread.project,u)),creator:this.person(thread.project,info.access.creator)},
-        requests:open.map(({seq,author,engine,write,state})=>({seq,author:this.person(thread.project,author),engine,write,state}))}};
+        requests:open.map(({seq,author,engine,model,effort,write,state})=>({seq,author:this.person(thread.project,author),engine,model,effort,write,state}))}};
   }
 }

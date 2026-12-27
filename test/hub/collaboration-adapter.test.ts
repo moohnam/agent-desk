@@ -10,6 +10,7 @@ import {SharedView} from '../../hub/src/collaboration/adapter.ts';
 import {LoginRefused} from '../../hub/src/collaboration/client.ts';
 import type {PersonalRunner} from '../../hub/src/collaboration/runner.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
+import type {ModelCatalogs} from '../../shared/model-catalog.ts';
 import {HttpError} from '../../hub/src/errors.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
 
@@ -17,6 +18,8 @@ const a={id:'a',device:'one'},b={id:'b',device:'two'};
 type Body=Record<string,any>;
 type Pending=ReturnType<PersonalRunner['approvals']>[number];
 let key=0;
+const read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+const catalogs:ModelCatalogs={claude:{engine:'claude',...read,models:[{id:'opus-1',label:'Opus',aliases:['opus'],efforts:['low','max']}]}};
 /** A real shared server's rules, called directly; `before` may fail or change a call. `b` is the reader. */
 function fixture(t:TestContext){
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-adapter-')));
@@ -25,26 +28,29 @@ function fixture(t:TestContext){
   const s=new Collaboration(db),p=s.create('demo',join(dir,'one'),a.id,'민지');
   const thread=s.state(a,p).threads[0].id;
   s.change(a,p,b.id,'준호','Editor');
-  const f={s,p,thread,db,dir,calls:[] as Body[],online:true,approvals:[] as Pending[],decided:[] as [string,boolean][],messages:[] as HubMessage[],
+  const f={s,p,thread,db,dir,calls:[] as Body[],sent:[] as Body[],checked:[] as Body[],problems:[] as {seq:number;text:string}[],online:true,approvals:[] as Pending[],decided:[] as [string,boolean][],messages:[] as HubMessage[],
     before:async(_body:Body):Promise<unknown>=>undefined,after:async(_body:Body)=>{}};
-  const view=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,server:'서버',order:()=>7,
+  const call=async(body:Body)=>{
+    f.calls.push(body);
+    const early=await f.before(body);
+    if(early!==undefined)return early;
+    const {project,thread,seq}=body;
+    const result=body.action==='sync'?s.sync(b,body.tag):body.action==='cancel'?(s.cancel(b,seq),true)
+      :body.action==='source'?s.file(b,project,body.path):body.action==='submit'?s.submit(b,project,body.input)
+      :body.action==='createThread'?s.fork(b,project,body.title,undefined,body.visibility,body.users):s.thread(b,project,thread,body.after);
+    await f.after(body);
+    return JSON.parse(JSON.stringify(result));
+  };
+  const view=new SharedView({call,send:body=>{f.sent.push(body);return call(body);},check:async input=>{f.checked.push(input);if(input.engine==='codex')throw new HttpError(400,'Codex 없음');},
+    catalogs:()=>catalogs,problems:()=>f.problems,skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,server:'서버',order:()=>7,
     decide:(id,allow)=>{
       if(!f.approvals.some(x=>x.id===id))throw new HttpError(409,'이미 종료된 승인입니다');
       f.approvals=f.approvals.filter(x=>x.id!==id);f.decided.push([id,allow]);
-    },
-    call:async (body:Body)=>{
-      f.calls.push(body);
-      const early=await f.before(body);
-      if(early!==undefined)return early;
-      const result=body.action==='sync'?s.sync(b,body.tag):body.action==='cancel'?(s.cancel(b,body.seq),true)
-        :body.action==='source'?s.file(b,body.project,body.path):s.thread(b,body.project,body.thread,body.after);
-      await f.after(body);
-      return JSON.parse(JSON.stringify(result));
     }});
   t.after(()=>{view.close();db.close();rmSync(dir,{recursive:true,force:true});});
   const get=<T>(path:string)=>view.api('GET',new URL('http://x'+path)).body as T;
   const state=()=>get<DeskState>('/state');
-  const act=(method:string,path:string,body:Body={})=>view.act(method,new URL('http://x'+path),body).then(x=>x.body as any);
+  const act=(method:string,path:string,body:Body={},operation?:string)=>view.act(method,new URL('http://x'+path),body,operation).then(x=>x.body as any);
   return Object.assign(f,{view,get,state,act,
     task:(id=thread)=>state().tasks.find(x=>x.id===id) as TaskView,
     events:(id=thread)=>get<{events:any[]}>(`/tasks/${id}/events`).events,
@@ -562,7 +568,7 @@ test('내 대기 요청만 취소하고, 시작한 요청은 취소 대신 중�
   assert.deepEqual(f.task().queued.map(q=>q.id),[String(other)]);
   await assert.rejects(withdraw(mine),status(409));
   await assert.rejects(f.act('DELETE','/tasks/없음/queue/1'),status(404));
-  for(const [method,path] of [['POST',`/tasks/${thread}/messages`],['DELETE','/tasks/'+thread],['POST','/projects']])
+  for(const [method,path] of [["POST",`/tasks/${thread}/fork`],["DELETE","/tasks/"+thread],["POST","/projects"]])
     await assert.rejects(f.act(method,path),status(405),path);
 });
 
@@ -652,6 +658,107 @@ test('쓰기 권한을 잃은 적이 있으면 역할이 돌아와도 값이 달
   assert.notEqual(f.task().shared!.write_epoch,before);
 });
 
+test('답장은 요청 ID마다 한 번만 보내고 바로 대기 목록에 보인다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const reply=(text:string,over:Body={},operation='operation-1')=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',...over},operation);
+  await assert.rejects(reply('읽어줘'),status(503));
+  await f.synced();
+  const first=await reply('읽어줘');
+  assert.equal(first.task_id,thread);
+  assert.deepEqual(f.task().queued,[{id:String(first.seq),text:'읽어줘',created_at:f.task().queued[0].created_at}]);
+  // The page did not hear back and asked again.
+  assert.deepEqual(await reply('읽어줘'),first);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM turns').get()!.n,1);
+  await assert.rejects(reply('다른 내용'),status(409));
+  await assert.rejects(f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude'}),status(400),'요청 ID 없음');
+  await assert.rejects(reply('#now 읽어줘',{},'operation-2'),status(400));
+  await assert.rejects(reply('가'.repeat(30_000),{},'operation-3'),/64KiB/);
+  await assert.rejects(f.act('POST','/tasks/없음/messages',{text:'읽어줘',engine:'claude'},'operation-4'),status(404));
+  assert.equal(f.sent.filter(x=>x.action==='submit').length,3);
+  // Sent, but it could not be read back.
+  f.before=async body=>{if(body.action==='thread')throw Error('ECONNRESET');return undefined;};
+  assert.ok((await reply('또 읽어줘',{},'operation-5')).seq);
+  f.online=false;
+  await assert.rejects(reply('끊김',{},'operation-6'),status(503));
+});
+
+test('쓰기는 고른 때의 권한이 그대로일 때만 보낸다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  await f.synced();
+  let n=0;
+  const reply=(text:string,over:Body={})=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',...over},'write-'+n++ +'-operation');
+  const {write_epoch}=f.task().shared!;
+  await reply('고쳐줘',{write:true,write_epoch});
+  await reply('읽어줘',{write_epoch});
+  await reply('#write 고쳐줘');
+  assert.deepEqual(f.sent.map(x=>x.input.text),['#write 고쳐줘','읽어줘','#write 고쳐줘']);
+  assert.deepEqual(f.task().queued.map(q=>q.text),['고쳐줘','읽어줘','고쳐줘']);
+  s.change(a,p,b.id,'','Viewer');
+  await f.synced();
+  await assert.rejects(reply('고쳐줘',{write:true,write_epoch}),/Viewer/);
+  await assert.rejects(reply('#write 고쳐줘'),/Viewer/);
+  await reply('읽어줘');
+  s.change(a,p,b.id,'','Editor');
+  await f.synced();
+  await assert.rejects(reply('고쳐줘',{write:true,write_epoch}),/다시 고르세요/);
+  await reply('고쳐줘',{write:true,write_epoch:f.task().shared!.write_epoch});
+});
+
+test('엔진과 모델은 고른 값이나 태그로 정하고, 다른 엔진의 선택은 섞지 않는다',async t=>{
+  const f=fixture(t),{thread}=f;
+  await f.synced();
+  let n=0;
+  const input=async(text:string,over:Body)=>{
+    await f.act('POST',`/tasks/${thread}/messages`,{text,...over},'engine-'+n++ +'-operation');
+    const {key,thread:_,text:__,...chosen}=f.sent.at(-1)!.input;
+    return chosen;
+  };
+  assert.deepEqual(await input('해줘',{engine:'claude'}),{engine:'claude'},'기본값이면 항목을 뺀다');
+  assert.deepEqual(await input('해줘',{engine:'claude',model:'opus-1',effort:'max'}),{engine:'claude',model:'opus-1',effort:'max'});
+  assert.deepEqual(await input('#opus 해줘',{engine:'claude',model:'haiku-1',effort:'max'}),{engine:'claude',model:'opus-1'});
+  assert.deepEqual(await input('#low 해줘',{engine:'claude',model:'opus-1',effort:'max'}),{engine:'claude',model:'opus-1',effort:'low'});
+  assert.deepEqual(await input('#pi 해줘',{engine:'claude',model:'opus-1',effort:'max'}),{engine:'pi'});
+  assert.deepEqual(f.task().shared!.requests[1],{...f.task().shared!.requests[1],model:'opus-1',effort:'max'});
+  const {length}=f.sent;
+  await assert.rejects(input('해줘',{engine:'codex'}),/Codex 없음/);
+  await assert.rejects(input('#agy 해줘',{engine:'claude'}),status(400));
+  assert.equal(f.sent.length,length,'쓸 수 없는 선택은 보내기 전에 막는다');
+});
+
+test('새 스레드는 다시 보내도 하나만 만들고, 보낼 수 없으면 만들지 않는다',async t=>{
+  const f=fixture(t),{s,p}=f;
+  await f.synced();
+  const start=(over:Body={},operation='thread-operation')=>f.act('POST','/tasks',{project_id:p,text:'#write 새 일\n자세히',engine:'claude',...over},operation);
+  const threads=()=>f.db.prepare('SELECT id,title FROM threads').all().slice(1);
+  for(const over of [{text:'#now 일'},{engine:'codex'},{project_id:'없음'},{write:true,text:'일',write_epoch:-1}])await assert.rejects(start(over));
+  assert.equal(threads().length,0);
+  // Made, but its first request did not arrive.
+  let lost=true;
+  f.before=async body=>{if(body.action==='submit'&&lost){lost=false;throw Error('ECONNRESET');}return undefined;};
+  await assert.rejects(start(),status(502));
+  const [one,two]=await Promise.all([start(),start()]);
+  assert.deepEqual(one,two);
+  assert.deepEqual(threads().map(x=>({...x})),[{id:one.task_id,title:'새 일 자세히'}]);
+  await assert.rejects(start({text:'다른 일'}),status(409));
+  await until(()=>!!f.task(one.task_id));
+  assert.deepEqual(f.task(one.task_id).queued.map(q=>q.text),['새 일\n자세히']);
+  assert.equal(f.task(one.task_id).shared!.access!.visibility,'project');
+  const own=await start({text:'혼자 볼 일',visibility:'private'},'private-operation');
+  assert.equal(s.state(b,p).threads.find(x=>x.id===own.task_id)!.access!.visibility,'private');
+  assert.ok(!s.state(a,p).threads.some(x=>x.id===own.task_id));
+});
+
+test('이 컴퓨터에서 실패한 이유는 마지막 요청에만 보인다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const seq=answer(s,b,p,thread,'일','실패',true);
+  f.problems=[{seq,text:'Claude 로그인을 확인하세요'}];
+  await f.synced();
+  assert.equal(f.task().shared!.problem,'Claude 로그인을 확인하세요');
+  answer(s,b,p,thread);
+  await f.synced();
+  assert.equal(f.task().shared!.problem,undefined);
+});
+
 /** What a page keeps. It reads everything when its stream opens, and a thread again when it first sees it or its records became readable. */
 function pageModel(f:ReturnType<typeof fixture>){
   const tasks=new Map<string,TaskView>(),events=new Map<string,Set<number>>(),problems:string[]=[];
@@ -737,7 +844,7 @@ test('무작위 변경과 장애 뒤에도 새로 연 화면과 같다',{timeout
     await f.synced();
     await until(()=>[...(f.view as any).threads.values()].every(x=>x.rev===x.info.rev&&!x.loading));
     await until(()=>f.view.live);await delay(20);
-    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],server:'서버',order:()=>7,decide:()=>{},
+    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],send:async()=>{},check:async()=>{},catalogs:()=>({}),problems:()=>[],server:'서버',order:()=>7,decide:()=>{},
       call:async body=>JSON.parse(JSON.stringify(body.action==='sync'?s.sync(b,body.tag):s.thread(b,String(body.project),String(body.thread),Number(body.after))))});
     void fresh.watch();
     try{

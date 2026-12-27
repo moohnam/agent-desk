@@ -79,18 +79,21 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
   // An earlier server ignores a model without saying so. Ask again until it knows them.
   let engineChoice=false;
   const canChoose=async()=>engineChoice||=(await call({action:'catalog'}))?.engineChoice===true;
-  /** Checks the choice before anything is sent. Pi's stays here, because a local model's name can be personal. */
+  /** Refuses an engine, model or effort that cannot be used, before anything is sent or made for it. */
+  const check=async({engine,model,effort}:Pick<TurnInput,'engine'|'model'|'effort'>)=>{
+    const problem=choiceProblem(engine,{model,effort},catalogs(),true);
+    if(problem)throw new HttpError(400,problem);
+    if((engine==='pi'||model!==undefined||effort!==undefined)&&!await canChoose())
+      throw new HttpError(409,'공유 서버를 업데이트해야 이 엔진과 모델을 고를 수 있습니다');
+  };
+  /** Pi's choice stays here, because a local model's name can be personal. */
   const submit=async(body:Body)=>{
     const start=body.action==='startProject';
     const input=(start?body:body.input) as TurnInput;
     if(!input||typeof input!=='object')throw new HttpError(400,'요청 내용을 확인하세요');
     const {model,effort,...rest}=input,choice={model,effort};
-    const problem=choiceProblem(input.engine,choice,catalogs(),true);
-    if(problem)throw new HttpError(400,problem);
-    const local=input.engine==='pi';
-    if((local||model!==undefined||effort!==undefined)&&!await canChoose())
-      throw new HttpError(409,'공유 서버를 업데이트해야 이 엔진과 모델을 고를 수 있습니다');
-    if(!local)return call(body);
+    await check(input);
+    if(input.engine!=='pi')return call(body);
     if(typeof input.key!=='string'||!input.key)throw new HttpError(400,'요청 내용을 확인하세요');
     const added=runner.keepChoice(input.key,choice);
     try{return await call(start?rest:{...body,input:rest});}
@@ -116,5 +119,5 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
     }
     return data;
   };
-  return {ui,runner,call};
+  return {ui,runner,call,check};
 }

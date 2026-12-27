@@ -71,6 +71,7 @@ class Link {
   readonly view:CollaborationLink;
   readonly tunnel:Route;
   private db:DatabaseSync;
+  private catalogs:()=>ModelCatalogs;
   private shared?:SharedView;
   private client:ReturnType<typeof personalClient>;
   private request:ReturnType<typeof aliasClient>;
@@ -81,6 +82,7 @@ class Link {
   private next=0;
   constructor(root:string,config:Config,route:OpenRoute,catalogs:()=>ModelCatalogs){
     const {id,address,port,workspace,key}=config;
+    this.catalogs=catalogs;
     const dir=join(root,id);
     mkdirSync(join(dir,'model'),{recursive:true,mode:0o700});
     this.db=new DatabaseSync(join(dir,'runner.sqlite'));
@@ -125,7 +127,9 @@ class Link {
   /** This server as a desk workspace, made when a page first asks for shared work. */
   workspace({skills,order}:{skills:SkillStore;order:(link:string,id:string)=>number}){
     return this.shared??=new SharedView({skills,server:this.view.address,order:id=>order(this.view.id,id),online:()=>this.view.connected,
-      call:aliasClient(this.db,input=>this.client.call(input)),approvals:()=>this.client.runner.approvals(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
+      call:aliasClient(this.db,input=>this.client.call(input)),send:input=>this.client.ui(input),
+      check:input=>this.client.check(input),catalogs:this.catalogs,
+      approvals:()=>this.client.runner.approvals(),problems:()=>this.client.runner.problems(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
   }
   rest(){this.shared?.rest();}
   async ui(input:Body){

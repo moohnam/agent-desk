@@ -2,7 +2,7 @@ import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {request,type IncomingHttpHeaders,type RequestListener,type Server} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {hostname} from 'node:os';
@@ -18,6 +18,7 @@ import {Store} from '../../hub/src/db.ts';
 import {createHttpServer} from '../../hub/src/http.ts';
 import {Hub} from '../../hub/src/hub.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
+import type {RunnerToHub} from '../../shared/protocol.ts';
 import {publicKey as fingerprint} from '../../hub/src/ssh-signature.ts';
 
 // The whole path with disposable keys and folders: ssh-agent login, a real shared server, the hub's HTTP API.
@@ -54,7 +55,8 @@ async function fixture(t:TestContext){
   await new Promise<void>(resolve=>remote.listen(socket,()=>resolve()));
 
   const store=new Store(join(data,'hub.db')),skills=new SkillStore(join(dir,'skills'));
-  const hub=new Hub(store,{skills,runner:()=>({connected:true,id:'local',engines:new Set(['claude']),has:()=>false,handle:()=>{}})});
+  let hello=(_message:RunnerToHub)=>{};
+  const hub=new Hub(store,{skills,runner:emit=>(hello=emit,{connected:true,id:'local',engines:new Set(['claude']),has:()=>false,handle:()=>{}})});
   const routes={open:0,closed:0};
   const make=()=>new CollaborationLinks(store.database,join(data,'collaboration'),skills,
     ()=>({socket,open:async()=>{routes.open++;},close:()=>{routes.closed++;}}));
@@ -103,7 +105,7 @@ async function fixture(t:TestContext){
     const {seq}=s.submit(who,project,{thread:on,key:randomUUID(),engine:'claude',text});
     s.finish(who,seq,s.claim(who,project,on,0,seq)!.lease,result);
   };
-  return {dir,data,far,s,me:{id:me,device:'seed'},project,thread,store,hub,collaboration,id,http,open,phone,run,routes,farDb,
+  return {hello,dir,data,far,s,me:{id:me,device:'seed'},project,thread,store,hub,collaboration,id,http,open,phone,run,routes,farDb,
     base:'/api/workspaces/'+id,identity:{workspace:auth.ssh.workspaceId,fingerprint:fingerprint(publicKey).fingerprint},slow:(ms:number)=>{wait=ms;}};
 }
 
@@ -141,7 +143,7 @@ test('공유 글은 요청한 화면에만 나오고, 로컬 파일과 에이전
   // Pages that do not ask for shared work see exactly what they did before.
   assert.deepEqual(await plain(),before);
   assert.ok(old.packets.every(p=>p.source===''));
-  for(const [method,path] of [['POST',`/tasks/${f.thread}/messages`],['DELETE',''],['GET','/runners'],['GET','/ssh-peers'],['POST','/open']])
+  for(const [method,path] of [['POST',`/tasks/${f.thread}/fork`],['DELETE',''],['GET','/runners'],['GET','/ssh-peers'],['POST','/open']])
     assert.equal((await f.http(f.base+path,{method,...(method==='POST'&&{body:{text:'x'}})})).status,405,path);
 
   const token=f.hub.requests.sessionCredential(f.store.latestSession(task.id)!.id);
@@ -198,6 +200,45 @@ test('이 컴퓨터의 화면만 공유 요청을 중단할 수 있다',{timeout
   assert.deepEqual([reply.status,reply.json],[200,{ok:true,stopped:true}]);
   assert.equal(state(),'stopping');
   assert.equal((await f.http(f.base+'/tasks/'+f.thread,{method:'DELETE'})).status,405);
+});
+
+test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서버에 알리지 않는다',{timeout:60_000},async t=>{
+  // The engines of this computer: each one fails at once, without a model.
+  const bin=realpathSync(mkdtempSync('/tmp/desk-gw-bin-')),{PATH,PI_BIN}=process.env;
+  for(const name of ['codex','claude','pi'])writeFileSync(join(bin,name),'#!/bin/sh\nexit 1\n',{mode:0o755});
+  process.env.PATH=bin+':/usr/bin:/bin';delete process.env.PI_BIN;
+  t.after(()=>{process.env.PATH=PATH;if(PI_BIN!==undefined)process.env.PI_BIN=PI_BIN;rmSync(bin,{recursive:true,force:true});});
+  const f=await fixture(t),model='omlx/minji-private-model';
+  const read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const engines=async()=>(await f.http('/api/collaboration/'+f.id,{method:'POST',body:{action:'engines'}})).json;
+  assert.deepEqual((await engines()).engines.map((e:any)=>e.models.length),[0,0,0],'러너가 목록을 보내기 전');
+  f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex','pi'],close:true,modelCatalogs:{
+    claude:{engine:'claude',...read,models:[{id:'opus-1',label:'Opus',aliases:['opus'],efforts:['low','max']}]},
+    pi:{engine:'pi',...read,models:[{id:model,label:'민지 모델',efforts:['low']}]}}}});
+  const choices=await engines();
+  assert.equal(choices.engineChoice,true);
+  assert.deepEqual(choices.engines.map((e:any)=>[e.engine,e.available,e.models.map((m:any)=>m.id)]),[['codex',true,[]],['claude',true,['opus-1']],['pi',true,[model]]]);
+
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const post=(path:string,body:object,operation:string,headers={})=>f.http(f.base+path,{method:'POST',body,headers:{'x-desk-operation-id':operation,...headers}});
+  const messages=`/tasks/${f.thread}/messages`,pi={text:'로컬로 봐줘',engine:'pi',model,effort:'low'};
+  assert.equal((await post(messages,pi,'operation-phone',f.phone)).status,403);
+  assert.equal((await post(messages,{...pi,effort:'max'},'operation-bad')).status,400);
+  const sent=await post(messages,pi,'operation-pi');
+  assert.equal(sent.status,200,sent.text);
+  assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
+  const started=await post('/tasks',{project_id:f.project,text:'#opus 새 일',engine:'claude',effort:'max'},'operation-new');
+  assert.equal(started.status,200,started.text);
+  const own=await post('/tasks',{project_id:f.project,...pi},'operation-pi-new');
+  assert.equal(own.status,200,own.text);
+  const rows=f.farDb.prepare('SELECT engine,model,effort FROM turns ORDER BY seq').all().map(x=>({...x}));
+  assert.deepEqual(rows,[{engine:'pi',model:null,effort:null},{engine:'claude',model:'opus-1',effort:null},{engine:'pi',model:null,effort:null}]);
+  f.farDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  for(const file of files(f.far))assert.ok(!readFileSync(file).includes('minji-private-model'),file);
+  // This computer runs them; the reason stays here.
+  await until(async()=>(await f.http(f.base+'/state')).json.tasks.find((x:any)=>x.id===started.json.task_id)?.shared.problem);
+  assert.doesNotMatch(JSON.stringify(f.s.state(other,f.project,started.json.task_id).entries),/로그인/);
 });
 
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{
