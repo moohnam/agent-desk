@@ -78,6 +78,15 @@ test('composer completes project folders and body paths using the runner filesys
   await page.waitForSelector('[aria-label="새 작업"]');await page.click('[aria-label="새 작업"]');await page.waitForSelector('.compose textarea');
   const fill=async text=>{await page.$eval('.compose textarea',(el,text)=>{const set=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;set.call(el,text);el.setSelectionRange(text.length,text.length);el.dispatchEvent(new Event('input',{bubbles:true}));},text);await page.focus('.compose textarea');};
   const options=async label=>page.waitForFunction(label=>[...document.querySelectorAll('.compose [role=option]')].some(e=>e.textContent.includes(label)),{},label);
+  await t.test('project completion leaves the caret ready for a task number',async()=>{
+   await fill('@측');await options('@측정');await page.keyboard.press('Tab');
+   const draft=()=>page.$eval('.compose textarea',e=>e.value);
+   assert.equal(await draft(),'@측정');
+   assert.equal(await page.$('.compose [role=option]'),null);
+   await page.keyboard.type('#1');await options('@측정#1');await page.keyboard.press('Enter');
+   assert.equal(await draft(),'@측정#1 ');
+   await fill('');
+  });
   await t.test('the selected shared workspace supplies model tags for a new project with an unqualified path',async()=>{
    const context=await browser.createBrowserContext();
    try{
