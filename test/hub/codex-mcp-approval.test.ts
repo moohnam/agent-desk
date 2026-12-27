@@ -49,7 +49,7 @@ test('equivalent HTTP addresses retain consent while path and query changes requ
    const read=async(url:string)=>{
     const captured=codexDirectRegistrations({config:{mcp_servers:{fixture:{url}}},origins:{'mcp_servers.fixture.url':{name:{type:'user',file:'/home/config.toml'}}}});
     assert.equal(captured.config?.mcp_servers.fixture.url,url,'the engine receives the unchanged configuration');
-    const p=await verifiedCodexToolPermission(request(),{threadId:'thread',turnId:'turn',cwd:'/work',items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null}],observer:registry.session(),direct:captured.direct});
+    const p=await verifiedCodexToolPermission(request(),{threadId:'thread',turnId:'turn',cwd:'/work',items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:new URL(url).origin}],observer:registry.session(),direct:captured.direct});
     assert.equal(p.supported,true);assert.ok(p.mcp);return p.mcp;
    };
    const a=await read(first);consents.observe(owner,a);consents.approve(owner,a,'fixture');
@@ -68,7 +68,7 @@ test('Desk-injected runtime approvals reuse consent, but names alone and questio
  const direct=codexDeskRegistrations(effective,mcp),name='agent-desk-runtime';
  const req={...request(),serverName:name,_meta:{...request()._meta,tool_name:'desk_request'}};
  const ctx={...c,items:[{...item(),server:name,tool:'desk_request',pluginId:null}],
-  inventory:[{...server(),name,pluginId:null,tools:{desk_request:{name:'desk_request'}}}],direct};
+  inventory:[{...server(),name,pluginId:null,httpOrigin:'http://127.0.0.1:4317',tools:{desk_request:{name:'desk_request'}}}],direct};
  const permission=await verifiedCodexToolPermission(req,ctx);
  assert.equal(permission.supported,true);assert.equal(permission.mcp?.source,'desk');
  for(const [environmentId,httpOrigin] of [['remote-other','http://127.0.0.1:4317'],[null,'https://other.invalid'],['remote-other','https://other.invalid']]){
@@ -141,7 +141,21 @@ test('user and plugin registrations from another environment or origin stay manu
  assert.equal(await ask({}),true);assert.equal(await ask({...plain,direct:direct({url,environment_id:'local'})}),true);
  assert.equal(await ask({...plain,direct:direct({url,environment_id:'remote-x'})}),false);
  assert.equal(await ask({...plain,direct:direct({url:'https://other.test/mcp'})}),false);
+ assert.equal(await ask({...plain,inventory:[{...plain.inventory[0],httpOrigin:null}],direct:direct({url})}),false,'a URL registration must show its HTTP origin');
  const scoped=(x:any)=>({items:x.items.map((i:object)=>({...i,environmentId:'remote-x'})),inventory:x.inventory.map((i:object)=>({...i,environmentId:'remote-x'}))});
  assert.equal(await ask(scoped(c),{...req,environmentId:'remote-x'}),false);
  assert.equal(await ask({...scoped(plain),direct:direct({url})},{...req,environmentId:'remote-x'}),false);
+});
+
+test('a stdio server started in the session directory is a separate registration per directory',async t=>{
+ const c=context(t),stdio=(settings:object)=>codexDirectRegistrations({config:{mcp_servers:{fixture:{command:'node',args:['./mcp.mjs'],...settings}}},origins:{'mcp_servers.fixture.command':{name:{type:'user',file:'/home/config.toml'}}}}).direct;
+ const key=async(cwd:string,settings:object={})=>(await verifiedCodexToolPermission(request(),{...c,cwd,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null}],direct:stdio(settings)})).mcp!.key;
+ assert.notEqual(await key('/project-a'),await key('/project-b'));assert.equal(await key('/project-a'),await key('/project-a'));
+ assert.notEqual(await key('/project-a',{cwd:'tools'}),await key('/project-b',{cwd:'tools'}));
+ assert.equal(await key('/project-a',{cwd:'/srv'}),await key('/project-b',{cwd:'/srv'}));
+});
+test('a plugin endpoint path change requires confirmation again',async t=>{
+ const c=context(t),ask=(httpUrl:string)=>verifiedCodexToolPermission(request(),{...c,inventory:[{...server(),httpOrigin:'https://a.test',httpUrl}]});
+ const a=await ask('https://a.test/one'),b=await ask('https://a.test/two');
+ assert.equal(b.mcp!.generation,a.mcp!.generation+1);assert(!JSON.stringify(b.mcp).includes('/two'));
 });

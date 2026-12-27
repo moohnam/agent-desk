@@ -37,6 +37,14 @@ test('failed snapshot callback does not publish a generation or block later capt
  assert.equal(r.current(a),true);assert.deepEqual(await bind(r),a);
 });
 
+test('an older adapter reuses the registration in force without outranking the newer one',async t=>{
+ const {registry:r}=fixture(t),old=r.session(),newer=r.session();
+ const a=await newer.observe(input.logicalKey,input);
+ assert.deepEqual(await old.observe(input.logicalKey,input),a);
+ await assert.rejects(r.session().observe(input.logicalKey,{...input,fingerprint:'c'.repeat(64)}).then(()=>old.observe(input.logicalKey,input)),/변경/);
+ const late=r.session(),latest=r.session();await latest.observe(input.logicalKey,{...input,fingerprint:'c'.repeat(64)});
+ await assert.rejects(late.observe(input.logicalKey,input),/이전 실행/);
+});
 test('late unseen adapter cannot replace a newer registration; already bound matching instances remain usable',async t=>{
  const {registry:r}=fixture(t),old=r.session(),active=r.session();
  const a=await active.observe(input.logicalKey,input);

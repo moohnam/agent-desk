@@ -90,9 +90,9 @@ export const startCodex: StartEngine = (opts) => {
   let directMcp:ReturnType<typeof codexDirectRegistrations>['direct']=new Map();
   const mcpItems=new Map<string,Json>();
   const resolvingMcp=new Set<string>();
-  const mcpInventory=async()=>{
+  const mcpInventory=async(serverName:string)=>{
     const all:Json[]=[];let cursor:string|undefined;
-    for(let page=0;page<10;page++){const result=await request('mcpServerStatus/list',{threadId,cursor,limit:100,detail:'toolsAndAuthOnly'},3000);if(!Array.isArray(result.data))throw Error('MCP 목록 오류');all.push(...result.data);if(!result.nextCursor)return all;cursor=result.nextCursor;}throw Error('MCP 목록 범위 초과');
+    for(let page=0;page<10;page++){const result=await request('mcpServerStatus/list',{threadId,serverName,cursor,limit:100,detail:'toolsAndAuthOnly'},3000);if(!Array.isArray(result.data))throw Error('MCP 목록 오류');all.push(...result.data);if(!result.nextCursor)return all;cursor=result.nextCursor;}throw Error('MCP 목록 범위 초과');
   };
   const stderrTail = new StderrTail();
 
@@ -209,7 +209,7 @@ export const startCodex: StartEngine = (opts) => {
           ask(id,`mcp__${p.serverName}`,{message:p.message,url:p.url},reply,permission,false,recheck);
         };
         if(opts.mcpObserver&&threadId&&turnId){
-          recheck=()=>mcpInventory().then(inventory=>verifiedCodexToolPermission(p,{threadId:threadId!,turnId:turnId!,cwd:opts.cwd,items:[...mcpItems.values()],inventory,observer:opts.mcpObserver!,direct:directMcp}));
+          recheck=()=>mcpInventory(p.serverName).then(inventory=>verifiedCodexToolPermission(p,{threadId:threadId!,turnId:turnId!,cwd:opts.cwd,items:[...mcpItems.values()],inventory,observer:opts.mcpObserver!,direct:directMcp}));
           void recheck().then(publish).catch(()=>publish(codexToolPermission(p)));
         }else publish(codexToolPermission(p));
         return;

@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {isAbsolute} from 'node:path';
 import {canonicalInput,permissionRequest} from '../../../shared/permissions.ts';
 import type {McpObserver} from './mcp-registration.ts';
 import type {PermissionRequest} from '../../../shared/permissions.ts';
@@ -44,13 +45,18 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
  // All original arguments come from item/started, never the display-only tool_params.
  let input:unknown;try{input=JSON.parse(canonicalInput(item.arguments));}catch{return fallback;}
  const direct=server.pluginId?undefined:context.direct?.get(server.name);
- if(direct&&server.httpOrigin!=null){
-  try{if(!object(direct.target)||new URL(server.httpOrigin).origin!==new URL(direct.target.url).origin)return {...fallback,reason:'적용한 MCP 주소와 실제 연결 주소가 일치하지 않습니다'};}catch{return fallback;}
+ const applied=direct&&object(direct.target)?direct.target:undefined;
+ if(direct){
+  const origin=(v:unknown)=>{if(v==null)return null;try{return new URL(String(v)).origin;}catch{return undefined;}};
+  const expected=origin(applied?.url);
+  if(expected===undefined||expected!==origin(server.httpOrigin))return {...fallback,reason:'적용한 MCP 주소와 실제 연결 주소가 일치하지 않습니다'};
  }
  if(!server.pluginId&&!direct)return {...fallback,reason:'실제 적용한 MCP 등록 출처를 확인할 수 없습니다'};
- const identity={engine:'codex',name:server.name,sourceId:server.pluginId??direct!.sourceId,source:server.pluginId?'plugin':direct!.source};
+ const identity={engine:'codex',name:server.name,sourceId:server.pluginId??direct!.sourceId,source:server.pluginId?'plugin':direct!.source,
+  // Codex runs these in the session directory, where the same command can start another program.
+  ...(typeof applied?.command==='string'&&!(typeof applied.cwd==='string'&&isAbsolute(applied.cwd))?{cwd:context.cwd}:{})};
  const hash=(v:unknown)=>createHash('sha256').update(canonicalInput(v)).digest('hex');
- const key=hash(identity),fingerprint=hash({identity,target:direct?.target??{httpOrigin:server.httpOrigin??null}});
+ const key=hash(identity),fingerprint=hash({identity,target:direct?.target??{httpOrigin:server.httpOrigin??null,httpUrl:server.httpUrl??null}});
  try{
   let target:string|undefined;
   const details=direct?.target;
