@@ -6,7 +6,8 @@ import type { ColumnFilter, HubEvent, PlacedPost, Post, PostKind, TaskView } fro
 
 /**
  * Merges two id-ordered event lists, dropping duplicates and keeping at most `cap` newest. A held
- * event stays the same object unless a newer note revision or a whole version of a clipped event arrives.
+ * event stays the same object unless a newer note revision, a whole version of a clipped event or the
+ * answer to a question arrives; an answer once known is kept.
  * Nothing new: `a` itself.
  * So `a` is the list already held, `b` what was just fetched, older or newer.
  */
@@ -27,9 +28,14 @@ export function mergeEvents(a: HubEvent[], b: HubEvent[], cap = Infinity, compar
       if (held) {
         const previous = noteRevision(held) ?? 0;
         const revision = noteRevision(e) ?? 0;
-        if (revision < previous || (revision === previous && !(held.payload?.clipped && !e.payload?.clipped))) continue;
+        if (revision < previous || (revision === previous && !(held.payload?.clipped && !e.payload?.clipped))) {
+          if (!e.resolution || held.resolution) continue;
+          byId.set(e.id, { ...held, resolution: e.resolution });
+          changed = true;
+          continue;
+        }
       }
-      byId.set(e.id, e);
+      byId.set(e.id, held?.resolution && !e.resolution ? { ...e, resolution: held.resolution } : e);
       changed = true;
     }
     if (!changed && a.length <= cap) return a;
@@ -74,6 +80,7 @@ function isNoise(e: HubEvent, prev: Post | undefined): boolean {
  * decision attaches to its request, and a question's cancellation or answer to the question.
  * An answer (`user` event with `answers`) still gets its own post as well.
  * Async question resolution uses ID order independently of the feed display timestamps.
+ * A question the hub sent with its answer (`resolution`) keeps that one.
  */
 export function buildPosts(events: HubEvent[]): Post[] {
   // Invalid legacy payloads are warnings, never answers. Keep the original records untouched.
@@ -116,7 +123,8 @@ export function buildPosts(events: HubEvent[]): Post[] {
       lastByTask.get(e.task_id)?.activity.push(e);
       continue;
     }
-    const post: Post = { id: e.id, taskId: e.task_id, kind, event: e, activity: [], parent: lastByTask.get(e.task_id) };
+    const post: Post = { id: e.id, taskId: e.task_id, kind, event: e, activity: [], parent: lastByTask.get(e.task_id),
+      ...(e.resolution && { resolution: e.resolution }) };
     posts.push(post);
     lastByTask.set(e.task_id, post);
     if (kind === 'approval') requests.set(e.payload.approvalId, post);
@@ -143,6 +151,14 @@ export function buildPosts(events: HubEvent[]): Post[] {
     }
   }
   return posts;
+}
+
+/** Attaches a live answer that a column's kinds leave out to the held questions it settles. */
+export function settleQuestions(events: HubEvent[], answer: HubEvent): HubEvent[] {
+  if (answer.kind !== 'user' || !events.some(e => e.task_id === answer.task_id && !e.resolution
+    && (e.kind === 'question' || e.payload?.questions?.length))) return events;
+  const settled = new Set(buildPosts([...events, answer]).filter(p => p.resolution === answer).map(p => p.id));
+  return settled.size ? events.map(e => settled.has(e.id) ? { ...e, resolution: answer } : e) : events;
 }
 
 export function postText(p: Post): string {

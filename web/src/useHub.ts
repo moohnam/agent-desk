@@ -2,7 +2,7 @@ import { openSourceStream } from './sourceStream.ts';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { api, FEED_PAGE, type FeedQuery, type FeedTotal } from './api.ts';
 import { compareEvents, discoverSources, getSources, mapMessage, sourceBase, sourceConnected, splitId, subscribeSources } from './federation.ts';
-import { mergeEvents, mergeTaskEvents } from './posts.ts';
+import { mergeEvents, mergeTaskEvents, settleQuestions } from './posts.ts';
 import { assignProjectColors, forgetProjectColors } from './projects.ts';
 import { feedCursor, compactFeed, IDLE_FEED_LIMIT, IDLE_QUERY_LIMIT, LIVE_FEED_LIMIT } from './feedCache.ts';
 import { confirmedMissingTask } from './draftRetention.ts';
@@ -736,11 +736,17 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
       let any = false;
       for (const [k, f] of cache.current) {
         if (!f.live) continue;
-        const incoming = batch.filter(({ event, task }) => !current.current.gone.has(event.task_id)
-          && accepts(f.q, event, task ?? current.current.tasks.get(event.task_id))).map(({ event }) => event);
-        if (!incoming.length) continue;
+        const visible = batch.filter(({ event }) => !current.current.gone.has(event.task_id));
+        const incoming = visible.filter(({ event, task }) =>
+          accepts(f.q, event, task ?? current.current.tasks.get(event.task_id))).map(({ event }) => event);
         // Keep the existing 50ms delivery boundary: merge each query once, before note edits/removals.
-        cache.current.set(k, compactFeed({ ...f, events: mergeEvents(f.events, incoming) },
+        let events = mergeEvents(f.events, incoming);
+        if (f.q.kinds && !f.q.kinds.includes('user')) for (const { event } of visible) events = settleQuestions(events, event);
+        if (!incoming.length) {
+          if (events !== f.events) { cache.current.set(k, { ...f, events }); any = true; }
+          continue;
+        }
+        cache.current.set(k, compactFeed({ ...f, events },
           protectedQuery(k) ? Infinity : LIVE_FEED_LIMIT, current.current.gone, retainedQuery(k)));
         count(k, COUNT_EVERY);
         any = true;

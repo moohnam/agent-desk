@@ -32,7 +32,8 @@ export function mapEvent(source: string, index: number, e: HubEvent): HubEvent {
     if (typeof payload.async_question_watermark === 'number') payload.async_question_watermark = mapQuestionBoundary(index,payload.async_question_watermark);
     if (typeof payload.answers === 'string') payload.answers = scopeId(source,payload.answers);
   }
-  return {...e,id:eventId(index,e.id),task_id:scopeId(source,e.task_id),session_id:scopeId(source,e.session_id),payload};
+  return {...e,id:eventId(index,e.id),task_id:scopeId(source,e.task_id),session_id:scopeId(source,e.session_id),payload,
+    ...(e.resolution && {resolution:mapEvent(source,index,e.resolution)})};
 }
 export function mapTask(source: string, index: number, t: TaskView): TaskView {
   if (!source) return t;
