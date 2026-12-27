@@ -101,10 +101,14 @@ class Link {
       this.view.admin=result.admin===true;
       if(!this.view.connected)this.shared?.wake();
       this.view.connected=true;
+      // Back after a failure: approvals may be waiting, so ask now.
+      if(this.view.error)this.next=0;
       delete this.view.error;
       this.lastCatalog=Date.now();
     })().catch(e=>{
       if(e instanceof LoginRefused)this.shared?.deny();
+      // An open page may fail here so often that tick never gets a turn.
+      this.client.runner.lost();
       this.next=Date.now()+10000;
       this.view.connected=false;
       this.view.projects=[];
@@ -121,6 +125,7 @@ class Link {
       if(!this.stopped)await this.client.runner.poll();
     }catch(e){
       if(e instanceof LoginRefused)this.shared?.deny();
+      this.client.runner.lost();
       this.view.connected=false;this.next=Date.now()+5000;
     }
   }
@@ -145,6 +150,7 @@ class Link {
       return result;
     }finally{this.requests--;}
   }
+  blockers(){return this.client.runner.blockers();}
   get busy(){return this.requests>0||this.client.runner.busy||!!this.pending;}
   close(){
     this.stopped=true;
@@ -202,6 +208,7 @@ export class CollaborationLinks {
     this.workspaces();
     return ()=>{if(!--this.watching)for(const link of this.links.values())link.rest();};
   }
+  blockers(){return [...this.links.values()].flatMap(link=>link.blockers());}
   private async config(b:Body){
     const config=validateLink(b.address,b.port,b.workspace);
     const key=(await agentPublicKeys()).find(k=>k.fingerprint===b.fingerprint)?.key;

@@ -122,6 +122,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
   const collaboration=options.collaboration??new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'),hub.skills);
   collaboration.catalogs=()=>hub.ownModelCatalogs();
+  hub.sharedTurnBlockers=()=>collaboration.blockers();
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
   const updates = options.updates ?? new UpdateService();
   hub.defaultInstructions = () => instructions.read().text;
