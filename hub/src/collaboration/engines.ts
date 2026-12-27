@@ -49,10 +49,11 @@ export function choiceProblem(engine:string,{model,effort}:ModelChoice,catalogs:
   if(model!==undefined&&!validModelId(model)||effort!==undefined&&(typeof effort!=='string'||!CHOICE_NAME.test(effort)))
     return '모델과 노력 값을 확인하세요';
   const catalog=catalogs[engine],name=engineName(engine);
-  if(!catalog?.updatedAt)return verified?`${name} 모델 목록을 아직 확인하지 못했습니다. 잠시 후 다시 시도하세요`:undefined;
+  const refused=(label:string,efforts:string[])=>effort===undefined||efforts.includes(effort)?undefined
+    :`${label}에서 ${effort} 노력을 쓸 수 없습니다 (${efforts.join(', ')||'노력 선택 없음'})`;
+  if(!catalog?.updatedAt)return refused(name,effortsOf(engine))
+    ??(verified?`${name} 모델 목록을 아직 확인하지 못했습니다. 잠시 후 다시 시도하세요`:undefined);
   const row=find(catalog.models,model??defaultModel(engine));
   if(model!==undefined&&!row)return `${name} 모델 목록에 ${model} 모델이 없습니다. 다른 모델을 고르세요`;
-  const efforts=effortsOf(engine,row);
-  if(effort!==undefined&&!efforts.includes(effort))
-    return `${row?.label??name}에서 ${effort} 노력을 쓸 수 없습니다 (${efforts.join(', ')||'노력 선택 없음'})`;
+  return refused(row?.label??name,effortsOf(engine,row));
 }

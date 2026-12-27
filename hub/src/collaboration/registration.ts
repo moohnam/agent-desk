@@ -65,7 +65,8 @@ export function startProject(service:Collaboration,config:Registration|undefined
     if(prior&&prior.device!==actor.device)throw new HttpError(409,'다른 기기에서 제출한 요청입니다');
     const thread=prior?String(prior.thread):existing?service.fork(actor,id,'새 대화'):
       String(db.prepare('SELECT id FROM threads WHERE project=?').get(id)!.id);
-    service.submit(actor,id,{thread,key,engine,text,model,effort});
-    return {id,name,thread};
+    const sent=service.submit(actor,id,{thread,key,engine,text,model,effort});
+    // The sender compares these: an earlier server ignores them.
+    return {id,name,thread,model:sent.model,effort:sent.effort};
   });
 }

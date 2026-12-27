@@ -42,6 +42,8 @@ export interface SharedTurn extends ModelChoice {
   state: RunState;
   reference?: LineReference;
 }
+/** What the hub adds to the answer for `submit` and `startProject`. `notice`: accepted, but not quite as asked. Show it. */
+export interface Submitted { notice?:string }
 export type InheritedRequest=Pick<SharedTurn,'seq'|'author'|'text'|'reference'>;
 
 // Only follow explicit handovers, never ordinary earlier turns or fork history.
