@@ -153,12 +153,14 @@ export function buildPosts(events: HubEvent[]): Post[] {
   return posts;
 }
 
-/** Attaches a live answer that a column's kinds leave out to the held questions it settles. */
-export function settleQuestions(events: HubEvent[], answer: HubEvent): HubEvent[] {
-  if (answer.kind !== 'user' || !events.some(e => e.task_id === answer.task_id && !e.resolution
-    && (e.kind === 'question' || e.payload?.questions?.length))) return events;
-  const settled = new Set(buildPosts([...events, answer]).filter(p => p.resolution === answer).map(p => p.id));
-  return settled.size ? events.map(e => settled.has(e.id) ? { ...e, resolution: answer } : e) : events;
+/** Attaches answers that a column's kinds leave out to the held questions they settle. */
+export function settleQuestions(events: HubEvent[], from: HubEvent[]): HubEvent[] {
+  const open = new Set(events.filter(e => !e.resolution && (e.kind === 'question' || e.payload?.questions?.length)).map(e => e.task_id));
+  const answers = new Set(from.filter(e => e.kind === 'user' && open.has(e.task_id)));
+  if (!answers.size) return events;
+  const settled = new Map(buildPosts([...events, ...answers])
+    .flatMap(p => p.resolution && answers.has(p.resolution) ? [[p.id, p.resolution] as const] : []));
+  return settled.size ? events.map(e => settled.has(e.id) ? { ...e, resolution: settled.get(e.id) } : e) : events;
 }
 
 export function postText(p: Post): string {

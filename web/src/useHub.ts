@@ -411,6 +411,9 @@ function accepts(q: FeedQuery, e: HubEvent, task: TaskView | undefined): boolean
   return !q.kinds || q.kinds.includes(e.kind);
 }
 
+/** Whether the query's kinds drop the user's answers, so its questions must carry them. */
+const leavesAnswers = (q: FeedQuery) => !!q.kinds && !q.kinds.includes('user');
+
 /** The hub's search rule (shared/search-query.ts): only the note's text, not its task's title. */
 function matchesNoteQuery(q: FeedQuery, event: HubEvent, task: TaskView | undefined): boolean {
   return accepts(q, event, task) && (!q.q?.trim() || matchesSearchText(q.q, String(event.payload.text ?? '')));
@@ -443,6 +446,8 @@ interface FeedEntry extends ColumnFeed {
   sourceTotals?: Map<string, FeedTotal>;
   countVersions?: Map<string, number>;
   verifiedNewest?: Map<string, HubEvent>;
+  /** Live answers outside the query's kinds, for questions a page still being read brings. */
+  answers?: HubEvent[];
 }
 
 function retryPause(ms: number, signal: AbortSignal) {
@@ -493,7 +498,9 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
   const set = (key: string, f: (e: FeedEntry) => FeedEntry) => {
     const e = cache.current.get(key);
     if (e) {
-      cache.current.set(key, compactFeed(f(e), e.live ? protectedQuery(key) ? Infinity : LIVE_FEED_LIMIT : IDLE_FEED_LIMIT, current.current.gone, e.live ? retainedQuery(key) : undefined));
+      let next = f(e);
+      if (next.answers?.length && next.events !== e.events) next = { ...next, events: settleQuestions(next.events, next.answers) };
+      cache.current.set(key, compactFeed(next, e.live ? protectedQuery(key) ? Infinity : LIVE_FEED_LIMIT : IDLE_FEED_LIMIT, current.current.gone, e.live ? retainedQuery(key) : undefined));
       bump();
     }
   };
@@ -659,8 +666,9 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
       if (cur) { c.delete(key); c.set(key, { ...cur, live: true, token: {} }); }
       else {
         // Narrowed to the new query, the column's events stay up while the page comes.
-        const seed = prev ? c.get(prev)?.events.filter((e) => accepts(q, e, current.current.tasks.get(e.task_id))) ?? [] : [];
-        c.set(key, { q, events: seed, more: false, loading: true, at: -1, live: true, token: {} });
+        const held = prev ? c.get(prev)?.events ?? [] : [];
+        const seed = held.filter((e) => accepts(q, e, current.current.tasks.get(e.task_id)));
+        c.set(key, { q, events: leavesAnswers(q) ? settleQuestions(seed, held) : seed, more: false, loading: true, at: -1, live: true, token: {} });
       }
       count(key);
       loadNewest(key, synced);
@@ -741,12 +749,18 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
           accepts(f.q, event, task ?? current.current.tasks.get(event.task_id))).map(({ event }) => event);
         // Keep the existing 50ms delivery boundary: merge each query once, before note edits/removals.
         let events = mergeEvents(f.events, incoming);
-        if (f.q.kinds && !f.q.kinds.includes('user')) for (const { event } of visible) events = settleQuestions(events, event);
+        let answers = f.answers;
+        if (leavesAnswers(f.q)) {
+          const live = visible.map(({ event }) => event).filter(event => event.kind === 'user');
+          events = settleQuestions(events, live);
+          answers = requests.current.get(k)?.size ? live.length ? [...(answers ?? []), ...live] : answers : undefined;
+        }
         if (!incoming.length) {
-          if (events !== f.events) { cache.current.set(k, { ...f, events }); any = true; }
+          if (events !== f.events) any = true;
+          if (events !== f.events || answers !== f.answers) cache.current.set(k, { ...f, events, answers });
           continue;
         }
-        cache.current.set(k, compactFeed({ ...f, events },
+        cache.current.set(k, compactFeed({ ...f, events, answers },
           protectedQuery(k) ? Infinity : LIVE_FEED_LIMIT, current.current.gone, retainedQuery(k)));
         count(k, COUNT_EVERY);
         any = true;
