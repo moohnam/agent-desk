@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ReusingDatabase} from '../../hub/src/sqlite.ts';
+import {Store} from '../../hub/src/db.ts';
 
 const rows=(value:unknown)=>JSON.parse(JSON.stringify(value));
 function open(){
@@ -71,4 +72,10 @@ test('statement settings never leak to other callers',()=>{
   assert.deepEqual({...db.prepare(sql).get()},{id:1});
   assert.throws(()=>db.prepare(sql).setReadBigInts(true),/재사용/);
   db.close();
+});
+
+test('the hub\'s own database reuses its statements',()=>{
+  const store=new Store(':memory:');
+  assert.equal(store.database.prepare('SELECT 1 AS n'),store.database.prepare('SELECT 1 AS n'));
+  store.database.close();
 });

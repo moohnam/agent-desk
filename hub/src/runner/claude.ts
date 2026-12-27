@@ -304,7 +304,7 @@ export const startClaude: StartEngine = (opts) => {
       reason:'profile_mcp_unavailable',
     }}});}
   }
-  const startup = new ClaudeStartup();
+  const startup = new ClaudeStartup(sessionId);
   const q = query({
     prompt: prompts,
     options: {

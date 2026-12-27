@@ -56,10 +56,12 @@ test('a list due for a refresh is used at once, but only while its account stays
   const cache=new ModelCatalogCache({claude:reader,codex:reader,agy:reader,pi:reader},()=>now,1000,30_000,{claude:()=>account});
   const id=async()=>(await cache.current('claude')).models[0]?.id;
   const settle=()=>cache.read('claude');
+  // Falling back to the refresh would also give this list, but only after its 30 seconds.
+  const soon=<T>(answer:Promise<T>)=>Promise.race([answer,new Promise<never>((_,reject)=>setTimeout(reject,1000,new Error('waited for the refresh')).unref())]);
   assert.equal(await id(),fable('5-1').id);assert.equal(reads,1,'no list yet: waits for one');
   now+=1001;let release!:()=>void;hold=new Promise(resolve=>{release=resolve;});
-  assert.equal(await id(),fable('5-1').id);assert.equal(reads,2,'answers while the refresh is still running');
-  assert.equal(await id(),fable('5-1').id);assert.equal(reads,2,'one refresh at a time');
+  assert.equal(await soon(id()),fable('5-1').id);assert.equal(reads,2,'answers while the refresh is still running');
+  assert.equal(await soon(id()),fable('5-1').id);assert.equal(reads,2,'one refresh at a time');
   // The login changes while that refresh runs.
   account='b';const waiting=id();release();hold=undefined;
   assert.equal(await waiting,fable('5-2').id,'never the list of the account that left');assert.equal(reads,3);
