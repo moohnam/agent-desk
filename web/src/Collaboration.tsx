@@ -27,7 +27,7 @@ export function connect(origin:string,secret:string){
 }
 type Call=ReturnType<typeof connect>;
 const states:Record<RunState,string>={running:'진행 중',queued:'대기',stopping:'종료 확인 중',confirm:'다시 확인',cancelled:'취소',done:'완료',failed:'실패'};
-type State=ProjectState & {approvals:{id:string;seq:number;proposal:unknown}[]};
+type State=ProjectState & {approvals:{id:string;seq:number;proposal:unknown}[];problems?:{seq:number;text:string}[]};
 type FileView={path:string;text:string;revision:string};
 type Action=(name:string,args:Record<string,unknown>,then?:(result:any)=>void)=>void;
 
@@ -272,6 +272,7 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
                 <span className="spacer"/><CopyButton text={e.text} label="메시지 Markdown 원문 복사" className="reference-button"/>
               </div>
               {e.reference&&<button className="btn" onClick={()=>open(e.reference!.path)}>{e.reference.path} · {e.reference.line}행</button>}
+              {e.kind==='failure'&&state.problems?.filter(p=>p.seq===e.seq).map(p=><p key={p.seq}><b>나에게만 표시</b> · {p.text}</p>)}
               {kind==='alert'?<pre>{e.text}</pre>:<div className={'body md '+reading}><Markdown text={e.text} emoji linkPolicy={{kind:'external'}}/></div>}
             </div>
           </article>;

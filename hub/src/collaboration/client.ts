@@ -77,6 +77,7 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
     if(body.action==='state'){
       const active=new Set(data.turns.filter((t:{state:string})=>t.state==='running').map((t:{seq:number})=>t.seq));
       data.approvals=runner.approvals().filter(x=>x.project===body.project&&active.has(x.seq));
+      data.problems=runner.problems();
     }
     return data;
   };
