@@ -67,7 +67,7 @@ async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal) {
 
 export const escapeSigils=(input:string)=>input.replace(/[@$]/g,c=>c==='@'?'\\u0040':'\\u0024');
 // Goes through escapeSigils too, so it names the characters instead of showing them.
-const SIGIL_NOTE='입력에서 \\u0040은 골뱅이(at sign), \\u0024는 달러 기호(dollar sign) 문자입니다. 답변, 파일 내용, 명령에는 이 표기 대신 원래 문자를 쓰세요.';
+const SIGIL_NOTE='입력에서 \\u0040은 골뱅이(at sign), \\u0024는 달러 기호(dollar sign) 문자입니다. 입력 JSON을 해석한 값이 원문이며, 역슬래시가 두 개인 표기는 원문에 있던 것이니 그대로 두세요. 답변, 파일 내용, 명령에는 원문의 문자를 쓰세요.';
 
 export function personalModel(cwd:string):RunModel {
   return async(engine,native,input,signal)=>{
