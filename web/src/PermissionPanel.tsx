@@ -4,7 +4,7 @@ import {ENGINE_LABEL} from '../../shared/compose.ts';
 import { subscribePermissionRules } from './permissionRefresh.ts';
 import { Select } from './Select.tsx';
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {X,Plus,ShieldCheck} from 'lucide-react';
+import {X,Plus,ShieldCheck,ShieldPlus} from 'lucide-react';
 import {Modal} from './Modal.tsx';
 import {mergePermissionDraft} from './permissionDraft.ts';
 import {api,workspaceOperationId} from './api.ts';
@@ -109,7 +109,7 @@ if(approvalId&&!approval&&!pending){setError('승인 요청이 이미 처리되�
   {!saved&&<p>규칙을 불러오는 중…</p>}
   <fieldset className="permission-list" disabled={busy||!!conflict||!!draft||!!pending}>{ruleRows}</fieldset>
   <button className="btn" disabled={!saved?.runnerId||busy||!!conflict||!!draft||!!pending} onClick={()=>{setScope('thread');setDraft(makeRule(saved))}}><Plus size={14}/> 규칙 추가</button>
-  {!approval&&<p className="small muted">MCP 도구 규칙은 승인 카드의 ‘Whitelist 추가…’에서 만듭니다.</p>}
+  {!approval&&<p className="small muted">MCP 도구 규칙은 승인 카드의 ‘Whitelist에 추가’(<ShieldPlus aria-hidden="true"/>) 버튼으로 만듭니다.</p>}
   {draft&&<div className="permission-editor"><h3>허용 규칙 편집</h3>
    <label>요청 종류<Select disabled={busy||!!conflict||!!pending||!!approval||draft.kind==='tool'} value={draft.kind} onChange={e=>update({kind:e.target.value as PermissionRule['kind'],match:e.target.value==='turn'?'tree':'exact'})}>{Object.entries(kindLabels).filter(([k])=>k!=='tool'||draft.kind==='tool').map(([k,v])=><option key={k} value={k}>{v}</option>)}</Select></label>
    <label>{draft.kind==='tool'?'도구':'대상'}<input disabled={busy||!!conflict||!!pending||draft.kind==='tool'&&!!approval&&!stored} value={draft.target} onChange={e=>update({target:e.target.value})}/></label>
