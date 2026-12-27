@@ -207,7 +207,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   let library:ReturnType<typeof createLibrary>|undefined;
   const getLibrary=()=>library??=createLibrary(hub.store,options.libraryPath??':memory:',localAuthorityId,uploadsDir,previews,workspaces);
   access.onChange = () => hub.bus.emit('message', { type: 'access', ...access.view() } satisfies HubMessage);
-  const server = createServer(async (req, res) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    if (!URL.canParse(req.url ?? '/', 'http://localhost')) return send(res, 400, { error: '잘못된 요청 주소입니다' });
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/v1/connector-mcp' && directWorkspace?.connectorBroker)
       return await handleConnectorMcp(directWorkspace.connectorBroker, req, res);
@@ -933,7 +934,12 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       if (res.headersSent) return void res.destroy();
       send(res, status, { error: err instanceof Error ? err.message : String(err), ...(err instanceof DocumentPermissionError?{code:err.code,path:err.path}:{}) });
     }
-  });
+  };
+  // A request that fails in an unforeseen way ends alone; unhandled, it would end the hub for everyone.
+  const server = createServer((req, res) => void handle(req, res).catch(error => {
+    console.error(error);
+    if (res.headersSent) res.destroy(); else send(res, 500, { error: '요청을 처리하지 못했습니다' });
+  }));
   server.on('listening', () => {
     if(!localAuthorityId)hub.channels.start();
     const address = server.address();
