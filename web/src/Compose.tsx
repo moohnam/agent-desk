@@ -3,7 +3,7 @@ import { addressTarget, projectAddress, type AddressTarget } from './projectAddr
 import { linkRequest, linksChanged, openShared } from './collaborationLinks.ts';
 import type { CollaborationLink } from '../../shared/collaboration.ts';
 import { remoteLocation } from '../../shared/remote.ts';
-import { replaceFieldText } from './emacsKeys.ts';
+import { replaceFieldText, revealCaret } from './emacsKeys.ts';
 import {pathToken,usePathCompletion} from './pathCompletion.ts';
 import { Select } from './Select.tsx';
 import { imeKey, isEditingTarget } from './keys.ts';
@@ -346,6 +346,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     // Restore selection in the same commit as the new value, before another key can arrive.
     input.focus();
     input.setSelectionRange(selection.pos, selection.pos);
+    revealCaret(input);
   }, [value, inputRef]);
 
   // The expanded editor gains the toolbar's width. Always measure the compact
@@ -381,6 +382,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       if (next === value) {
         input?.focus();
         input?.setSelectionRange(pos, pos);
+        if (input) revealCaret(input);
       }
     }
     return next;

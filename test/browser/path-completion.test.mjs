@@ -151,6 +151,25 @@ test('composer completes project folders and body paths using the runner filesys
     assert.equal(JSON.parse(posted.postData()).text,'#gpt-6.4-sol hello');
    }finally{await context.close();}
   });
+  await t.test('Tab completion keeps the caret visible in a long draft',async()=>{
+   for(const suffix of ['#lat','@측','./source/hel']){
+    const prefix='@측정 #new '+('긴 입력 줄입니다.\n'.repeat(60));
+    const tail='\n'+('이후 내용입니다.\n'.repeat(60));
+    await fill(prefix+suffix+tail);
+    await page.$eval('.compose textarea',(el,pos)=>{el.setSelectionRange(pos+1,pos+1);el.dispatchEvent(new Event('select',{bubbles:true}));el.style.height='100px';el.style.maxHeight='100px';el.scrollTop=60*parseFloat(getComputedStyle(el).lineHeight)-40;},prefix.length+suffix.length);
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForSelector('.compose [role=option]');
+    for(const key of ['Tab','Shift+Tab','Tab']){
+     if(key==='Shift+Tab')await page.keyboard.down('Shift');
+     await page.keyboard.press('Tab');
+     if(key==='Shift+Tab')await page.keyboard.up('Shift');
+     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+     const result=await page.$eval('.compose textarea',el=>{const style=getComputedStyle(el),row=el.value.slice(0,el.selectionStart).split('\n').length-1;return {scroll:el.scrollTop,height:el.clientHeight,caretTop:row*parseFloat(style.lineHeight)+parseFloat(style.paddingTop)};});
+     assert.ok(result.caretTop>=result.scroll&&result.caretTop<result.scroll+result.height,JSON.stringify(result));
+    }
+   }
+  });
+  await page.$eval('.compose textarea',el=>{el.style.height='';el.style.maxHeight='';});
   await t.test('scrolling the drawer keeps suggestions with the editor',async()=>{
    const original=page.viewport();
    try {
@@ -377,6 +396,23 @@ test('composer completes project folders and body paths using the runner filesys
    const final=await page.$eval('.compose textarea',el=>el.value);
    assert.equal(parseCompose(final).delivery,undefined);
    assert.equal(parseCompose(final).body,'수정 `./tagged #new folder/nested.ts`');
+  });
+  await t.test('wrapped thread reply completion retains the completed text and visible end caret',async()=>{
+   await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
+   await page.waitForSelector('[data-post]');await page.keyboard.press('r');await page.waitForSelector('.reply-box textarea');
+   for(let n=0;n<16;n++){
+    const prefix='테스트 문서입니다. '.repeat(300)+'가'.repeat(n*2)+' ';
+    await page.$eval('.reply-box textarea',(el,text)=>{el.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,text);el.setSelectionRange(text.length,text.length);el.dispatchEvent(new Event('input',{bubbles:true}));},prefix+'#lat');
+    await page.waitForFunction(()=>[...document.querySelectorAll('.reply-box [role=option]')].some(el=>el.textContent.includes('#later')));
+    await page.$eval('.reply-box textarea',el=>{el.scrollTop=el.scrollHeight;});
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(prefix=>document.querySelector('.reply-box textarea').value===prefix+'#later',{},prefix);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const state=await page.$eval('.reply-box textarea',el=>({text:el.value,caret:el.selectionStart,scroll:el.scrollTop,height:el.clientHeight,total:el.scrollHeight,line:parseFloat(getComputedStyle(el).lineHeight)}));
+    assert.equal(state.caret,state.text.length);
+    assert.ok(state.total>state.height,'fixture must scroll');
+    assert.ok(state.scroll>0&&state.total-state.scroll-state.height<state.line*0.8,JSON.stringify({n,...state,text:undefined}));
+   }
   });
   await t.test('reply new uses project root and default runner while reply and fork retain task cwd',async()=>{
    await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'domcontentloaded'});
