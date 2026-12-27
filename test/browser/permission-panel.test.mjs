@@ -75,6 +75,8 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
    try{await button.asElement().click()}finally{await button.dispose()}
   };
   const shot=async name=>{if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:`tmp/mcp-${name}.png`})};
+  // The button locks before the POST leaves; this text means the server has answered it.
+  const decisionReceived=()=>page.waitForFunction(()=>{const row=document.querySelector('.queue-row');return row?.querySelector('.yes')?.disabled&&row.textContent.includes('처리 결과 대기 중')});
   const openWhitelist=async()=>{
     assert.equal(await page.$('.thread-head [aria-label="Whitelist"]'),null);
     await page.click('.thread-head [aria-label="컬럼 메뉴"]');
@@ -165,7 +167,8 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   const allowedBefore=allowOnly.length;
   await clickText('.queue-row .permission-approval button','MCP 연결');
   await clickText('[aria-modal=true] button','이번 요청만 허가');await page.waitForSelector('[aria-modal=true]',{hidden:true});
-  await page.waitForFunction(()=>document.querySelector('.queue-row .yes')?.disabled);
+  await decisionReceived();
+  await page.evaluate(()=>{window.__queueDecisionAt=performance.now()});
   assert.equal(allowOnly.length,allowedBefore+1);assert.equal(mcpPosts,0,'allowing once never approves the connection');
   pushApproval({...mcpApproval,status:'allowed'});await page.waitForSelector('.queue-row',{hidden:true});
   mcpApproval.id='mcp-review-2';pushApproval(mcpApproval);pushCard(mcpApproval);
@@ -201,8 +204,10 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   pushApproval({...approval,id:'desk-question',tool_name:'desk_request'});
   await page.waitForSelector('.queue-row');assert.equal(await page.$('.queue-row .permission-approval'),null);
   assert.equal(await page.$('.queue-row button[aria-label="일정 기간 전송 허용"]'),null);
+  // The queue ignores another decision for 450ms after one; a fast machine gets here sooner.
+  await page.waitForFunction(()=>performance.now()>=window.__queueDecisionAt+450);
   await page.click('.queue-row .yes');
-  await page.waitForFunction(()=>document.querySelector('.queue-row .yes').disabled);
+  await decisionReceived();
   assert.deepEqual(requestDecisions,[{allow:true}]);
   pushApproval({...approval,id:'desk-question',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
   const from={workspace_id:'구현 작업공간',task_id:taskId,title:'구현',label:'프로젝트#8'};
