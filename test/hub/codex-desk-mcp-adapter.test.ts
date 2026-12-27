@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 
-for(const scenario of ['auto_tool','auto_child','auto_child_late','auto_child_foreign','auto_lookalike','auto_child_lookalike'])test('Codex Desk MCP 연결 확인: '+scenario,()=>{
+for(const scenario of ['auto_tool','auto_child','auto_child_late','auto_child_foreign','auto_lookalike','auto_child_lookalike','auto_parallel'])test('Codex Desk MCP 연결 확인: '+scenario,()=>{
  const dir=mkdtempSync(join(tmpdir(),'desk-codex-tool-'));
  try{
   const cli=join(dir,'fake-codex'),capture=join(dir,'capture.jsonl');
@@ -26,6 +26,12 @@ for await(const line of createInterface({input:process.stdin})){
   if(scenario==='auto_url'){params._meta={};params.mode='url';params.url='https://example.test/confirm';}
   // A real active tool does not prove that a matching external confirmation is its approval.
   write({method:'item/started',params:{threadId,turnId:'turn',item:{id:'active-tool',type:'mcpToolCall',server:'agent-desk-runtime',pluginId:null,environmentId:null,status:'inProgress',tool:'desk_request',arguments:{query:'example'}}}});
+  // Order captured from codex-cli 0.179.0: a call starts between two approvals of earlier calls.
+  if(scenario==='auto_parallel'){
+   const begin=q=>write({method:'item/started',params:{threadId,turnId:'turn',item:{id:'call-'+q,type:'mcpToolCall',server:'agent-desk-runtime',pluginId:null,environmentId:null,status:'inProgress',tool:'desk_request',arguments:{query:q}}}});
+   const ask=q=>write({id:'ask-'+q,method:'mcpServer/elicitation/request',params:{...params,_meta:{...params._meta,tool_params:{query:q}}}});
+   begin('a');begin('b');ask('a');begin('c');ask('b');ask('c');ask('other');continue;
+  }
   // A sub-agent may outlive the parent's turn; a call from another turn proves nothing.
   if(scenario==='auto_child_late')write({method:'turn/completed',params:{threadId:'fixture',turn:{id:'turn',status:'completed'}}});
   if(scenario==='auto_child_foreign')params.turnId='other-turn';
@@ -51,6 +57,18 @@ process.env.TOOL_CONFIG=JSON.stringify({config:{mcp_servers:Object.fromEntries([
 const engine=startCodex({mcp,mcpObserver:new McpRegistrationStore(db).session(),sessionId:'desk',cwd:${JSON.stringify(dir)},prompt:'fixture',permissionMode:scenario.startsWith('auto')?'auto':'default',...(scenario==='auto_resume'?{resume:'old'}:{}),emit:e=>events.push(e)});
 try{
  await wait(()=>events.some(e=>e.type==='approval_request'));
+ if(scenario==='auto_parallel'){
+  const asked=()=>events.filter(e=>e.type==='approval_request');await wait(()=>asked().length===4);
+  const verified=asked().filter(e=>e.permission.supported);
+  assert.deepEqual(verified.map(e=>[e.permission.toolUseId,e.permission.input.query]).sort(),[['call-a','a'],['call-b','b'],['call-c','c']]);
+  for(const e of verified){
+   engine.resolveApproval(e.approvalId,true);const id='ask-'+e.permission.input.query;
+   await wait(()=>rows().some(r=>r.id===id&&r.result));
+   assert.equal(rows().find(r=>r.id===id&&r.result).result.action,'accept','각 요청은 자신의 호출로 확인합니다');
+   assert.equal(rows().filter(r=>String(r.id).startsWith('ask-')&&r.result).length,verified.indexOf(e)+1);
+  }
+  engine.close();process.exit(0);
+ }
  const request=events.find(e=>e.type==='approval_request');
  assert.equal(request.permission.supported,scenario!=='auto_child_foreign');assert.equal(request.permission.mcp?.source,scenario==='auto_child_foreign'?undefined:'desk');
  
