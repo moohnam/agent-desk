@@ -88,9 +88,20 @@ export const startCodex: StartEngine = (opts) => {
   /** File changes seen in item/started, shown with the fileChange approval that follows. */
   const fileChanges = new Map<string, Json>();
   let directMcp:ReturnType<typeof codexDirectRegistrations>['direct']=new Map();
-  const mcpItems=new Map<string,Json>();
-  const resolvingMcp=new Set<string>();
-  const mcpInventory=async(serverName:string)=>{
+  /** Active MCP calls and undecided approvals of every thread in this process, sub-agents included. */
+  const mcpItems=new Map<string,{threadId:string;turnId:string;item:Json}>();
+  const resolvingMcp=new Map<string,string>();
+  const trackMcp=(method:string,p:Json)=>{
+    if(method==='turn/completed'){
+      for(const [key,call] of mcpItems)if(call.threadId===p.threadId)mcpItems.delete(key);
+      for(const [key,owner] of resolvingMcp)if(owner===p.threadId)resolvingMcp.delete(key);
+    }else if(p.item?.type==='mcpToolCall'){
+      const key=JSON.stringify([p.threadId,p.item.id]);
+      if(method==='item/started')mcpItems.set(key,{threadId:p.threadId,turnId:p.turnId,item:p.item});
+      else if(method==='item/completed')mcpItems.delete(key);
+    }
+  };
+  const mcpInventory=async(threadId:string,serverName:string)=>{
     const all:Json[]=[];let cursor:string|undefined;
     for(let page=0;page<10;page++){const result=await request('mcpServerStatus/list',{threadId,serverName,cursor,limit:100,detail:'toolsAndAuthOnly'},3000);if(!Array.isArray(result.data))throw Error('MCP 목록 오류');all.push(...result.data);if(!result.nextCursor)return all;cursor=result.nextCursor;}throw Error('MCP 목록 범위 초과');
   };
@@ -202,14 +213,17 @@ export const startCodex: StartEngine = (opts) => {
       }
       case 'mcpServer/elicitation/request': {
         const reply=(allow:boolean)=>({action:allow?'accept':'decline',content:allow&&p.mode!=='url'?{}:null,_meta:null});
-        const requestKey=String(id);resolvingMcp.add(requestKey);
+        const requestKey=String(id);resolvingMcp.set(requestKey,String(p.threadId));
         let recheck:Pending['recheck'];
         const publish=(permission:import('../../../shared/permissions.ts').PermissionRequest)=>{
           if(!resolvingMcp.delete(requestKey)||closing||closedEmitted)return;
           ask(id,`mcp__${p.serverName}`,{message:p.message,url:p.url},reply,permission,false,recheck);
         };
-        if(opts.mcpObserver&&threadId&&turnId){
-          recheck=()=>mcpInventory(p.serverName).then(inventory=>verifiedCodexToolPermission(p,{threadId:threadId!,turnId:turnId!,cwd:opts.cwd,items:[...mcpItems.values()],inventory,observer:opts.mcpObserver!,direct:directMcp}));
+        const child=!!threadId&&typeof p.threadId==='string'&&p.threadId!==threadId;
+        if(opts.mcpObserver&&threadId&&(turnId||child)){
+          // A sub-agent's turn is proven by its own started call, and its connection by its own inventory.
+          recheck=()=>mcpInventory(child?p.threadId:threadId!,p.serverName).then(inventory=>verifiedCodexToolPermission(p,{threadId:child?p.threadId:threadId!,turnId:child?p.turnId:turnId!,child,cwd:opts.cwd,
+            items:[...mcpItems.values()].filter(call=>call.threadId===p.threadId&&call.turnId===p.turnId).map(call=>call.item),inventory,observer:opts.mcpObserver!,direct:directMcp}));
           void recheck().then(publish).catch(()=>publish(codexToolPermission(p)));
         }else publish(codexToolPermission(p));
         return;
@@ -242,7 +256,6 @@ export const startCodex: StartEngine = (opts) => {
         } });
         break;
       case 'mcpToolCall':
-        mcpItems.set(item.id,item);
         event({ kind: 'tool', toolUseId: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments });
         break;
       case 'dynamicToolCall':
@@ -255,7 +268,6 @@ export const startCodex: StartEngine = (opts) => {
   };
 
   const itemDone = (item: Json) => {
-    mcpItems.delete(item.id);
     switch (item.type) {
       case 'agentMessage': {
         // An async question (request_user_input_async): the turn goes on, and the answer is the
@@ -294,6 +306,7 @@ export const startCodex: StartEngine = (opts) => {
   const onNotification = (method: string, p: Json) => {
     activity.notification(method,p);
     subagents?.notification(method,p,threadId??'');
+    trackMcp(method,p);
     // Request IDs are connection-wide; child elicitation cancellation must retire its prompt too.
     if (p.threadId && threadId && p.threadId !== threadId && method!=='serverRequest/resolved') return;
     switch (method) {
@@ -310,7 +323,6 @@ export const startCodex: StartEngine = (opts) => {
       case 'turn/completed': {
         const turn = p.turn ?? {};
         turnId = null;
-        mcpItems.clear();resolvingMcp.clear();
         stopAsked = false;
         const state = turn.status === 'completed' ? 'turn_done' : turn.status === 'interrupted' ? 'interrupted' : 'error';
         event({ kind: 'status', state, detail: {

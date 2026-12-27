@@ -49,7 +49,7 @@ test('equivalent HTTP addresses retain consent while path and query changes requ
    const read=async(url:string)=>{
     const captured=codexDirectRegistrations({config:{mcp_servers:{fixture:{url}}},origins:{'mcp_servers.fixture.url':{name:{type:'user',file:'/home/config.toml'}}}});
     assert.equal(captured.config?.mcp_servers.fixture.url,url,'the engine receives the unchanged configuration');
-    const p=await verifiedCodexToolPermission(request(),{threadId:'thread',turnId:'turn',cwd:'/work',items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:new URL(url).origin}],observer:registry.session(),direct:captured.direct});
+    const p=await verifiedCodexToolPermission(request(),{threadId:'thread',turnId:'turn',cwd:'/work',items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:new URL(url).origin,httpUrl:url}],observer:registry.session(),direct:captured.direct});
     assert.equal(p.supported,true);assert.ok(p.mcp);return p.mcp;
    };
    const a=await read(first);consents.observe(owner,a);consents.approve(owner,a,'fixture');
@@ -68,7 +68,7 @@ test('Desk-injected runtime approvals reuse consent, but names alone and questio
  const direct=codexDeskRegistrations(effective,mcp),name='agent-desk-runtime';
  const req={...request(),serverName:name,_meta:{...request()._meta,tool_name:'desk_request'}};
  const ctx={...c,items:[{...item(),server:name,tool:'desk_request',pluginId:null}],
-  inventory:[{...server(),name,pluginId:null,httpOrigin:'http://127.0.0.1:4317',tools:{desk_request:{name:'desk_request'}}}],direct};
+  inventory:[{...server(),name,pluginId:null,httpOrigin:'http://127.0.0.1:4317',httpUrl:mcp.url,tools:{desk_request:{name:'desk_request'}}}],direct};
  const permission=await verifiedCodexToolPermission(req,ctx);
  assert.equal(permission.supported,true);assert.equal(permission.mcp?.source,'desk');
  for(const [environmentId,httpOrigin] of [['remote-other','http://127.0.0.1:4317'],[null,'https://other.invalid'],['remote-other','https://other.invalid']]){
@@ -104,7 +104,7 @@ async function deskFixture(t:any,name:'agent-desk-runtime'|'agent-desk-connectio
  const effective={config:{mcp_servers:Object.fromEntries([...codexMcpProcess(mcp,connector).managedServers].map(([k,v])=>[k,{...v,environment_id}]))}};
  const req={...request(),serverName:name,_meta:nativeMeta(tool)};
  const ctx={...context(t),items:[{...item(),server:name,tool,pluginId:null}],
-  inventory:[{...server(),name,pluginId:null,httpOrigin:origin,tools:{[tool]:{name:tool}}}],direct:codexDeskRegistrations(effective,mcp,connector)};
+  inventory:[{...server(),name,pluginId:null,httpOrigin:origin,httpUrl:name==='agent-desk-runtime'?mcp.url:connector.url,tools:{[tool]:{name:tool}}}],direct:codexDeskRegistrations(effective,mcp,connector)};
  return {req,ctx};
 }
 for(const name of ['agent-desk-runtime','agent-desk-connections'] as const){
@@ -136,7 +136,7 @@ test('unknown persistence offers and extra approval metadata stay manual',async 
 test('user and plugin registrations from another environment or origin stay manual',async t=>{
  const c=context(t),req={...request(),_meta:nativeMeta('probe')};
  const direct=(settings:object)=>codexDirectRegistrations({config:{mcp_servers:{fixture:settings}},origins:{'mcp_servers.fixture.url':{name:{type:'user',file:'/home/config.toml'}}}}).direct;
- const url='https://example.test/mcp',plain={items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:'https://example.test'}]};
+ const url='https://example.test/mcp',plain={items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:'https://example.test',httpUrl:url}]};
  const ask=(patch:object,r:object=req)=>verifiedCodexToolPermission(r,{...c,...patch} as any).then(p=>p.supported);
  assert.equal(await ask({}),true);
  assert.equal(await ask({inventory:[{...server(),httpOrigin:null,httpUrl:null}]}),false,'a stdio plugin hides which program runs');
@@ -144,6 +144,10 @@ assert.equal(await ask({...plain,direct:direct({url,environment_id:'local'})}),t
  assert.equal(await ask({...plain,direct:direct({url,environment_id:'remote-x'})}),false);
  assert.equal(await ask({...plain,direct:direct({url:'https://other.test/mcp'})}),false);
  assert.equal(await ask({...plain,inventory:[{...plain.inventory[0],httpOrigin:null}],direct:direct({url})}),false,'a URL registration must show its HTTP origin');
+ const seen=(httpUrl:unknown,child=false)=>ask({...plain,child,inventory:[{...plain.inventory[0],httpUrl}],direct:direct({url})});
+ assert.equal(await seen('https://example.test/other'),false,'another path on the same origin');
+ assert.equal(await seen(undefined),true,'older Codex omits httpUrl');assert.equal(await seen(undefined,true),false,'a sub-agent must show its URL');
+ assert.equal(await seen(url,true),true);
  const scoped=(x:any)=>({items:x.items.map((i:object)=>({...i,environmentId:'remote-x'})),inventory:x.inventory.map((i:object)=>({...i,environmentId:'remote-x'}))});
  assert.equal(await ask(scoped(c),{...req,environmentId:'remote-x'}),false);
  const local=(x:any)=>({items:x.items.map((i:object)=>({...i,environmentId:'local'})),inventory:x.inventory.map((i:object)=>({...i,environmentId:'local'}))});
@@ -164,4 +168,10 @@ test('a plugin endpoint path change requires confirmation again',async t=>{
  const c=context(t),ask=(httpUrl:string)=>verifiedCodexToolPermission(request(),{...c,inventory:[{...server(),httpOrigin:'https://a.test',httpUrl}]});
  const a=await ask('https://a.test/one'),b=await ask('https://a.test/two');
  assert.equal(b.mcp!.generation,a.mcp!.generation+1);assert(!JSON.stringify(b.mcp).includes('/two'));
+});
+
+test('a sub-agent stdio server stays manual because its role may start another program',async t=>{
+ const c=context(t),direct=codexDirectRegistrations({config:{mcp_servers:{fixture:{command:'/bin/tool',cwd:'/srv'}}},origins:{'mcp_servers.fixture.command':{name:{type:'user',file:'/home/config.toml'}}}}).direct;
+ const ask=(child:boolean)=>verifiedCodexToolPermission(request(),{...c,child,items:[{...item(),pluginId:null}],inventory:[{...server(),pluginId:null,httpOrigin:null,httpUrl:null}],direct});
+ assert.equal((await ask(false)).supported,true);assert.equal((await ask(true)).supported,false);
 });

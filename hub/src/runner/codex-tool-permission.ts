@@ -21,7 +21,7 @@ export const codexLocalEnvironment=(id:unknown)=>id==null||id==='local';
 /** Codex offers to remember an approval itself; Desk never accepts that offer, so it is not a sensitive hint. */
 const persistOffer=(v:unknown)=>{const known=(x:unknown)=>x==='session'||x==='always';return Array.isArray(v)?v.length>0&&v.every(known):known(v);};
 /** Metadata is trusted by user policy, not claimed to be a cryptographic engine discriminator. */
-export async function verifiedCodexToolPermission(p:Record<string,any>,context:{threadId:string;turnId:string;cwd:string;items:Record<string,any>[];inventory:Record<string,any>[];observer:McpObserver;direct?:Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown}>}):Promise<PermissionRequest>{
+export async function verifiedCodexToolPermission(p:Record<string,any>,context:{threadId:string;turnId:string;child?:boolean;cwd:string;items:Record<string,any>[];inventory:Record<string,any>[];observer:McpObserver;direct?:Map<string,{source:'user'|'project'|'desk';sourceId:string;target:unknown}>}):Promise<PermissionRequest>{
  const fallback=codexToolPermission(p),meta=p._meta,schema=p.requestedSchema;
  if(p.threadId!==context.threadId||p.turnId!==context.turnId||p.mode!=='form'||p.url||
    !object(meta)||meta.codex_approval_kind!=='mcp_tool_call'||typeof meta.tool_name!=='string'||
@@ -51,7 +51,9 @@ export async function verifiedCodexToolPermission(p:Record<string,any>,context:{
  if(direct){
   const origin=(v:unknown)=>{if(v==null)return null;try{return new URL(String(v)).origin;}catch{return undefined;}};
   const expected=origin(applied?.url);
-  if(expected===undefined||expected!==origin(server.httpOrigin))return {...fallback,reason:'적용한 MCP 주소와 실제 연결 주소가 일치하지 않습니다'};
+  const sameUrl=()=>{try{return new URL(server.httpUrl).href===new URL(applied!.url).href;}catch{return false;}};
+  // A sub-agent role can override the session's servers, so only its reported URL proves the connection.
+  if(expected===undefined||expected!==origin(server.httpOrigin)||(server.httpUrl!=null||context.child)&&!sameUrl())return {...fallback,reason:'적용한 MCP 주소와 실제 연결 주소가 일치하지 않습니다'};
  }
  if(!server.pluginId&&!direct)return {...fallback,reason:'실제 적용한 MCP 등록 출처를 확인할 수 없습니다'};
  const identity={engine:'codex',name:server.name,sourceId:server.pluginId??direct!.sourceId,source:server.pluginId?'plugin':direct!.source,
