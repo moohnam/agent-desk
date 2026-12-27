@@ -234,6 +234,39 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   assert.equal(await page.$eval(dialog+' button.primary',el=>el.disabled),true);
   await page.type(dialog+' input[type=number]','90');
   assert.deepEqual(requestDecisions,[{allow:true}]);
+  // A picked date and time: an empty or past value blocks approval and says why, also when it passes while open.
+  const untilInput=dialog+' input[type=datetime-local]',approveUntil=dialog+' button.primary';
+  const setUntil=value=>page.$eval(untilInput,(el,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))},value);
+  const blocked=reason=>page.waitForFunction((dialog,reason)=>{const el=document.querySelector(dialog);return el.querySelector('button.primary').disabled&&!el.querySelector('time')&&el.querySelector('[role=status]')?.textContent.includes(reason)},{},dialog,reason);
+  await chooseSelect(page,dialog+' select','until');
+  await page.waitForSelector(approveUntil+':enabled');
+  assert.ok(Math.abs((await expiryTime())-Date.now()-3600000)<65000,'starts an hour ahead like the management dialog');
+  await setUntil('');await blocked('모두 입력');
+  await setUntil('2020-01-01T09:00');await blocked('지금보다 늦은');
+  assert.equal(await page.$eval(untilInput,el=>el.max),'9999-12-31T23:59');
+  // WebKit parses a five-digit year; make Chrome do the same so the check does not lean on V8 rejecting it.
+  const mistyped='20266-01-15T10:30',parseLikeWebKit=()=>page.evaluate(mistyped=>{const parse=Date.parse;window.restoreParse=()=>{Date.parse=parse};Date.parse=value=>value===mistyped?Date.UTC(20266,0,15,1,30):parse(value)},mistyped);
+  await parseLikeWebKit();
+  await setUntil(mistyped);assert.equal(await page.$eval(untilInput,el=>el.value),mistyped);await blocked('연도를 네 자리로');
+  const pickedUntil=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+3);d.setHours(18,30,0,0);return {value:new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16),at:d.getTime()}});
+  await page.evaluate(()=>window.restoreParse());
+  await setUntil(pickedUntil.value);await page.waitForSelector(approveUntil+':enabled');
+  assert.equal(await expiryTime(),pickedUntil.at);
+  if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:'tmp/shots/until-desktop.png'});
+  await page.evaluate(()=>{window.originalNow=Date.now;Date.now=()=>window.originalNow()+4*86400000});
+  await blocked('지금보다 늦은');
+  if(process.env.PERMISSION_SCREENSHOTS)await page.screenshot({path:'tmp/shots/until-desktop-past.png'});
+  await page.evaluate(()=>{Date.now=window.originalNow;delete window.originalNow});
+  await page.waitForSelector(approveUntil+':enabled');await page.click(approveUntil);await page.waitForSelector(dialog,{hidden:true});
+  const untilDecision=requestDecisions.pop();
+  assert.equal(untilDecision.requestGrantExpiresAt,pickedUntil.at,'the picked time is sent as it is');
+  assert.ok(untilDecision.requestGrantMinutes*60000>=pickedUntil.at-Date.now(),'the minutes never end before the picked time');
+  pushApproval({...inquiry,status:'allowed'});await page.waitForSelector('.queue-row',{hidden:true});
+  // The original choices still work on the next request.
+  inquiry.id='desk-recurring-2';pushApproval(inquiry);
+  await page.waitForSelector('.queue-row button[aria-label="일정 기간 전송 허용"]:enabled');
+  await page.click('.queue-row button[aria-label="일정 기간 전송 허용"]');await page.waitForSelector(dialog+' time');
+  await chooseSelect(page,dialog+' select','custom');await page.type(dialog+' input[type=number]','90');
   const displayedDeadline=await page.$eval(dialog,el=>{
    const end=Date.parse(el.querySelector('time').dateTime);el.querySelector('button.primary').click();return end;
   });
@@ -251,6 +284,11 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   assert.ok(await page.$eval(direction+' bdi',(el,id)=>el.title.includes(id),workspace_id));
   const original=Date.parse(activeGrants[0].expires_at);
   await clickText(list+' button','기간 연장');
+  const listUntil=list+' input[type=datetime-local]',extended=await page.$eval(listUntil,el=>el.value);
+  const setListUntil=value=>page.$eval(listUntil,(el,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))},value);
+  const listBlocked=()=>page.waitForFunction(list=>{const el=document.querySelector(list);return el.querySelector('button.primary').disabled&&el.textContent.includes('연도를 네 자리로')},{},list);
+  await parseLikeWebKit();await setListUntil(mistyped);await listBlocked();
+  await page.evaluate(()=>window.restoreParse());await setListUntil(extended);await page.waitForSelector(list+' button.primary:enabled');
   await clickText(list+' button','연장 확인');
   await page.waitForFunction((sel,old)=>Date.parse(document.querySelector(sel+' time')?.dateTime)>old,{},list,original);
   assert.ok(Date.parse(activeGrants[0].expires_at)>original);
@@ -267,6 +305,9 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await chooseSelect(page,list+' select','t1');
   const submit=list+' .form-actions .primary';
   await page.waitForSelector(submit+':enabled');
+  const newUntil=await page.$eval(listUntil,el=>el.value);
+  await parseLikeWebKit();await setListUntil(mistyped);await listBlocked();
+  await page.evaluate(()=>window.restoreParse());await setListUntil(newUntil);await page.waitForSelector(submit+':enabled');
   await page.evaluate(()=>{window.originalNow=Date.now;Date.now=()=>window.originalNow()+7200000;});
   await page.waitForSelector(submit+':disabled');
   await page.evaluate(()=>{Date.now=window.originalNow;delete window.originalNow;});

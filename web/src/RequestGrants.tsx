@@ -1,4 +1,4 @@
-import {createContext, useContext, useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore} from 'react';
 import type {AgentRequestEndpoint, AgentRequestGrant} from '../../shared/api.ts';
 import {api} from './api.ts';
 import {Modal} from './Modal.tsx';
@@ -65,11 +65,15 @@ export function RequestGrantDialog({approval,onApprove,onClose}:{approval:Approv
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const lock=useRef(false);
   const now=useCurrentTime(true);
-  const minutes=Number(duration==='custom'?custom:duration);
-  const expiry=new Date(now+minutes*60_000);
-  const valid=Number.isSafeInteger(minutes)&&minutes>=1&&Number.isFinite(expiry.getTime());
+  const [until,setUntil]=useState('');
+  const picked=duration==='until',expires=untilTime(until);
+  // The hub ends a grant at the earlier of these minutes from receipt and the exact expiry sent along.
+  // A picked time must win, so its minutes leave a day for delivery delay and clock differences.
+  const minutes=picked?Math.ceil((expires-now)/60_000)+1440:Number(duration==='custom'?custom:duration);
+  const expiry=new Date(picked?expires:now+minutes*60_000);
+  const valid=picked?expires>now:Number.isSafeInteger(minutes)&&minutes>=1&&Number.isFinite(expiry.getTime());
   const approve=async()=>{
-    if (!valid || lock.current) return;
+    if (!valid || lock.current || picked&&!(expires>Date.now())) return;
     lock.current=true;setBusy(true);setError('');
     try {await onApprove(minutes,expiry.getTime());onClose();}
     catch(e){setError(e instanceof Error?e.message:String(e));}
@@ -79,11 +83,14 @@ export function RequestGrantDialog({approval,onApprove,onClose}:{approval:Approv
     <div className="form">
       <RequestDirection taskId={approval.task_id} pair={approval.input.request_pair}/>
       <RequestMessage taskId={approval.task_id} text={String(approval.input.description??'')} onError={setError}/>
-      <label>허용 기간 <Select value={duration} disabled={busy} onChange={e=>setDuration(e.target.value)}>
-        <option value="60">1시간</option><option value="240">4시간</option><option value="custom">직접 입력</option>
+      <label>허용 기간 <Select value={duration} disabled={busy} onChange={e=>{
+        setDuration(e.target.value);if(e.target.value==='until'&&!until)setUntil(localMinute(Date.now()+3600000));
+      }}>
+        <option value="60">1시간</option><option value="240">4시간</option><option value="custom">직접 입력</option><option value="until">날짜와 시각 지정</option>
       </Select></label>
       {duration==='custom'&&<label>허용 시간(분) <input className="input" type="number" min="1" step="1" value={custom} disabled={busy} onChange={e=>setCustom(e.target.value)}/></label>}
-      {valid?<p>지금 승인하면 <time dateTime={expiry.toISOString()}>{expiryFormat.format(expiry)}</time>까지 이 방향의 메시지를 승인 없이 전송합니다.</p>:<p>1 이상의 정수로 분을 입력해 주세요.</p>}
+      {picked&&<UntilField label="만료 시각" value={until} after={now} disabled={busy} onChange={setUntil}/>}
+      {valid?<p>지금 승인하면 <time dateTime={expiry.toISOString()}>{expiryFormat.format(expiry)}</time>까지 이 방향의 메시지를 승인 없이 전송합니다.</p>:!picked&&<p>1 이상의 정수로 분을 입력해 주세요.</p>}
       {error&&<p role="alert" className="error">{error}</p>}
       <div className="form-actions"><button className="btn" onClick={onClose}>닫기</button>
         <button className="btn primary" disabled={!valid||busy} onClick={()=>void approve()}>이번 전송 승인 및 기간 설정</button></div>
@@ -105,6 +112,22 @@ function localMinute(value:number) {
   return new Date(value-new Date(value).getTimezoneOffset()*60000).toISOString().slice(0,16);
 }
 
+/** WebKit reads a mistyped five-digit year as a real date, which would allow sending almost forever. */
+function untilTime(value:string) {
+  return /^\d{4}-/.test(value)?Date.parse(value):NaN;
+}
+
+/** One calendar field for every place that picks an expiry, with the reason a value cannot be used. */
+function UntilField({label,value,after,late='지금보다 늦은 시각을 선택하세요.',disabled,onChange}:{
+  label:string;value:string;after:number;late?:string;disabled:boolean;onChange:(value:string)=>void;
+}) {
+  const id=useId(),expires=untilTime(value);
+  const problem=Number.isNaN(expires)?value?'연도를 네 자리로 입력하세요.':'날짜와 시각을 모두 입력하세요.':expires>after?undefined:late;
+  return <><label>{label} <input className="input" type="datetime-local" max="9999-12-31T23:59" disabled={disabled} value={value}
+      aria-invalid={!!problem} aria-describedby={problem&&id} onChange={e=>onChange(e.target.value)}/></label>
+    {problem&&<small id={id} role="status">{problem}</small>}</>;
+}
+
 export function RequestGrantList({taskId,onClose,tasks}:{taskId:string;tasks?:ReadonlyMap<string,TaskView>;onClose:()=>void}) {
   const [items,setItems]=useState<AgentRequestGrant[]>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [target,setTarget]=useState('');
@@ -114,7 +137,7 @@ export function RequestGrantList({taskId,onClose,tasks}:{taskId:string;tasks?:Re
     && splitId(t.id)[0]===splitId(taskId)[0]):[];
   const recipient=candidates.find(t=>t.id===target);
   const [until,setUntil]=useState('');
-  const expires=Date.parse(until);
+  const expires=untilTime(until);
   const now=useCurrentTime(editing==='new');
   const [reload,setReload]=useState(0);
   useEffect(()=>{
@@ -158,7 +181,7 @@ export function RequestGrantList({taskId,onClose,tasks}:{taskId:string;tasks?:Re
           <option value="">같은 작업공간에서 선택</option>
           {candidates.map(t=><option key={t.id} value={t.id}>{t.title} @{t.project_name}#{t.seq}</option>)}
         </Select></label>
-        <label>만료 시각 <input className="input" type="datetime-local" disabled={busy} value={until} onChange={e=>setUntil(e.target.value)}/></label>
+        <UntilField label="만료 시각" value={until} after={now} disabled={busy} onChange={setUntil}/>
         {recipient&&<RequestDirection pair={{from:taskLabel(sender),to:taskLabel(recipient)}}/>}
         <div className="form-actions">
           <button className="btn" disabled={busy} onClick={()=>setEditing(undefined)}>취소</button>
@@ -172,10 +195,8 @@ export function RequestGrantList({taskId,onClose,tasks}:{taskId:string;tasks?:Re
       <RequestDirection taskId={taskId} pair={grant}/>
       <small><time dateTime={grant.expires_at}>{expiryFormat.format(new Date(grant.expires_at))}</time>까지</small>
       {editing===grant.id ? <>
-        <label>새 만료 시각 <input className="input" type="datetime-local" disabled={busy} value={until}
-          onChange={e=>setUntil(e.target.value)}/></label>
-        {expires>Date.parse(grant.expires_at) ? <small>{expiryFormat.format(expires)}까지 연장합니다.</small>
-          : <small>현재 만료 시각보다 늦은 시각을 선택하세요.</small>}
+        <UntilField label="새 만료 시각" value={until} after={Date.parse(grant.expires_at)} late="현재 만료 시각보다 늦은 시각을 선택하세요." disabled={busy} onChange={setUntil}/>
+        {expires>Date.parse(grant.expires_at)&&<small>{expiryFormat.format(expires)}까지 연장합니다.</small>}
         <button className="btn" disabled={busy} onClick={()=>setEditing(undefined)}>취소</button>
         <button className="btn primary" disabled={busy||!(expires>Date.parse(grant.expires_at))} onClick={()=>void save(grant)}>연장 확인</button>
       </> : <>
