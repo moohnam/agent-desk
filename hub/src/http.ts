@@ -4,7 +4,6 @@ import { httpPermissions } from './http-policy.ts';
 import {createLibrary} from './library.ts';
 import {CollaborationLinks} from './collaboration/links.ts';
 import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff, githubPrRender } from './github-cli.ts';
-import { pipeline } from 'node:stream/promises';
 import { messageReceipt } from './message-receipt.ts';
 import { taskCodeView } from './code-view.ts';
 import { MAX_PROMPT_TEMPLATES_BODY } from './prompt-templates.ts';
@@ -24,7 +23,7 @@ import { DocumentPreviews, type PreviewReader } from './document-previews.ts';
 import { DiagramBrowser } from './diagram-browser.ts';
 import { loadMarkdownImage } from './markdown-images.ts';
 import { DiagramCache } from './diagram-cache.ts';
-import { DocumentPermissionError, SHARED_FILE_LIMIT, workspaceFile, workspaceDocumentPath } from './shared-files.ts';
+import { DocumentPermissionError, SHARED_FILE_LIMIT, sendStream, workspaceFile, workspaceDocumentPath } from './shared-files.ts';
 import { deviceName, ipOf, type Access } from './access.ts';
 import { readBody, sameOrigin } from './body.ts';
 import type { HubMessage } from '../../shared/api.ts';
@@ -122,6 +121,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
   const collaboration=options.collaboration??new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'),hub.skills);
   collaboration.catalogs=()=>hub.ownModelCatalogs();
+  hub.sharedTurnBlockers=()=>collaboration.blockers();
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
   const updates = options.updates ?? new UpdateService();
   hub.defaultInstructions = () => instructions.read().text;
@@ -210,7 +210,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   let library:ReturnType<typeof createLibrary>|undefined;
   const getLibrary=()=>library??=createLibrary(hub.store,options.libraryPath??':memory:',localAuthorityId,uploadsDir,previews,workspaces);
   access.onChange = () => hub.bus.emit('message', { type: 'access', ...access.view() } satisfies HubMessage);
-  const server = createServer(async (req, res) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    if (!URL.canParse(req.url ?? '/', 'http://localhost')) return send(res, 400, { error: '잘못된 요청 주소입니다' });
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/v1/connector-mcp' && directWorkspace?.connectorBroker)
       return await handleConnectorMcp(directWorkspace.connectorBroker, req, res);
@@ -255,7 +256,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         await previews.serve(parts[1],parts.slice(2).join('/'),res,`http://${req.headers.host}`);
       } catch(error) {
         if(!res.headersSent)send(res,error instanceof HttpError?error.status:500,{error:error instanceof Error?error.message:'문서를 읽지 못했습니다'});
-        else res.destroy();
+        else { console.error(error); res.destroy(); }
       }
       return;
     }
@@ -574,7 +575,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           res.writeHead(200, {'content-type':'application/octet-stream','cache-control':'no-store',
             'content-disposition':"attachment; filename*=UTF-8''" + encodeURIComponent(decodeURIComponent(name)).replace(/'/g,'%27'),
             'x-content-type-options':'nosniff','content-length':length});
-          await pipeline(chunks(), res);
+          await sendStream(chunks, res);
           return '';
         }, approved);
         return;
@@ -955,9 +956,16 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error(err);
+      // A file already being sent cannot turn into an error reply; cut it short instead.
+      if (res.headersSent) return void res.destroy();
       send(res, status, { error: err instanceof Error ? err.message : String(err), ...(err instanceof DocumentPermissionError?{code:err.code,path:err.path}:{}) });
     }
-  });
+  };
+  // A request that fails in an unforeseen way ends alone; unhandled, it would end the hub for everyone.
+  const server = createServer((req, res) => void handle(req, res).catch(error => {
+    console.error(error);
+    if (res.headersSent) res.destroy(); else send(res, 500, { error: '요청을 처리하지 못했습니다' });
+  }));
   server.on('listening', () => {
     if(!localAuthorityId)hub.channels.start();
     const address = server.address();

@@ -73,6 +73,8 @@ test('안 되는 조합은 이유를 알려 주고, 재시작 직후의 대기 �
   assert.equal(problem('codex',{},{}),undefined);
   assert.equal(problem('codex',{model:'sol',effort:'high'},{},false),undefined);
   assert.match(problem('codex',{model:'gone'},catalogs,false)!,/목록에 gone/);
+  for(const [engine,effort] of [['codex','extreme'],['claude','ultra'],['pi','max']])
+    assert.match(problem(engine,{effort},{},false)!,new RegExp(effort+' 노력을 쓸 수 없습니다'));
   // The server returns these, and they become command options.
   for(const choice of [{model:'--help'},{effort:'low" x="'},{effort:7}])
     assert.match(problem('codex',choice as ModelChoice,{},false)!,/값을 확인/);
@@ -92,13 +94,15 @@ async function connect(t:TestContext){
   const dir=folder(t,'codex','claude','pi'),project=join(dir,'project');
   mkdirSync(project);
   const db=new DatabaseSync(':memory:'),local=new DatabaseSync(join(dir,'runner.sqlite'));
-  const service=new Collaboration(db),auth=new WorkspaceAuth(db),server=workspaceServer(service,auth);
-  const mode={old:false,lose:false};
+  const service=new Collaboration(db),auth=new WorkspaceAuth(db);
+  /** `drop`: the server went back to a version that ignores the choice, and this hub has not noticed. */
+  const mode={old:false,lose:false,drop:false,lists:catalogs};
   const front=createServer((req,res)=>{
     const end=res.end.bind(res);
     res.end=((body:string)=>{
       // Only a stored request's response has this field.
       if(mode.lose&&body.includes('"write"')){mode.lose=false;req.socket.destroy();return res;}
+      if(mode.drop){const {model,effort,...rest}=JSON.parse(body)??{};if(rest.thread)return end(JSON.stringify(rest));}
       if(!mode.old)return end(body);
       return end(body.replace(',"engineChoice":true',''));
     }) as typeof res.end;
@@ -116,14 +120,16 @@ async function connect(t:TestContext){
   execFileSync('/usr/bin/ssh-add',[file],{stdio:'ignore'});
   const key=publicKey(readFileSync(file+'.pub','utf8')).key;
   const {peerId}=await auth.ssh.register({name:'owner',ownerName:'owner',publicKey:key});
-  const id=service.create('demo',project,peerId,'민지');
+  const id=service.create('demo',project,peerId,'민지'),home=join(dir,'home');
+  for(const path of ['data','home/app'])mkdirSync(join(dir,path),{recursive:true});
+  const server=workspaceServer(service,auth,{admin:peerId,ownerName:'민지',home,data:join(dir,'data')});
   const transport={socketPath:join(dir,'rpc')};
   front.listen(transport.socketPath);await once(front,'listening');
   const runs:{engine:string;native?:string;input:string;choice?:ModelChoice}[]=[];
   const client=personalClient(local,key,auth.ssh.workspaceId,transport,async(engine,native,input,_signal,choice)=>{
     runs.push({engine,native,input,choice});
     return {native:native??'n'+runs.length,output:'답변 '+runs.length};
-  },()=>catalogs);
+  },()=>mode.lists);
   const thread=(await client.ui({action:'state',project:id})).threads[0].id;
   let n=0;
   const submit=(input:Record<string,unknown>)=>client.ui({action:'submit',project:id,input:{thread,key:'k'+ ++n,text:'요청 '+n,...input}});
@@ -220,4 +226,57 @@ test('이전 서버에는 무시될 선택을 보내지 않고, 고르지 않은
   x.mode.old=true;
   await x.client.ui({action:'catalog'});
   await assert.rejects(x.submit({engine:'codex',model:'sol'}),{status:409});
+});
+
+test('응답을 잃은 요청은 모델 목록이 없어도 다시 보낼 수 있고, 새 요청은 여전히 목록을 확인한다',async t=>{
+  const x=await connect(t);
+  for(const [i,input] of [{engine:'codex',model:'sol',effort:'high'},{engine:'pi',model:'omlx/plain'}].entries()){
+    const again={...input,key:'lost'+i,text:'요청'};
+    x.mode.lists=catalogs;x.mode.lose=true;
+    await assert.rejects(x.submit(again));
+    // The hub restarted and has not read its lists yet.
+    x.mode.lists={};
+    const {seq}=await x.submit(again);
+    assert.equal(seq,i+1);
+    await assert.rejects(x.submit({...again,model:'luna'}),{status:409});
+    await assert.rejects(x.submit({...input,text:'요청'}),{status:400});
+    await assert.rejects(x.submit({...again,effort:'extreme'}),{status:400});
+  }
+  assert.equal(x.db.prepare('SELECT count(*) AS n FROM turns').get()!.n,2);
+  await assert.rejects(x.submit({engine:'codex',model:'sol',key:'new',text:'요청'}),{status:400});
+  assert.equal(x.local.prepare("SELECT count(*) AS n FROM local_choices WHERE key='new'").get()!.n,0);
+});
+
+test('서버가 선택을 받지 않고 접수하면 알려 주고 다시 보내지 않는다',async t=>{
+  const x=await connect(t);
+  const start=(key:string)=>x.client.ui({action:'startProject',path:'~/app',key,engine:'claude',text:'점검',model:'opus-1'});
+  assert.equal((await x.submit({engine:'codex',model:'sol'})).notice,undefined);
+  assert.equal((await start('s1')).notice,undefined);
+  x.mode.drop=true;
+  const count=()=>x.db.prepare('SELECT count(*) AS n FROM turns').get()!.n;
+  const before=Number(count());
+  assert.match((await x.submit({engine:'codex',model:'sol'})).notice,/이미 접수됐습니다/);
+  assert.match((await x.submit({engine:'claude',effort:'low'})).notice,/이미 접수됐습니다/);
+  assert.match((await start('s2')).notice,/이미 접수됐습니다/);
+  // Nothing was chosen, or the server is never told.
+  assert.equal((await x.submit({engine:'codex'})).notice,undefined);
+  assert.equal((await x.submit({engine:'pi',model:'omlx/plain'})).notice,undefined);
+  assert.equal(count(),before+5);
+});
+
+test('선택 기록은 최근 것과 아직 끝나지 않은 요청의 것만 남긴다',async t=>{
+  const x=await connect(t);
+  const rows=()=>x.local.prepare('SELECT key FROM local_choices ORDER BY rowid').all().map(r=>String(r.key));
+  await x.submit({engine:'codex',model:'sol',key:'done'});await x.settle();
+  await x.submit({engine:'codex',key:'ahead'});
+  await x.submit({engine:'pi',model:'omlx/plain',key:'waiting'});
+  x.local.exec("INSERT INTO local_choices(key) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<999) SELECT 'n'||i FROM n");
+  assert.deepEqual(rows().slice(0,2),['done','waiting']);
+  x.local.exec("INSERT INTO local_choices(key) VALUES('n1000')");
+  await x.settle();
+  assert.deepEqual([rows().slice(0,2),rows().length],[['waiting','n1'],1001]);
+  await x.settle();
+  assert.equal(x.runs.at(-1)!.choice?.model,'omlx/plain');
+  await x.settle();
+  assert.deepEqual([rows()[0],rows().length],['n1',1000]);
 });

@@ -6,7 +6,7 @@ import { validModelId } from '../../../shared/model-catalog.ts';
 import { CHOICE_NAME, inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
 import { audience, canRead, installAccess, requireAccess, threadList } from './thread-access.ts';
 import { atomic, head, installQueue, modelChoice, requireTurn, stop, turn, type Row } from './queue.ts';
-import { installSync, syncProjects, threadPage } from './sync.ts';
+import { installSync, syncProjects, threadPage, writeEpoch } from './sync.ts';
 import { directoryPage, readSource, saveSource, files, projectRoot } from './source.ts';
 
 export interface Actor { id:string; device:string }
@@ -117,9 +117,18 @@ export class Collaboration {
       }
     });
   }
-  fork(actor:Actor,project:string,title:string,parent?:string,visibility:ThreadVisibility='project',users:string[]=[]) {
+  /** `key`: the same member asking again gets the thread made the first time, whatever became of its scope since. */
+  fork(actor:Actor,project:string,title:string,parent?:string,visibility:ThreadVisibility='project',users:string[]=[],key?:string) {
     return atomic(this.db,()=>{
       this.member(project,actor.id);
+      let payload:string|null=null;
+      if(key!==undefined){
+        if(field(key)!==key)throw new HttpError(400,'요청 ID를 확인하세요');
+        payload=createHash('sha256').update(JSON.stringify([field(title),parent??null,visibility,users])).digest('hex');
+        const made=this.db.prepare(`SELECT t.id,m.payload FROM thread_meta m JOIN threads t ON t.id=m.thread JOIN thread_access x ON x.thread=t.id
+          WHERE m.request_key=? AND t.project=? AND x.creator=?`).get(key,project,actor.id);
+        if(made)return made.payload===payload?String(made.id):conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+      }
       const id=randomUUID();
       if(parent!=null){
         const source=requireAccess(this.db,project,parent,actor.id);
@@ -130,7 +139,7 @@ export class Collaboration {
       this.db.prepare('INSERT INTO threads VALUES(?,?,?,?)').run(id,project,field(title),parent??null);
       this.numberThread(id,project);
       const now=Date.now();
-      this.db.prepare('INSERT INTO thread_meta(thread,at,updated) VALUES(?,?,?)').run(id,now,now);
+      this.db.prepare('INSERT INTO thread_meta(thread,at,updated,request_key,payload) VALUES(?,?,?,?,?)').run(id,now,now,key??null,payload);
       this.db.prepare('INSERT INTO thread_access(thread,creator,visibility,users) VALUES(?,?,?,?)').run(id,actor.id,visibility,list);
       if(parent)this.db.prepare(`INSERT INTO timeline(project,thread,seq,author,kind,text,reference,at)
         SELECT project,?,seq,author,kind,text,reference,at FROM timeline WHERE project=? AND thread=? ORDER BY id`).run(id,project,parent);
@@ -182,7 +191,7 @@ export class Collaboration {
   }
   submit(a:Actor,p:string,input:TurnInput) {
     return atomic(this.db,()=>{
-      const {key,thread,engine,text,reference,takeover,model,effort}=input;
+      const {key,thread,engine,text,reference,takeover,model,effort,writeEpoch:chosen}=input;
       if(reference!==undefined&&(!reference||typeof reference!=='object')) denied();
       const member=this.member(p,a.id);
       requireAccess(this.db,p,thread,a.id);
@@ -190,6 +199,7 @@ export class Collaboration {
       if(typeof engine!=='string'||!CHOICE_NAME.test(engine)||typeof text!=='string'||!text.trim()||field(key)!==key) denied();
       if(model!==undefined&&!validModelId(model)||effort!==undefined&&(typeof effort!=='string'||!CHOICE_NAME.test(effort)))
         throw new HttpError(400,'모델과 노력 값을 확인하세요');
+      if(chosen!==undefined&&(!Number.isSafeInteger(chosen)||chosen<0))throw new HttpError(400,'쓰기 권한 확인값을 확인하세요');
       checkInputSize(text);
       const writing=writeRequested(text);
       if(writing && (member.role==='Viewer'||!text.slice(6).trim())) denied();
@@ -197,6 +207,7 @@ export class Collaboration {
         ...(model===undefined&&effort===undefined?[]:[model??null,effort??null])])).digest('hex');
       const old=this.db.prepare('SELECT * FROM turns WHERE project=? AND author=? AND request_key=?').get(p,a.id,key) as unknown as Row|undefined;
       if(old) return old.payload===payload?turn(old):conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+      if(writing&&chosen!==undefined&&chosen!==writeEpoch(this.db,p,a.id)) conflict('쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
       if(reference){
         const source=this.file(a,p,reference.path);
         if(source.revision!==reference.revision||!Number.isSafeInteger(reference.line)||reference.line<1||

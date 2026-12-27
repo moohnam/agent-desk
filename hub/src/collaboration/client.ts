@@ -7,7 +7,7 @@ import {HttpError} from '../errors.ts';
 import {login} from './auth.ts';
 import {PersonalRunner,type RunModel} from './runner.ts';
 import {choiceProblem,sharedEngines} from './engines.ts';
-import type {SharedEngines,TurnInput} from '../../../shared/collaboration.ts';
+import type {SharedEngines,Submitted,TurnInput} from '../../../shared/collaboration.ts';
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 
 type Transport={port:number}|{socketPath:string};
@@ -79,9 +79,12 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
   // An earlier server ignores a model without saying so. Ask again until it knows them.
   let engineChoice=false;
   const canChoose=async()=>engineChoice||=(await call({action:'catalog'}))?.engineChoice===true;
-  /** Refuses an engine, model or effort that cannot be used, before anything is sent or made for it. */
-  const check=async({engine,model,effort}:Pick<TurnInput,'engine'|'model'|'effort'>)=>{
-    const problem=choiceProblem(engine,{model,effort},catalogs(),true);
+  /**
+   * Refuses an engine, model or effort that cannot be used, before anything is sent or made for it.
+   * A retry was checked when it was first sent, and the server may have it. keepChoice refuses another choice for its `key`.
+   */
+  const check=async({key,engine,model,effort}:Pick<TurnInput,'engine'|'model'|'effort'>&{key?:string})=>{
+    const problem=choiceProblem(engine,{model,effort},catalogs(),!key||!runner.localChoice(key));
     if(problem)throw new HttpError(400,problem);
     if((engine==='pi'||model!==undefined||effort!==undefined)&&!await canChoose())
       throw new HttpError(409,'공유 서버를 업데이트해야 이 엔진과 모델을 고를 수 있습니다');
@@ -92,12 +95,19 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
     const input=(start?body:body.input) as TurnInput;
     if(!input||typeof input!=='object')throw new HttpError(400,'요청 내용을 확인하세요');
     const {model,effort,...rest}=input,choice={model,effort};
+    const local=input.engine==='pi',chosen=model!==undefined||effort!==undefined;
+    if((local||chosen)&&(typeof input.key!=='string'||!input.key))throw new HttpError(400,'요청 내용을 확인하세요');
     await check(input);
-    if(input.engine!=='pi')return call(body);
-    if(typeof input.key!=='string'||!input.key)throw new HttpError(400,'요청 내용을 확인하세요');
+    if(!local&&!chosen)return call(body);
     const added=runner.keepChoice(input.key,choice);
-    try{return await call(start?rest:{...body,input:rest});}
-    catch(e){
+    try{
+      if(local)return await call(start?rest:{...body,input:rest});
+      const sent=await call(body);
+      if(sent.model===model&&sent.effort===effort)return sent;
+      // The server went back to an earlier version. It has the request, so sending it again would not help.
+      engineChoice=false;
+      return {...sent,notice:'공유 서버가 고른 모델과 노력을 받지 않아 기본값으로 실행될 수 있습니다. 요청은 이미 접수됐습니다.'} satisfies Submitted;
+    }catch(e){
       // Refused, so not stored. After a lost response it may be, and the choice stays.
       if(added&&e instanceof HttpError&&e.status<500)runner.dropChoice(input.key);
       throw e;

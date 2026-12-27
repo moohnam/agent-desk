@@ -106,6 +106,16 @@ async function workspaceFileLocation(hub: Hub, taskId: string, href: string, bas
   return { path, target };
 }
 
+/**
+ * Sends a stream as the rest of a response. The client may leave at any moment, which only ends its
+ * request: nothing is opened for one already gone, and an open source is closed. Read errors still throw.
+ */
+export async function sendStream(open: () => Readable | AsyncIterable<Uint8Array>, res: ServerResponse) {
+  if (res.destroyed) return;
+  try { await pipeline(open(), res); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error; }
+}
+
 /** Metadata only, with the same document boundary as preview reads; never return a temporary copy. */
 export async function workspaceDocumentPath(hub: Hub, taskId: string, href: string, approvedPath?: string, sharedRunner = false) {
   const source=filePath(href, '/'), document=isPreviewDocument(source);
@@ -147,7 +157,7 @@ export async function sendWorkspaceFile(hub: Hub, taskId: string, href: string, 
       'x-desk-reveal': target.reveal || (stat.mode & 0o111) !== 0 ? '1' : '0',
     });
     if (stat.size === 0) res.end();
-    else await pipeline(file.createReadStream({ autoClose: true, end: stat.size - 1 }), res);
+    else await sendStream(() => file.createReadStream({ autoClose: true, end: stat.size - 1 }), res);
   } finally { await file.close().catch(() => {}); }
 }
 

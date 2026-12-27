@@ -27,6 +27,8 @@ export interface TurnInput extends ModelChoice {
   text: string;
   reference?: LineReference;
   takeover?: number;
+  /** The project's `writeEpoch` the choice to write was made in. A new request to write is refused once it differs. */
+  writeEpoch?: number;
 }
 export interface SharedTurn extends ModelChoice {
   takeover?:number;
@@ -40,6 +42,8 @@ export interface SharedTurn extends ModelChoice {
   state: RunState;
   reference?: LineReference;
 }
+/** What the hub adds to the answer for `submit` and `startProject`. `notice`: accepted, but not quite as asked. Show it. */
+export interface Submitted { notice?:string }
 export type InheritedRequest=Pick<SharedTurn,'seq'|'author'|'text'|'reference'>;
 
 // Only follow explicit handovers, never ordinary earlier turns or fork history.
