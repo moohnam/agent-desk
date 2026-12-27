@@ -31,9 +31,11 @@ export class McpRegistrationStore {
     void current.finally(()=>{if(queue!.get(logicalKey)===current)queue!.delete(logicalKey);}).catch(()=>{});
     return current;
   }
+  private key(logicalKey:string){return createHash('sha256').update(this.namespace+':'+logicalKey).digest('hex');}
+  private fingerprint(logicalKey:string){return this.db.prepare('SELECT fingerprint FROM mcp_registry WHERE key=?').get(this.key(logicalKey))?.fingerprint;}
   private bind(input:McpSnapshot&{logicalKey:string}):McpRegistration {
     if(!/^[a-f0-9]{64}$/.test(input.logicalKey))throw Error('MCP 등록 출처를 확인할 수 없습니다');
-    const key=createHash('sha256').update(this.namespace+':'+input.logicalKey).digest('hex');
+    const key=this.key(input.logicalKey);
     if(!mcpRegistration({...input,key,generation:1}))throw Error('MCP 적용 설정을 확인할 수 없습니다');
     const row=this.db.prepare(`INSERT INTO mcp_registry(key,fingerprint,generation) VALUES (?,?,1)
       ON CONFLICT(key) DO UPDATE SET generation=CASE WHEN fingerprint=excluded.fingerprint THEN generation ELSE generation+1 END,fingerprint=excluded.fingerprint
@@ -51,7 +53,11 @@ export class McpRegistrationStore {
         if(cached?.fingerprint===snapshot.fingerprint){if(!this.current(cached))throw Error('MCP 등록이 변경되었습니다');return cached;}
         return this.capture(logicalKey,async()=>{
           const last=this.db.prepare('SELECT observer FROM mcp_registry_observed WHERE key=?').get(logicalKey);
-          if(last&&Number(last.observer)>observer)throw Error('이전 실행의 MCP 등록 보고입니다');
+          if(last&&Number(last.observer)>observer){
+            // An older instance may confirm the registration in force, never replace it.
+            if(this.fingerprint(logicalKey)===snapshot.fingerprint)return snapshot;
+            throw Error('이전 실행의 MCP 등록 보고입니다');
+          }
           this.db.prepare('INSERT INTO mcp_registry_observed VALUES (?,?) ON CONFLICT(key) DO UPDATE SET observer=excluded.observer').run(logicalKey,observer);
           return snapshot;
         }).then(value=>{bound.set(logicalKey,value);return value});
