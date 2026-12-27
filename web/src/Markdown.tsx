@@ -1,3 +1,4 @@
+import { codeUrls, linkedCode } from './codeUrls.ts';
 import hljs from 'highlight.js/lib/common';
 import { usePaletteEnabled } from './reading.ts';
 import { parseMessageLink, openMessageLink } from './messageLinks.ts';
@@ -44,12 +45,18 @@ function useBlockCopy(node: ExtraProps['node'], label: string, content?: () => s
   return <CopyButton text={content ?? (() => source.markdown.blockSource(position))} label={label} onNotice={source.onNotice} />;
 }
 
+const CodeLinkContext = createContext(false);
+function LinkableCode({node: _, children, ...props}:ComponentProps<'code'> & ExtraProps) {
+  const insideLink=useContext(CodeLinkContext);
+  return <code {...props}>{!insideLink&&typeof children==='string'?linkedCode(children):children}</code>;
+}
+
 // Highlight only explicitly tagged, bounded code in opted-in reading surfaces.
 // Keep the original text for unknown languages and on errors.
 function ReadingCode({ children, ...props }: ComponentProps<'pre'>) {
   const enabled = usePaletteEnabled();
   const pre = useRef<HTMLPreElement>(null);
-  const code = isValidElement<ComponentProps<'code'>>(children) && children.type === 'code' ? children.props : null;
+  const code = isValidElement<ComponentProps<'code'>>(children) ? children.props : null;
   const language = code?.className?.match(/(?:^|\s)language-([\w+-]+)(?:\s|$)/)?.[1];
   const text = typeof code?.children === 'string' ? code.children : '';
   const [result, setResult] = useState<{ language: string; text: string; html: string }>();
@@ -60,7 +67,7 @@ function ReadingCode({ children, ...props }: ComponentProps<'pre'>) {
     } catch { /* Keep plain code. */ }
   }, [enabled, language, text]);
   return <pre {...props} ref={pre}>{enabled && result && result.text === text && result.language === language
-    ? <code className={code?.className} dangerouslySetInnerHTML={{ __html: result.html }} /> : children}</pre>;
+    ? (codeUrls(text).length ? <code className={code?.className}>{linkedCode(text,result.html)}</code> : <code className={code?.className} dangerouslySetInnerHTML={{__html:result.html}} />) : children}</pre>;
 }
 
 function CodeBlock({ node, ...props }: ComponentProps<'pre'> & ExtraProps) {
@@ -158,6 +165,7 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
   const copySource = useMemo(() => ({ markdown, onNotice }), [markdown, onNotice]);
   const components = useMemo<Components>(() => ({
         pre: CodeBlock,
+        code: LinkableCode,
         ol: ({node, ...props}) => {
           const last = Number(props.start ?? 1) + (node ? elementChildren(node, 'li').length : 1) - 1;
           return <ol {...props} style={{...props.style, '--list-indent': (String(last).length + 2) + 'ch'} as React.CSSProperties} />;
@@ -166,7 +174,7 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
         th: DocumentHeader,
         td: TableCell,
         img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} resourceBase={linkPolicy ? undefined : resourceBase}/>,
-        a: ({ node: _, ...props }) => {
+        a: ({ node: _, ...props }) => <CodeLinkContext.Provider value={true}>{(() => {
           if (linkPolicy?.kind === 'external') return props.href
             ? <a {...props} target="_blank" rel="noopener noreferrer" /> : <span>{props.children}</span>;
           // A malformed app link is plain text, not a link that opens the desk itself in a new tab.
@@ -184,7 +192,7 @@ export const Markdown = memo(function Markdown({ text, onLocalLink, onNotice, re
             onClick={(e) => {
               e.preventDefault();onLocalLink(path);
             }} />;
-        },
+        })()}</CodeLinkContext.Provider>,
   }), [resourceBase, onLocalLink, taskId, linkBase, linkPolicy]);
   return (
     <CopySource.Provider value={copySource}>
