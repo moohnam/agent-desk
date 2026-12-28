@@ -2,7 +2,7 @@ import { listenForDeckKeys, type DeckHandlers } from './keys.ts';
 import {LibraryResults} from './LibraryResults.tsx';
 import {SharedInvitation} from './SharedInvitation.tsx';
 import {SharedProjects} from './WorkspaceServer.tsx';
-import {onOpenShared,type SharedTarget} from './collaborationLinks.ts';
+import {onOpenShared} from './collaborationLinks.ts';
 import { useThreadAutoScroll } from './booleanSetting.ts';
 import {Select} from './Select.tsx';
 import {THREAD_FILTERS,filterThreadPosts,nextThreadFilter,type ThreadFilter} from './threadFilter.ts';
@@ -33,7 +33,7 @@ import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink
 import { compareEvents, discoverSources, endedSources, scopeId, sharedSource, splitId } from './federation.ts';
 import { sharedProblem, sharedUnavailable } from './sharedProjects.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
-import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api.ts';
 import { isAsk } from './AskCard.tsx';
@@ -154,7 +154,7 @@ export function App() {
   const queueGuards = useRef(new Map<string, { until: number; protectDeck: boolean }>());
   const [permissionContext,setPermissionContext]=useState<{taskId:string;approvalId?:string;opening:string}>();
   const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
-  const guardPermission=(action:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}});return true};
+  const guardPermission=(action:()=>void,cancel?:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}},cancel);return true};
   const [threadTask, setThreadTask] = useState<string | null>(detached?.taskId ?? null);
   const [threadFilterState,setThreadFilterState]=useState<{taskId:string|null;value:ThreadFilter}>({taskId:null,value:'all'});
   const threadFilter=threadFilterState.taskId===threadTask?threadFilterState.value:'all';
@@ -292,9 +292,9 @@ export function App() {
   const olderCols = view === 'task' ? Math.max(0, visibleTasks.size - viewLimit)
     : view === 'project' ? Math.max(0, new Set([...visibleTasks.values()].map((t) => t.project_id)).size - viewLimit) : 0;
   const setColumns: typeof setCustom = editable ? setCustom : () => setToast(FIXED_NOTE);
-  const switchView = (v: View) => {
+  const switchView = (v: View, cancel?: () => void) => {
     if (detached || v === view) return;
-    if(guardPermission(()=>switchView(v)))return;
+    if(guardPermission(()=>switchView(v),cancel))return;
     messageNavigation.reset();
     closeCode();
     setView(v);
@@ -1601,29 +1601,44 @@ export function App() {
   }, [arriving, hub.tasks, threadTask]);
   /** A project of a shared server opens as its own column, with its latest thread. One just joined comes a moment later. */
   const [openingShared, setOpeningShared] = useState<{ project: string; switched?: boolean }>();
-  useEffect(() => detached ? undefined : onOpenShared(({ server, project }) => {
+  useEffect(() => onOpenShared(({ server, project }) => {
     setDrawer(false); setOpeningShared({ project: scopeId(server, project) });
     void discoverSources(true).catch(() => {});
-  }), [detached]);
+  }), []);
   useEffect(() => {
-    if (!openingShared) return;
-    const timer = setTimeout(() => { setOpeningShared(undefined); setToast('공유 프로젝트를 아직 받지 못했습니다. 연결 상태를 확인한 뒤 다시 여세요.'); }, 20_000);
+    // Once it has come, only the user can hold it back.
+    if (!openingShared || openingShared.switched) return;
+    const timer = setTimeout(() => {
+      const source = sharedSource(openingShared.project), problem = source && sharedProblem(source);
+      setOpeningShared(undefined); setToast(`${problem ?? '공유 프로젝트를 아직 받지 못했습니다'}. 연결 상태를 확인한 뒤 다시 여세요.`);
+    }, 20_000);
     return () => clearTimeout(timer);
-  }, [openingShared?.project]);
+  }, [openingShared]);
   useEffect(() => {
     if (!openingShared) return;
     const { project, switched } = openingShared, [server] = splitId(project);
-    if (!projectsById.has(project) || !hub.availableSources.has(server)) return;
-    const threads = [...hub.tasks.values()].filter(t => t.project_id === project);
-    if (!threads.length) { setOpeningShared(undefined); setToast('이 프로젝트에는 볼 수 있는 스레드가 없습니다. 새 작업 창에서 시작하세요.'); return; }
-    if (view !== 'project' || (switched && threadTask)) {
-      if (!switched) { setOpeningShared({ project, switched: true }); switchView('project'); }
+    if (!projectsById.has(project) || !hub.availableSources.has(server)) {
+      const source = sources.find(s => s.id === server);
+      // Waiting does not help with these.
+      if (source?.shared?.state === 'outdated' || source?.shared?.state === 'denied') { setOpeningShared(undefined); setToast(`${sharedProblem(source)}.`); }
       return;
     }
-    if (!visibleTasks.has(threads[0].id)) changeLocation('');
+    const threads = [...hub.tasks.values()].filter(t => t.project_id === project);
+    if (!threads.length) { setOpeningShared(undefined); setToast('이 프로젝트에는 볼 수 있는 스레드가 없습니다. 새 작업 창에서 시작하세요.'); return; }
+    const { id: task } = threads.reduce((a, b) => b.updated_at > a.updated_at ? b : a), column = 'v:p:' + project;
+    // Columns are in the main window, which opens the thread.
+    if (detached) { setOpeningShared(undefined); openThread(task); return; }
+    if (view !== 'project' || (switched && threadTask)) {
+      if (!switched) { setOpeningShared({ project, switched: true }); switchView('project', () => setOpeningShared(undefined)); }
+      return;
+    }
     setOpeningShared(undefined);
-    openThread(threads.reduce((a, b) => b.updated_at > a.updated_at ? b : a).id, { from: 'v:p:' + project });
-  }, [openingShared, projectsById, hub.tasks, hub.availableSources, view, threadTask]);
+    if (!visibleTasks.has(task)) changeLocation('');
+    // One used long ago has no column until older ones are shown.
+    const limit = viewColumnLimit('project', column, hub.tasks, hub.projects, viewLimit);
+    if (limit != null) setViewLimit(limit);
+    setFinderThread({ column, task });
+  }, [openingShared, projectsById, hub.tasks, hub.availableSources, sources, view, threadTask]);
   const openQueueItem = (item: QueueItem) => {
     // A Codex async question: answered by a reply in its thread.
     if (item.kind === 'workspace') {

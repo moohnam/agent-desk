@@ -46,6 +46,14 @@ export function onOpenShared(open:(target:SharedTarget)=>void){
   window.addEventListener(OPEN,receive);
   return ()=>window.removeEventListener(OPEN,receive);
 }
+const ADD='desk-add-shared-project';
+/** Opens the form in the new work drawer that adds a project to this server. */
+export const addSharedProject=(server:string)=>window.dispatchEvent(new CustomEvent(ADD,{detail:server}));
+export function onAddSharedProject(add:(server:string)=>void){
+  const receive=(event:Event)=>add((event as CustomEvent<string>).detail);
+  window.addEventListener(ADD,receive);
+  return ()=>window.removeEventListener(ADD,receive);
+}
 
 const uuid=/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 export const invitationPrefix='#shared/';

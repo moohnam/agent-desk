@@ -16,7 +16,8 @@ const labels={thread:'이 스레드',project:'이 프로젝트',hub:'허브 전�
 const kindLabels={command:'명령 실행',file:'파일 접근',tool:'도구 호출',turn:'턴 전체 권한'};
 const toolMatchLabels:Record<string,string>={exact:'같은 입력만',inputs:'모든 입력',connection:'이 연결의 모든 도구'};
 const cache=new Map<string,PermissionView>();
-export type PermissionLeave=(action:()=>void)=>void;
+/** `cancel`: the user stays, or it cannot be left now. */
+export type PermissionLeave=(action:()=>void,cancel?:()=>void)=>void;
 export function openPermissionPanel(taskId:string,approvalId?:string){window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId,approvalId}}));}
 export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,register}:{task:TaskView;approval?:Approval;approvalId?:string;onClose:()=>void;onAllowOnly:()=>Promise<void>;register:(leave:PermissionLeave)=>void}){
  const [mcpReview,setMcpReview]=useState<import('../../shared/mcp-consent.ts').McpConnectionReview>(),[mcpConfirmed,setMcpConfirmed]=useState(false);
@@ -27,7 +28,7 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  const [draft,setDraft]=useState<PermissionRule>();
  const [items,setItems]=useState<PermissionRule[]>(()=>cache.get(task.id)?.items??[]);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[reload,setReload]=useState(0);
- const [leaving,setLeaving]=useState<{action:()=>void}>();
+ const [leaving,setLeaving]=useState<{action:()=>void;cancel?:()=>void}>();
  const [pending,setPending]=useState<string>();
  const submission=useRef<{rules:import('../../shared/permissions.ts').PermissionRules;approvalId?:string;mcpReview?:import('../../shared/mcp-consent.ts').McpConsentConfirmation}|undefined>(undefined);
  const [volatilePending,setVolatilePending]=useState(false);
@@ -62,7 +63,8 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
   return()=>{controller.abort();unsubscribe();window.removeEventListener('focus',load);document.removeEventListener('visibilitychange',load)};
  },[task.id,reload,approval?.id]);
  useEffect(()=>{const blocked=dirty||busy;if(wasBlocked.current&&!blocked)refreshRules.current();wasBlocked.current=blocked},[dirty,busy]);
- const leave:PermissionLeave=action=>{if(lock.current)return;if(dirty||pending)setLeaving({action});else{onClose();action()}};
+ const leave:PermissionLeave=(action,cancel)=>{if(lock.current){cancel?.();return}if(dirty||pending)setLeaving({action,cancel});else{onClose();action()}};
+ const stay=()=>{leaving?.cancel?.();setLeaving(undefined)};
  register(leave);
  useEffect(()=>{const before=(e:BeforeUnloadEvent)=>{if(current.current.dirty){e.preventDefault();e.returnValue=''}};window.addEventListener('beforeunload',before);return()=>window.removeEventListener('beforeunload',before)},[]);
  const close=()=>leave(()=>{});
@@ -134,7 +136,7 @@ if(approvalId&&!approval&&!pending){setError('승인 요청이 이미 처리되�
   {error&&approval&&<button className="btn" disabled={busy||!!pending} onClick={()=>{if(lock.current)return;lock.current=true;setBusy(true);void onAllowOnly().then(onClose,e=>setError(e instanceof Error?e.message:String(e))).finally(()=>{lock.current=false;if(alive.current)setBusy(false)})}}>{'저장 없이 '+permissionAllowLabel(approval,'이번 요청 허가')}</button>}
   <p className="small muted">규칙은 저장한 뒤 들어온 요청부터 적용합니다. 이미 허가된 실행은 바꾸지 않습니다. 연결이 끊기면 새 승인은 대기합니다.</p>
   </div>
-  {leaving&&<Modal title="저장하지 않은 변경이 있습니다" onClose={()=>setLeaving(undefined)}><div className="form"><p>편집 대상은 저장하거나 버릴 때까지 현재 스레드로 유지됩니다.</p>{pending&&<p>{volatilePending?'저장 결과를 확인하지 못했습니다. 버리면 이 화면의 초안이 사라지며, 이미 처리된 저장은 취소되지 않습니다.':'공유 작업의 저장 승인을 기다립니다. 버리더라도 이미 접수한 작업이 취소되지는 않습니다.'}</p>}<div className="form-actions"><button className="btn" disabled={busy} onClick={()=>setLeaving(undefined)}>계속 편집</button><button className="btn" disabled={busy} onClick={()=>{const action=leaving.action;setLeaving(undefined);onClose();action()}}>버리고 이동</button><button className="btn primary" disabled={busy||!!conflict} onClick={()=>void save(leaving.action)}>저장하고 이동</button></div></div></Modal>}
+  {leaving&&<Modal title="저장하지 않은 변경이 있습니다" onClose={stay}><div className="form"><p>편집 대상은 저장하거나 버릴 때까지 현재 스레드로 유지됩니다.</p>{pending&&<p>{volatilePending?'저장 결과를 확인하지 못했습니다. 버리면 이 화면의 초안이 사라지며, 이미 처리된 저장은 취소되지 않습니다.':'공유 작업의 저장 승인을 기다립니다. 버리더라도 이미 접수한 작업이 취소되지는 않습니다.'}</p>}<div className="form-actions"><button className="btn" disabled={busy} onClick={stay}>계속 편집</button><button className="btn" disabled={busy} onClick={()=>{const action=leaving.action;setLeaving(undefined);onClose();action()}}>버리고 이동</button><button className="btn primary" disabled={busy||!!conflict} onClick={()=>void save(leaving.action)}>저장하고 이동</button></div></div></Modal>}
  </aside>;
 }
 

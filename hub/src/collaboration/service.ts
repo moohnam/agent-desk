@@ -209,7 +209,9 @@ export class Collaboration {
       if(chosen!==undefined&&(!Number.isSafeInteger(chosen)||chosen<0))throw new HttpError(400,'쓰기 권한 확인값을 확인하세요');
       checkInputSize(text);
       const writing=writeRequested(text);
-      if(writing && (member.role==='Viewer'||!text.slice(6).trim())) denied();
+      if(writing && member.role==='Viewer')
+        throw new HttpError(403,'현재 역할이 뷰어라서 쓰기 요청을 보낼 수 없습니다. 읽기 전용으로 보내거나, 소유자에게 편집자 이상의 역할을 요청하세요');
+      if(writing && !text.slice(6).trim()) denied();
       const payload=createHash('sha256').update(JSON.stringify([thread,engine,text,reference && [reference.path,reference.line,reference.revision],takeover,
         ...(model===undefined&&effort===undefined?[]:[model??null,effort??null])])).digest('hex');
       const old=this.db.prepare('SELECT * FROM turns WHERE project=? AND author=? AND request_key=?').get(p,a.id,key) as unknown as Row|undefined;
