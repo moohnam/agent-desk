@@ -343,12 +343,30 @@ export function useHub(activeThread?: { readonly current: string | null }) {
       flush();
       setSourceSynced(prev => new Map(prev).set(source, (prev.get(source) ?? 0) + 1));
     };
+    /** Reads one source again, until it answers or its stream closes. The first read of all takes every source. */
+    const recover = (source: string, first?: { scope: undefined }) => {
+      cancelRecovery(source);
+      const attempt: { timer?: ReturnType<typeof setTimeout> } = {};
+      recovery.set(source, attempt);
+      const read = (target: string | undefined, delay: number) => {
+        void refresh(true, target).then(() => {
+          if (recovery.get(source) === attempt) recovery.delete(source);
+        }, () => {
+          if (recovery.get(source) !== attempt) return;
+          attempt.timer = setTimeout(() => read(source, Math.min(30_000, delay * 2)), delay);
+        });
+      };
+      read(first ? first.scope : source, 1000);
+    };
     const update=()=>{
       const sources=[{id:'',view_index:0},...getSources()];
       // The page may have missed the message that takes the posts away.
       const ended=endedSources(),fresh=[...ended].filter(id=>!lost.has(id));
+      // What a stream that came back earlier brought was left out while access counted as ended.
+      const back=[...lost].filter(id=>!ended.has(id)&&streams.has(id)&&sources.some(s=>s.id===id));
       lost=ended;
       for(const id of fresh)lose(id);
+      for(const id of back)recover(id);
       for(const [id,stream] of streams)if(!sources.some(s=>s.id===id)){
         cancelRecovery(id);stream.close();streams.delete(id);void refresh().catch(()=>{});
       }
@@ -358,20 +376,11 @@ export function useHub(activeThread?: { readonly current: string | null }) {
         // A pending snapshot may predate this connection. Always queue one recovery read.
         es.onopen=()=>{
           if(!source.id)setConnected(true);else sourceConnected(source.id,true);
-          const scope = !source.id && !openedLocal ? undefined : source.id;
+          const first = !source.id && !openedLocal;
           if (!source.id) openedLocal = true;
-          cancelRecovery(source.id);
-          const attempt: { timer?: ReturnType<typeof setTimeout> } = {};
-          recovery.set(source.id, attempt);
-          const refreshSource = (target: string | undefined, delay: number) => {
-            void refresh(true, target).then(() => {
-              if (recovery.get(source.id) === attempt) recovery.delete(source.id);
-            }, () => {
-              if (recovery.get(source.id) !== attempt) return;
-              attempt.timer = setTimeout(() => refreshSource(source.id, Math.min(30_000, delay * 2)), delay);
-            });
-          };
-          refreshSource(scope, 1000);
+          recover(source.id, first ? { scope: undefined } : undefined);
+          // It answers again, so access may be back.
+          if (endedSources().has(source.id)) void discoverSources(true).catch(() => {});
         };
         es.onerror=()=>{
           cancelRecovery(source.id);

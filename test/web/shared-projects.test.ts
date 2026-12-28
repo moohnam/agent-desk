@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {memberName,sharedProblem,visibilityLabel} from '../../web/src/sharedProjects.ts';
 import {sharedRows,visibleText} from '../../web/src/sharedChangeText.ts';
+import {columnTitle,namesShared,withoutSharedNames} from '../../web/src/layout.ts';
 import {changedLines} from '../../hub/src/collaboration/source.ts';
 import {filterThreadPosts} from '../../web/src/threadFilter.ts';
 import {stalledMinutes} from '../../web/src/format.ts';
@@ -44,4 +45,25 @@ test('승인할 변경의 보이지 않는 차이를 글자로 드러낸다',()=
   assert.deepEqual(rows('같음','같음'),[]);
   assert.deepEqual(rows('one','one\n'),[['add','',2]]);
   assert.deepEqual(sharedRows({file_path:'x',content:'하나\n둘',shared}).map(r=>r.text),['하나','둘']);
+});
+
+test('공유 이름은 컬럼에 저장하지 않고, 볼 수 있을 때만 화면에서 만든다',()=>{
+  const project=(id:string,name:string,shared=true)=>[id,{id,name,...(shared&&{shared:{}})}] as never;
+  const projects=new Map([project('w:s:a','비밀'),project('w:s:b','둘째'),project('p','로컬',false)]) as never;
+  const tasks=new Map([['w:s:t',{id:'w:s:t',title:'비밀 제목',shared:{}}],['t',{id:'t',title:'로컬 작업'}]]) as never,none=new Map() as never;
+  const column=(title:string,filter:object)=>({id:'c',title,filter});
+  const saved=(title:string,filter:object)=>withoutSharedNames([column(title,filter)],projects,tasks)[0].title;
+  const a={projectIds:['w:s:a']},both={projectIds:['w:s:a','w:s:b']},mixed={projectIds:['p','w:s:a']},thread={taskIds:['w:s:t']};
+  for(const [title,filter] of [['비밀',a],['@비밀',a],['@비밀, @둘째',both],['@로컬, @비밀',mixed],['비밀 제목',thread]] as const)assert.equal(saved(title,filter),'',title);
+  assert.equal(saved('내가 붙인 이름',a),'내가 붙인 이름');
+  assert.equal(saved('@로컬',{projectIds:['p']}),'@로컬');
+  assert.equal(saved('로컬 작업',{taskIds:['t']}),'로컬 작업');
+  assert.equal(columnTitle(column('',a),projects,tasks),'비밀');
+  assert.equal(columnTitle(column('',both),projects,tasks),'@비밀, @둘째');
+  for(const filter of [a,both])assert.equal(columnTitle(column('',filter),none,none),'볼 수 없는 공유 프로젝트');
+  assert.equal(columnTitle(column('',thread),none,none),'볼 수 없는 공유 스레드');
+  // Edited while it cannot be seen, the column still has no name of its own.
+  assert.equal(namesShared(column('',thread),none,none),true);
+  assert.equal(namesShared(column('',a),none,none),true);
+  assert.equal(namesShared({filter:{taskIds:['gone']}},none,none),false);
 });

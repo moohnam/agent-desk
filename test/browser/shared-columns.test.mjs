@@ -266,6 +266,54 @@ test('접근이 거절된 순간 상태 조회가 실패해도 공유 글이 바
   assert.deepEqual(d.errors,[]);
 });
 
+test('접근이 거절됐다가 돌아오면 열려 있던 컬럼과 스레드에 새로고침 없이 다시 보인다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'비밀 질문','비밀 답변')),page=await d.open(columns([all])),thread=await d.open(columns([all]));
+  for(const p of [page,thread])await d.text(p,'비밀 답변');
+  await thread.evaluate(()=>[...document.querySelectorAll('section[data-col="all"] article')].find(e=>e.innerText.includes('비밀 답변')).click());
+  await thread.keyboard.press('Enter');
+  await thread.waitForSelector('.thread .shared-reply',{visible:true});
+  // Twice: what the first return left behind must not hide the second.
+  for(let i=0;i<2;i++){
+    d.farDb.exec('UPDATE workspace_peer SET revoked=1;DELETE FROM ssh_session');
+    for(const p of [page,thread])await nothingLeft(p,['비밀']);
+    await total(page,1);
+    d.farDb.exec('UPDATE workspace_peer SET revoked=0');
+    for(const p of [page,thread])await d.text(p,'비밀 답변');
+    await total(page,3);
+  }
+  assert.deepEqual(d.errors,[]);
+});
+test('컬럼 대화상자에서 비운 이름은 공유 이름을 저장하지 않는다',{timeout:90_000},async t=>{
+  let own;
+  const d=await desk(t,f=>{own=f.s.fork(f.me,f.project,'비밀 제목');f.run(f.me,'비밀 질문','비밀 답변',own);});
+  const page=await d.open(columns([all,{id:'project',title:'임시',filter:{projectIds:[d.id(d.project)]}},{id:'pin',title:'임시',filter:{taskIds:[d.id(own)]}}]));
+  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('agent-desk.columns.v2')).map(c=>c.title));
+  const head=col=>page.$eval(`section[data-col="${col}"] h2`,e=>e.title.replace(/ \(더블클릭.*/,''));
+  const save=async col=>{
+    await page.click(`section[data-col="${col}"] [aria-label="컬럼 메뉴"]`);
+    await page.waitForFunction(()=>[...document.querySelectorAll('button.item')].some(e=>e.innerText.includes('작업·필터 편집')),{polling:100});
+    await page.evaluate(()=>[...document.querySelectorAll('button.item')].find(e=>e.innerText.includes('작업·필터 편집')).click());
+    await page.waitForSelector('[role=dialog] form');
+    await page.$eval('[role=dialog] input[placeholder^="비우면"]',e=>e.select());await page.keyboard.press('Backspace');
+    await page.evaluate(()=>[...document.querySelectorAll('[role=dialog] button')].find(e=>e.innerText==='저장').click());
+    await page.waitForFunction(()=>!document.querySelector('[role=dialog]'),{polling:100});
+  };
+  await d.text(page,'비밀 답변');
+  await save('project');await save('pin');
+  await page.waitForFunction(()=>!localStorage.getItem('agent-desk.columns.v2').includes('임시'),{polling:100});
+  assert.deepEqual(await saved(),['전체','','']);
+  assert.deepEqual([await head('project'),await head('pin')],['공유','비밀 제목']);
+  d.farDb.exec('UPDATE workspace_peer SET revoked=1;DELETE FROM ssh_session');
+  await nothingLeft(page,['비밀']);
+  assert.deepEqual([await head('project'),await head('pin')],['볼 수 없는 공유 프로젝트','볼 수 없는 공유 스레드']);
+  // Saved as it is while it cannot be seen, it gets no other name.
+  await save('project');await save('pin');
+  assert.deepEqual(await saved(),['전체','','']);
+  d.farDb.exec('UPDATE workspace_peer SET revoked=0');
+  await d.text(page,'비밀 답변');
+  assert.deepEqual([await head('project'),await head('pin')],['공유','비밀 제목']);
+  assert.deepEqual(d.errors,[]);
+});
 test('회수된 스레드의 제목은 고정한 컬럼에도 남지 않고, 복구되면 다시 보인다',{timeout:60_000},async t=>{
   let thread;
   const d=await desk(t,f=>{thread=f.s.fork(other,f.project,'비밀 제목');f.run(other,'비밀 질문','비밀 답변',thread);});

@@ -476,13 +476,14 @@ test('a shared server that is not ready holds nothing back, is no target for new
  const original=globalThis.fetch,source='shared-server';
  let shared:object={state:'loading',connected:true,checked_at:null};
  const asked:string[]=[];
- let refused=false;
+ let refused=false,lost=false;
  globalThis.fetch=async input=>{
    const url=new URL(String(input),'http://desk'),path=url.pathname;
    if(path==='/api/workspaces')return url.searchParams.get('shared')==='1'
      ? Response.json([{id:source,view_index:95,name:'예시 서버',url:'',workspace_id:'x',pending:0,shared}]):Response.json([]);
    if(path.startsWith('/api/workspaces/')){
      asked.push(path);
+     if(lost)throw new TypeError('끊김');
      if(refused)return Response.json({error:'접근이 거절됐습니다'},{status:403});
      return Response.json(path.endsWith('/state')?state():path.endsWith('/count')?{posts:3,tasks:1}:[event(9)]);
    }
@@ -507,6 +508,15 @@ test('a shared server that is not ready holds nothing back, is no target for new
    refused=true;shared={state:'denied',connected:false,checked_at:null};
    sourceConnected(source,false);await discoverSources(true);
    assert.deepEqual((await api.state()).tasks.map(t=>t.id),['task']);
+   // Its last state was read before the refusal, and it cannot be asked again.
+   refused=false;shared={state:'ready',connected:true,checked_at:null};
+   await discoverSources(true);assert.equal((await api.state()).tasks.length,2);
+   lost=true;shared={state:'denied',connected:false,checked_at:null};
+   await discoverSources(true);
+   for(const read of [await api.state(),await api.state(undefined,source)])
+     assert.ok(![...read.tasks,...read.projects,...read.approvals,...read.questions].some(x=>x.id.startsWith('w:')));
+   lost=false;shared={state:'ready',connected:true,checked_at:null};
+   await discoverSources(true);assert.equal((await api.state()).tasks.length,2,'접근이 돌아오면 다시 보인다');
  }finally{globalThis.fetch=original;}
 });
 
