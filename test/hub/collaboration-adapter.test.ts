@@ -694,7 +694,7 @@ test('다른 멤버의 실행은 Editor 이상만 번호를 밝혀 인수하고,
   assert.equal(f.db.prepare('SELECT state FROM turns WHERE seq=?').get(other)!.state,'running');
   const sent=await take(other);
   // Its answer was lost: the same request comes back though the other already stops.
-  assert.deepEqual(await take(other),sent);
+  assert.deepEqual(await take(other),{...sent,existing:true});
   s.stopped(a,other,lease);
   const claimed=s.claim(b,p,thread,0,Number(sent.seq))!;
   assert.deepEqual([claimed.turn.write,claimed.inherited!.map(r=>r.text)],[false,['남은 일']]);
@@ -818,9 +818,10 @@ test('답장은 요청 ID마다 한 번만 보내고 바로 대기 목록에 보
   assert.equal(first.task_id,thread);
   assert.deepEqual(f.task().queued,[{id:String(first.seq),text:'읽어줘',created_at:f.task().queued[0].created_at}]);
   // The page did not hear back and asked again.
-  assert.deepEqual(await reply('읽어줘'),first);
+  assert.equal(first.existing,undefined);
+  assert.deepEqual(await reply('읽어줘'),{...first,existing:true});
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM turns').get()!.n,1);
-  await assert.rejects(reply('다른 내용'),status(409));
+  await assert.rejects(reply('다른 내용'),/앞 요청은 이미 접수됐습니다/);
   await assert.rejects(f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false}),status(400),'요청 ID 없음');
   await assert.rejects(reply('#now 읽어줘',{},'operation-2'),status(400));
   await assert.rejects(reply('가'.repeat(30_000),{},'operation-3'),/64KiB/);
@@ -883,7 +884,7 @@ test('고른 때의 확인값을 서버에 보내고, 다시 보낸 요청은 �
   assert.equal(f.sent.at(-1)!.input.writeEpoch,write_epoch,'허브의 최신 값이 아니라 화면이 보낸 값');
   await f.synced();
   assert.notEqual(f.project().write_epoch,write_epoch);
-  assert.deepEqual(await reply('write-one-operation',{write_epoch}),{...first,state:'cancelled'},'이미 접수됐고, 권한을 잃을 때 취소된 요청');
+  assert.deepEqual(await reply('write-one-operation',{write_epoch}),{...first,existing:true,state:'cancelled'},'이미 접수됐고, 권한을 잃을 때 취소된 요청');
   await assert.rejects(reply('write-new-operation',{write_epoch}),status(409));
   // An earlier server ignores the value, so this hub compares, also right after the server went back to one.
   f.guards=false;
@@ -933,7 +934,7 @@ test('새 스레드는 다시 보내도 하나만 만들고, 보낼 수 없으�
   f.before=async body=>{if(body.action==='submit'&&lost){lost=false;throw Error('ECONNRESET');}return undefined;};
   await assert.rejects(start(),status(502));
   const [one,two]=await Promise.all([start(),start()]);
-  assert.deepEqual(one,two);
+  assert.deepEqual(two,{...one,existing:true});
   assert.ok(f.checked.slice(-3).every(x=>x.key==='thread-operation'),'다시 보낸 요청인지 알 수 있게 요청 ID를 넘긴다');
   assert.ok(f.sent.filter(x=>x.action==='createThread').every(x=>x.key==='thread-operation'));
   assert.deepEqual(threads().map(x=>({...x})),[{id:one.task_id,title:'새 일 자세히'}]);
@@ -959,7 +960,7 @@ test('스레드를 만들고 응답을 잃어도 하나만 남고, 접수 안내
   assert.equal(count(),was+1);
   assert.equal('notice' in made,false);
   f.before=async body=>body.action==='submit'?{...f.s.submit(b,body.project,body.input),notice:'기본값으로 실행될 수 있습니다'}:undefined;
-  assert.deepEqual(await start(),{...made,notice:'기본값으로 실행될 수 있습니다'});
+  assert.deepEqual(await start(),{...made,existing:true,notice:'기본값으로 실행될 수 있습니다'});
   assert.equal((await f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false},'notice-operation')).notice,'기본값으로 실행될 수 있습니다');
 });
 
@@ -970,7 +971,11 @@ test('다시 보낸 요청이 이미 취소됐으면 그 상태를 함께 답한
   const first=await send();
   assert.equal('state' in first,false);
   f.s.cancel(b,first.seq);
-  assert.deepEqual(await send(),{...first,state:'cancelled'});
+  assert.deepEqual(await send(),{...first,existing:true,state:'cancelled'});
+  // An earlier server does not say that it had the request, but a new one gets a higher number.
+  f.before=async body=>{if(body.action!=='submit')return;const {existing:_,...turn}=f.s.submit(b,body.project,body.input) as any;return turn;};
+  assert.deepEqual(await send(),{...first,existing:true,state:'cancelled'});
+  assert.equal((await f.act('POST',`/tasks/${thread}/messages`,{text:'다른 일',engine:'claude',shown_write:false},'another-operation')).existing,undefined);
 });
 
 test('이 컴퓨터에서 실패한 이유는 마지막 요청에만 보인다',async t=>{

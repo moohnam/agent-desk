@@ -206,7 +206,7 @@ export class Collaboration {
       const payload=createHash('sha256').update(JSON.stringify([thread,engine,text,reference && [reference.path,reference.line,reference.revision],takeover,
         ...(model===undefined&&effort===undefined?[]:[model??null,effort??null])])).digest('hex');
       const old=this.db.prepare('SELECT * FROM turns WHERE project=? AND author=? AND request_key=?').get(p,a.id,key) as unknown as Row|undefined;
-      if(old) return old.payload===payload?turn(old):conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+      if(old) return old.payload===payload?{...turn(old),existing:true}:conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
       if(writing&&chosen!==undefined&&chosen!==writeEpoch(this.db,p,a.id)) conflict('쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
       if(reference){
         const source=this.file(a,p,reference.path);

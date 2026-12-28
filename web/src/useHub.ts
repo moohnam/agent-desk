@@ -379,8 +379,6 @@ export function useHub(activeThread?: { readonly current: string | null }) {
           const first = !source.id && !openedLocal;
           if (!source.id) openedLocal = true;
           recover(source.id, first ? { scope: undefined } : undefined);
-          // It answers again, so access may be back.
-          if (endedSources().has(source.id)) void discoverSources(true).catch(() => {});
         };
         es.onerror=()=>{
           cancelRecovery(source.id);

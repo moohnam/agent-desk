@@ -6,7 +6,7 @@ import { api } from './api.ts';
 import { editorFocused, ReplyComposer, subscribeEditorFocus } from './Compose.tsx';
 import { linkRequest } from './collaborationLinks.ts';
 import type { DeskInput } from './EditorInput.tsx';
-import { getDraft, setDraft, useDraftSync } from './drafts.ts';
+import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
 import { useEnterSends } from './booleanSetting.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
 import { getSharedChoice, setSharedChoice, useSharedChoice } from './sharedChoice.ts';
@@ -61,7 +61,10 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (takeover && sender.mounted.current) setTakeover(undefined);
     setSharedChoice(task.id, { last: { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) } });
     // What was typed while it went out stays.
-    if (revision.current === unchanged && (sender.mounted.current || getDraft(draftKey) === submitted)) {
+    if (!sender.mounted.current) {
+      // The same thread may be open again in another box, which hears this.
+      if (getDraft(draftKey) === submitted) setSharedDraft(draftKey, null, { empty: true });
+    } else if (revision.current === unchanged) {
       setDraft(draftKey, null, { empty: true });
       setText('');
     }

@@ -201,13 +201,13 @@ test('접수됐을 수 있는 요청은 두 번 거절돼도 새 요청으로 �
   const mine=()=>turns(d).filter(r=>r.text.includes('일을 해 주세요')).length,renew='.thread .shared-reply .reply-note button';
   await write(page,'#nova 일을 해 주세요');await enabled(page,send);
   await page.click(send);
-  await shows(page,'.thread .shared-reply','이미 접수됐을 수 있습니다');
+  await shows(page,'.thread .shared-reply','앞 요청은 이미 접수됐습니다');
   await shot(page,'reply-unsure');
   assert.equal(mine(),1);
   for(const count of [3,4]){
     await enabled(page,send);await page.click(send);
     await until(()=>sent.length===count);
-    await shows(page,'.thread .shared-reply','이미 접수됐을 수 있습니다');
+    await shows(page,'.thread .shared-reply','앞 요청은 이미 접수됐습니다');
   }
   assert.equal(new Set(sent.map(r=>r.operation)).size,1);
   assert.equal(mine(),1,'같은 일이 두 번 접수되지 않는다');
@@ -216,6 +216,170 @@ test('접수됐을 수 있는 요청은 두 번 거절돼도 새 요청으로 �
   await until(()=>mine()===2);
   assert.equal(new Set(sent.map(r=>r.operation)).size,2);
   await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  assert.deepEqual(d.errors,[]);
+});
+
+/** Loses the answers to the next `count` requests, which the hub takes. */
+async function loseAnswers(page,d,count){
+  await page.setRequestInterception(true);
+  let left=count;
+  page.on('request',r=>{
+    if(!left||r.method()!=='POST'||!/\/(messages|tasks)$/.test(r.url()))return void r.continue();
+    left--;
+    void d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())}).then(()=>r.abort());
+  });
+  return more=>{left=more;};
+}
+const saying=(d,text)=>turns(d).filter(r=>r.text.includes(text)).length,again='.thread .shared-reply .reply-note button',note='.thread .shared-reply [role=alert]';
+
+test('응답을 잃은 뒤 같은 글을 새로 쓰면 이미 접수됐다고 알리고, 고를 때만 한 번 더 실행한다',{timeout:90_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d)),sent=requests(page);
+  hello(d);
+  await openThread(page,'답변');
+  const lose=await loseAnswers(page,d,2);
+  await write(page,'계속해 주세요');await enabled(page,send);await page.click(send);
+  await shows(page,note,'한 번만 실행합니다');
+  await until(()=>turns(d).at(-1).state==='done');
+  // It is seen in the thread, so the box is emptied. Later the same is wanted once more.
+  await write(page,'');
+  await page.waitForFunction(note=>!document.querySelector(note),{polling:100},note);
+  await write(page,'계속해 주세요');await enabled(page,send);await page.click(send);
+  await shows(page,note,'이미 접수돼 있습니다');
+  await shot(page,'reply-accepted');
+  assert.equal(await page.$eval(box,e=>e.value),'계속해 주세요');
+  assert.equal(saying(d,'계속해 주세요'),1);
+  await page.click(again);
+  await until(()=>saying(d,'계속해 주세요')===2);
+  await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  assert.equal(new Set(sent.map(r=>r.operation)).size,2);
+  // Another text while the earlier one may have arrived: the server knows that it did.
+  lose(2);
+  await write(page,'하나만 더');await enabled(page,send);await page.click(send);
+  await shows(page,note,'한 번만 실행합니다');
+  await write(page,'다른 부탁');await enabled(page,send);await page.click(send);
+  await shows(page,note,'앞 요청은 이미 접수됐습니다. 이 글을 새 요청으로 보낼까요?');
+  assert.equal(saying(d,'다른 부탁'),0);
+  await page.click(again);await until(()=>saying(d,'다른 부탁')===1);
+  // An answer that is lost only once is asked for by the page itself, and says nothing.
+  await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  lose(1);
+  await write(page,'보통 전송');await enabled(page,send);await page.click(send);
+  await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  assert.equal(await page.$(note),null);
+  assert.equal(saying(d,'보통 전송'),1);
+  assert.equal(await page.evaluate(()=>document.body.innerText.includes('접수돼 있')),false);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('보내는 중에 스레드를 옮겼다 돌아와도 한 번만 보내고, 고쳐 쓴 글은 지우지 않는다',{timeout:90_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  let second;
+  const d=await desk(t,f=>{f.run(f.me,'첫 질문','첫 답변');second=f.s.fork(other,f.project,'둘째 스레드');f.run(other,'둘째 질문','둘째 답변',second);});
+  hello(d);
+  const page=await d.open(column(d));
+  await openThread(page,'첫 답변');
+  await page.setRequestInterception(true);
+  let held,fail=false;
+  page.on('request',async r=>{
+    if(r.method()!=='POST'||!r.url().endsWith('/messages'))return void r.continue();
+    if(fail)return void r.abort();
+    const answer=await d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())});
+    held=()=>r.respond({status:answer.status,contentType:'application/json',body:answer.text});
+  });
+  const leave=async text=>{
+    held=undefined;
+    await write(page,text);await enabled(page,send);await page.click(send);
+    await until(()=>held);
+    await openThread(page,'둘째 답변');await openThread(page,'첫 답변');
+    await page.waitForFunction((box,text)=>document.querySelector(box)?.value===text,{polling:100},box,text);
+  };
+  await leave('한 번만 보낼 글');
+  assert.equal(await page.$eval(send,e=>e.disabled),true,'응답 전에는 다시 보낼 수 없다');
+  held();
+  await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  assert.equal(saying(d,'한 번만 보낼 글'),1);
+  // It stays empty, also when the thread is opened again.
+  await openThread(page,'둘째 답변');await openThread(page,'첫 답변');
+  assert.equal(await page.$eval(box,e=>e.value),'');
+  await leave('먼저 보낸 글');
+  await write(page,'그사이 고쳐 쓴 글');
+  held();
+  await enabled(page,send);
+  assert.equal(await page.$eval(box,e=>e.value),'그사이 고쳐 쓴 글');
+  // A failure while away gives the button back, and says why.
+  fail=true;
+  await write(page,'실패할 글');await enabled(page,send);
+  await page.click(send);
+  await openThread(page,'둘째 답변');await openThread(page,'첫 답변');
+  await shows(page,note,'한 번만 실행합니다');await enabled(page,send);
+  assert.equal(await page.$eval(box,e=>e.value),'실패할 글');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('다른 창에서 다시 보내 접수되면 처음 창의 안내도 사라진다',{timeout:90_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d));
+  hello(d);
+  await openThread(page,'답변');await loseAnswers(page,d,2);
+  await write(page,'두 창에서 볼 글');await enabled(page,send);await page.click(send);
+  await shows(page,note,'한 번만 실행합니다');
+  const two=await d.open(column(d));
+  await openThread(two,'답변');
+  await two.waitForFunction(box=>document.querySelector(box).value==='두 창에서 볼 글',{polling:100},box);
+  await enabled(two,send);await two.click(send);
+  await two.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  await d.text(two,'이미 접수돼 있어',false);await d.text(two,'앞서 보낸 요청이 접수돼 있어 다시 보내지 않았습니다');
+  await page.waitForFunction((box,note)=>document.querySelector(box).value===''&&!document.querySelector(note),{polling:100},box,note);
+  assert.equal(saying(d,'두 창에서 볼 글'),1);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('새 작업 창의 공개 범위는 닫거나 대상을 바꿔도 넓어지지 않고, 대상마다 따로 보낸다',{timeout:90_000},async t=>{
+  engine(t,`answer('새 답변');`);
+  let next;
+  const d=await desk(t,f=>{f.run(f.me,'질문','기존 답변');
+    const root=join(f.far,'project2');mkdirSync(root);next=f.s.create('둘째',root,f.me.id,'민지');});
+  hello(d);
+  const page=await d.open(column(d)),sent=requests(page),input='.compose textarea',post='.compose .cmp-actions .btn.primary';
+  await d.text(page,'기존 답변');
+  const reopen=async()=>{
+    await page.click('.compose [aria-label="닫기"]');await page.waitForSelector(input,{hidden:true});
+    await page.evaluate(()=>document.activeElement?.blur());
+    await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});
+    await page.waitForSelector('.compose select[aria-label="공개 범위"]');
+  };
+  const scope=()=>page.$eval('.compose select[aria-label="공개 범위"]',e=>e.value);
+  await write(page,'@공유 나만 볼 글',input);
+  await page.waitForSelector('.compose select[aria-label="공개 범위"]');
+  await chooseSelect(page,'.compose select[aria-label="공개 범위"]','private');
+  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');
+  await reopen();
+  assert.equal(await scope(),'private');
+  await shows(page,'.compose .shared-right','읽기 전용');
+  await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');
+  await page.waitForSelector('.compose select[aria-label="공개 범위"]');assert.equal(await scope(),'private');
+  await write(page,'@둘째 나만 볼 글',input);
+  await shows(page,'.compose','@둘째 · 새 공유 스레드');assert.equal(await scope(),'private');
+  // Picked members who are not in the other project, or left, leave no one: it is not sent to all instead.
+  await write(page,'@공유 나만 볼 글',input);await shows(page,'.compose','@공유 · 새 공유 스레드');
+  await chooseSelect(page,'.compose select[aria-label="공개 범위"]','selected');
+  await page.click('.compose .shared-members input');await enabled(page,post);
+  await write(page,'@둘째 나만 볼 글',input);await shows(page,'.compose','볼 멤버를 고르세요');
+  assert.equal(await page.$eval(post,e=>e.disabled),true);
+  await write(page,'@공유 나만 볼 글',input);await enabled(page,post);
+  d.s.change(d.me,d.project,other.id,'',null);
+  await shows(page,'.compose','볼 멤버를 고르세요');assert.equal(await page.$eval(post,e=>e.disabled),true);
+  await reopen();assert.equal(await scope(),'selected');
+  await chooseSelect(page,'.compose select[aria-label="공개 범위"]','private');await enabled(page,post);
+  // Its answer is lost. Another target has nothing to do with that.
+  await loseAnswers(page,d,2);
+  await page.click(post);await shows(page,'.compose','한 번만 실행합니다');
+  await write(page,'@둘째 나만 볼 다른 글',input);await enabled(page,post);await page.click(post);
+  await until(()=>saying(d,'나만 볼 다른 글')===1);
+  assert.equal(new Set(sent.map(r=>r.operation)).size,2);
+  assert.deepEqual(d.farDb.prepare("SELECT visibility FROM thread_access a JOIN threads t ON t.id=a.thread WHERE t.title LIKE '나만 볼%'").all().map(r=>r.visibility),['private','private']);
+  assert.ok(d.s.state(d.me,next).threads.some(x=>x.title==='나만 볼 다른 글'));
   assert.deepEqual(d.errors,[]);
 });
 
@@ -339,6 +503,12 @@ test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내
   assert.match(sent[1].path,/\/tasks\/.+\/messages$/);assert.equal(sent[1].body.write,true);
   await page.waitForFunction(()=>document.querySelector('.thread')?.innerText.includes('이어서 봐 주세요'),{polling:100});
   await writes(page,false);
+  // What was chosen in a thread is not carried into the drawer that continues it.
+  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await writes(page,true);
+  if(!await page.$(input)){await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});}
+  await write(page,'@공유#1 다시 이어서',input);
+  await shows(page,'.compose','이어가기');await shows(page,'.compose .shared-right','읽기 전용');
+  await write(page,'',input);
   // The desk's own project of that name: the user says which.
   mkdirSync(join(d.dir,'같은 이름'));d.hub.createProject('공유',join(d.dir,'같은 이름'));
   await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');
@@ -390,8 +560,13 @@ test('공유 변경은 펼쳐진 첫 요청일 때만 승인하고, 알림에는
   // The same key on its post in a column does not allow it either.
   const approved=[];page.on('request',r=>{if(/\/approvals\//.test(r.url())&&r.method()==='POST')approved.push(r.postData());});
   await page.keyboard.press('Escape');
-  await page.evaluate(()=>{document.activeElement?.blur();[...document.querySelectorAll('section[data-col="all"] article')].find(e=>e.innerText.includes('둘째 변경')).click();});
-  await page.keyboard.press('y');
+  const post=()=>page.evaluateHandle(()=>[...document.querySelectorAll('section[data-col="all"] article')].find(e=>e.innerText.includes('둘째 변경')));
+  await page.waitForFunction(()=>[...document.querySelectorAll('section[data-col="all"] article')].some(e=>e.innerText.includes('둘째 변경')),{polling:100});
+  await page.evaluate(()=>document.activeElement?.blur());
+  await (await post()).evaluate(e=>e.click());
+  await page.waitForFunction(()=>document.querySelector('.thread article.selected')?.innerText.includes('둘째 변경'),{polling:100});
+  // Pressed twice at once: the list opens, and its first request is another thread's.
+  await page.keyboard.press('y');await page.keyboard.press('y');
   await new Promise(resolve=>setTimeout(resolve,500));
   assert.deepEqual(approved,[]);
   await page.click('.queue-row.detail .yes');

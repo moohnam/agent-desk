@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { ThreadVisibility } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
+import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
 import { splitId, type Source } from './federation.ts';
 import { Select } from './Select.tsx';
 import { getSharedChoice, setSharedChoice } from './sharedChoice.ts';
@@ -13,24 +14,35 @@ import { useSharedSend } from './sharedSend.ts';
 import type { SharedTarget } from './sharedTarget.ts';
 
 interface Row { label: string; value: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
-interface Chosen { for: string; choice: SharedChoice; visibility: ThreadVisibility; users: string[] }
+interface Chosen { for: string; choice: SharedChoice }
+interface Audience { visibility: ThreadVisibility; users: string[] }
+const AUDIENCE = 'shared-audience', EVERYONE: Audience = { visibility: 'project', users: [] };
 
 /** The part of the new work drawer that sends to a shared project. Writing is chosen anew each time it opens. */
 export function useSharedStart(target: SharedTarget | undefined, sources: Source[]) {
   const [chosen, setChosen] = useState<Chosen>();
   const source = target && splitId(target.project.id)[0], server = sources.find(s => s.id === source);
   const known = useSharedEngines(source);
-  const sender = useSharedSend('shared-send:drawer', known.refresh);
+  const targetId = target?.task?.id ?? target?.project.id;
+  // One per target: a request that may have arrived at one says nothing about another.
+  const sender = useSharedSend(targetId ? `shared-send:drawer:${targetId}` : 'shared-send:drawer', known.refresh, targetId);
+  // Who may read it stays with the unsent text, whatever project it names by then, so it never widens by itself.
+  const [audienceOf, setAudience] = useState(() => getDraft<Audience>(AUDIENCE) ?? EVERYONE);
+  useDraftSync<Audience>(AUDIENCE, value => setAudience(value ?? EVERYONE));
   if (!target?.project.shared) return { busy: sender.busy, edited: sender.edited };
 
   const { project, task, body } = target, info = project.shared!, id = task?.id ?? project.id;
   const start = (): Chosen => {
     // Another thread's engine is worth keeping; its right to write is not.
     const { write_epoch: _, ...choice } = task ? getSharedChoice(task.id) : {} as SharedChoice;
-    return { for: id, choice, visibility: 'project', users: [] };
+    return { for: id, choice };
   };
-  const { choice, visibility, users: picked } = chosen?.for === id ? chosen : start();
-  const change = (part: Partial<Chosen>) => setChosen(old => ({ ...old?.for === id ? old : start(), ...part }));
+  const { choice } = chosen?.for === id ? chosen : start(), { visibility, users: picked } = audienceOf;
+  const change = (part: Partial<SharedChoice>) => setChosen({ for: id, choice: { ...choice, ...part } });
+  const limit = (part: Partial<Audience>) => {
+    const next = { ...audienceOf, ...part };
+    setDraft(AUDIENCE, next, { empty: false }); setAudience(next);
+  };
   const others = info.members.filter(m => m.id !== info.me);
   const users = visibility === 'selected' ? others.filter(m => picked.includes(m.id)).map(m => m.id) : [];
   const plan = sharedPlan(body, choice, info, known), offline = server && sharedProblem(server);
@@ -46,8 +58,8 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
   ];
   const controls = <div className="shared-start">
     <SharedOptions choice={choice} project={info} plan={plan} engines={known.engines} disabled={sender.busy}
-      onChange={part => change({ choice: { ...choice, ...part } })}>
-      {!task && <Select aria-label="공개 범위" className="input" disabled={sender.busy} value={visibility} onChange={e => change({ visibility: e.target.value as ThreadVisibility })}>
+      onChange={change}>
+      {!task && <Select aria-label="공개 범위" className="input" disabled={sender.busy} value={visibility} onChange={e => limit({ visibility: e.target.value as ThreadVisibility })}>
         <option value="project">프로젝트 전체에 공개</option>
         <option value="selected" disabled={!others.length}>지정한 멤버에게 공개</option>
         <option value="private">나만 보기</option>
@@ -55,7 +67,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     </SharedOptions>
     {!task && visibility === 'selected' && <div className="shared-members" role="group" aria-label="볼 수 있는 멤버">
       {others.map(m => <label key={m.id}><input type="checkbox" disabled={sender.busy} checked={users.includes(m.id)}
-        onChange={e => change({ users: e.target.checked ? [...users, m.id] : users.filter(u => u !== m.id) })} />{m.name}</label>)}
+        onChange={e => limit({ users: e.target.checked ? [...users, m.id] : users.filter(u => u !== m.id) })} />{m.name}</label>)}
     </div>}
     {!plan.problem && <SharedPlanNotes plan={plan} />}
   </div>;
@@ -68,6 +80,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     // A thread that exists keeps what was chosen in it.
     setSharedChoice(receipt.task_id, task ? { last } : { ...choice, last });
     setChosen(undefined);
+    if (!task) setSharedDraft(AUDIENCE, null, { empty: true });
     return receipt;
   };
   return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: <SharedRight plan={plan} />, sender, busy: sender.busy, send, edited: sender.edited };

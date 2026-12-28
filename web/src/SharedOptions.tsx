@@ -56,11 +56,11 @@ export function SharedRight({ plan }: { plan: SharedPlan }) {
 
 /** Why a request was not taken. When an earlier one may have been, only the user can say that the next is new. */
 export function SharedRefusal({ sender, disabled, onRenew }: {
-  sender: { refused: string; unsure: boolean; busy: boolean; renew: () => void }; disabled: boolean; onRenew: () => void;
+  sender: { refused: string; again?: 'maybe' | 'accepted'; busy: boolean; renew: () => void }; disabled: boolean; onRenew: () => void;
 }) {
   if (!sender.refused) return null;
-  return <div className="reply-note warn" role="alert">{sender.refused}{sender.unsure && <>
-    <br />앞서 보낸 요청이 이미 접수됐을 수 있습니다. 스레드에서 확인하고, 없을 때만 새 요청으로 보내세요.{' '}
+  return <div className="reply-note warn" role="alert">{sender.refused}{sender.again && <>
+    {sender.again === 'maybe' ? <><br />앞서 보낸 요청이 이미 접수됐을 수 있습니다. 스레드에서 확인하고, 없을 때만 새 요청으로 보내세요.</> : ''}{' '}
     <button type="button" className="link" disabled={disabled || sender.busy} onClick={() => { sender.renew(); onRenew(); }}>새 요청으로 보내기</button>
   </>}</div>;
 }

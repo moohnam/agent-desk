@@ -26,7 +26,7 @@ import { useAllSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
 import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
-import { getDraft, setDraft, useDraftSync } from './drafts.ts';
+import { getDraft, setDraft, useDraftSync, setSharedDraft } from './drafts.ts';
 import { REMOTE_FILES, SHARED_FILES, useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
 import { useSettings } from './settings.ts';
@@ -771,10 +771,12 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
     if (attached.length && (location || selectedSource || hint.noteOnly || hint.createsNote)) { setError('첨부 이미지는 이 허브의 에이전트 작업에만 보낼 수 있습니다'); return; }
     const unchanged = revision.current;
     const submittedDraft = getDraft('drawer');
-    const clearSubmitted = () => {
+    const clearSubmitted = (tell = false) => {
       // A delayed response must preserve edits made here or after reopening the drawer.
       if (draftImages('drawer').some(image => !attached.some(sent => sent.id === image.id)) || revision.current !== unchanged || latestAttachment.current !== noteAttachment || (!mounted.current && getDraft('drawer') !== submittedDraft)) return false;
-      setDraft('drawer', '', { empty: true });
+      // A shared request can take long: the drawer may have been opened again since.
+      if (tell && !mounted.current) setSharedDraft('drawer', '', { empty: true });
+      else setDraft('drawer', '', { empty: true });
       setText('');
       return true;
     };
@@ -784,7 +786,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
       if (sharedStart.send) {
         const receipt = await sharedStart.send();
         if (!receipt) return;
-        const cleared = clearSubmitted();
+        const cleared = clearSubmitted(true);
         if (cleared && mounted.current) onSharedSent(receipt.task_id);
         else if (mounted.current) setError('이전 지시를 보냈습니다. 현재 작성 중인 내용은 보관했습니다.');
         if (receipt.notice) onNotice(receipt.notice);

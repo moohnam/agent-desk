@@ -1569,7 +1569,11 @@ export function App() {
   const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) => {
     // A shared change is allowed only from the list, where all of it is open: that is its first request.
     if (allowed && (a.input?.shared || sharedSource(a.task_id)) && (detached || !fromQueue || queue[0]?.id !== a.id)) {
-      if (!queueActive) openResponseQueue();
+      if (!queueActive) {
+        openResponseQueue();
+        // The key that opened it, pressed twice, must not decide its first request.
+        queueGuards.current.set('opened', { until: performance.now() + 450, protectDeck: false });
+      }
       return Promise.reject(new Error('공유 변경은 응답 대기의 첫 요청에서 전체 내용을 확인한 뒤 승인할 수 있습니다.'));
     }
     return resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);

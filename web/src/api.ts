@@ -24,7 +24,7 @@ export const workspaceOperationId = () => Array.from(crypto.getRandomValues(new 
 export class CodeSendRejected extends Error {}
 
 /** `state`: only for a request sent again that was cancelled since. */
-export interface SharedReceipt { task_id: string; seq: number; state?: 'cancelled'; notice?: string }
+export interface SharedReceipt { task_id: string; seq: number; state?: 'cancelled'; notice?: string; /** The server already had this request. */ existing?: true }
 export class ApiError extends Error {
   readonly status: number;
   /** An earlier try of the same request got no answer, so it may have arrived. */

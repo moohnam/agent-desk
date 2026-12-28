@@ -505,6 +505,9 @@ test('a shared server that is not ready holds nothing back, is no target for new
    assert.deepEqual(await api.feedCount({}),{posts:4,tasks:2});
    assert.equal((await api.state()).tasks.length,2);
    assert.throws(()=>composeSource('@same hello',[...state().projects,...mapState(source,95,state()).projects]),/여러 작업공간/);
+   // The desk's own form never sends to a shared server, by name or by choice.
+   assert.throws(()=>composeSource('@same hello',mapState(source,95,state()).projects),/공유 프로젝트에 보낼/);
+   assert.throws(()=>composeSource('hello',[],source),/공유 프로젝트에 보낼/);
    refused=true;shared={state:'denied',connected:false,checked_at:null};
    sourceConnected(source,false);await discoverSources(true);
    assert.deepEqual((await api.state()).tasks.map(t=>t.id),['task']);

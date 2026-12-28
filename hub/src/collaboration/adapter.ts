@@ -9,7 +9,7 @@ import {modelReference} from '../../../shared/compose.ts';
 import {checkInputSize} from '../../../shared/input-limits.ts';
 import {catalogModelTags,type ModelCatalogs} from '../../../shared/model-catalog.ts';
 import {readSharedRequest} from '../../../shared/shared-request.ts';
-import {requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,type SharedProjectInfo,
+import {EARLIER_ACCEPTED,requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,type SharedProjectInfo,
   type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
 import {LoginRefused} from './client.ts';
 import {ENGINES,modelId} from './engines.ts';
@@ -64,6 +64,8 @@ interface Thread {
   engine?:CollaborationEngine;
 }
 
+/** The server's words for a request it has with other content. Said here too, which proves nothing about the server. */
+const SAME_ID='같은 요청 ID로 다른 내용을 보낼 수 없습니다';
 const INTERVAL=2000,RETRY=10_000,PARALLEL=4;
 const waiting=(state:string)=>state==='queued'||state==='confirm';
 const active=(state:string)=>state==='running'||state==='stopping';
@@ -103,6 +105,8 @@ export class SharedView {
   /** Names of each project's present members; a member may use another name in another project. */
   private names=new Map<string,Map<string,string>>();
   private me='';
+  /** The highest request number seen. */
+  private latest=0;
   private tag?:string;
   private ready=false;
   private connected=false;
@@ -257,9 +261,12 @@ export class SharedView {
   private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
 
   private async submit(project:string,thread:string,key:string,request:Request,takeover?:number){
-    const {seq,state,notice}=await this.call({action:'submit',project,input:{key,thread,...request,...(takeover!==undefined&&{takeover})}},this.options.send);
+    const {latest}=this;
+    const {seq,state,notice,existing}=await this.call({action:'submit',project,input:{key,thread,...request,...(takeover!==undefined&&{takeover})}},this.options.send)
+      .catch(error=>{throw error instanceof HttpError&&error.status===409&&error.message===SAME_ID?new HttpError(409,EARLIER_ACCEPTED):error;});
     // Sent again, it may be a request that was cancelled since: then nothing will run.
-    return {task_id:thread,seq:Number(seq),...(state==='cancelled'&&{state}),...(notice!==undefined&&{notice:String(notice)})};
+    // An earlier server does not say that it already had it, but its number is then no new one.
+    return {task_id:thread,seq:Number(seq),...((existing===true||Number(seq)<=latest)&&{existing:true}),...(state==='cancelled'&&{state}),...(notice!==undefined&&{notice:String(notice)})};
   }
 
   private async reply(id:string,body:Body,operation:unknown){
@@ -288,7 +295,7 @@ export class SharedView {
       made.thread.catch(()=>this.created.delete(key));
       if(this.created.size>100)this.created.delete(this.created.keys().next().value!);
     }
-    if(made.input!==input)throw new HttpError(409,'같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+    if(made.input!==input)throw new HttpError(409,SAME_ID);
     try{return await this.submit(project,await made.thread,key,request);}
     finally{this.wake();}
   }
@@ -607,6 +614,7 @@ export class SharedView {
       // A change after the first page raises `rev` again, so this thread is read once more.
       rev??=page.rev;
       this.record(id,thread,page);
+      for(const {seq} of [...page.turns,...page.entries])this.latest=Math.max(this.latest,seq);
       // Requests in a read that began earlier are older.
       if(start>=thread.applied){thread.applied=start;thread.turns=page.turns;}
       more=page.more;

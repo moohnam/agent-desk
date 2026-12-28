@@ -169,6 +169,8 @@ export interface SharedMessageInput extends ModelChoice {
   /** Another's running request to stop and take over with this one. */
   takeover?:number;
 }
+/** The server has another request with this ID: the earlier one did arrive. */
+export const EARLIER_ACCEPTED='앞 요청은 이미 접수됐습니다. 이 글을 새 요청으로 보낼까요?';
 /** The first request of a new thread; every member can read it unless `visibility` says otherwise. */
 export interface SharedThreadInput extends Omit<SharedMessageInput,'takeover'> {
   project_id:string;

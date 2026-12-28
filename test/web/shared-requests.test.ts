@@ -75,20 +75,36 @@ test('접수됐을 수 있는 요청의 ID는 사용자가 새 요청이라고 �
   // Drafts save themselves when the page closes.
   const had=globalThis.addEventListener;
   globalThis.addEventListener??=()=>{};t.after(()=>{globalThis.addEventListener=had;});
-  const {forgetOperation,beginOperation,refuseOperation}=await import('../../web/src/sharedSend.ts');
+  const {forgetOperation,beginOperation,refuseOperation,editOperation}=await import('../../web/src/sharedSend.ts');
   const send=(text:string)=>beginOperation('send',text),refuse=(unsure:boolean)=>refuseOperation('send',unsure);
   // Surely refused: the same text keeps the ID once, for the thread that may have been made.
   const first=send('글');
   assert.equal(first.unsure,false);
-  refuse(false);assert.deepEqual(send('글'),{id:first.id,unsure:false});
+  refuse(false);assert.deepEqual(send('글'),{id:first.id,unsure:false,edited:false});
   refuse(false);const second=send('글');assert.notEqual(second.id,first.id);
   refuse(false);const other=send('다른 글');assert.notEqual(other.id,second.id);
   // No answer: however often it is refused then, and whatever is written, the ID stays.
   for(const text of ['다른 글','다른 글','고친 글','다른 글']){
-    assert.deepEqual(send(text),{id:other.id,unsure:true});
+    assert.deepEqual(send(text),{id:other.id,unsure:true,edited:false});
     refuse(true);
   }
+  // Written again: from then on the same text may be meant as another request.
+  editOperation('send');
+  for(let i=0;i<2;i++)assert.deepEqual(send('다른 글'),{id:other.id,unsure:true,edited:true});
   forgetOperation('send');
   assert.notEqual(send('다른 글').id,other.id);
   forgetOperation('send');
+});
+
+test('보내는 동안에는 같은 입력란에서 다시 보내지 않고, 실패해도 풀린다',async()=>{
+  const {isSending,sendOnce}=await import('../../web/src/sending.ts');
+  let release=()=>{},runs=0;
+  const first=sendOnce('a',()=>{runs++;return new Promise<string>(resolve=>{release=()=>resolve('끝');});});
+  assert.equal(isSending('a'),true);assert.equal(isSending('b'),false);
+  assert.equal(await sendOnce('a',async()=>{runs++;}),undefined);
+  assert.equal(await sendOnce('b',async()=>'다른 입력란'),'다른 입력란');
+  release();assert.equal(await first,'끝');assert.equal(runs,1);
+  await assert.rejects(sendOnce('a',async()=>{throw Error('실패');}),/실패/);
+  await assert.rejects(sendOnce('a',()=>{throw Error('시작 전 실패');}),/시작 전/);
+  assert.equal(isSending('a'),false);
 });
