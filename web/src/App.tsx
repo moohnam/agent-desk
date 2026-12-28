@@ -1527,11 +1527,15 @@ export function App() {
     setToast('요청을 처리하고 있습니다. 결과가 반영될 때까지 기다려 주세요.');
     return false;
   };
+  /** Why a decision has to wait a moment, if it has to. */
+  const queueHeld = (deck = false) => {
+    const now = performance.now(), held = [...queueGuards.current].filter(([, guard]) => guard.until > now && (!deck || guard.protectDeck));
+    return held.length && `${held.every(([key]) => key === 'opened') ? '응답 대기를 방금 열었습니다' : '방금 요청을 처리했습니다'}. 잠시 뒤 다시 눌러 주세요.`;
+  };
   const queueDecisionReady = (deck = false) => {
-    const now = performance.now();
-    if (![...queueGuards.current.values()].some(guard => guard.until > now && (!deck || guard.protectDeck))) return true;
-    setToast('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.');
-    return false;
+    const held = queueHeld(deck);
+    if (held) setToast(held);
+    return !held;
   };
   const resolveQueueDecision = (id: string, present: boolean, action: () => Promise<unknown>, fromQueue = false): Promise<void> => {
     const pending = resolvingApprovals.current.get(id);
@@ -1539,7 +1543,8 @@ export function App() {
       ? '요청을 전송 중입니다. 결과가 반영될 때까지 기다려 주세요.'
       : '이미 처리를 요청했습니다. 대기 목록에 결과가 반영될 때까지 기다려 주세요.'));
     if (!present) return Promise.reject(new Error('이미 처리되었거나 종료된 요청입니다. 현재 대기 목록을 확인해 주세요.'));
-    if (fromQueue && !queueDecisionReady()) return Promise.reject(new Error('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.'));
+    const held = fromQueue && queueHeld();
+    if (held) { setToast(held); return Promise.reject(new Error(held)); }
     // Only a submission from this screen starts the guard. Queue changes never reset it.
     const started = performance.now();
     for (const [key, { until }] of queueGuards.current) {

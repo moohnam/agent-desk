@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { getSharedDraft } from './sharedDraft.ts';
 import type { SharedChoice } from './sharedPlan.ts';
 
 // What was chosen beside the send button of each shared thread, kept on this device only.
@@ -21,7 +22,8 @@ export const getSharedChoice = (taskId: string): SharedChoice => choices.get(tas
 export function setSharedChoice(taskId: string, change: Partial<SharedChoice>) {
   // Another window may have changed other threads since.
   choices = load().set(taskId, { ...getSharedChoice(taskId), ...change, at: Date.now() });
-  if (choices.size > KEEP) choices = new Map([...choices].sort(([, a], [, b]) => b.at - a.at).slice(0, KEEP));
+  // An unsent text keeps what was chosen for it.
+  if (choices.size > KEEP) choices = new Map([...choices].sort(([, a], [, b]) => b.at - a.at).filter(([id], i) => i < KEEP || getSharedDraft(id).text.trim()));
   try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(choices))); } catch { /* kept for this page */ }
   tell();
 }

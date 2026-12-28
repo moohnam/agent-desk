@@ -6,7 +6,7 @@ import { api } from './api.ts';
 import { editorFocused, ReplyComposer, subscribeEditorFocus } from './Compose.tsx';
 import { linkRequest } from './collaborationLinks.ts';
 import type { DeskInput } from './EditorInput.tsx';
-import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
+import { setDraft, useDraftSync } from './drafts.ts';
 import { changeSharedDraft, getSharedDraft, getSharedLine, setSharedLine, sharedDraftKey, useSharedDraft, type SharedDraft, type Takeover } from './sharedDraft.ts';
 import { useEnterSends } from './booleanSetting.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
@@ -50,15 +50,14 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     return () => { live = false; };
   }, [reading]);
   const [text, setText] = useState(() => getSharedDraft(task.id).text);
-  const revision = useRef(0);
   const sender = useSharedSend(`shared-send:${task.id}`, known.refresh, task.id);
   // Another line makes it another request. The one that was there when the box opened does not.
   const lineKey = line && JSON.stringify(line), lastLine = useRef(lineKey);
   useEffect(() => { if (lastLine.current === lineKey) return; lastLine.current = lineKey; if (lineKey) sender.edited(); }, [lineKey]);
-  const edit = (value: string) => { revision.current++; sender.edited(); setText(value); };
+  const edit = (value: string) => { sender.edited(); setText(value); };
   useEffect(() => { const kept = getSharedDraft(task.id); setDraft(draftKey, { ...kept, text }, { taskId: task.id, empty: !text.trim() && !kept.line && !kept.takeover }); }, [draftKey, text, task.id]);
   // Another window edits or sends its own request; this one only shows the text.
-  useDraftSync<SharedDraft>(draftKey, value => { revision.current++; setText(value?.text ?? ''); });
+  useDraftSync<SharedDraft>(draftKey, value => setText(value?.text ?? ''));
   const editing = useSyncExternalStore(subscribeEditorFocus, editorFocused, () => false);
   const enterSends = useEnterSends();
   if (!project) return <div className="reply-box external-note" role="status">공유 프로젝트의 권한을 확인하고 있습니다…</div>;
@@ -78,7 +77,6 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (!ready || sender.busy) return;
     onSend?.();
     if (takeover && !takeover.sent) setTakeover({ ...takeover, sent: true });
-    const unchanged = revision.current, submitted = getDraft(draftKey);
     let moved = false;
     const receipt = await sender.send(takeover || line ? { text, takeover: takeover?.seq, line } : text,
       (id, signal) => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }), ...(line && { reference: line }) }, id, signal)
@@ -87,9 +85,12 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (!receipt) return;
     const last = { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) }, notices = [receipt.notice];
     // What was typed while it went out stays, with the line it is about. The same thread may be open again in another box, which hears this.
-    const left = getSharedDraft(task.id), changed = sender.mounted.current ? revision.current !== unchanged : getDraft(draftKey) !== submitted;
-    if (!changed || !left.text.trim()) { setSharedDraft(draftKey, null, { empty: true }); setText(''); }
-    else if (takeover && left.takeover?.seq === takeover.seq) {
+    const left = getSharedDraft(task.id);
+    if (left.text === text || !left.text.trim()) {
+      // A line picked meanwhile is for the next request.
+      const picked = JSON.stringify(left.line) !== lineKey ? left.line : undefined;
+      changeSharedDraft(task.id, { text: '', line: picked, takeover: undefined });
+    } else if (takeover && left.takeover?.seq === takeover.seq) {
       // The thread may remember writing, which was never chosen for this text.
       setSharedChoice(task.id, { write_epoch: undefined });
       setTakeover(undefined);

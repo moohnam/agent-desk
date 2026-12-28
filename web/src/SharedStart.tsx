@@ -3,7 +3,7 @@ import type { CollaborationLink, SharedProjectInfo, ThreadVisibility } from '../
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
 import type { Audience, SharedStart } from './drafts.ts';
-import { splitId, type Source } from './federation.ts';
+import { scopeId, splitId, type Source } from './federation.ts';
 import { Select } from './Select.tsx';
 import { getSharedChoice, setSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
@@ -38,7 +38,8 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
   const known = useSharedEngines(source);
   const targetId = folder ? `${folder.link.id}:${folder.path}` : target?.task?.id ?? target?.project.id;
   // One per target: a request that may have arrived at one says nothing about another.
-  const sender = useSharedSend(targetId ? `shared-send:drawer:${targetId}` : 'shared-send:drawer', known.refresh, folder ? undefined : targetId);
+  // Named as the server's, it goes when the server is disconnected.
+  const sender = useSharedSend(targetId ? `shared-send:drawer:${targetId}` : 'shared-send:drawer', known.refresh, folder ? scopeId(folder.link.id, folder.path) : targetId);
   if (!targetId || !folder && !target?.project.shared) return { busy: sender.busy, edited: sender.edited };
 
   const { project, task } = target ?? {}, body = folder?.body ?? target!.body, info = folder ? NEW_PROJECT : project!.shared!, id = targetId;
