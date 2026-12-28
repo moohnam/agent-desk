@@ -20,6 +20,7 @@ import {AccountProfiles} from '../../hub/src/runner/account-profiles.ts';
 import {runnerToken} from '../../hub/src/runner/wire.ts';
 import {SharedWorkspace} from '../../hub/src/shared-workspace.ts';
 import {freePort} from './free-port.ts';
+import {sshAgent} from './ssh-agent.ts';
 
 const SECRET='공유-고유문자열-41c8e7';
 const src=(path:string)=>resolve(import.meta.dirname,'../../hub/src',path);
@@ -75,7 +76,7 @@ async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
   const [hubPort,localPort,runnerPort]=[await freePort(),await freePort(),await freePort()];
   const key=join(dir,'id'),agent=join(dir,'agent');
   execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-f',key]);
-  const agentPid=Number(execFileSync('/usr/bin/ssh-agent',['-s','-a',agent],{encoding:'utf8'}).match(/SSH_AGENT_PID=(\d+)/)![1]);
+  const {stop:stopAgent}=await sshAgent(agent);
   execFileSync('/usr/bin/ssh-add',['-q',key],{stdio:'ignore',env:{...process.env,SSH_AUTH_SOCK:agent}});
   const publicKey=readFileSync(key+'.pub','utf8').split(' ').slice(0,2).join(' ');
 
@@ -148,7 +149,7 @@ async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
     for(const name of ['gateway','local','daemon'] as const)await kill(name);
     await until(()=>calls().every(call=>!alive(call.pid)),'모델 종료');
     remote.closeAllConnections();await new Promise(done=>remote.close(done));
-    farDb.close();process.kill(agentPid);
+    farDb.close();stopAgent();
     rmSync(dir,{recursive:true,force:true,maxRetries:3});
   });
   const calls=():{pid:number;account:string;home:string;folder:string;old?:string;model:string|null;input:string}[]=>

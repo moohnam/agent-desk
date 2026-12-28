@@ -20,6 +20,7 @@ import {Hub} from '../../hub/src/hub.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
 import type {RunnerToHub} from '../../shared/protocol.ts';
 import {publicKey as fingerprint} from '../../hub/src/ssh-signature.ts';
+import {sshAgent} from './ssh-agent.ts';
 
 // The whole path with disposable keys and folders: ssh-agent login, a real shared server, the hub's HTTP API.
 export const SECRET='비공개-고유문자열-7f3a9c';
@@ -41,7 +42,7 @@ export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0,admin=fa
   for(const path of [data,far,root,join(data,'uploads'),join(dir,'local')])mkdirSync(path);
   const key=join(dir,'id');
   execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-f',key]);
-  const agent=execFileSync('/usr/bin/ssh-agent',['-s','-a',join(dir,'agent')],{encoding:'utf8'});
+  const agent=await sshAgent(join(dir,'agent'));
   const previous=process.env.SSH_AUTH_SOCK;
   process.env.SSH_AUTH_SOCK=join(dir,'agent');
   execFileSync('/usr/bin/ssh-add',['-q',key],{stdio:'ignore'});
@@ -83,7 +84,7 @@ export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0,admin=fa
   t.after(async()=>{
     await now.end();await stop(remote);
     farDb.close();
-    process.kill(Number(agent.match(/SSH_AGENT_PID=(\d+)/)![1]));
+    agent.stop();
     if(previous===undefined)delete process.env.SSH_AUTH_SOCK;else process.env.SSH_AUTH_SOCK=previous;
     rmSync(dir,{recursive:true,force:true});
   });

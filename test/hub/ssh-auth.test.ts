@@ -15,12 +15,13 @@ import { Store } from '../../hub/src/db.ts';
 import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
 import { agentPublicKeys, publicKey, signWithAgent, SSH_ENROLL_NAMESPACE } from '../../hub/src/ssh-signature.ts';
 import { enrollmentCall, requestEnrollment, sshLogin } from '../../hub/src/ssh-client.ts';
+import {sshAgent} from './ssh-agent.ts';
 
 // Real OpenSSH signing with disposable keys and an isolated agent. Never uses personal keys.
 test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation and recovery', async t => {
   const dir=mkdtempSync(join(tmpdir(),'desk-ssh-test-'));
   const previous=process.env.SSH_AUTH_SOCK;
-  let agentPid:number|undefined;
+  let agent:Awaited<ReturnType<typeof sshAgent>>|undefined;
   const store=new Store(join(dir,'workspace.db'));
   const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:()=>({connected:true,id:'fixture',engines:new Set(['claude','codex']),has:()=>false,handle:()=>{}})});
   const workspace=new SharedWorkspace(hub);
@@ -32,7 +33,7 @@ test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation an
     await requester.close();requesterStore.database.close();
     hub.dispose();store.database.close();
     if(previous===undefined)delete process.env.SSH_AUTH_SOCK;else process.env.SSH_AUTH_SOCK=previous;
-    if(agentPid)process.kill(agentPid,'SIGTERM');
+    agent?.stop();
     rmSync(dir,{recursive:true,force:true});
   });
   const keyFile=join(dir,'key');
@@ -41,8 +42,7 @@ test('SSH bootstrap, signatures, pinned workspace, replay, expiry, revocation an
   const rejectedFile=join(dir,'rejected');
   for(const file of [keyFile,otherFile,candidateFile,rejectedFile])execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-f',file]);
   const key=readFileSync(keyFile+'.pub','utf8'),other=readFileSync(otherFile+'.pub','utf8');
-  const out=execFileSync('/usr/bin/ssh-agent',['-s','-a',join(dir,'agent.sock')],{encoding:'utf8'});
-  agentPid=Number(out.match(/SSH_AGENT_PID=(\d+)/)![1]);
+  agent=await sshAgent(join(dir,'agent.sock'));
   process.env.SSH_AUTH_SOCK=join(dir,'agent.sock');
   execFileSync('/usr/bin/ssh-add',[keyFile,otherFile,candidateFile,rejectedFile],{stdio:'ignore'});
   const legacy=workspace.grant('old-hub');
