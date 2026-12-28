@@ -5,6 +5,7 @@ import {normalizePermission} from './permission-request.ts';
 import {claudeToolPermission} from './permission-tool.ts';
 import {profileEnvironment} from './account-profiles.ts';
 import {profileMcpServers} from './profile-mcp.ts';
+import {ClaudeStartup} from './claude-startup.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
 import { randomUUID } from 'node:crypto';
@@ -293,6 +294,7 @@ export const startClaude: StartEngine = (opts) => {
       reason:'profile_mcp_unavailable',
     }}});}
   }
+  const startup = new ClaudeStartup(sessionId);
   const q = query({
     prompt: prompts,
     options: {
@@ -418,7 +420,7 @@ export const startClaude: StartEngine = (opts) => {
       started = true;
       model = m.model;
       emit({ type: 'engine_session', sessionId, engineSessionId: m.session_id });
-      emit({ type: 'event', sessionId, event: { kind: 'status', state: 'started', detail: { model: m.model, cwd: m.cwd, ...(appliedEffort && { reasoning_effort: appliedEffort }) } } });
+      emit({ type: 'event', sessionId, event: { kind: 'status', state: 'started', detail: { model: m.model, cwd: m.cwd, ...(appliedEffort && { reasoning_effort: appliedEffort }), startup: startup.finish(m.mcp_servers) } } });
     } else if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
       // The whole list each time; ambient tasks (watchers) are not work the agent is doing.
       const tasks: BackgroundTask[] = m.tasks.filter((t) => !t.ambient)
@@ -512,6 +514,7 @@ export const startClaude: StartEngine = (opts) => {
     else turn={prompt,progress:false,quota:false,rejected:false,ambiguous:!!retryInput || fromBackground};
     retryInput=false;
     firstPrompt=false;
+    startup.prompted();
     prompts.push(handoffNote+prompt, steer ? 'next' : 'later',requestInputId);
   };
   commands.retryRecovered=text=>{
@@ -536,8 +539,12 @@ export const startClaude: StartEngine = (opts) => {
   };
   let selectedChoice = opts.model, selectedEffort = opts.effort;
   const validateModel = async (choice?: ModelName, effort?: Effort) => {
-    const catalog = await runnerModelCatalogs.read('claude');
-    const problem = catalogProblem('claude',choice,effort,catalog);
+    // Nothing to check: the list is only kept up to date.
+    if (!choice && !effort) { void runnerModelCatalogs.read('claude'); return undefined; }
+    let catalog = await runnerModelCatalogs.current('claude');
+    let problem = catalogProblem('claude',choice,effort,catalog);
+    // A model released since the list was read is only in the new one.
+    if (problem) { catalog = await runnerModelCatalogs.read('claude'); problem = catalogProblem('claude',choice,effort,catalog); }
     if (problem) throw new Error(problem);
     return catalogEffort(catalog,choice,effort);
   };
@@ -554,6 +561,7 @@ export const startClaude: StartEngine = (opts) => {
     } catch { appliedEffort = undefined; }
     finally { clearTimeout(timer); }
   };
+  startup.watch(q);
   let initialized = false;
   let deliveryVersion = 0;
   setBusy(true);

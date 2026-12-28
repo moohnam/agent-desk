@@ -1,7 +1,8 @@
 import { HttpError } from './errors.ts';
 import { InputOrigin } from './input-origin.ts';
 import { initQueueOrder, queueOrder, type QueueKind } from './queue-order.ts';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { ReusingDatabase } from './sqlite.ts';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -302,7 +303,7 @@ export class Store {
 
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
+    this.db = new ReusingDatabase(path);
     // BigInt arguments: a post whose text is a huge integer must not fail every search query.
     this.db.function(SEARCH_MATCH, { deterministic: true, useBigIntArguments: true }, searchMatch);
     this.origins = new InputOrigin(this.db);

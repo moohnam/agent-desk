@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {MAX_INPUT_BYTES, MAX_INPUT_DEPTH} from '../../shared/input-limits.ts';
 import {catalogModelName,modelEngine,modelReference,parseCompose,type EngineName} from '../../shared/compose.ts';
 import {catalogModel,catalogProblem,catalogEffort,catalogModelTags,catalogsForTarget,checkModelCatalogs,type CatalogModel,type EngineModelCatalog,type ModelCatalogs,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
-import {ModelCatalogCache,agyCatalog,claudeCatalog,codexCatalog,readCodexModels} from '../../hub/src/runner/model-catalog.ts';
+import {ModelCatalogCache,claudeAccount,agyCatalog,claudeCatalog,codexCatalog,readCodexModels} from '../../hub/src/runner/model-catalog.ts';
 import {Store} from '../../hub/src/db.ts';
 import {Hub} from '../../hub/src/hub.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
@@ -48,6 +48,45 @@ test('TTL coalesces reads, failure keeps last success, retries back off, and sna
   const recovered=await cache.read('claude');assert.equal(reads,3);assert.equal(recovered.error,undefined);assert.notEqual(recovered.updatedAt,at);
   const failedFirst=new ModelCatalogCache({claude:async()=>[],codex:reader,agy:reader,pi:reader});
   const missing=await failedFirst.read('claude');assert.equal(missing.updatedAt,null);assert.deepEqual(missing.models,[]);
+});
+
+test('a list due for a refresh is used at once, but only while its account stays signed in',async()=>{
+  let now=Date.parse(at),account:string|undefined='a',reads=0,fail=false,hold:Promise<void>|undefined;
+  const reader=async()=>{reads++;const mine=account;await hold;if(fail)throw new Error('offline');return [fable(mine==='b'?'5-2':'5-1')];};
+  const cache=new ModelCatalogCache({claude:reader,codex:reader,agy:reader,pi:reader},()=>now,1000,30_000,{claude:()=>account});
+  const id=async()=>(await cache.current('claude')).models[0]?.id;
+  const settle=()=>cache.read('claude');
+  // Falling back to the refresh would also give this list, but only after its 30 seconds.
+  const soon=<T>(answer:Promise<T>)=>Promise.race([answer,new Promise<never>((_,reject)=>setTimeout(reject,1000,new Error('waited for the refresh')).unref())]);
+  assert.equal(await id(),fable('5-1').id);assert.equal(reads,1,'no list yet: waits for one');
+  now+=1001;let release!:()=>void;hold=new Promise(resolve=>{release=resolve;});
+  assert.equal(await soon(id()),fable('5-1').id);assert.equal(reads,2,'answers while the refresh is still running');
+  assert.equal(await soon(id()),fable('5-1').id);assert.equal(reads,2,'one refresh at a time');
+  // The login changes while that refresh runs.
+  account='b';const waiting=id();release();hold=undefined;
+  assert.equal(await waiting,fable('5-2').id,'never the list of the account that left');assert.equal(reads,3);
+  account='a';assert.equal(await id(),fable('5-1').id,'even within the TTL');assert.equal(reads,4);
+  now+=1001;fail=true;
+  assert.equal(await id(),fable('5-1').id);assert.match((await settle()).error!,/offline/);
+  assert.equal(await id(),fable('5-1').id,'a failed refresh keeps the same account\'s list');
+  account='b';const other=await cache.current('claude');
+  assert.deepEqual([other.models,other.updatedAt],[[],null],'but not for another account');
+  assert.deepEqual(cache.snapshot().claude?.models,[]);
+  account=undefined;fail=false;now+=30_001;const before=reads;
+  await cache.current('claude');assert.equal(reads,before+1);now+=1001;
+  await cache.current('claude');assert.equal(reads,before+2,'an unknown account waits for the refresh as before');
+  assert.ok(!JSON.stringify(cache.snapshot()).includes('account'));
+});
+
+test('the Claude account is told apart without its credentials',t=>{
+  const home=mkdtempSync(join(tmpdir(),'claude-account-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const save=(value:unknown)=>writeFileSync(join(home,'.claude.json'),JSON.stringify(value));
+  assert.throws(()=>claudeAccount({},home));
+  save({});assert.equal(claudeAccount({},home),undefined);
+  save({oauthAccount:{accountUuid:'u1',organizationUuid:'o1'}});const first=claudeAccount({},home);assert.ok(first);
+  save({oauthAccount:{accountUuid:'u1',organizationUuid:'o2'}});assert.notEqual(claudeAccount({},home),first,'another organization');
+  assert.equal(claudeAccount({CLAUDE_CONFIG_DIR:join(home)},'/nonexistent'),claudeAccount({},home));
+  assert.equal(claudeAccount({ANTHROPIC_API_KEY:'SECRET'},home),'environment');
 });
 
 test('Codex reads every page and rejects repeated cursors instead of publishing partial results',async()=>{
