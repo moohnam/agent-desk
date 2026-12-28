@@ -11,6 +11,7 @@ import { PROTOCOL_VERSION, checkHubToRunner, checkRunnerToHub } from '../../shar
 import { LocalOutputJournal } from '../../hub/src/runner/local-output-journal.ts';
 import { RunnerClient } from '../../hub/src/runner/client.ts';
 import { runnerToken } from '../../hub/src/runner/wire.ts';
+import { freePort } from './free-port.ts';
 
 // A real runner daemon on a spare port with its own token and pid files, so the handshake is tested
 // as the hub meets it. No session is started: no engine runs.
@@ -28,13 +29,6 @@ async function listen(server: Server) {
     server.listen(0, '127.0.0.1', resolve);
   });
   return (server.address() as {port:number}).port;
-}
-
-async function unusedPort() {
-  const reservation = createServer();
-  const candidate = await listen(reservation);
-  await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
-  return candidate;
 }
 
 function startDaemon(): Promise<boolean> {
@@ -74,7 +68,7 @@ before(async () => {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (await startDaemon()) return;
       collisions++;
-      port = await unusedPort();
+      port = await freePort();
     }
     throw new Error('daemon could not acquire a port after 3 collisions');
   } finally {
@@ -174,7 +168,7 @@ test('restart preserves journal identity but not the process identity for reques
   assert.equal(journal.stream,previous.outputStream);
   journal.commit([{sequence:1,line:JSON.stringify({type:'event',sessionId:'test',event:{kind:'assistant',text:'saved'}})}],0);
   journal.close();
-  port=await unusedPort();
+  port=await freePort();
   assert(await startDaemon());
   const old=session({...auth,confirmOutput:false});
   await old.wait();
