@@ -816,12 +816,12 @@ test('a shared workspace shows a reply being written to its own desk and to othe
    for(const view of [own,peer])assert.match(await view.read(path),/쓰는 중 하나 둘/);
   }
   for(const [name,args] of [['desk_search_messages',{query:'쓰는 중'}],['desk_read_message',{task_id:task.id,event_id:id}]] as const){
-   for(const view of [own,peer])assert.match(await view.tool(name,args),/쓰는 중 하나 둘/);
+   for(const view of [own,peer]){const text=await view.tool(name,args);assert.match(text,/쓰는 중 하나 둘/);assert.match(text,/incomplete.{1,4}:true/);}
   }
   event(3,'완성한 답',{streamComplete:true});
   await wait(()=>peer.seen.includes('완성한 답'));
   assert.match(await peer.read(`/tasks/${task.id}/events`),/완성한 답/);
-  assert.match(await peer.tool('desk_read_message',{task_id:task.id,event_id:id}),/완성한 답/);
+  const whole=await peer.tool('desk_read_message',{task_id:task.id,event_id:id});assert.match(whole,/완성한 답/);assert.doesNotMatch(whole,/incomplete/);
  }finally{for(const s of stops)s.abort();for(const s of servers)await stop(s);hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}
 });
 

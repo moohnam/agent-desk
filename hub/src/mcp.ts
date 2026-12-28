@@ -143,7 +143,7 @@ const TOOLS = [
   },
   {
     name: 'desk_search_messages',
-    description: '연결된 작업공간의 사용자·에이전트 대화와 진행 보고 본문을 검색합니다. 최신순 발췌와 원문 조회용 ID를 반환합니다. 데스크로 인계해 저장한 대화도 포함합니다.',
+    description: '연결된 작업공간의 사용자·에이전트 대화와 진행 보고 본문을 검색합니다. 최신순 발췌와 원문 조회용 ID를 반환합니다. 데스크로 인계해 저장한 대화도 포함합니다. incomplete가 true이면 아직 쓰는 중인 글입니다.',
     inputSchema: {type: 'object', required: ['query'], properties: {
       query: str('검색창과 같은 본문 검색어 (최대 500자)'), project_id: str('프로젝트 ID로 제한'),
       task_id: str('작업 ID로 제한'), limit: {type:'integer', minimum:1, maximum:50, default:10},
@@ -153,7 +153,7 @@ const TOOLS = [
   },
   {
     name: 'desk_read_message',
-    description: '검색 결과의 task_id와 event_id로 같은 작업공간의 대화 원문을 읽습니다. next_offset이 있으면 offset과 직전 응답의 message_version을 함께 넘겨 이어 읽습니다. 원문 변경 오류가 나면 읽던 내용을 버리고 offset=0으로 message_version 없이 처음부터 다시 읽으세요.',
+    description: '검색 결과의 task_id와 event_id로 같은 작업공간의 대화 원문을 읽습니다. next_offset이 있으면 offset과 직전 응답의 message_version을 함께 넘겨 이어 읽습니다. 원문 변경 오류가 나면 읽던 내용을 버리고 offset=0으로 message_version 없이 처음부터 다시 읽으세요. incomplete가 true이면 아직 쓰는 중인 글이니 완성된 답으로 여기지 말고, 완성된 뒤 다시 읽으세요.',
     inputSchema: {type:'object', required:['task_id','event_id'], properties:{
       task_id: str('검색 결과의 작업 ID'), event_id: {type:'integer',minimum:1}, offset:{type:'integer',minimum:0},
       message_version: {...str('이어 읽을 때 필수: 직전 응답의 message_version'), pattern:'^[a-f0-9]{64}$'},

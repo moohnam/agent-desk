@@ -3,6 +3,7 @@ import { constants, type Stats } from 'node:fs';
 import { open, readdir, realpath, rename, stat, statfs, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { BEING_WRITTEN } from './db.ts';
 import { HttpError } from './errors.ts';
 
 export interface BackupMessage { id:number; ts:string; role:'user'|'assistant'; text:string; incomplete?:boolean; author?:string }
@@ -97,7 +98,7 @@ function collect(db:DatabaseSync,archive:DatabaseSync,sourceId:string,id:string)
     archive.prepare('SELECT id FROM archive LIMIT 1').get();
     let thread:BackupThread|undefined;
     for(const row of db.prepare(`SELECT t.id task,t.title,t.seq,p.name project,p.id projectId,
-        e.id,e.ts,e.kind,e.payload_json
+        e.id,e.ts,e.kind,e.payload_json,${BEING_WRITTEN} incomplete
       FROM task t JOIN project p ON p.id=t.project_id JOIN event e ON e.task_id=t.id
       WHERE e.kind IN ('user','assistant') AND COALESCE(t.kind,'')!='note' ORDER BY t.id,e.id`).iterate()) {
       const payload = JSON.parse(String(row.payload_json));
@@ -111,7 +112,7 @@ function collect(db:DatabaseSync,archive:DatabaseSync,sourceId:string,id:string)
       }
       const message:BackupMessage = {id:Number(row.id),ts:String(row.ts),role:row.kind==='user'?'user':'assistant',
         text:payload.text, ...(typeof payload.author?.ownerName==='string' && {author:payload.author.ownerName}),
-        ...(payload.streamId && !payload.streamComplete && {incomplete:true})};
+        ...(row.incomplete && {incomplete:true})};
       charge(Buffer.byteLength(JSON.stringify(message)));
       thread.messages.push(message);
     }

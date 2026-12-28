@@ -15,10 +15,10 @@ function fixture() {
   db.exec(`
     CREATE TABLE project (id TEXT, name TEXT);
     CREATE TABLE task(id TEXT, title TEXT, seq INTEGER, project_id TEXT, kind TEXT);
-    CREATE TABLE event(id INTEGER, task_id TEXT, ts TEXT, kind TEXT, payload_json TEXT);
+    CREATE TABLE event(id INTEGER, task_id TEXT, ts TEXT, kind TEXT, payload_json TEXT, session_id TEXT DEFAULT 's');
     INSERT INTO project VALUES ('p','프로젝트');
     INSERT INTO task VALUES ('t','테스트',1,'p',NULL);
-    INSERT INTO event VALUES
+    INSERT INTO event(id,task_id,ts,kind,payload_json) VALUES
     (1,'t','time','user','{"text":"사용자 원문","mode":"notExported"}'),
     (2,'t','time','assistant','{"text":"작성 중","streamId":"s"}'),
     (3,'t','time','tool_result','{"text":"notExported"}'),

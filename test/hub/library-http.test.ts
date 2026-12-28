@@ -101,6 +101,11 @@ for(const gateway of [false,true]){
     const target='@보관#'+task.seq;
     const live=await tool('desk_read_thread',{target});
     assert.equal(live.messages[0].text,'대화 원문');
+    const session=db.latestSession(task.id)!.id,writing=db.addEvent(session,task.id,'assistant',{text:'쓰다 만 글',streamId:'s1',revision:1});
+    const marks=async()=>(await tool('desk_read_thread',{target})).messages.map((m:any)=>'incomplete' in m?m.incomplete:null);
+    assert.deepEqual(await marks(),[null,true]);
+    db.updateAssistantEvent(writing.id,{text:'다 쓴 글',streamId:'s1',revision:2,streamComplete:true});
+    assert.deepEqual(await marks(),[null,null]);
     const settings={folder,password:'example-test-password-2026'};
     await json('/api/library/backup',{...settings,action:'create'});
     const updated=await json('/api/library/archive',{id:await preview()});

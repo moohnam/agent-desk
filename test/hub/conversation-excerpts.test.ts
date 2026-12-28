@@ -207,3 +207,53 @@ test('문자열 본문에 없는 메타데이터를 대화로 반환하지 않�
   for (const scope of [{}, { project_id: 'p' }, { task_id: 't' }])
     assert.deepEqual(searchMessages(db, { query: 'metadataOnly', ...scope }).results, []);
 });
+
+test('쓰는 중인 글에만 표시가 붙고, 턴이 끝나면 사라진다', t => {
+  const db = fixture();
+  t.after(() => db.database.close());
+  const say = (streamId: string, more = {}) => db.addEvent('session', 't', 'assistant', { text: '답 ' + streamId, streamId, revision: 1, ...more });
+  const marks = (id: number) => {
+    const read = readMessage(db, { task_id: 't', event_id: id }) as Record<string, unknown>;
+    const found = searchMessages(db, { query: '답' }).results.find(row => row.event_id === id) as Record<string, unknown>;
+    assert.equal('incomplete' in read, 'incomplete' in found);
+    return 'incomplete' in read ? read.incomplete : null;
+  };
+  const whole = db.addEvent('session', 't', 'assistant', { text: '답' });
+  assert.deepEqual(Object.keys(readMessage(db, { task_id: 't', event_id: whole.id })),
+    ['task_id', 'event_id', 'kind', 'ts', 'message_version', 'text', 'next_offset']);
+  assert.deepEqual(Object.keys(searchMessages(db, { query: '답' }).results[0]),
+    ['task_id', 'task_title', 'event_id', 'kind', 'ts', 'excerpt', 'truncated']);
+  assert.equal(marks(say('done', { streamComplete: true }).id), null);
+  for (const state of ['turn_done', 'interrupted', 'error']) {
+    // As left by a hub that did not close replies.
+    const open = say(state);
+    assert.equal(marks(open.id), true);
+    db.addEvent('session', 't', 'status', { state: 'warning' });
+    db.addEvent('another', 't', 'status', { state });
+    assert.equal(marks(open.id), true, 'neither a warning nor another session ends it');
+    db.addEvent('session', 't', 'status', { state });
+    assert.equal(marks(open.id), null, state);
+  }
+});
+
+test('나눠 읽는 동안 글이 늘면 처음부터 다시 읽게 하고, 쓰는 중이면 완성을 기다리라고 알린다', t => {
+  const db = fixture();
+  t.after(() => db.database.close());
+  const payload = (text: string, more = {}) => ({ text, streamId: 's', revision: 1, ...more });
+  const event = db.addEvent('session', 't', 'assistant', payload('가'.repeat(9000)));
+  const args = { task_id: 't', event_id: event.id }, first = readMessage(db, args);
+  assert.deepEqual([first.next_offset, first.incomplete], [8000, true]);
+  const next = { ...args, offset: 8000, message_version: first.message_version };
+  db.updateAssistantEvent(event.id, payload('가'.repeat(9100)));
+  assert.throws(() => readMessage(db, next), /쓰는 중.*완성된 뒤.*처음부터/);
+  db.updateAssistantEvent(event.id, payload('가'.repeat(9200), { streamComplete: true }));
+  assert.throws(() => readMessage(db, next), /원문이 변경되었습니다/);
+  const again = readMessage(db, args);
+  assert.equal(readMessage(db, { ...next, message_version: again.message_version }).text.length, 1200);
+  // Finishing without a change of text leaves what was read valid.
+  const same = db.addEvent('session', 't', 'assistant', payload('나'.repeat(9000)));
+  const half = readMessage(db, { task_id: 't', event_id: same.id });
+  db.updateAssistantEvent(same.id, payload('나'.repeat(9000), { streamComplete: true }));
+  const rest = readMessage(db, { task_id: 't', event_id: same.id, offset: 8000, message_version: half.message_version });
+  assert.deepEqual([rest.text.length, rest.next_offset, 'incomplete' in rest], [1000, null, false]);
+});

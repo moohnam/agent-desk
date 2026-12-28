@@ -92,8 +92,16 @@ function conversationTime(column: string) {
   return `coalesce(strftime('%Y-%m-%dT%H:%M:%S', CASE WHEN ${column} GLOB '????-??-??*' AND (substr(${column},20,1) <> '.' OR (length(${digits}) > 0 AND ${zone} NOT GLOB '.*')) THEN ${whole} END) || '.' || ${fraction}, '')`;
 }
 interface ConversationRow {
-  task_id: string; task_title: string; event_id: number; kind: EventKind; ts: string; text: string;
+  task_id: string; task_title: string; event_id: number; kind: EventKind; ts: string; text: string; incomplete: number;
 }
+/**
+ * Whether `event e` is a reply still being written. One left open by a turn that has since ended is
+ * not: older hubs did not close those.
+ */
+export const BEING_WRITTEN = `CASE WHEN e.kind='assistant' AND json_valid(e.payload_json)
+  AND json_extract(e.payload_json,'$.streamId') IS NOT NULL AND json_extract(e.payload_json,'$.streamComplete') IS NULL
+  THEN NOT EXISTS (SELECT 1 FROM event n WHERE n.task_id=e.task_id AND n.id>e.id AND n.session_id=e.session_id AND n.kind='status'
+    AND json_valid(n.payload_json) AND json_extract(n.payload_json,'$.state') IN ('turn_done','error','interrupted')) ELSE 0 END`;
 /** The text a post shows (web postText), so a search does not match JSON keys or other fields. */
 const VALID_PAYLOAD = `CASE WHEN json_valid(e.payload_json) THEN json_type(e.payload_json)='object' ELSE 0 END`;
 const POST_TEXT = `CASE WHEN (${VALID_PAYLOAD}) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END`;
@@ -709,6 +717,9 @@ export class Store {
       AND json_valid(payload_json) AND json_extract(payload_json,'$.streamId')=? ORDER BY id LIMIT 1`).get(sessionId, streamId) as EventRow | undefined;
     return row && readEventRow(row);
   }
+  beingWritten(id: number): boolean {
+    return !!this.db.prepare(`SELECT ${BEING_WRITTEN} AS incomplete FROM event e WHERE e.id=?`).get(id)?.incomplete;
+  }
   /** Replies a session has not finished writing. */
   openAssistantStreams(sessionId: string): Event[] {
     return (this.db.prepare(`SELECT * FROM event WHERE session_id=? AND kind='assistant' AND json_valid(payload_json)
@@ -845,7 +856,8 @@ export class Store {
           SELECT e.id FROM event e WHERE e.task_id = t.id AND ${matches} ${order}
         ) WHERE t.project_id = :project`
       : `event e JOIN task t ON t.id = e.task_id WHERE ${matches}${project ? ' AND t.project_id = :project' : ''}`;
-    return this.db.prepare(`SELECT e.task_id, t.title AS task_title, e.id AS event_id, e.kind, e.ts, ${body} AS text
+    return this.db.prepare(`SELECT e.task_id, t.title AS task_title, e.id AS event_id, e.kind, e.ts, ${body} AS text,
+      ${BEING_WRITTEN} AS incomplete
       FROM ${from} ${order}`).all(params) as unknown as ConversationRow[];
   }
   /**
