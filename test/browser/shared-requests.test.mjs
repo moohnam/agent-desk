@@ -402,7 +402,7 @@ test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범�
   // Writing on keeps both as one.
   await page.evaluate(key=>{const all=JSON.parse(localStorage.getItem(key));all.drawer.at-=29*24*60*60_000;localStorage.setItem(key,JSON.stringify(all));},key);
   await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');await page.waitForSelector(select);assert.equal(await scope(),'private');
-  const effort=()=>page.$eval('.compose select[aria-label="추론 강도"]',e=>e.value);
+  const effort=async()=>(await page.waitForSelector('.compose select[aria-label="추론 강도"]')).evaluate(e=>e.value);
   assert.equal(await effort(),'low');await shows(page,'.compose .shared-right','읽기 전용');
   await write(page,'@공유 고쳐 쓴 글',input);
   await until(async()=>{const x=await saved();return x?.value==='@공유 고쳐 쓴 글'&&x.shared.audience.visibility==='private'&&x.at>Date.now()-60_000;});

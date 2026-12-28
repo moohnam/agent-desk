@@ -185,6 +185,8 @@ test('새 화면에서 참여 요청을 승인하고, 공개키로 초대하고,
 
 test('설정과 프로젝트 목록에서도 일반 컬럼으로 열고, 서버 목록이 비었는지 못 읽었는지 구분한다',{timeout:90_000},async t=>{
   const d=await desk(t,f=>f.run(f.me,'질문','공유 답변'),{admin:true}),page=await d.open(columns([all]));hello(d);
+  // The settings button is named after a newer version of the installed desk, if the test hub sees one.
+  assert.equal((await d.http('/api/updates')).json.configured,false);
   let answer='wait';
   await page.setRequestInterception(true);
   page.on('request',r=>{
