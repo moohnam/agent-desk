@@ -4,7 +4,7 @@ import { MessageLinkMenu } from './MessageLinkMenu.tsx';
 import { createPortal } from 'react-dom';
 import { imeKey } from './keys.ts';
 import { useAnswerWriter, answerOperation } from './answerComposer.tsx';
-import {RequestDirection} from './RequestGrants.tsx';
+import {isSendCard, RequestDirection} from './RequestGrants.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
 import { openLink } from './documentLinks.ts';
 import { Bookmark, ChevronRight, Paperclip, PenLine, Trash2 } from 'lucide-react';
@@ -16,7 +16,7 @@ import type { AsyncQuestion } from '../../shared/protocol.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
 import { AskCard, isAsk } from './AskCard.tsx';
 import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
-import { modeSummary, relTime, toolSummary } from './format.ts';
+import { commandNote, modeSummary, relTime, toolSummary, unseenInput } from './format.ts';
 import { useNow } from './clock.ts';
 import { useReadingClass } from './reading.ts';
 import { useSteadyText } from './steadyText.ts';
@@ -289,20 +289,22 @@ function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDe
   task?: TaskView; post: Post; approval: Approval | undefined; unsettled?: boolean; expanded: boolean; onAllow: () => void; onDeny: () => void;
 }) {
   const p = post.event.payload;
-  const r = post.resolution?.payload;
+  const r = post.resolution?.payload, [opened, setOpened] = useState(false), full = expanded || opened;
   const outcome = approval ? null : r ? (r.decision === 'allowed' ? r.mcpConsent ? '✓ 자동 허가' : '✓ 승인함' : r.decision === 'cancelled' ? (r.reason==='expired'?'만료됨':r.reason==='session_lost'?'세션 유실':'취소됨') : '✕ 거절함')
     // No longer pending, decided past the end of a cut message window or expired without a word.
     : unsettled ? '처리됨' : '만료됨';
+  const unseen = unseenInput(p.toolName, p.input, commandNote(p.input));
   return (
     <div className={`approve-card${outcome ? ' resolved' : ''}`}>
-      {p.toolName === REQUEST_TOOL ? (<>
+      {p.toolName === REQUEST_TOOL && (!approval || isSendCard(approval)) ? (<>
         <div className="what" title={p.input?.request_pair?undefined:p.input?.title}>{!p.input?.request_pair && `${p.input?.to}에게 `} {outcome ? '보낼 질문' : '질문을 보내려 합니다'}</div>
         <RequestDirection taskId={approval?.task_id} pair={approval?.input?.request_pair ?? p.input?.request_pair}/>
         <RequestMessage text={String(p.input?.description ?? '')} taskId={post.taskId} onError={onError} />
       </>) : (<>
         <div className="what">{p.toolName} {outcome ? '실행 요청' : '실행을 요청합니다'}</div>
-        <pre className="mono">{expanded ? JSON.stringify(p.input, null, 2) : toolSummary(p.toolName, p.input)}</pre>
-        {!expanded && typeof p.input?.description === 'string' && p.input.command && <div className="desc">{p.input.description}</div>}
+        <pre className="mono">{full ? JSON.stringify(p.input, null, 2) : toolSummary(p.toolName, p.input)}</pre>
+        {!full && commandNote(p.input) && <div className="desc">{commandNote(p.input)}</div>}
+        {!outcome && !expanded && unseen && <button type="button" className="link" aria-expanded={opened} onClick={e => { e.stopPropagation(); setOpened(!opened); }}>{opened ? '입력 접기' : `${unseen} 보기`}</button>}
       </>)}
       <div className="approve-actions">
         {outcome ? (

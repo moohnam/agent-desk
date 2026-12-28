@@ -19,7 +19,7 @@ test('source identities isolate tasks, events, approvals, questions and queues w
  const e=mapEvent('a',1,{...event(1),kind:'approval',payload:{approvalId:'approval',answers:'question'}});
  assert.equal(e.payload.approvalId,a.approvals[0].id);assert.equal(e.payload.answers,a.questions[0].id);
  assert.equal(mapMessage('a',1,{type:'runner',connected:false}),null);
- assert.deepEqual(splitId(a.tasks[0].id),['a','task']);assert.equal(mapState('',0,state()).tasks[0].last_event!.id,1);
+ assert.deepEqual(splitId(a.tasks[0].id),['a','task']);assert.deepEqual(splitId('w:a:one\ntwo'),['a','one\ntwo']);assert.equal(mapState('',0,state()).tasks[0].last_event!.id,1);
  assert.equal(sourceFilter('a',{taskIds:['task']}),null);assert.equal(sourceFilter('',{taskIds:[]}),null);
  assert.deepEqual(sourceFilter('b',{taskIds:[a.tasks[0].id,b.tasks[0].id],q:'find'}),{taskIds:['task'],q:'find'});
  assert.throws(()=>composeSource('@same hello',[...state().projects,...a.projects]),/여러 작업공간/);
