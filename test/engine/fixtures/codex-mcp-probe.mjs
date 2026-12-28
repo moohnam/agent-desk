@@ -75,14 +75,15 @@ try{
     assert.equal(await readFile(join(dir,'home/config.toml'),'utf8'),diskConfig);console.log(JSON.stringify({adapter:true,plugin,nativeAllowPreserved:true}));
    }else{
    const approval=await Promise.race([pendingApproval,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('adapter approval timeout')),20000))]);clearTimeout(timer);
-   assert.equal(approval.permission?.supported,true,JSON.stringify(approval.permission));assert.ok(approval.permission.mcp);assert.deepEqual(approval.permission.input,{});
-   assert.equal(approval.permission.mcp.source,plugin?'plugin':'user');
+   // Codex does not report which program a stdio plugin runs, so that request is asked every time.
+   if(plugin){assert.deepEqual([approval.permission?.supported,approval.permission?.reasonCode,approval.permission?.mcp],[false,'unverified_tool_approval',undefined],JSON.stringify(approval.permission));}
+   else{assert.equal(approval.permission?.supported,true,JSON.stringify(approval.permission));assert.equal(approval.permission.mcp?.source,'user');assert.deepEqual(approval.permission.input,{});}
    assert.equal(await readFile(marker,'utf8').catch(()=>''),'');
    engine.resolveApproval(approval.approvalId,!deny);
    await Promise.race([completedTurn,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('adapter completion timeout')),15000))]);clearTimeout(timer);
    assert.equal(await readFile(marker,'utf8').catch(()=>''),deny?'':'called\n');
    assert.equal(await readFile(join(dir,'home/config.toml'),'utf8'),diskConfig);
-   console.log(JSON.stringify({adapter:true,plugin,deny,verifiedBeforeExecution:true}));
+   console.log(JSON.stringify({adapter:true,plugin,deny,askedBeforeExecution:true}));
    }
   }finally{engine?.close();await new Promise(r=>setTimeout(r,300));db.close();}
  }else{
