@@ -9,7 +9,8 @@ import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { splitId } from './federation.ts';
 import { imeKey, latinKey, paneToggle } from './keys.ts';
 import { PaneSizeButton } from './PaneSizeButton.tsx';
-import { getSharedLine, setSharedLine, useSharedLine, type SharedCodeRequest } from './sharedCode.ts';
+import type { SharedCodeRequest } from './sharedCode.ts';
+import { getSharedLine, setSharedLine, useSharedDraft } from './sharedDraft.ts';
 import type { TaskView } from './types.ts';
 
 interface Source { path: string; text: string; revision: string }
@@ -36,7 +37,7 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
   const [file, setFile] = useState<Source>(), [limit, setLimit] = useState(PAGE);
   const [listError, setListError] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [reading, setReading] = useState(false), [reload, setReload] = useState(0);
-  const line = useSharedLine(task.id), wrap = useDiffWrap();
+  const { line } = useSharedDraft(task.id), wrap = useDiffWrap();
   const root = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), listing = useRef(0), shown = useRef(0);
   useLayoutEffect(() => {
     const pane = root.current;

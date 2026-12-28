@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { CollaborationLink, SharedProjectInfo, ThreadVisibility } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
-import type { Audience } from './drafts.ts';
+import type { Audience, SharedStart } from './drafts.ts';
 import { splitId, type Source } from './federation.ts';
 import { Select } from './Select.tsx';
 import { getSharedChoice, setSharedChoice } from './sharedChoice.ts';
@@ -18,15 +18,21 @@ interface Row { label: string; value: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
 export interface SharedFolder { link: CollaborationLink; path: string; alias?: string; body: string }
 /** The server judges the role; a project found there may have another. */
 const NEW_PROJECT: SharedProjectInfo = { role: 'Owner', write_epoch: 0, me: '', members: [] };
-interface Chosen { for: string; choice: SharedChoice }
 const EVERYONE: Audience = { visibility: 'project', users: [] };
 
+const withoutWrite = ({ for: id, choice: { write_epoch: _, ...choice } }: NonNullable<SharedStart['chosen']>) => ({ for: id, choice });
+/** Writing is chosen anew each time the drawer opens, so it is not stored. */
+export const storedStart = (kept?: SharedStart): SharedStart | undefined => kept?.chosen ? { ...kept, chosen: withoutWrite(kept.chosen) } : kept;
+/** What another window stored, with the right to write chosen here if the rest of that choice is still the same. */
+export const mergeStart = (was: SharedStart | undefined, next: SharedStart): SharedStart =>
+  JSON.stringify(storedStart(was)?.chosen) === JSON.stringify(next.chosen) ? { ...next, chosen: was?.chosen } : next;
+
 /**
- * The part of the new work drawer that sends to a shared project. Writing is chosen anew each time it opens.
- * Who may read it is the drawer's: it stays with the unsent text, whatever project that names by then, and goes with it.
+ * The part of the new work drawer that sends to a shared project. What is chosen here is the drawer's:
+ * it stays with the unsent text and goes with it. Who may read it holds for whatever project the text names by then.
  */
-export function useSharedStart(target: SharedTarget | undefined, sources: Source[], folder: SharedFolder | undefined, audienceOf: Audience = EVERYONE, setAudience: (next: Audience) => void) {
-  const [chosen, setChosen] = useState<Chosen>();
+export function useSharedStart(target: SharedTarget | undefined, sources: Source[], folder: SharedFolder | undefined, kept: SharedStart | undefined, keep: (next: SharedStart) => void) {
+  const { chosen, audience: audienceOf = EVERYONE } = kept ?? {};
   const source = folder?.link.id ?? (target && splitId(target.project.id)[0]), server = sources.find(s => s.id === source);
   const known = useSharedEngines(source);
   const targetId = folder ? `${folder.link.id}:${folder.path}` : target?.task?.id ?? target?.project.id;
@@ -35,14 +41,14 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
   if (!targetId || !folder && !target?.project.shared) return { busy: sender.busy, edited: sender.edited };
 
   const { project, task } = target ?? {}, body = folder?.body ?? target!.body, info = folder ? NEW_PROJECT : project!.shared!, id = targetId;
-  const start = (): Chosen => {
+  const start = (): NonNullable<SharedStart['chosen']> => {
     // Another thread's engine is worth keeping; its right to write is not.
     const { write_epoch: _, ...choice } = task ? getSharedChoice(task.id) : {} as SharedChoice;
     return { for: id, choice };
   };
   const { choice } = chosen?.for === id ? chosen : start(), { visibility, users: picked } = audienceOf;
-  const change = (part: Partial<SharedChoice>) => setChosen({ for: id, choice: { ...choice, ...part } });
-  const limit = (part: Partial<Audience>) => setAudience({ ...audienceOf, ...part });
+  const change = (part: Partial<SharedChoice>) => keep({ ...kept, chosen: { for: id, choice: { ...choice, ...part } } });
+  const limit = (part: Partial<Audience>) => keep({ ...kept, audience: { ...audienceOf, ...part } });
   const others = info.members.filter(m => m.id !== info.me);
   const users = visibility === 'selected' ? others.filter(m => picked.includes(m.id)).map(m => m.id) : [];
   const plan = sharedPlan(body, choice, info, known), offline = server && sharedProblem(server);
@@ -86,7 +92,6 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     const last = { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) };
     // A thread that exists keeps what was chosen in it.
     setSharedChoice(receipt.task_id, task ? { last } : { ...choice, last });
-    setChosen(undefined);
     return receipt;
   };
   return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: <SharedRight plan={plan} />, sender, busy: sender.busy, send, edited: sender.edited };

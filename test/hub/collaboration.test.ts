@@ -1,8 +1,8 @@
-import type {RecordEntry} from "../../shared/collaboration.ts";
+import {LINE_CHANGED,type RecordEntry} from "../../shared/collaboration.ts";
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {mkdirSync as makeDir,mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
@@ -49,6 +49,25 @@ function fixture(t:TestContext){
   const input={thread,text:'#write edit',engine:'codex' as const,key:'request'};
   return {s,p,thread,input,dir,db};
 }
+
+test('지워진 폴더와 링크는 바깥 경로를 밝히지 않고 거절하며, 가리킨 줄이 없어진 요청은 다시 묻는다',t=>{
+  const {s,p,thread,dir}=fixture(t),outside=realpathSync(mkdtempSync(join(tmpdir(),'desk-outside-')));
+  t.after(()=>rmSync(outside,{recursive:true,force:true}));
+  makeDir(join(dir,'docs'));writeFileSync(join(dir,'docs/a.txt'),'하나');writeFileSync(join(outside,'secret'),'비밀');
+  symlinkSync(join(outside,'secret'),join(dir,'link'));symlinkSync(join(outside,'none'),join(dir,'broken'));symlinkSync(outside,join(dir,'folder'));
+  const refused=(work:()=>unknown,status:number,reason:RegExp)=>assert.throws(work,(e:any)=>e.status===status&&reason.test(e.message)&&!e.message.includes(outside)&&!e.message.includes(dir));
+  for(const path of ['link','broken','folder/secret'])refused(()=>s.file(a,p,path),403,/링크/);
+  refused(()=>s.browse(a,p,'folder'),403,/링크/);
+  for(const path of ['gone/a.txt','src/a.txt'])refused(()=>s.file(a,p,path),404,/폴더가 없습니다/);
+  for(const path of ['gone','src'])refused(()=>s.browse(a,p,path),404,/폴더가 없습니다/);
+  const reference={path:'docs/a.txt',line:1,revision:s.file(a,p,'docs/a.txt').revision};
+  const {seq}=s.submit(a,p,{thread,key:'line',text:'설명',engine:'codex',reference});
+  rmSync(join(dir,'docs'),{recursive:true});
+  assert.equal(s.claim(a,p,thread,0,seq),null);
+  assert.equal(s.state(a,p,thread).turns.at(-1)?.state,'confirm');
+  assert.throws(()=>s.confirm(a,seq,reference),{status:409});
+  assert.throws(()=>s.submit(a,p,{thread,key:'again',text:'설명',engine:'codex',reference}),{status:409,message:LINE_CHANGED});
+});
 
 test('shared thread FIFO, canonical retries, missing history and private sessions',t=>{
   const {s,p,thread,input}=fixture(t);

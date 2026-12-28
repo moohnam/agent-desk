@@ -18,7 +18,8 @@ import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
 import type { LineReference } from '../../shared/collaboration.ts';
-import { keepSharedLines, onSharedCode, sharedCodeRequest, type SharedCodeRequest } from './sharedCode.ts';
+import { dropLoneLines } from './sharedDraft.ts';
+import { onSharedCode, sharedCodeRequest, type SharedCodeRequest } from './sharedCode.ts';
 import { sendCode } from './codeSend.ts';
 import { CodePanelBoundary, DeferredCodePanel, DeferredSharedCodePanel } from './CodePanelBoundary.tsx';
 import { useRemovalView } from './useRemovalView.ts';
@@ -61,7 +62,7 @@ import { SkillsDialog } from './Skills.tsx';
 import { stalledMinutes, taskRunning } from './format.ts';
 import { HandoffPanel, handoffDelivering, toggleHandoff, togglePick, useHandoff } from './Handoff.tsx';
 import { flushDrafts, getDraft, setSharedDraft, pruneDrafts, useDraftTasks } from './drafts.ts';
-import { keepTaskDraft } from './draftRetention.ts';
+import { confirmedMissingTask, keepTaskDraft } from './draftRetention.ts';
 import { DEFAULT_WIDTH, SAVE_DELAY, useColumnWidths, useColumns } from './columns.ts';
 import { buildPosts, placeThread } from './posts.ts';
 import { taskColor } from './task-colors.ts';
@@ -1095,10 +1096,10 @@ export function App() {
     openCode(taskId, at);
   }));
   useEffect(() => {
-    keepSharedLines(hub.tasks);
+    dropLoneLines(id => confirmedMissingTask(id, hub.tasks.has(id), hub.availableSources));
     // What was open does not come back by itself with the access.
     if (codeRequest && 'shared' in codeRequest && !hub.tasks.has(codeRequest.taskId)) closeCode();
-  }, [hub.tasks, codeRequest]);
+  }, [hub.tasks, hub.availableSources, codeRequest]);
   const openFileInPane = (taskId:string,href:string) => {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);

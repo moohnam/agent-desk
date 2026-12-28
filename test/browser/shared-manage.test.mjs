@@ -294,6 +294,44 @@ test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사
   assert.deepEqual(d.errors,[]);
 });
 
+test('인수를 보내는 동안 이어 쓴 글은 읽기 전용으로 남고, 직접 고를 때만 쓰기가 된다',{timeout:90_000},async t=>{
+  engine(t,`answer('이어서 끝냈습니다');`);
+  let second;
+  const d=await desk(t,f=>{f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);}),page=await d.open(column(d));
+  hello(d);
+  await openThread(page,'첫 답변');
+  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
+  let held;
+  await page.setRequestInterception(true);
+  page.on('request',async r=>{
+    if(r.method()!=='POST'||!r.url().endsWith('/messages'))return void r.continue();
+    const answer=await d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())});
+    held=()=>r.respond({status:answer.status,contentType:'application/json',body:answer.text});
+  });
+  for(const away of [false,true]){
+    const work=running(d,'동료 작업');held=undefined;
+    await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
+    await press(page,'.thread .queued','인수…');await shows(page,'.shared-takeover','동료 작업');
+    await page.focus(box);await page.$eval(box,e=>e.select());await page.keyboard.type('이어받기');
+    await press(page,reply,'중단하고 인수');await until(()=>held);
+    // Also in a box opened again meanwhile.
+    if(away){await openThread(page,'둘째 답변');await openThread(page,'첫 답변');}
+    await page.focus(box);await page.keyboard.press('End');await page.keyboard.type(' 그리고 더');
+    held();
+    await page.waitForSelector('.shared-takeover',{hidden:true});
+    await shows(page,'.toast','남은 글은 일반 답장입니다');await shows(page,right,'읽기 전용');
+    assert.equal(await page.$eval(box,e=>e.value),'이어받기 그리고 더');
+    assert.equal(d.s.state(d.me,d.project,d.thread).turns.at(-1).takeover,work.seq);
+    d.s.stopped(other,work.seq,work.lease);
+    await until(()=>d.s.state(d.me,d.project,d.thread).turns.at(-1).state==='done');
+  }
+  await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
+  await shows(page,right,'읽기 전용');assert.equal(await page.$eval(box,e=>e.value),'이어받기 그리고 더');
+  await page.waitForFunction(at=>document.querySelector(at)&&!document.querySelector(at).disabled,{polling:100},reply+' .btn.primary');
+  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
+  assert.deepEqual(d.errors,[]);
+});
+
 test('인수 응답을 잃은 뒤 글을 고치거나 새로 고쳐도 접수됐을 수 있다고 알린다',{timeout:90_000},async t=>{
   engine(t,`answer('이어서 끝냈습니다');`);
   const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d));

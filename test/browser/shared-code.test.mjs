@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {other,until} from '../hub/collaboration-fixture.ts';
@@ -178,5 +178,79 @@ test('좁은 창의 공유 스레드에서도 메뉴로 코드뷰를 열고, 줄
   await press(page,panel,'답장 쓰기');
   await page.waitForSelector(panel,{hidden:true});await shows(page,'.thread .shared-line','src/app.ts · 2행');
   await shot(page,'code-phone-reply');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('고른 줄은 글과 한 초안으로 남고, 응답을 잃거나 파일이 바뀌어도 이유를 알리며 글을 지킨다',{timeout:90_000},async t=>{
+  engine(t,`answer('줄을 확인했습니다');`);
+  let second;
+  const d=await desk(t,f=>{write(f,'note.txt','하나\n비밀 둘째 줄\n셋');f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);});
+  const page=await d.open(column(d)),line='.thread .shared-line',reply='.thread .shared-reply';hello(d);
+  const value=(p=page)=>p.$eval(box,e=>e.value),asked=()=>d.s.state(d.me,d.project,d.thread).turns.filter(x=>x.reference);
+  const stored=()=>page.evaluate(()=>localStorage.getItem('agent-desk.drafts.v1')??'');
+  await openThread(page,'첫 답변');await toggle(page);
+  await press(page,panel,'note.txt');await shows(page,panel,'비밀 둘째 줄');await pick(page,2);
+  await toReply(page);await page.keyboard.type('이 줄은 왜 있나요');
+  // Another window and a reload show both, and the file itself is not stored.
+  const twin=await d.open();await openThread(twin,'첫 답변');await shows(twin,line,'note.txt · 2행');
+  assert.equal(await value(twin),'이 줄은 왜 있나요');await twin.close();await page.bringToFront();
+  await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
+  await shows(page,line,'note.txt · 2행');assert.equal(await value(),'이 줄은 왜 있나요');
+  assert.match(await stored(),/note\.txt/);assert.doesNotMatch(await stored(),/비밀 둘째 줄/);
+  // No answer: the reason is still there after another thread was open.
+  await page.setRequestInterception(true);
+  let lose=2,held;
+  page.on('request',async r=>{
+    if(r.method()!=='POST'||!r.url().endsWith('/messages')||!lose&&held===undefined)return void r.continue();
+    if(lose){lose--;return void r.abort();}
+    const answer=await d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())});
+    held=()=>r.respond({status:answer.status,contentType:'application/json',body:answer.text});
+  });
+  await press(page,reply,'전송');await shows(page,reply,'결과를 확인하지 못했습니다');
+  await openThread(page,'둘째 답변');await openThread(page,'첫 답변');
+  await shows(page,line,'note.txt · 2행');await delay(300);
+  await shows(page,reply,'결과를 확인하지 못했습니다');
+  // The file is another one by now: the old line would be refused each time.
+  write(d,'note.txt','새 첫 줄\n하나\n비밀 둘째 줄\n셋');
+  await press(page,reply,'전송');
+  await shows(page,'.toast','줄을 다시 고른 뒤 보내세요');
+  await shows(page,panel,'새 첫 줄');await page.waitForSelector(line,{hidden:true});
+  assert.equal(await value(),'이 줄은 왜 있나요');assert.equal(asked().length,0);
+  await pick(page,3);await shows(page,line,'note.txt · 3행');
+  // Written on while it goes out: the line stays with what is left.
+  await toReply(page);held=null;await press(page,reply,'전송');await until(()=>held);
+  await page.focus(box);await page.keyboard.press('End');await page.keyboard.type(' 더');held();held=undefined;
+  await shows(page,'.thread','줄을 확인했습니다');
+  await shows(page,line,'note.txt · 3행');assert.equal(await value(),'이 줄은 왜 있나요 더');
+  assert.deepEqual(asked().map(x=>x.reference.line),[3]);
+  // Both go when the server is no longer open to this member.
+  d.farDb.exec('UPDATE workspace_peer SET revoked=1;DELETE FROM ssh_session');
+  await d.text(page,'줄을 확인했습니다',false);
+  await page.waitForFunction(()=>!localStorage.getItem('agent-desk.drafts.v1')?.includes('note.txt'),{polling:100});
+  assert.doesNotMatch(await stored(),/이 줄은 왜/);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('늦게 온 폴더 목록은 버리고, 파일만 읽을 수 없게 되면 이유를 알리고 내용을 비운다',{timeout:60_000},async t=>{
+  const d=await desk(t,f=>{write(f,'slow/late.txt','늦음');write(f,'quick/now.txt','지금 내용');f.run(f.me,'질문','첫 답변');});
+  const page=await d.open(column(d));hello(d);
+  await openThread(page,'첫 답변');await toggle(page);
+  await shows(page,panel,'slow/');
+  d.slow(1500);await press(page,panel,'▸ slow/');await delay(300);d.slow(0);
+  await press(page,panel,'↑ 상위 폴더');await press(page,panel,'▸ quick/');await shows(page,panel,'now.txt');
+  await delay(1700);
+  await shows(page,panel,'now.txt');await shows(page,panel,'late.txt',false);
+  await press(page,panel,'now.txt');await shows(page,panel,'지금 내용');await pick(page,1);await shows(page,'.thread .shared-line','now.txt');
+  // A link in its place leads outside the project.
+  const outside=join(d.dir,'outside-secret.txt'),at=join(d.far,'project/quick/now.txt');
+  writeFileSync(outside,'바깥 내용');rmSync(at);symlinkSync(outside,at);
+  await page.click(panel+' [aria-label="코드 새로고침"]');
+  await shows(page,panel,'링크는 열 수 없습니다');await shows(page,panel,'지금 내용',false);
+  await page.waitForSelector('.thread .shared-line',{hidden:true});
+  assert.doesNotMatch(await page.$eval(panel,e=>e.innerText),/outside-secret|바깥 내용|목록을 읽지 못했습니다/);
+  rmSync(join(d.far,'project/quick'),{recursive:true});
+  await page.click(panel+' [aria-label="코드 새로고침"]');
+  await shows(page,panel,'파일을 읽지 못했습니다: 폴더가 없습니다');await shows(page,panel,'목록을 읽지 못했습니다: 폴더가 없습니다');
+  await press(page,panel,'↑ 상위 폴더');await shows(page,panel,'slow/');
   assert.deepEqual(d.errors,[]);
 });

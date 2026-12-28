@@ -41,7 +41,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
   imports = {'./editorHeight.ts':{useEditorHeight:()=>({remember:false,rows:{}}),saveEditorHeight(){},trackEditorHeight(){return ()=>{};}},'react-dom':{createPortal:(node:unknown)=>node},'./composeSubmit.ts':composeSubmit,'./booleanSetting.ts':{useEnterSends:()=>false,useThreadAutoScroll:()=>true,useMarkdownAssist:()=>true},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
-  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./sharedProjects.ts':sharedProjects,'./draftRetention.ts':draftRetention,'./sharedPlan.ts':sharedPlan,'./sharedTarget.ts':sharedTarget,'./sharedEngines.ts':{sharedModelTags:()=>({})},'./SharedOptions.tsx':{SharedRefusal:()=>null},'./SharedStart.tsx':{useSharedStart:()=>({busy:false,edited(){}})},'./Workspaces.tsx':{useSources:()=>[],useAllSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
+  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./sharedProjects.ts':sharedProjects,'./draftRetention.ts':draftRetention,'./sharedPlan.ts':sharedPlan,'./sharedTarget.ts':sharedTarget,'./sharedEngines.ts':{sharedModelTags:()=>({})},'./SharedOptions.tsx':{SharedRefusal:()=>null},'./SharedStart.tsx':{storedStart(){},mergeStart(){},useSharedStart:()=>({busy:false,edited(){}})},'./Workspaces.tsx':{useSources:()=>[],useAllSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;
@@ -760,7 +760,7 @@ for (const pending of [false, true]) {
       const module = load('Compose.tsx', {
         react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react': {},
         '../../shared/compose.ts': compose, './api.ts': { api: { compose: () => response } }, './workspace.ts': { SharedPending },
-        './drafts.ts': { getDraftAudience(){},getDraft: (key:string) => key==='drawer'?draft:undefined, setDraft: (key: string, value: string, options: { empty: boolean }) => { if(key==='drawer')draft = options.empty ? undefined : value; }, useDraftSync() {} },
+        './drafts.ts': { getDraftShared(){},getDraft: (key:string) => key==='drawer'?draft:undefined, setDraft: (key: string, value: string, options: { empty: boolean }) => { if(key==='drawer')draft = options.empty ? undefined : value; }, useDraftSync() {} },
         './files.ts': {}, './projects.ts': { rankProjects: () => [] }, './skills.ts': { useSkills: () => [] },
         './settings.ts': { useSettings: () => ({ claude: {}, codex: {}, agy: {} }) }, './Modal.tsx': {}, './queuedShortcut.ts': {},
       });
@@ -787,7 +787,7 @@ test('a new shared project draft keeps its execution target after closing and re
      react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
      './Workspaces.tsx':{useAllSources:()=>sources},
      './api.ts':{api:{compose:async(text:string,source:string)=>{sent.push({text,source});return{id:'new'};}}},'./workspace.ts':{},
-     './drafts.ts':{getDraftAudience(){},getDraft:(key:string)=>saved.get(key),setDraft:(key:string,value:string,opts:{empty:boolean})=>{if(opts.empty)saved.delete(key);else saved.set(key,value);},useDraftSync(){}},
+     './drafts.ts':{getDraftShared(){},getDraft:(key:string)=>saved.get(key),setDraft:(key:string,value:string,opts:{empty:boolean})=>{if(opts.empty)saved.delete(key);else saved.set(key,value);},useDraftSync(){}},
      './files.ts':{},'./projects.ts':{rankProjects:()=>[]},'./skills.ts':{useSkills:()=>[]},'./settings.ts':{useSettings:()=>({claude:{},codex:{},agy:{}})},'./Modal.tsx':{},'./queuedShortcut.ts':{},
    });
    return {h,render:()=>h.render(()=>module.ComposeDrawer({projects:[],tasks:[],inputRef:{current:null},onClose(){},onSent(){}}))};
@@ -2093,7 +2093,7 @@ test('new-work drawer previews and submits fresh work while preserving explicit 
  const module=load('Compose.tsx',{
   react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
   './api.ts':{api:{compose:async(...args:any[])=>{sent.push(args);return{id:'new'};}}},'./workspace.ts':{},
-  './drafts.ts':{getDraftAudience(){},getDraft:(key:string)=>key==='drawer'?draft:undefined,setDraft:(key:string,value:string)=>{if(key==='drawer')draft=value;},useDraftSync(){}},
+  './drafts.ts':{getDraftShared(){},getDraft:(key:string)=>key==='drawer'?draft:undefined,setDraft:(key:string,value:string)=>{if(key==='drawer')draft=value;},useDraftSync(){}},
   './files.ts':{},'./projects.ts':{rankProjects:()=>[]},'./skills.ts':{useSkills:()=>[]},'./settings.ts':{useSettings:()=>settings},'./Modal.tsx':{},'./queuedShortcut.ts':{},
  },{},'\nexport {interpretNew};');
  const preview=(text:string)=>module.interpretNew(text,projects,tasks,[],settings,[]);

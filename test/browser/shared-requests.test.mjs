@@ -393,12 +393,17 @@ test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범�
   const scope=()=>page.$eval(select,e=>e.value),saved=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'{}').drawer,key);
   assert.equal(await page.$eval(input,e=>e.value),'@공유 오래된 글');assert.equal(await scope(),'project');
   await chooseSelect(page,select,'private');
-  await until(async()=>(await saved())?.audience?.visibility==='private');
+  await chooseSelect(page,'.compose select[aria-label="추론 강도"]','low');
+  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');await shows(page,'.compose .shared-right','쓰기');
+  await until(async()=>{const x=(await saved())?.shared;return x?.audience?.visibility==='private'&&x.chosen?.choice.effort==='low';});
+  assert.equal(JSON.stringify(await saved()).includes('write_epoch'),false,'쓰기는 저장하지 않는다');
   // Writing on keeps both as one.
   await page.evaluate(key=>{const all=JSON.parse(localStorage.getItem(key));all.drawer.at-=29*24*60*60_000;localStorage.setItem(key,JSON.stringify(all));},key);
   await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');await page.waitForSelector(select);assert.equal(await scope(),'private');
+  const effort=()=>page.$eval('.compose select[aria-label="추론 강도"]',e=>e.value);
+  assert.equal(await effort(),'low');await shows(page,'.compose .shared-right','읽기 전용');
   await write(page,'@공유 고쳐 쓴 글',input);
-  await until(async()=>{const x=await saved();return x?.value==='@공유 고쳐 쓴 글'&&x.audience.visibility==='private'&&x.at>Date.now()-60_000;});
+  await until(async()=>{const x=await saved();return x?.value==='@공유 고쳐 쓴 글'&&x.shared.audience.visibility==='private'&&x.at>Date.now()-60_000;});
   let held;
   await page.setRequestInterception(true);
   page.on('request',async r=>{
@@ -413,15 +418,17 @@ test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범�
     await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});
   };
   // Written on in the same box.
+  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');
   await write(page,'@공유 첫 비밀',input);await press();
   await write(page,'@공유 둘째 비밀',input);
   held();await shows(page,'.compose','현재 작성 중인 내용은 보관했습니다');await enabled(page,post);
   assert.equal(await page.$eval(input,e=>e.value),'@공유 둘째 비밀');assert.equal(await scope(),'private');
+  assert.equal(await effort(),'low');await shows(page,'.compose .shared-right','쓰기');
   // Closed and opened again meanwhile.
   await press();await reopen();
   await write(page,'@공유 셋째 비밀',input);await page.waitForSelector(select);
   held();await enabled(page,post);
-  assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');assert.equal(await scope(),'private');
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');assert.equal(await scope(),'private');assert.equal(await effort(),'low');
   // Opened again and left as it was sent: it is emptied there too, and the next text starts anew.
   await press();await reopen();await page.waitForSelector(select);
   assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');

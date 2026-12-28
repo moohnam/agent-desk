@@ -179,6 +179,8 @@ export interface SharedFolderInput extends Omit<SharedMessageInput,'takeover'|'r
   /** What this hub calls the project. */
   alias?:string;
 }
+/** The page then lets the picked line go and shows the file again. */
+export const LINE_CHANGED='대상 파일과 줄을 다시 확인하세요';
 /** The server has another request with this ID: the earlier one did arrive. */
 export const EARLIER_ACCEPTED='앞 요청은 이미 접수됐습니다. 이 글을 새 요청으로 보낼까요?';
 /** The first request of a new thread; every member can read it unless `visibility` says otherwise. */

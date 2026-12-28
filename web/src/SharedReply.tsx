@@ -1,28 +1,23 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { Users, X } from 'lucide-react';
-import { inheritedRequests, type InheritedRequest, type ProjectState } from '../../shared/collaboration.ts';
+import { inheritedRequests, LINE_CHANGED, type InheritedRequest, type LineReference, type ProjectState } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
 import { editorFocused, ReplyComposer, subscribeEditorFocus } from './Compose.tsx';
 import { linkRequest } from './collaborationLinks.ts';
 import type { DeskInput } from './EditorInput.tsx';
 import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
+import { changeSharedDraft, getSharedDraft, getSharedLine, setSharedLine, sharedDraftKey, useSharedDraft, type SharedDraft, type Takeover } from './sharedDraft.ts';
 import { useEnterSends } from './booleanSetting.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
 import { getSharedChoice, setSharedChoice, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
 import { SharedOptions, SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
-import { isWaiting, myRunning, sharedPlan, type SharedChoice } from './sharedPlan.ts';
+import { isWaiting, myRunning, sharedPlan } from './sharedPlan.ts';
 import { memberName, sharedProblem, stopMine, useSharedProject, visibilityLabel } from './sharedProjects.ts';
-import { getSharedLine, openSharedCode, setSharedLine, useSharedLine } from './sharedCode.ts';
+import { openSharedCode } from './sharedCode.ts';
 import { useSharedSend } from './sharedSend.ts';
 import type { TaskView } from './types.ts';
-
-/**
- * A takeover being written, kept with the text so that it never turns into an ordinary reply by itself.
- * Without what others asked for: that is read again, and not stored on this device. `sent`: it went out at least once.
- */
-interface Takeover { seq: number; choice: SharedChoice; sent?: true }
 
 const STATE = { queued: '대기', confirm: '줄 확인 필요', running: '실행 중', stopping: '중단 중' } as Record<string, string>;
 
@@ -36,11 +31,10 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const offline = source && sharedProblem(source);
   const known = useSharedEngines(splitId(task.id)[0]);
   const choice = useSharedChoice(task.id);
-  const draftKey = `reply:${task.id}`, takeoverKey = `shared-takeover:${task.id}`, preparing = useRef(0);
-  const [takeover, showTakeover] = useState(() => getDraft<Takeover>(takeoverKey));
+  const draftKey = sharedDraftKey(task.id), preparing = useRef(0);
   // Every box of this thread shows the same text, so each of them has to know what it is for.
-  useDraftSync<Takeover>(takeoverKey, showTakeover);
-  const setTakeover = (value?: Takeover) => setSharedDraft(takeoverKey, value, { taskId: task.id, empty: !value });
+  const { line, takeover } = useSharedDraft(task.id);
+  const setTakeover = (takeover?: Takeover) => changeSharedDraft(task.id, { takeover });
   const [inherited, setInherited] = useState<{ seq: number; requests?: InheritedRequest[]; error?: string }>();
   const readInherited = async (seq: number) => {
     const [server, thread] = splitId(task.id);
@@ -55,16 +49,16 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       e => { if (live) setInherited({ seq: reading, error: e instanceof Error ? e.message : String(e) }); });
     return () => { live = false; };
   }, [reading]);
-  const [text, setText] = useState(() => getDraft<{ text: string }>(draftKey)?.text ?? '');
+  const [text, setText] = useState(() => getSharedDraft(task.id).text);
   const revision = useRef(0);
   const sender = useSharedSend(`shared-send:${task.id}`, known.refresh, task.id);
-  const line = useSharedLine(task.id), lineKey = line && JSON.stringify(line);
-  // Another line makes it another request.
-  useEffect(() => { if (lineKey) sender.edited(); }, [lineKey]);
+  // Another line makes it another request. The one that was there when the box opened does not.
+  const lineKey = line && JSON.stringify(line), lastLine = useRef(lineKey);
+  useEffect(() => { if (lastLine.current === lineKey) return; lastLine.current = lineKey; if (lineKey) sender.edited(); }, [lineKey]);
   const edit = (value: string) => { revision.current++; sender.edited(); setText(value); };
-  useEffect(() => { setDraft(draftKey, { text }, { taskId: task.id, empty: !text.trim() }); }, [draftKey, text, task.id]);
+  useEffect(() => { const kept = getSharedDraft(task.id); setDraft(draftKey, { ...kept, text }, { taskId: task.id, empty: !text.trim() && !kept.line && !kept.takeover }); }, [draftKey, text, task.id]);
   // Another window edits or sends its own request; this one only shows the text.
-  useDraftSync<{ text: string }>(draftKey, value => { revision.current++; setText(value?.text ?? ''); });
+  useDraftSync<SharedDraft>(draftKey, value => { revision.current++; setText(value?.text ?? ''); });
   const editing = useSyncExternalStore(subscribeEditorFocus, editorFocused, () => false);
   const enterSends = useEnterSends();
   if (!project) return <div className="reply-box external-note" role="status">공유 프로젝트의 권한을 확인하고 있습니다…</div>;
@@ -82,24 +76,28 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const ready = !offline && !lost && (!takeover || !!requests) && !plan.problem && content;
   const submit = async () => {
     if (!ready || sender.busy) return;
-    const unchanged = revision.current, submitted = getDraft(draftKey);
     onSend?.();
     if (takeover && !takeover.sent) setTakeover({ ...takeover, sent: true });
+    const unchanged = revision.current, submitted = getDraft(draftKey);
+    let moved = false;
     const receipt = await sender.send(takeover || line ? { text, takeover: takeover?.seq, line } : text,
-      (id, signal) => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }), ...(line && { reference: line }) }, id, signal));
+      (id, signal) => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }), ...(line && { reference: line }) }, id, signal)
+        .catch(error => { moved = error?.status === 409 && error.message === LINE_CHANGED; throw error; }));
+    if (moved && line) { pickAgain(line); onNotice('가리킨 파일이 바뀌어 고른 줄을 뺐습니다. 줄을 다시 고른 뒤 보내세요.'); }
     if (!receipt) return;
-    if (line && getSharedLine(task.id) === line) setSharedLine(task.id, undefined);
-    if (takeover && getDraft<Takeover>(takeoverKey)?.seq === takeover.seq) setTakeover(undefined);
-    setSharedChoice(task.id, { last: { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) } });
-    // What was typed while it went out stays.
-    if (!sender.mounted.current) {
-      // The same thread may be open again in another box, which hears this.
-      if (getDraft(draftKey) === submitted) setSharedDraft(draftKey, null, { empty: true });
-    } else if (revision.current === unchanged) {
-      setDraft(draftKey, null, { empty: true });
-      setText('');
+    const last = { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) }, notices = [receipt.notice];
+    // What was typed while it went out stays, with the line it is about. The same thread may be open again in another box, which hears this.
+    const left = getSharedDraft(task.id), changed = sender.mounted.current ? revision.current !== unchanged : getDraft(draftKey) !== submitted;
+    if (!changed || !left.text.trim()) { setSharedDraft(draftKey, null, { empty: true }); setText(''); }
+    else if (takeover && left.takeover?.seq === takeover.seq) {
+      // The thread may remember writing, which was never chosen for this text.
+      setSharedChoice(task.id, { write_epoch: undefined });
+      setTakeover(undefined);
+      notices.unshift('인수를 보냈습니다. 남은 글은 일반 답장입니다.');
     }
-    if (receipt.notice) onNotice(receipt.notice);
+    setSharedChoice(task.id, { last });
+    const notice = notices.filter(Boolean).join(' ');
+    if (notice) onNotice(notice);
   };
   const fail = (error: unknown) => onNotice(error instanceof Error ? error.message : String(error));
   // Read when asked: what was requested before is confirmed before it is taken over.
@@ -117,14 +115,15 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (confirm(`${who === '이전 멤버' ? who : who + ' 님'}의 #${r.seq} 요청을 중단할까요?`))
       void api.interruptShared(task.id, r.seq, r.author).then(({ stopped }) => onNotice(stopped ? '중단을 요청했습니다.' : '이미 끝난 요청입니다.'), fail);
   };
+  /** The file is not as it was when the line was picked: show it as it is now. */
+  const pickAgain = (was: LineReference) => { if (getSharedLine(task.id) === was) setSharedLine(task.id, undefined); openSharedCode(task.id, was); };
   const confirmLine = (seq: number) => {
     void linkRequest(splitId(task.id)[0], { action: 'confirm', seq, reference: line }).then(() => {
       if (getSharedLine(task.id) === line) setSharedLine(task.id, undefined);
       onNotice(`#${seq} 요청을 고른 줄로 다시 확인했습니다.`);
     }, error => {
       fail(error);
-      // The file changed again: show it as it is now.
-      if (error?.status === 409 && line) { setSharedLine(task.id, undefined); openSharedCode(task.id, line); }
+      if (error?.status === 409 && line) pickAgain(line);
     });
   };
   const sendKey = enterSends ? 'Enter' : /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter';
