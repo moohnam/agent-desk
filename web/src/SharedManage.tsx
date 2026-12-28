@@ -1,11 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
 import type {CollaborationLink,ProjectMember,ProjectState,ThreadAccess,ThreadVisibility} from '../../shared/collaboration.ts';
+import {ApiError} from './api.ts';
 import {linkRequest,useLinks} from './collaborationLinks.ts';
+import {getDraft} from './drafts.ts';
 import {sharedSource,splitId} from './federation.ts';
 import {Modal} from './Modal.tsx';
 import {Select} from './Select.tsx';
 import {ProjectInvitations} from './SharedInvitation.tsx';
 import {ROLE_LABEL,sharedProblem,visibilityLabel} from './sharedProjects.ts';
+import {useSharedSend} from './sharedSend.ts';
 import type {Project,TaskView} from './types.ts';
 import './collaboration.css';
 
@@ -119,31 +122,42 @@ export function SharedManage({managing,projects,tasks,onClose,onForked}:{
   if(managing.kind==='access')return <ThreadAccessDialog key={JSON.stringify(access)} me={info.me} members={info.members} access={access}
     busy={busy||!!offline} error={shown} close={close}
     save={(visibility,users)=>act('access',{thread,visibility,users,version:access!.version},onClose)}/>;
-  return <ForkDialog title={task!.title} access={access!} busy={busy||!!offline} error={shown} close={close}
-    save={(title,key)=>act('fork',{title,parent:thread,key},made=>onForked(`w:${server}:${made}`))}/>;
+  return <ForkDialog task={task!.id} title={task!.title} access={access!} offline={!!offline} error={shown} close={onClose}
+    fork={(title,key)=>linkRequest<string>(server,{action:'fork',project:id,title,parent:thread,key})} onForked={made=>onForked(`w:${server}:${made}`)}/>;
 }
 
-function ForkDialog({title,access,busy,error,close,save}:{
-  title:string;access:ThreadAccess;busy:boolean;error:string;close:()=>void;save:(title:string,key:string)=>void;
+/** The fork is asked for like a reply: one whose answer was lost keeps its key, also when this is opened again. */
+function ForkDialog({task,title,access,offline,error,close,fork,onForked}:{
+  task:string;title:string;access:ThreadAccess;offline:boolean;error:string;close:()=>void;
+  fork:(title:string,key:string)=>Promise<string>;onForked:(id:string)=>void;
 }){
-  const [name,setName]=useState(title);
-  // Sent again after a lost answer, the same fork is not made twice.
-  const request=useRef({name:'',key:''});
-  return <Modal title="스레드 포크" onClose={close}>
-    <form className="form ws-members" onSubmit={e=>{
-      e.preventDefault();
-      const wanted=name.trim();
-      if(busy||!wanted)return;
-      if(request.current.name!==wanted)request.current={name:wanted,key:crypto.randomUUID()};
-      save(wanted,request.current.key);
-    }}>
+  const key=`shared-send:fork:${task}`,sender=useSharedSend(key,()=>{},task);
+  const [name,setName]=useState(()=>{
+    const kept=getDraft<{text:string;unsure:boolean}>(key);
+    return kept?.unsure?JSON.parse(kept.text) as string:title;
+  });
+  const wanted=name.trim(),disabled=sender.busy||offline;
+  const save=async()=>{
+    if(disabled||!wanted)return;
+    const made=await sender.send(wanted,id=>fork(wanted,id).then(task_id=>({task_id,seq:0}),
+      e=>{throw e.status?new ApiError(e.status,e.message):e;}));
+    if(made&&sender.mounted.current)onForked(made.task_id);
+  };
+  const leave=()=>{if(!sender.busy)close();};
+  return <Modal title="스레드 포크" onClose={leave}>
+    <form className="form ws-members" onSubmit={e=>{e.preventDefault();void save();}}>
       <p>지금까지의 대화를 복사해 새 공유 스레드를 만듭니다. 원본은 그대로 남습니다.</p>
-      <label className="field">스레드 이름<input className="input" aria-label="스레드 이름" required disabled={busy} value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label className="field">스레드 이름<input className="input" aria-label="스레드 이름" required disabled={sender.busy} value={name} onChange={e=>setName(e.target.value)}/></label>
       <p role="note"><b>공개 범위 · {access.visibility==='project'?visibilityLabel(access):'원본을 볼 수 있는 사람만'}</b><br/>
         원본의 공개 제한을 물려받습니다. 원본을 제한하면 포크도 함께 제한되고, 그동안에는 포크의 공개 범위를 따로 바꿀 수 없습니다.</p>
       {error&&<p role="alert">{error}</p>}
-      <button className="btn primary" disabled={busy||!name.trim()}>포크 만들기</button>
-      <button type="button" className="btn" disabled={busy} onClick={close}>닫기</button>
+      {sender.unsure?<div role="alert">포크 결과를 확인하지 못했습니다. 다시 만들기 전에 스레드 목록에 포크가 생겼는지 확인하세요.
+        같은 이름으로 다시 만들면 하나만 생기지만, 이전 버전의 공유 서버에서는 두 개가 생길 수 있습니다.
+        {sender.again&&<><br/>{sender.refused}</>}{' '}
+        <button type="button" className="link" disabled={disabled||!wanted} onClick={()=>{sender.renew();void save();}}>목록을 확인했고, 새로 하나 더 만들기</button>
+      </div>:sender.refused&&<p role="alert">{sender.refused}</p>}
+      <button className="btn primary" disabled={disabled||!wanted}>포크 만들기</button>
+      <button type="button" className="btn" disabled={sender.busy} onClick={leave}>닫기</button>
     </form>
   </Modal>;
 }

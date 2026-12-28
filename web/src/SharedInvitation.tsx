@@ -19,23 +19,24 @@ export function ProjectInvitations({project,link,act,busy}:{
   const [invites,setInvites]=useState<Invite[]|false>();
   const [requests,setRequests]=useState<RequestEntry[]>([]);
   const [notice,setNotice]=useState('');
-  const [error,setError]=useState('');
+  const [error,setError]=useState(''),[invitesError,setInvitesError]=useState('');
   const [revision,reload]=useState(0);
   const id=link?.id;
   useEffect(()=>{
     if(!id)return;
     let live=true;
-    let timer:ReturnType<typeof setTimeout>;
-    async function load(){
-      try{
-        const [rows,links]=await Promise.all([linkRequest<RequestEntry[]>(id,{action:'listRequests',project}),
-          linkRequest<Invite[]>(id,{action:'listInvites',project}).catch(e=>{if(e.status===404)return false as const;throw e;})]);
-        if(live){setRequests(rows);setInvites(links);setError('');}
-      }catch(e){if(live)setError((e as Error).message);}
-      if(live)timer=setTimeout(load,5000);
+    const timers=new Set<ReturnType<typeof setTimeout>>();
+    // Each on its own: neither list waits for the other, or is hidden by its failure.
+    async function poll<T>(read:()=>Promise<T>,show:(value:T)=>void,fail:(message:string)=>void){
+      try{const value=await read();if(live){show(value);fail('');}}
+      catch(e){if(live)fail((e as Error).message);}
+      if(!live)return;
+      const timer=setTimeout(()=>{timers.delete(timer);void poll(read,show,fail);},5000);
+      timers.add(timer);
     }
-    void load();
-    return ()=>{live=false;clearTimeout(timer);};
+    void poll(()=>linkRequest<RequestEntry[]>(id,{action:'listRequests',project}),setRequests,setError);
+    void poll(()=>linkRequest<Invite[]>(id,{action:'listInvites',project}).catch(e=>{if(e.status===404)return false as const;throw e;}),setInvites,setInvitesError);
+    return ()=>{live=false;timers.forEach(clearTimeout);};
   },[id,project,revision]);
   if(!link)return null;
   return <>
@@ -56,6 +57,7 @@ export function ProjectInvitations({project,link,act,busy}:{
     </>}
     {notice&&<p role="status">{notice}</p>}
     {invites===false&&<p className="small muted">만든 링크의 목록과 취소는 공유 서버를 업데이트하면 쓸 수 있습니다.</p>}
+    {invitesError&&<p role="alert">만든 링크의 목록을 불러오지 못했습니다. {invitesError}</p>}
     {!!invites&&invites.map(row=><div className="ws-row" key={row.id}>
       <span>{row.id===invite?.id?'방금 만든 링크':'사용할 수 있는 링크'} · {new Date(row.expires).toLocaleString()} 만료</span>
       <button className="btn" disabled={busy} onClick={()=>{
