@@ -30,7 +30,7 @@ for (const write of [false,true]) test(`permission ${write?'PUT':'GET'} rejects 
 test('permission responses keep native shared identities, digests, and pending receipts', async t => {
   let payload:unknown = view, status=200, calls=0;
   t.mock.method(globalThis,'fetch',async(url:string|URL|Request)=>{
-    if(String(url)==='/api/workspaces')return Response.json([{id:'permission-peer',view_index:17,name:'peer'}]);
+    if(String(url).startsWith('/api/workspaces?'))return Response.json([{id:'permission-peer',view_index:17,name:'peer'}]);
     calls++;return Response.json(payload,{status});
   });
   await discoverSources(true);

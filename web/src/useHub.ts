@@ -1,13 +1,14 @@
 import { openSourceStream } from './sourceStream.ts';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { api, FEED_PAGE, type FeedQuery, type FeedTotal } from './api.ts';
-import { compareEvents, discoverSources, getSources, mapMessage, sourceBase, sourceConnected, splitId, subscribeSources } from './federation.ts';
+import { compareEvents, discoverSources, endedSources, getSources, mapMessage, scopeId, sharedSource, sourceBase, sourceConnected, splitId, subscribeSources } from './federation.ts';
 import { mergeEvents, mergeTaskEvents, settleQuestions } from './posts.ts';
 import { assignProjectColors, forgetProjectColors } from './projects.ts';
 import { feedCursor, compactFeed, IDLE_FEED_LIMIT, IDLE_QUERY_LIMIT, LIVE_FEED_LIMIT } from './feedCache.ts';
 import { confirmedMissingTask } from './draftRetention.ts';
 import { needsEventRefresh, noteRevision, onNoteChange, reportNoteChange, visibleNoteEvents } from './noteEvents.ts';
 import { reportSubagent } from './subagents.tsx';
+import { publishSharedProjects } from './sharedProjects.ts';
 import type { Approval, Channel, ChannelEntry, ColumnDef, ColumnFilter, EventKind, HubEvent, HubMessage, PostKind, Project, Question, TaskView } from './types.ts';
 import type { AccessView, RunnerConnectionProblem } from '../../shared/api.ts';
 import { matchesSearchText } from '../../shared/search-query.ts';
@@ -61,6 +62,13 @@ export function useHub(activeThread?: { readonly current: string | null }) {
   const deleted = useRef(new Set<string>());
   const deletedProjects = useRef(new Set<string>());
   const knownTasks = useRef(new Set<string>());
+  /** A shared thread whose access came back is shown again under its old ID. */
+  const restore = useCallback((ids: string[]) => {
+    if (!ids.some(id => deleted.current.has(id))) return;
+    deleted.current = new Set(deleted.current);
+    for (const id of ids) deleted.current.delete(id);
+    setGone(deleted.current);
+  }, []);
   const taskRefresh = useRef<Map<string, TaskView | null> | null>(null);
   const updateTaskTitle = useCallback((taskId: string, title: string, revision: number) => {
     if (deleted.current.has(taskId)) return;
@@ -83,7 +91,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
     const next = [...currentProjects.current.filter(p => p.id !== project.id), project];
     currentProjects.current = next;
     setProjects(next);
-    commitTasks(prev => new Map([...prev].map(([id, task]) => [id, task.project_id === project.id ? { ...task, project_name: project.name } : task])));
+    commitTasks(prev => new Map([...prev].map(([id, task]) => [id, task.project_id === project.id && task.project_name !== project.name ? { ...task, project_name: project.name } : task])));
     for (const [id, task] of taskRefresh.current ?? []) if (task?.project_id === project.id)
       taskRefresh.current!.set(id, { ...task, project_name: project.name });
   }, [commitTasks]);
@@ -116,6 +124,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
         try {
           const apply = (s: Awaited<ReturnType<typeof api.state>>) => {
             if (!subscribed.current || channelRefresh.current !== channelUpdates) return;
+            restore(s.tasks.filter(t => t.shared).map(t => t.id));
             const nextTasks = new Map(s.tasks.filter(t => !deleted.current.has(t.id)).map(t => [t.id, t]));
             for(const [id,task] of currentTasks.current) {
               const source = splitId(id)[0];
@@ -209,6 +218,7 @@ export function useHub(activeThread?: { readonly current: string | null }) {
     let urgentFlush = false;
     let projectTimer:ReturnType<typeof setTimeout>|undefined;
     const flush = () => {
+      clearTimeout(timer);
       timer = undefined;
       urgentFlush = false;
       const ms = batch;
@@ -217,12 +227,20 @@ export function useHub(activeThread?: { readonly current: string | null }) {
       const runnerUpdates = new Map<string, boolean>();
       const events: HubEvent[] = [];
       const channelEntries: ChannelEntry[] = [];
+      /** Shared servers with threads whose earlier posts no live event brings. */
+      const unread = new Set<string>();
       for (const m of ms) {
         if (m.type === 'project') updateProject(m.project);
         else if (m.type === 'channel') { channelRefresh.current?.set(m.channel.id, m.channel); setChannels((prev) => new Map(prev).set(m.channel.id, m.channel)); }
         else if (m.type === 'channel_entry') channelEntries.push(m.entry);
         else if (m.type === 'channel_removed') { channelRefresh.current?.set(m.channel_id, null); setChannels((prev) => { const next = new Map(prev); next.delete(m.channel_id); return next; }); }
-        else if (m.type === 'task') { tasks.set(m.task.id, m.task); taskRefresh.current?.set(m.task.id, m.task); }
+        else if (m.type === 'task') {
+          if (m.task.shared) {
+            const held = tasks.get(m.task.id) ?? currentTasks.current.get(m.task.id);
+            if (!held || deleted.current.has(m.task.id) || held.shared?.failed && !m.task.shared.failed) unread.add(splitId(m.task.id)[0]);
+            restore([m.task.id]);
+          }
+          tasks.set(m.task.id, m.task); taskRefresh.current?.set(m.task.id, m.task); }
         else if (m.type === 'approval') {
           approvalRefresh.current?.set(m.approval.id,m.approval);
           setApprovals((prev) => {
@@ -248,21 +266,23 @@ export function useHub(activeThread?: { readonly current: string | null }) {
           setRunnerProblem(m.problem);
         } else if (m.type === 'event') {
           events.push(m.event);
-        } else if (m.type === 'removed') {
-          for (const id of m.projectIds) deletedProjects.current.add(id);
+        } else if (m.type === 'removed' || m.type === 'access_revoked') {
+          if (m.type === 'removed') for (const id of m.projectIds) deletedProjects.current.add(id);
           forgetProjectColors(m.projectIds);
           const ids = new Set(m.taskIds);
           const keep = <T extends { task_id: string }>(prev: Map<string, T>) => new Map([...prev].filter(([, x]) => !ids.has(x.task_id)));
           deleted.current = new Set([...deleted.current, ...ids]);
-          for (const id of ids) { knownTasks.current.delete(id); taskRefresh.current?.set(id, null); }
+          for (const id of ids) { tasks.delete(id); knownTasks.current.delete(id); taskRefresh.current?.set(id, null); }
           setGone(deleted.current);
           commitTasks((prev) => new Map([...prev].filter(([id]) => !ids.has(id))));
-          setProjects((prev) => prev.filter((p) => !m.projectIds.includes(p.id)));
+          currentProjects.current = currentProjects.current.filter((p) => !m.projectIds.includes(p.id));
+          setProjects(currentProjects.current);
           setApprovals(keep);
           setQuestions(keep);
           setEvents((prev) => prev.filter((e) => !ids.has(e.task_id)));
           // Columns load their newest page and counts again.
-          setSynced((n) => n + 1);
+          if (m.type === 'removed') setSynced((n) => n + 1);
+          else for (const id of ids) unread.add(splitId(id)[0]);
         }
       }
       if(!projectTimer&&[...tasks.values()].some(t=>!currentProjects.current.some(p=>p.id===t.project_id))) {
@@ -281,6 +301,11 @@ export function useHub(activeThread?: { readonly current: string | null }) {
           const connected = task.runner_id ? runnerUpdates.get(task.runner_id) : undefined;
           if (connected !== undefined && connected !== task.runner_connected) next.set(id, { ...task, runner_connected: connected });
         }
+        return next;
+      });
+      if (unread.size) setSourceSynced(prev => {
+        const next = new Map(prev);
+        for (const source of unread) next.set(source, (prev.get(source) ?? 0) + 1);
         return next;
       });
       const liveEvents = visibleNoteEvents(events.filter(e => !deleted.current.has(e.task_id)));
@@ -305,8 +330,43 @@ export function useHub(activeThread?: { readonly current: string | null }) {
       recovery.delete(id);
     };
     let openedLocal = false;
+    /** Ended shared servers whose threads were taken off the page. */
+    let lost: ReadonlySet<string> = new Set();
+    /** Access to a whole server ended: its threads go as when the server takes them away, without asking it again. */
+    const lose = (source: string) => {
+      flush();
+      const own = (id: string) => splitId(id)[0] === source;
+      const message: HubMessage = { type: 'access_revoked', taskIds: [...new Set([...knownTasks.current, ...currentTasks.current.keys()])].filter(own),
+        projectIds: currentProjects.current.filter(p => own(p.id)).map(p => p.id) };
+      api.remember(source, message);
+      batch.push(message);
+      flush();
+      setSourceSynced(prev => new Map(prev).set(source, (prev.get(source) ?? 0) + 1));
+    };
+    /** Reads one source again, until it answers or its stream closes. The first read of all takes every source. */
+    const recover = (source: string, first?: { scope: undefined }) => {
+      cancelRecovery(source);
+      const attempt: { timer?: ReturnType<typeof setTimeout> } = {};
+      recovery.set(source, attempt);
+      const read = (target: string | undefined, delay: number) => {
+        void refresh(true, target).then(() => {
+          if (recovery.get(source) === attempt) recovery.delete(source);
+        }, () => {
+          if (recovery.get(source) !== attempt) return;
+          attempt.timer = setTimeout(() => read(source, Math.min(30_000, delay * 2)), delay);
+        });
+      };
+      read(first ? first.scope : source, 1000);
+    };
     const update=()=>{
       const sources=[{id:'',view_index:0},...getSources()];
+      // The page may have missed the message that takes the posts away.
+      const ended=endedSources(),fresh=[...ended].filter(id=>!lost.has(id));
+      // What a stream that came back earlier brought was left out while access counted as ended.
+      const back=[...lost].filter(id=>!ended.has(id)&&streams.has(id)&&sources.some(s=>s.id===id));
+      lost=ended;
+      for(const id of fresh)lose(id);
+      for(const id of back)recover(id);
       for(const [id,stream] of streams)if(!sources.some(s=>s.id===id)){
         cancelRecovery(id);stream.close();streams.delete(id);void refresh().catch(()=>{});
       }
@@ -316,23 +376,13 @@ export function useHub(activeThread?: { readonly current: string | null }) {
         // A pending snapshot may predate this connection. Always queue one recovery read.
         es.onopen=()=>{
           if(!source.id)setConnected(true);else sourceConnected(source.id,true);
-          const scope = !source.id && !openedLocal ? undefined : source.id;
+          const first = !source.id && !openedLocal;
           if (!source.id) openedLocal = true;
-          cancelRecovery(source.id);
-          const attempt: { timer?: ReturnType<typeof setTimeout> } = {};
-          recovery.set(source.id, attempt);
-          const refreshSource = (target: string | undefined, delay: number) => {
-            void refresh(true, target).then(() => {
-              if (recovery.get(source.id) === attempt) recovery.delete(source.id);
-            }, () => {
-              if (recovery.get(source.id) !== attempt) return;
-              attempt.timer = setTimeout(() => refreshSource(source.id, Math.min(30_000, delay * 2)), delay);
-            });
-          };
-          refreshSource(scope, 1000);
+          recover(source.id, first ? { scope: undefined } : undefined);
         };
         es.onerror=()=>{
           cancelRecovery(source.id);
+          if(sharedSource(scopeId(source.id,'x')))void discoverSources(true).catch(()=>{});
           if(source.id){sourceConnected(source.id,false);commitTasks(prev=>{let next=prev;for(const [id,t] of prev)if(id.startsWith(`w:${source.id}:`)&&t.runner_connected!==false){if(next===prev)next=new Map(prev);next.set(id,{...t,runner_connected:false});}return next;});}
           else {setConnected(false);fetch('/api/state',{method:'HEAD'}).then(r=>{if(r.status===401)location.reload();},()=>{});}
         };
@@ -363,7 +413,8 @@ export function useHub(activeThread?: { readonly current: string | null }) {
     void discoverSources(true).then(update,()=>{});
     return()=>{subscribed.current=false;refreshQueue.current.clear();unsubscribe();unsubscribeNotes();clearInterval(poll);
       for(const [id, es] of streams){cancelRecovery(id);es.close();}clearTimeout(timer);clearTimeout(projectTimer);};
-  }, [refresh, commitTasks, updateProject, activeThread]);
+  }, [refresh, commitTasks, updateProject, activeThread, restore]);
+  useLayoutEffect(() => publishSharedProjects(projects), [projects]);
 
   const onEvent = useCallback((fn: (e: HubEvent, task?: TaskView) => void) => {
     listeners.current.add(fn);
@@ -401,6 +452,11 @@ function feedQuery(f: ColumnFilter, tasks: Map<string, TaskView>): FeedQuery {
     q: f.query?.trim() || undefined,
     members,
   };
+}
+
+/** `next`, unless a shared server that opened during the read (`was`: the boundary before it) needs reading from a later point. */
+function laterBoundary(now: HubEvent | undefined, was: HubEvent | undefined, next: HubEvent | undefined) {
+  return now && now !== was && (!next || compareEvents(now, next) > 0) ? now : next;
 }
 
 /** Whether a live event can belong to a column (the rest is the posts' own filter, `matches`). */
@@ -446,6 +502,8 @@ interface FeedEntry extends ColumnFeed {
   sourceTotals?: Map<string, FeedTotal>;
   countVersions?: Map<string, number>;
   verifiedNewest?: Map<string, HubEvent>;
+  /** Counts the reads that brought a shared server's threads: an older page asked for before one may lack them. */
+  reread?: number;
   /** Live answers outside the query's kinds, for questions a page still being read brings. */
   answers?: HubEvent[];
 }
@@ -519,6 +577,8 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
   // Counts waiting to be fetched, by query key.
   const counting = useRef(new Map<string, number>());
   const countVersion = useRef(0);
+  /** The workspaces a waiting count is for; none: all. */
+  const changedSources = useRef(new Map<string, Set<string>>());
   const requestCounts = (key: string, q: FeedQuery, scope?: string) => {
     const version = ++countVersion.current;
     request(key, signal => api.feedCount(q, signal, scope, true), total => set(key, entry => {
@@ -542,12 +602,25 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
     }));
   };
   const count = (key: string, delay = 0) => {
+    if (!delay) changedSources.current.delete(key);
     if (counting.current.has(key)) return;
     counting.current.set(key, window.setTimeout(() => {
       counting.current.delete(key);
-      const e = cache.current.get(key);
-      if (e) requestCounts(key, e.q);
+      const e = cache.current.get(key), changed = changedSources.current.get(key);
+      changedSources.current.delete(key);
+      if (!e) return;
+      // Counting a search reads every post of a workspace: leave out those where nothing changed.
+      if (changed && e.sourceTotals && getSources().length) for (const source of changed) requestCounts(key, e.q, source);
+      else requestCounts(key, e.q);
     }, delay));
+  };
+  const countChanged = (key: string, sources: Iterable<string>) => {
+    // A count of every workspace is already on its way.
+    if (counting.current.has(key) && !changedSources.current.has(key)) return;
+    const pending = changedSources.current.get(key) ?? new Set();
+    for (const source of sources) pending.add(source);
+    changedSources.current.set(key, pending);
+    count(key, COUNT_EVERY);
   };
   const cancelRetry = (key: string) => {
     const timer = retries.current.get(key);
@@ -619,8 +692,8 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
         }
         return { ...e, events: mergeEvents(kept, received),
           verifiedNewest,
-          more: page.events.length >= limit || (!page.complete && e.more),
-          olderCursor: page.complete ? page.events[0] : e.olderCursor ?? page.events[0],
+          more: page.events.length >= limit || ((!page.complete || e.olderCursor !== entry.olderCursor) && e.more),
+          olderCursor: laterBoundary(e.olderCursor, entry.olderCursor, page.complete ? page.events[0] : e.olderCursor ?? page.events[0]),
           loading: false, at: page.complete ? epoch : e.at };
       });
       if (page.complete) { cancelRetry(key); recheckNotes(key, older); }
@@ -703,14 +776,22 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
     for (const [source, epoch] of sourceSynced ?? []) {
       if (previous?.get(source) === epoch) continue;
       for (const [key, entry] of cache.current) {
+        if (endedSources().has(source)) {
+          set(key, e => ({ ...e, events: e.events.filter(event => splitId(event.task_id)[0] !== source) }));
+          if (entry.live) count(key);
+          continue;
+        }
         if (!entry.live) continue;
         const notes = entry.events.filter(event => splitId(event.task_id)[0] === source && needsEventRefresh(event));
         request(key, async signal => {
           // A live event may arrive before the scoped state read. Only a fetched page covers the gap.
           const anchor = entry.verifiedNewest?.get(source) ?? entry.olderCursor;
+          // Threads of a shared server come and go with their whole history, so its gaps can lie anywhere.
+          const shared = !!sharedSource(scopeId(source, 'x'));
           let before: HubEvent | undefined, delay = 1000;
           let newest: HubEvent | undefined;
           for (;;) {
+            if (endedSources().has(source)) return newest;
             const page = await api.feedPage(NEWEST_FEED_PAGE, before, entry.q, signal, undefined, source).catch(() => null);
             if (!page?.complete) {
               await retryPause(delay, signal);
@@ -721,9 +802,13 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
             delay = 1000;
             const oldest: HubEvent | undefined = page.events[0];
             newest ??= page.events.at(-1);
+            const boundary = shared && page.events.length >= NEWEST_FEED_PAGE ? oldest : undefined;
             set(key, e => ({ ...e, events: mergeEvents(e.events, visibleNoteEvents(page.events)),
+              ...(shared && { reread: (e.reread ?? 0) + 1 }),
+              // Paging starts over from here; what is already loaded below stays.
+              ...(boundary && (!e.olderCursor || compareEvents(boundary, e.olderCursor) > 0) && { olderCursor: boundary }),
               more: e.more || (!before && page.events.length >= NEWEST_FEED_PAGE) }));
-            if (!anchor || !oldest || page.events.length < NEWEST_FEED_PAGE || compareEvents(oldest, anchor) <= 0) return newest;
+            if (shared || !anchor || !oldest || page.events.length < NEWEST_FEED_PAGE || compareEvents(oldest, anchor) <= 0) return newest;
             before = oldest;
           }
         }, newest => {
@@ -762,7 +847,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
         }
         cache.current.set(k, compactFeed({ ...f, events, answers },
           protectedQuery(k) ? Infinity : LIVE_FEED_LIMIT, current.current.gone, retainedQuery(k)));
-        count(k, COUNT_EVERY);
+        countChanged(k, incoming.map(event => splitId(event.task_id)[0]));
         any = true;
       }
       if (any) bump();
@@ -785,7 +870,7 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
       }
       if (events !== entry.events) {
         cache.current.set(key, compactFeed({ ...entry, events }, entry.live ? protectedQuery(key) ? Infinity : LIVE_FEED_LIMIT : IDLE_FEED_LIMIT, current.current.gone, entry.live ? retainedQuery(key) : undefined));
-        if (entry.live) count(key, COUNT_EVERY);
+        if (entry.live) countChanged(key, [splitId(change.type === 'event_removed' ? change.task_id : change.event.task_id)[0]]);
         changed = true;
       }
     }
@@ -842,13 +927,18 @@ export function useColumnFeeds(defs: ColumnDef[], kept: () => ColumnDef[], tasks
     set(key, (e) => ({ ...e, loading: true }));
     request(key, signal => api.feed(FEED_PAGE, before, cur.q, signal),
       (page) => {
+        if (cache.current.get(key)?.reread !== cur.reread) {
+          set(key, e => ({ ...e, loading: false }));
+          loadEarlier(id);
+          return;
+        }
         const saved = retained.current.get(id);
         if (saved && current.current.grouped.has(id)) for (const event of page) saved.add(event.id);
-        set(key, e => ({ ...e, events: mergeEvents(e.events, visibleNoteEvents(page)), olderCursor: page[0] ?? e.olderCursor,
+        set(key, e => ({ ...e, events: mergeEvents(e.events, visibleNoteEvents(page)), olderCursor: laterBoundary(e.olderCursor, cur.olderCursor, page[0] ?? e.olderCursor),
           olderPage: new Set(visibleNoteEvents(page).map(event => event.task_id)),
           // A newer gap can be evicted by SSE while this request is in flight.
           gapCursor: e.gapCursor === cur.gapCursor ? undefined : e.gapCursor,
-          more: page.length >= FEED_PAGE || !!(e.gapCursor && e.gapCursor !== cur.gapCursor), loading: false }));
+          more: page.length >= FEED_PAGE || e.olderCursor !== cur.olderCursor || !!(e.gapCursor && e.gapCursor !== cur.gapCursor), loading: false }));
       },
       () => set(key, (e) => ({ ...e, loading: false })));
   }, []);
@@ -905,7 +995,7 @@ function recentHistory(history: TaskHistory, cursor: number): TaskHistory | unde
  * Earlier pages stay available while the task is open. A revisit displays its recent cached page
  * immediately, and every open/reload still reads the authoritative source.
  */
-export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent) => void) => () => void, since?: number, reload = 0, sourceReload = 0, note = false) {
+export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent) => void) => () => void, since?: number, reload = 0, sourceReload = 0, note = false, gone?: ReadonlySet<string>) {
   const active = useRef<TaskHistory | undefined>(undefined);
   const [history, setHistory] = useState<TaskHistory | undefined>(undefined);
   const cache = useRef(new Map<string, TaskHistory>());
@@ -914,7 +1004,7 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
 
   useEffect(() => {
     const previous = active.current;
-    if (previous && previous.taskId !== taskId && previous.cursor != null) {
+    if (previous && previous.taskId !== taskId && previous.cursor != null && !gone?.has(previous.taskId)) {
       const recent = recentHistory(previous, previous.cursor);
       if (recent) cache.current.set(previous.taskId, recent);
       while (cache.current.size > THREAD_CACHE_SIZE) cache.current.delete(cache.current.keys().next().value!);
@@ -1068,6 +1158,8 @@ export function useTaskEvents(taskId: string | null, onEvent: (fn: (e: HubEvent)
       controller.abort();
     };
   }, [taskId, since, onEvent, reload, sourceReload, note]);
+
+  useEffect(() => { for (const id of cache.current.keys()) if (gone?.has(id)) cache.current.delete(id); }, [gone]);
 
   const loadEarlier = useCallback(() => earlier.current?.(), []);
   const shown = taskId == null ? undefined : history?.taskId === taskId ? history : cache.current.get(taskId);

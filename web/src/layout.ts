@@ -1,5 +1,6 @@
 import { KIND_LABEL } from './format.ts';
 import { STATUS_LABEL } from './format.ts';
+import { endedSources, missingTaskName, sharedSource, splitId } from './federation.ts';
 import { projectListLabel } from './projects.ts';
 import type { ColumnDef, ColumnFilter, HubEvent, PlacedPost, Post, Project, TaskView } from './types.ts';
 
@@ -59,6 +60,43 @@ export function visibleFeedGroups(placed: PlacedPost[], count: number): { key: n
   return result;
 }
 
+type Named = Pick<ColumnDef, 'filter' | 'note' | 'channelId'> & { title?: string };
+type Projects = ReadonlyMap<string, Project>;
+type Tasks = ReadonlyMap<string, TaskView>;
+/** What a column without a name of its own goes by: its one thread, or its projects. */
+function subject({ filter: f, note, channelId }: Named) {
+  if (note !== undefined || channelId) return {};
+  return f.taskIds?.length === 1 ? { taskId: f.taskIds[0] } : { projectIds: f.projectIds?.length ? f.projectIds : undefined };
+}
+/** Whether a name made for this column would tell the name of a shared thread or project. */
+export function namesShared(def: Named, projects: Projects, tasks: Tasks): boolean {
+  const { taskId, projectIds = [] } = subject(def);
+  // Only what is shared was saved without a name, which tells it once its server is forgotten.
+  const lostShared = (id: string) => def.title === '' || !!sharedSource(id) || endedSources().has(splitId(id)[0]);
+  if (taskId !== undefined) return tasks.has(taskId) ? !!tasks.get(taskId)!.shared : lostShared(taskId);
+  return projectIds.some(id => projects.has(id) ? !!projects.get(id)!.shared : lostShared(id));
+}
+const projectNames = (ids: string[], projects: Projects) => projectListLabel(ids.map(id => projects.get(id)?.name ?? '?'));
+/** Saves no name of a shared thread or project with its column: it must go when access ends, and may come back. */
+export function withoutSharedNames(columns: ColumnDef[], projects: Projects, tasks: Tasks): ColumnDef[] {
+  const made = (c: ColumnDef) => {
+    const { taskId, projectIds } = subject(c);
+    return taskId !== undefined ? c.title === tasks.get(taskId)?.title
+      : !!projectIds && (c.title === projectNames(projectIds, projects) || projectIds.length === 1 && c.title === projects.get(projectIds[0])?.name);
+  };
+  const next = columns.map(c => c.title && namesShared(c, projects, tasks) && made(c) ? { ...c, title: '' } : c);
+  return next.some((c, i) => c !== columns[i]) ? next : columns;
+}
+/** A column without a saved name goes by what it shows. */
+export function columnTitle(def: ColumnDef, projects: Projects, tasks: Tasks): string {
+  if (def.title) return def.title;
+  const { taskId, projectIds } = subject(def);
+  if (taskId !== undefined) return tasks.get(taskId)?.title ?? missingTaskName(taskId, true);
+  if (!projectIds) return '';
+  if (!projectIds.some(id => projects.has(id))) return '볼 수 없는 공유 프로젝트';
+  return projectIds.length === 1 ? projects.get(projectIds[0])!.name : projectNames(projectIds, projects);
+}
+
 export function filterLabel(def: ColumnDef, projects: Map<string, Project>, tasks: Map<string, TaskView>): string {
   const f = def.filter;
   const project = f.projectIds?.length === 1 ? projects.get(f.projectIds[0]) : undefined;
@@ -66,7 +104,7 @@ export function filterLabel(def: ColumnDef, projects: Map<string, Project>, task
   const text = def.note ?? ([
     f.taskIds?.length ? f.taskIds.map((id) => {
       const t = tasks.get(id);
-      if (!t) return '삭제된 작업';
+      if (!t) return missingTaskName(id);
       const key = `${t.project_name}#${t.seq}`;
       if (f.taskIds?.length === 1 && (def.title === key || def.title.startsWith(key + ' '))) return STATUS_LABEL[t.status];
       return `${key} · ${STATUS_LABEL[t.status]}`;

@@ -9,6 +9,7 @@ import type {DeskState,HubMessage,Project,TaskView} from '../../shared/api.ts';
 import {SharedView} from '../../hub/src/collaboration/adapter.ts';
 import {LoginRefused} from '../../hub/src/collaboration/client.ts';
 import type {PersonalRunner} from '../../hub/src/collaboration/runner.ts';
+import {startProject} from '../../hub/src/collaboration/registration.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import type {ModelCatalogs} from '../../shared/model-catalog.ts';
 import {HttpError} from '../../hub/src/errors.ts';
@@ -24,7 +25,7 @@ const catalogs:ModelCatalogs={claude:{engine:'claude',...read,models:[{id:'opus-
 function fixture(t:TestContext){
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-adapter-')));
   const db=new DatabaseSync(':memory:');
-  mkdirSync(join(dir,'one'));writeFileSync(join(dir,'one','src'),'one\ntwo');
+  mkdirSync(join(dir,'data'));mkdirSync(join(dir,'one'));writeFileSync(join(dir,'one','src'),'one\ntwo');
   const s=new Collaboration(db),p=s.create('demo',join(dir,'one'),a.id,'민지');
   const thread=s.state(a,p).threads[0].id;
   s.change(a,p,b.id,'준호','Editor');
@@ -38,6 +39,7 @@ function fixture(t:TestContext){
     const result=body.action==='sync'?s.sync(b,body.tag):body.action==='cancel'?(s.cancel(b,seq),true)
       :body.action==='source'?s.file(b,project,body.path):body.action==='submit'?s.submit(b,project,body.input)
       :body.action==='createThread'?s.fork(b,project,body.title,undefined,body.visibility,body.users,body.key)
+      :body.action==='startProject'?startProject(s,{home:dir,admin:b.id,ownerName:'준호',data:join(dir,'data')},b,body as any)
       :body.action==='catalog'?{requestGuards:f.guards}:s.thread(b,project,thread,body.after);
     await f.after(body);
     return JSON.parse(JSON.stringify(result));
@@ -99,14 +101,14 @@ test('공유 스레드를 데스크의 작업과 글로 바꾼다',async t=>{
   assert.deepEqual(task.queued.map(q=>[q.id,q.text]),[[String(mine),'다음 일']]);
   assert.equal(f.project().role,'Editor');
   assert.deepEqual(task.shared!.requests.map(r=>[r.seq,r.author,r.write,r.state]),[[seq,'a',true,'running'],[mine,'b',true,'queued']]);
-  assert.deepEqual(task.shared!.access,{visibility:'project',users:[],creator:'a'});
+  assert.deepEqual(task.shared!.access,{visibility:'project',users:[],creator:'a',version:1,restrictedFork:false});
   const events=f.events();
   assert.deepEqual(events.map(e=>e.kind),['user','assistant','user','tool']);
   assert.deepEqual(events.map(e=>e.id),s.state(b,p,thread).entries.map(e=>e.id),'글 번호는 서버의 번호를 그대로 쓴다');
   assert.equal(events[0].payload.text,'고쳐줘');
   assert.equal(events[0].payload.shared.write,true);
   assert.equal(events[1].payload.shared.author,'a');
-  assert.deepEqual(f.project().members,[{id:'a',name:'민지'},{id:'b',name:'준호'}]);
+  assert.deepEqual(f.project().members,[{id:'a',name:'민지',role:'Owner'},{id:'b',name:'준호',role:'Editor'}]);
   assert.match(events[3].payload.input.diff,/바뀜/);
   assert.equal(events[3].payload.input.file_path,'src');
   assert.deepEqual({...f.get<object>('/feed/count')},{posts:3,tasks:1});
@@ -674,9 +676,34 @@ test('Owner는 누구의 요청인지 밝혀야 다른 멤버의 요청을 멈�
   s.change(a,p,b.id,'','Owner');
   const other=send(s,a,p,thread);s.claim(a,p,thread,0,other);
   await f.synced();
-  assert.deepEqual(f.task().shared!.actions,['interrupt_other']);
+  assert.deepEqual(f.task().shared!.actions,['interrupt_other','takeover']);
   await assert.rejects(f.act('POST',`/tasks/${thread}/interrupt`,{seq:other}),/민지 님의 요청/);
   assert.deepEqual(await f.act('POST',`/tasks/${thread}/interrupt`,{seq:other,author:'a'}),{ok:true,stopped:true});
+});
+
+test('다른 멤버의 실행은 Editor 이상만 번호를 밝혀 인수하고, 공개 범위는 만든 사람만 바꾼다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const other=send(s,a,p,thread,'남은 일'),{lease}=s.claim(a,p,thread,0,other)!;
+  const take=(takeover:unknown,operation='takeover-1')=>f.act('POST',`/tasks/${thread}/messages`,{text:'이어서',engine:'claude',shown_write:false,takeover},operation);
+  await f.synced();
+  assert.deepEqual(f.task().shared!.actions,['takeover']);
+  for(const bad of ['1',0,1.5,null])await assert.rejects(take(bad),status(400));
+  s.change(a,p,b.id,'','Viewer');await f.synced();
+  assert.deepEqual(f.task().shared!.actions,[]);
+  await assert.rejects(take(other),status(409),'화면이 늦어도 서버가 막는다');
+  s.change(a,p,b.id,'','Editor');await f.synced();
+  await assert.rejects(take(other+1),status(409));
+  assert.equal(f.db.prepare('SELECT state FROM turns WHERE seq=?').get(other)!.state,'running');
+  const sent=await take(other);
+  // Its answer was lost: the same request comes back though the other already stops.
+  assert.deepEqual(await take(other),{...sent,existing:true});
+  s.stopped(a,other,lease);
+  const claimed=s.claim(b,p,thread,0,Number(sent.seq))!;
+  assert.deepEqual([claimed.turn.write,claimed.inherited!.map(r=>r.text)],[false,['남은 일']]);
+  const mine=s.fork(b,p,'내 스레드',undefined,'private'),copy=s.fork(b,p,'포크',mine);
+  await f.synced();
+  assert.deepEqual(f.task(mine).shared!.actions,['access']);
+  assert.deepEqual([f.task(copy).shared!.actions,f.task(copy).shared!.access!.restrictedFork],[[],true]);
 });
 
 test('내 대기 요청만 취소하고, 시작한 요청은 취소 대신 중단하게 한다',async t=>{
@@ -720,14 +747,16 @@ test('편집 승인은 바뀌는 내용을, 명령 승인은 명령 전체를 �
   const {revision}=s.file(b,p,'src');
   await f.synced();f.listen();
   const edit=(id:string,over={}):Pending=>({id,seq,project:p,proposal:{action:'edit',path:'src',revision,text:'one\n바뀜',...over}});
-  f.approvals=[edit('e1'),edit('e2',{revision:'옛 버전'}),{id:'c1',seq,project:p,proposal:{action:'command',command:'npm test'}}];
+  f.approvals=[edit('e1'),edit('e2',{revision:'옛 버전'}),{id:'c1',seq,project:p,proposal:{action:'command',command:'npm test'}},
+    edit('n1',{path:'새 파일',revision:'new',text:''})];
   await f.synced();
   const cards=new Map(f.state().approvals.map(x=>[x.id,x]));
-  assert.deepEqual([...cards.keys()].toSorted(),['c1','e1','e2']);
+  assert.deepEqual([...cards.keys()].toSorted(),['c1','e1','e2','n1']);
   const input=(id:string)=>cards.get(id)!.input as any;
   assert.match(input('e1').diff,/-two\n\+바뀜/);
   assert.deepEqual([input('e2').diff,input('e2').content],[undefined,'one\n바뀜'],'비교할 수 없으면 전체 내용을 보인다');
   assert.deepEqual(input('c1'),{command:'npm test',shared:{seq,server:'서버'}});
+  assert.deepEqual([input('n1').created,input('e1').created],[true,undefined],'새 빈 파일도 생긴다고 알린다');
   assert.equal(cards.get('e1')!.queue_order,7);
   assert.equal(f.task().status,'waiting');
   // Only once, only yes or no.
@@ -791,9 +820,10 @@ test('답장은 요청 ID마다 한 번만 보내고 바로 대기 목록에 보
   assert.equal(first.task_id,thread);
   assert.deepEqual(f.task().queued,[{id:String(first.seq),text:'읽어줘',created_at:f.task().queued[0].created_at}]);
   // The page did not hear back and asked again.
-  assert.deepEqual(await reply('읽어줘'),first);
+  assert.equal(first.existing,undefined);
+  assert.deepEqual(await reply('읽어줘'),{...first,existing:true});
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM turns').get()!.n,1);
-  await assert.rejects(reply('다른 내용'),status(409));
+  await assert.rejects(reply('다른 내용'),/앞 요청은 이미 접수됐습니다/);
   await assert.rejects(f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false}),status(400),'요청 ID 없음');
   await assert.rejects(reply('#now 읽어줘',{},'operation-2'),status(400));
   await assert.rejects(reply('가'.repeat(30_000),{},'operation-3'),/64KiB/);
@@ -804,6 +834,29 @@ test('답장은 요청 ID마다 한 번만 보내고 바로 대기 목록에 보
   assert.ok((await reply('또 읽어줘',{},'operation-5')).seq);
   f.online=false;
   await assert.rejects(reply('끊김',{},'operation-6'),status(503));
+});
+
+test('파일의 줄을 붙인 답장은 그 줄로 접수되고, 변경 글에도 바뀐 자리가 남는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  await f.synced();
+  const {revision}=s.file(b,p,'src'),at={path:'src',line:2,revision};
+  const reply=(reference:unknown,operation:string,text='이 줄?')=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',shown_write:false,reference},operation);
+  for(const wrong of [null,'src',{},{...at,line:0},{...at,line:'2'},{...at,path:''},{...at,revision:'new'}])
+    await assert.rejects(reply(wrong,'operation-0'),status(400));
+  await assert.rejects(reply({...at,line:3},'operation-1'),status(409));
+  await assert.rejects(reply({...at,revision:'다름'},'operation-1'),status(409));
+  const {seq}=await reply({...at,secret:'넘기지 않음'},'operation-2');
+  assert.deepEqual(f.sent.at(-1)!.input.reference,at);
+  assert.deepEqual(f.task().shared!.requests.at(-1)!.reference,at);
+  await assert.rejects(reply({...at,line:1},'operation-2'),/앞 요청은 이미 접수됐습니다/,'줄이 다르면 다른 요청이다');
+  s.finish(b,seq,s.claim(b,p,thread,0,seq)!.lease,'답');
+  const edit=s.submit(b,p,{key:'edit',thread,engine:'claude',text:'#write 고쳐줘'}).seq,{lease}=s.claim(b,p,thread,0,edit)!;
+  s.edit(b,edit,lease,'src',revision,'one\nTWO');
+  await f.synced();
+  const events=f.events();
+  assert.deepEqual(events.find(e=>e.kind==='user').payload.shared.reference,at);
+  const {reference}=events.find(e=>e.kind==='tool').payload.shared;
+  assert.deepEqual([reference.path,reference.line,reference.revision===revision],['src',2,false]);
 });
 
 test('쓰기는 고른 때의 권한이 그대로일 때만 보낸다',async t=>{
@@ -856,7 +909,7 @@ test('고른 때의 확인값을 서버에 보내고, 다시 보낸 요청은 �
   assert.equal(f.sent.at(-1)!.input.writeEpoch,write_epoch,'허브의 최신 값이 아니라 화면이 보낸 값');
   await f.synced();
   assert.notEqual(f.project().write_epoch,write_epoch);
-  assert.deepEqual(await reply('write-one-operation',{write_epoch}),first,'이미 접수된 요청');
+  assert.deepEqual(await reply('write-one-operation',{write_epoch}),{...first,existing:true,state:'cancelled'},'이미 접수됐고, 권한을 잃을 때 취소된 요청');
   await assert.rejects(reply('write-new-operation',{write_epoch}),status(409));
   // An earlier server ignores the value, so this hub compares, also right after the server went back to one.
   f.guards=false;
@@ -931,7 +984,7 @@ test('새 스레드는 다시 보내도 하나만 만들고, 보낼 수 없으�
   f.before=async body=>{if(body.action==='submit'&&lost){lost=false;throw Error('ECONNRESET');}return undefined;};
   await assert.rejects(start(),status(502));
   const [one,two]=await Promise.all([start(),start()]);
-  assert.deepEqual(one,two);
+  assert.deepEqual(two,{...one,existing:true});
   assert.ok(f.checked.slice(-3).every(x=>x.key==='thread-operation'),'다시 보낸 요청인지 알 수 있게 요청 ID를 넘긴다');
   assert.ok(f.sent.filter(x=>x.action==='createThread').every(x=>x.key==='thread-operation'));
   assert.deepEqual(threads().map(x=>({...x})),[{id:one.task_id,title:'새 일 자세히'}]);
@@ -957,8 +1010,48 @@ test('스레드를 만들고 응답을 잃어도 하나만 남고, 접수 안내
   assert.equal(count(),was+1);
   assert.equal('notice' in made,false);
   f.before=async body=>body.action==='submit'?{...f.s.submit(b,body.project,body.input),notice:'기본값으로 실행될 수 있습니다'}:undefined;
-  assert.deepEqual(await start(),{...made,notice:'기본값으로 실행될 수 있습니다'});
+  assert.deepEqual(await start(),{...made,existing:true,notice:'기본값으로 실행될 수 있습니다'});
   assert.equal((await f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false},'notice-operation')).notice,'기본값으로 실행될 수 있습니다');
+});
+
+test('다시 보낸 요청이 이미 취소됐으면 그 상태를 함께 답한다',async t=>{
+  const f=fixture(t),{thread}=f;
+  await f.synced();
+  const send=()=>f.act('POST',`/tasks/${thread}/messages`,{text:'읽어줘',engine:'claude',shown_write:false},'cancelled-operation');
+  const first=await send();
+  assert.equal('state' in first,false);
+  f.s.cancel(b,first.seq);
+  assert.deepEqual(await send(),{...first,existing:true,state:'cancelled'});
+  // An earlier server does not say that it had the request, but a new one gets a higher number.
+  f.before=async body=>{if(body.action!=='submit')return;const {existing:_,...turn}=f.s.submit(b,body.project,body.input) as any;return turn;};
+  assert.deepEqual(await send(),{...first,existing:true,state:'cancelled'});
+  assert.equal((await f.act('POST',`/tasks/${thread}/messages`,{text:'다른 일',engine:'claude',shown_write:false},'another-operation')).existing,undefined);
+});
+
+test('서버 폴더로 시작하면 그 스레드로 답하고, 다시 보내면 이미 받은 요청이나 취소됐다고 답한다',async t=>{
+  const f=fixture(t);await f.synced();
+  mkdirSync(join(f.dir,'quick'));
+  const start=(over:Body={},operation='folder-operation')=>f.act('POST','/tasks',{path:'~/quick',alias:'보고서',text:'#write 작업 시작',engine:'claude',shown_write:true,...over},operation);
+  for(const path of ['quick','/etc','',7])await assert.rejects(start({path}),{status:400});
+  await assert.rejects(start({shown_write:false}),{status:409});
+  await assert.rejects(start({},'x'),{status:400});
+  assert.deepEqual(f.sent,[],'확인에 걸리면 서버에 보내지 않는다');
+  // The answer is lost once.
+  let lost=true;f.after=async body=>{if(lost&&body.action==='startProject'){lost=false;throw new HttpError(503,'끊김');}};
+  await assert.rejects(start(),{status:503});
+  const again=await start();
+  assert.equal(again.existing,true);
+  const last=(f.sent as Body[]).at(-1)!;
+  assert.deepEqual([last.alias,last.path],['보고서','~/quick']);
+  await f.synced();
+  const quick=String(f.s.projects(b).find(x=>x.name==='quick')!.id);
+  assert.equal(f.task(again.task_id).project_id,quick);
+  assert.deepEqual(f.s.state(b,quick).turns.map(x=>[x.seq,x.write]),[[again.seq,true]]);
+  await assert.rejects(start({text:'#write 다른 글'}),{status:409});
+  f.s.cancel(b,again.seq);
+  assert.equal((await start()).state,'cancelled');
+  assert.equal(f.s.state(b,quick).turns.length,1);
+  f.online=false;await assert.rejects(start({},'later-operation'),{status:503});
 });
 
 test('이 컴퓨터에서 실패한 이유는 마지막 요청에만 보인다',async t=>{

@@ -9,8 +9,8 @@ import {modelReference} from '../../../shared/compose.ts';
 import {checkInputSize} from '../../../shared/input-limits.ts';
 import {catalogModelTags} from '../../../shared/model-catalog.ts';
 import {readSharedRequest} from '../../../shared/shared-request.ts';
-import {requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,type SharedProjectInfo,
-  type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
+import {EARLIER_ACCEPTED,requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,type SharedProjectInfo,
+  type LineReference,type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
 import {LoginRefused,unreadTag,type TagsRead} from './client.ts';
 import {ENGINES,modelId} from './engines.ts';
 import type {ModelLists} from './execution.ts';
@@ -67,7 +67,16 @@ interface Thread {
   engine?:CollaborationEngine;
 }
 
+/** The server's words for a request it has with other content. Said here too, which proves nothing about the server. */
+const SAME_ID='같은 요청 ID로 다른 내용을 보낼 수 없습니다';
 const INTERVAL=2000,RETRY=10_000,PARALLEL=4;
+/** `new` stands for a file that is not there. */
+function lineReference(value:unknown):LineReference{
+  const {path,line,revision}=(value??{}) as Partial<LineReference>;
+  if(typeof path!=='string'||!path||!Number.isSafeInteger(line)||line!<1||typeof revision!=='string'||!revision||revision==='new')
+    throw new HttpError(400,'대상 파일과 줄을 다시 고르세요');
+  return {path,line:line!,revision};
+}
 const waiting=(state:string)=>state==='queued'||state==='confirm';
 const active=(state:string)=>state==='running'||state==='stopping';
 const iso=(at:number)=>new Date(at).toISOString();
@@ -106,6 +115,8 @@ export class SharedView {
   /** Names of each project's present members; a member may use another name in another project. */
   private names=new Map<string,Map<string,string>>();
   private me='';
+  /** The highest request number seen. */
+  private latest=0;
   private tag?:string;
   private ready=false;
   private connected=false;
@@ -276,16 +287,28 @@ export class SharedView {
   /** Whether the server compares `writeEpoch` itself. Asked each time, as it may have gone back to an earlier version. */
   private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
 
-  private async submit(project:string,thread:string,key:string,{request,read}:Asked){
-    const {seq,notice}=await this.call({action:'submit',project,input:{key,thread,...request}},body=>this.options.send(body,read));
-    return {task_id:thread,seq:Number(seq),...(notice!==undefined&&{notice:String(notice)})};
+  private async submit(project:string,thread:string,key:string,{request,read}:Asked,more:{takeover?:number;reference?:LineReference}={}){
+    return {...await this.sent({action:'submit',project,input:{key,thread,...request,...more}},read),task_id:thread};
+  }
+
+  /** What the page hears about a request that has just gone out with this. */
+  private async sent(body:Body,read:TagsRead){
+    const {latest}=this;
+    const {thread,seq,state,notice,existing}=await this.call(body,body=>this.options.send(body,read))
+      .catch(error=>{throw error instanceof HttpError&&error.status===409&&error.message===SAME_ID?new HttpError(409,EARLIER_ACCEPTED):error;});
+    // Sent again, it may be a request that was cancelled since: then nothing will run.
+    // An earlier server does not say that it already had it, but its number is then no new one.
+    return {task_id:String(thread),seq:Number(seq),...((existing===true||Number(seq)<=latest)&&{existing:true}),...(state==='cancelled'&&{state}),...(notice!==undefined&&{notice:String(notice)})};
   }
 
   private async reply(id:string,body:Body,operation:unknown){
     this.requireOnline();
-    const key=this.key(operation),thread=this.threads.get(id);
+    const key=this.key(operation),thread=this.threads.get(id),{takeover}=body;
     if(!thread)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
-    const sent=await this.submit(thread.project,id,key,await this.request(()=>this.member(thread.project),body,key));
+    if(takeover!==undefined&&(!Number.isSafeInteger(takeover)||Number(takeover)<1))throw new HttpError(400,'인수할 요청 번호를 확인하세요');
+    const reference=body.reference===undefined?undefined:lineReference(body.reference);
+    const sent=await this.submit(thread.project,id,key,await this.request(()=>this.member(thread.project),body,key),
+      {...(takeover!==undefined&&{takeover:takeover as number}),...(reference&&{reference})});
     // It is sent, whether or not it can be read back at once.
     if(this.threads.get(id)===thread)await this.read(id,thread).catch(()=>this.wake());
     return sent;
@@ -294,6 +317,7 @@ export class SharedView {
   /** Makes a thread with its first request. It appears with the next check. */
   private async start(body:Body,operation:unknown){
     this.requireOnline();
+    if(body.path!==undefined)return this.startFolder(body,this.key(operation));
     const key=this.key(operation),project=String(body.project_id);
     this.member(project);
     const {visibility='project',users=[]}=body,asked=await this.request(()=>this.member(project),body,key,!this.created.has(key));
@@ -306,9 +330,19 @@ export class SharedView {
       made.thread.catch(()=>this.created.delete(key));
       if(this.created.size>100)this.created.delete(this.created.keys().next().value!);
     }
-    if(made.input!==input)throw new HttpError(409,'같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+    if(made.input!==input)throw new HttpError(409,SAME_ID);
     try{return await this.submit(project,await made.thread,key,asked);}
     finally{this.wake();}
+  }
+
+  /** A folder of the server: its project, made if there is none, gets a thread with this request. */
+  private async startFolder(body:Body,key:string){
+    const {path,alias}=body;
+    if(typeof path!=='string'||!path.startsWith('~/'))throw new HttpError(400,'서버의 ~/로 시작하는 폴더를 입력하세요');
+    // The server knows the role there. A choice to write was made just now, for a project this page cannot see yet.
+    const {request:{writeEpoch:_,...request},read}=await this.request(()=>({role:'Owner',writeEpoch:0}),body,key);
+    try{return await this.sent({action:'startProject',path,key,...request,...(alias!==undefined&&{alias})},read);}
+    finally{this.reload();}
   }
 
   /** The request as the server has it now, not as it was at the last check. */
@@ -413,7 +447,7 @@ export class SharedView {
     try{
       const source=await this.call({action:'source',project,path});
       if(source.revision===revision&&typeof source.text==='string'&&typeof text==='string')
-        return {file_path:path,diff:changedLines(path,source.text,text).diff,shared};
+        return {file_path:path,diff:changedLines(path,source.text,text).diff,...(revision==='new'&&{created:true}),shared};
     }catch(error){
       // The server answered but cannot show that file; a lost connection is tried again instead.
       if(!(error instanceof HttpError)||error instanceof LoginRefused)throw error;
@@ -548,8 +582,8 @@ export class SharedView {
   }
 
   private sharedProject(id:string):SharedProjectInfo{
-    const {role,writeEpoch}=this.projects.get(id)!;
-    return {role,write_epoch:writeEpoch,me:this.me,members:[...this.names.get(id)!].map(([id,name])=>({id,name}))};
+    const {role,writeEpoch,members}=this.projects.get(id)!;
+    return {role,write_epoch:writeEpoch,me:this.me,members:members.map(({id,name,role})=>({id,name,role}))};
   }
 
   private describe(project:Project):Project{return {...project,shared:this.sharedProject(project.id)};}
@@ -625,6 +659,7 @@ export class SharedView {
       // A change after the first page raises `rev` again, so this thread is read once more.
       rev??=page.rev;
       this.record(id,thread,page);
+      for(const {seq} of [...page.turns,...page.entries])this.latest=Math.max(this.latest,seq);
       // Requests in a read that began earlier are older.
       if(start>=thread.applied){thread.applied=start;thread.turns=page.turns;}
       more=page.more;
@@ -657,7 +692,7 @@ export class SharedView {
 
   private event(id:string,thread:Thread,entry:TimedEntry):Event{
     const {seq,author,engine,model,effort,kind,text,reference,at}=entry;
-    const shared:SharedEventInfo={seq,author,engine,model,effort,...(at===null&&{time_unknown:true})};
+    const shared:SharedEventInfo={seq,author,...(author===this.me&&{mine:true}),engine,model,effort,...(at===null&&{time_unknown:true})};
     const event=(kind:Event['kind'],payload:object)=>
       ({id:entry.id,session_id:id,task_id:id,ts:this.since(thread,at),kind,payload:{...payload,shared}});
     switch(kind){
@@ -665,7 +700,9 @@ export class SharedView {
         Object.assign(shared,{write:writeRequested(text),reference});
         return event('user',{text:requestText(text)});
       case 'answer':return event('assistant',{text});
-      case 'change':return event('tool',{kind:'tool',toolUseId:'shared-'+entry.id,name:'Edit',input:{file_path:reference?.path,diff:text}});
+      case 'change':
+        Object.assign(shared,{reference});
+        return event('tool',{kind:'tool',toolUseId:'shared-'+entry.id,name:'Edit',input:{file_path:reference?.path,diff:text}});
       default:return event('status',{kind:'status',state:kind==='failure'?'error':'interrupted',detail:{message:text}});
     }
   }
@@ -700,11 +737,13 @@ export class SharedView {
     if(mine.some(t=>t.state==='running'))actions.push('interrupt');
     if(mine.some(t=>waiting(t.state)))actions.push('cancel');
     if(role==='Owner'&&open.some(t=>t.author!==this.me&&t.state==='running'))actions.push('interrupt_other');
+    if(role!=='Viewer'&&open.some(t=>t.author!==this.me&&t.state==='running'))actions.push('takeover');
+    if(info.access?.creator===this.me&&!info.access.restrictedFork)actions.push('access');
     return {...view,source:'app',engine:open.at(-1)?.engine??thread.engine??null,runner_connected:this.connected,
       last_turn_input_id:view.last_user_message_id,
       queued:open.filter(t=>waiting(t.state)).map(t=>({id:String(t.seq),text:requestText(t.text),created_at:this.since(thread,t.at)})),
       shared:{failed:thread.failed,problem,actions,time_unknown:info.updated===null,
-        access:info.access&&{visibility:info.access.visibility,users:info.access.users,creator:info.access.creator},
-        requests:open.map(({seq,author,engine,model,effort,write,state})=>({seq,author,engine,model,effort,write,state}))}};
+        access:info.access,
+        requests:open.map(({seq,author,engine,model,effort,write,state,reference})=>({seq,author,engine,model,effort,write,state,reference}))}};
   }
 }

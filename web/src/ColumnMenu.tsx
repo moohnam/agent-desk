@@ -9,7 +9,9 @@ import { SORT_LABEL, type View, type ViewSort } from './views.ts';
 export const AUTO_ORDER: Partial<Record<View, string>> = { project: '최근 만든 작업순' };
 
 /** The ⋯ menu: width presets plus column actions, anchored under its button. */
-export function ColumnMenu({ trigger, phone, onRequestGrants, mobileThreadActions, accountMenuRef, x, y, width, thread, floating, onFloat, onDetach, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+export function ColumnMenu({ trigger, phone, onRequestGrants, sharedActions, mobileThreadActions, accountMenuRef, x, y, width, thread, floating, onFloat, onDetach, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+  /** What a shared thread or project adds. */
+  sharedActions?: ReactNode;
   /** On a phone: only what works there, `mobileThreadActions` for the thread and grouping for the feed. */
   phone: boolean; onRequestGrants?: () => void; mobileThreadActions?: ReactNode; trigger?: HTMLButtonElement;
   accountMenuRef?:(el:HTMLDivElement|null)=>void;
@@ -73,7 +75,7 @@ export function ColumnMenu({ trigger, phone, onRequestGrants, mobileThreadAction
   const left = Math.max(8, Math.min(x - 236, window.innerWidth - 244));
   if (phone) return (
     <div ref={ref} className="menu mobile-thread-menu" role="menu" aria-label={thread ? '스레드 더보기' : '전체 더보기'} style={{ left, top: y + 4 }}>
-      {thread ? <>{mobileThreadActions}{requestGrants}<div ref={accountMenuRef} /></> : grouping}
+      {thread ? <>{mobileThreadActions}{sharedActions}{requestGrants}<div ref={accountMenuRef} /></> : <>{grouping}{sharedActions}</>}
     </div>
   );
   return (
@@ -89,6 +91,7 @@ export function ColumnMenu({ trigger, phone, onRequestGrants, mobileThreadAction
       {thread ? (
         <>
           <div ref={accountMenuRef} />
+          {sharedActions}
           {onDetach && <button className="item" role="menuitem" onClick={onDetach}>새 창으로 분리</button>}
           {requestGrants}
           {onFloat && <button className="item" role="menuitemcheckbox" aria-checked={floating} onClick={onFloat}>
@@ -102,6 +105,7 @@ export function ColumnMenu({ trigger, phone, onRequestGrants, mobileThreadAction
         </>
       ) : (
         <>
+          {sharedActions}
           {onRenameProject && <button className="item" onClick={onRenameProject}>프로젝트 이름 바꾸기</button>}
           {onRename && <button className="item" onClick={onRename}>이름 바꾸기</button>}
           {!fixed && <button className="item" onClick={onEdit}>작업·필터 편집 <kbd>e</kbd></button>}

@@ -7,12 +7,15 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type { SharedWorkspaceView, WorkspaceDelivery, SshPeerView, OutgoingConnectRequest, WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { Modal } from './Modal.tsx';
 import { legacyWorkspaceId } from './workspace.ts';
-import { discoverSources, getSources, legacySourceId, splitId, subscribeSources } from './federation.ts';
+import { discoverSources, getPeers, getSources, legacySourceId, splitId, subscribeSources } from './federation.ts';
+import { sharedProblem } from './sharedProjects.ts';
 import { api } from './api.ts';
 import type { TaskView } from './types.ts';
 import type { RemoteRunnerView } from '../../shared/remote.ts';
 
-export const useSources=()=>useSyncExternalStore(subscribeSources,getSources);
+/** Workspaces a hub shares; the servers of shared threads are only in `useAllSources`. */
+export const useSources=()=>useSyncExternalStore(subscribeSources,getPeers);
+export const useAllSources=()=>useSyncExternalStore(subscribeSources,getSources);
 export function initialLocation(){try{if(legacyWorkspaceId){history.replaceState(history.state,'','/'+location.search);const selected=`workspace:${legacySourceId(legacyWorkspaceId)}`;localStorage.setItem('agent-desk.location',selected);return selected;}return localStorage.getItem('agent-desk.location')??'';}catch{return '';}}
 export function inLocation(task:TaskView,location:string){
   if(!location)return true;
@@ -55,11 +58,11 @@ export function useWorkspaceRequests(active: boolean) {
   return { requests, refresh, checked: !active || check !== 'pending', failed: active && check === 'failed' };
 }
 
-export function WorkspaceDialog({value,onChange,onClose,onCollaborate}:{onCollaborate?:()=>void;value:string;onChange:(value:string)=>void;onClose:()=>void}) {
-  const links=useSources();
+export function WorkspaceDialog({value,onChange,onClose}:{value:string;onChange:(value:string)=>void;onClose:()=>void}) {
+  const links=useAllSources();
   const [runners,setRunners]=useState<RemoteRunnerView[]>([]);
   useEffect(()=>{let alive=true;const refresh=()=>api.runners().then(v=>{if(alive)setRunners(v);},()=>{});void refresh();const t=setInterval(refresh,5000);return()=>{alive=false;clearInterval(t);};},[]);
-  const options=[{id:'local',name:'이 기기'},...runners.map(r=>({id:`runner:${r.id}`,name:r.address})),...links.map(l=>({id:`workspace:${l.id}`,name:`${l.name} · 공유${l.connected===false?' · 연결 끊김':''}`}))];
+  const options=[{id:'local',name:'이 기기'},...runners.map(r=>({id:`runner:${r.id}`,name:r.address})),...links.map(l=>({id:`workspace:${l.id}`,name:[l.name,'공유',l.shared?sharedProblem(l):l.connected===false&&'연결 끊김'].filter(Boolean).join(' · ')}))];
   return <Modal title="실행 위치 필터" onClose={onClose}><div className="form">
     <label className="field"><span className="lbl">실행 위치 필터</span>
     <Select className="input" autoFocus aria-label="실행 위치 필터" value={value} onChange={e=>onChange(e.target.value)}>
@@ -68,7 +71,6 @@ export function WorkspaceDialog({value,onChange,onClose,onCollaborate}:{onCollab
       {options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
     </Select>
     <span className="muted small">모든 뷰와 검색 결과에 바로 적용합니다. 작업을 실행할 대상은 바뀌지 않습니다.</span></label>
-    {onCollaborate&&<button className="btn" onClick={onCollaborate}>공유 작업공간 열기</button>}
   </div></Modal>;
 }
 export function WorkspaceDeliveries() {

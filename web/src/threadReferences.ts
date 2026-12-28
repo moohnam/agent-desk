@@ -1,6 +1,7 @@
 import { workspaceKey } from './workspace.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HubEvent } from './types.ts';
+import { sharedSource } from './federation.ts';
 import { documentLinkKey } from './documentLinks.ts';
 
 export const REFERENCES_KEY = workspaceKey('agent-desk.threadReferences');
@@ -135,7 +136,7 @@ export function useThreadReferences(taskId: string | null, gone: Set<string>) {
   useEffect(() => {
     if (!gone.size) return;
     setState(previous => {
-      const entries = Object.entries(previous).filter(([id]) => !gone.has(id));
+      const entries = Object.entries(previous).filter(([id]) => !gone.has(id) || sharedSource(id));
       return entries.length === Object.keys(previous).length ? previous : Object.fromEntries(entries);
     });
   }, [gone]);

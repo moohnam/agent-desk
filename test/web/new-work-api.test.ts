@@ -25,7 +25,7 @@ test('new-work responses retain the selected shared workspace identity',async t=
  const calls:string[]=[];const source='new-work-remote';
  t.mock.method(globalThis,'fetch',async(input:string|URL|Request)=>{
   const path=String(input);calls.push(path);
-  if(path==='/api/workspaces')return Response.json([{id:source,view_index:19,name:source}]);
+  if(path.startsWith('/api/workspaces?'))return Response.json([{id:source,view_index:19,name:source}]);
   return Response.json({id:'new',project_id:'p',queued:[]});
  });
  await discoverSources(true);

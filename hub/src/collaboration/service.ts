@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { HttpError } from '../errors.ts';
 import { checkInputSize } from '../../../shared/input-limits.ts';
 import { validModelId } from '../../../shared/model-catalog.ts';
-import { CHOICE_NAME, inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
+import { CHOICE_NAME, LINE_CHANGED, inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
 import { audience, canRead, installAccess, requireAccess, threadList } from './thread-access.ts';
 import { atomic, head, installQueue, modelChoice, requireTurn, stop, turn, type Row } from './queue.ts';
 import { installSync, syncProjects, threadPage, writeEpoch } from './sync.ts';
@@ -189,6 +189,13 @@ export class Collaboration {
     return Number(this.db.prepare('INSERT INTO timeline(project,thread,seq,author,kind,text,reference,at) VALUES(?,?,?,?,?,?,?,?)')
       .run(r.project,r.thread,r.seq,r.author,kind,text,ref?JSON.stringify(ref):null,Date.now()).lastInsertRowid);
   }
+  /** Whether the file is still as it was when the line was picked. One that can no longer be opened is not. */
+  private stands(project:string,{path,line,revision}:LineReference){
+    try{
+      const source=readSource(this.root(project),path);
+      return source.revision===revision&&Number.isSafeInteger(line)&&line>=1&&line<=source.text.split('\n').length;
+    }catch(e){if(e instanceof HttpError)return false;throw e;}
+  }
   submit(a:Actor,p:string,input:TurnInput) {
     return atomic(this.db,()=>{
       const {key,thread,engine,text,reference,takeover,model,effort,writeEpoch:chosen}=input;
@@ -202,16 +209,16 @@ export class Collaboration {
       if(chosen!==undefined&&(!Number.isSafeInteger(chosen)||chosen<0))throw new HttpError(400,'쓰기 권한 확인값을 확인하세요');
       checkInputSize(text);
       const writing=writeRequested(text);
-      if(writing && (member.role==='Viewer'||!text.slice(6).trim())) denied();
+      if(writing && member.role==='Viewer')
+        throw new HttpError(403,'현재 역할이 뷰어라서 쓰기 요청을 보낼 수 없습니다. 읽기 전용으로 보내거나, 소유자에게 편집자 이상의 역할을 요청하세요');
+      if(writing && !text.slice(6).trim()) denied();
       const payload=createHash('sha256').update(JSON.stringify([thread,engine,text,reference && [reference.path,reference.line,reference.revision],takeover,
         ...(model===undefined&&effort===undefined?[]:[model??null,effort??null])])).digest('hex');
       const old=this.db.prepare('SELECT * FROM turns WHERE project=? AND author=? AND request_key=?').get(p,a.id,key) as unknown as Row|undefined;
-      if(old) return old.payload===payload?turn(old):conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+      if(old) return old.payload===payload?{...turn(old),existing:true}:conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
       if(writing&&chosen!==undefined&&chosen!==writeEpoch(this.db,p,a.id)) conflict('쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
       if(reference){
-        const source=this.file(a,p,reference.path);
-        if(source.revision!==reference.revision||!Number.isSafeInteger(reference.line)||reference.line<1||
-          reference.line>source.text.split('\n').length) conflict('대상 파일과 줄을 다시 확인하세요');
+        if(!this.stands(p,reference)) conflict(LINE_CHANGED);
       }
       if(takeover!==undefined){
         const current=head(this.db,p,thread);
@@ -228,9 +235,9 @@ export class Collaboration {
   confirm(a:Actor,seq:number,reference:LineReference){
     const row=this.db.prepare("SELECT * FROM turns WHERE seq=? AND state='confirm'").get(seq) as unknown as Row;
     if(!row||row.author!==a.id||row.device!==a.device||turn(row).reference?.path!==reference.path) denied();
+    this.member(row.project,a.id);
     requireAccess(this.db,row.project,row.thread,a.id);
-    const source=this.file(a,row.project,reference.path);
-    if(source.revision!==reference.revision||!Number.isSafeInteger(reference.line)||reference.line<1||reference.line>source.text.split('\n').length)
+    if(!this.stands(row.project,reference))
       conflict('바뀐 파일의 줄을 다시 선택하세요');
     this.db.prepare("UPDATE turns SET state='queued',reference=? WHERE seq=?").run(JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}),seq);
   }
@@ -249,7 +256,7 @@ export class Collaboration {
       if(r.epoch!==member.epoch||(r.writing && member.role==='Viewer')) denied();
       if(r.writing&&this.db.prepare("SELECT 1 FROM turns WHERE project=? AND writing=1 AND state IN ('running','stopping')").get(p))return null;
       const ref=turn(r).reference;
-      if(ref && this.file(a,p,ref.path).revision!==ref.revision){
+      if(ref && !this.stands(p,ref)){
         this.db.prepare("UPDATE turns SET state='confirm' WHERE seq=?").run(r.seq);
         return null;
       }

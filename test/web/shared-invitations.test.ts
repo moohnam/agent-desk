@@ -34,11 +34,11 @@ test('직접 연결할 때는 확인한 SSH 정보만 사용하며 승인된 프
     return Response.json(fresh);
   });
   const connect=()=>connectInvitation(invitation,address,fingerprint);
-  assert.deepEqual(await connect(),{link:saved,project});
+  assert.deepEqual(await connect(),{server:saved.id,project});
   links=[saved];
   await assert.rejects(connectInvitation(invitation,'other',fingerprint),/주소/);
   fresh={...saved,projects:[]};
   await assert.rejects(connect(),/승인/);
   fresh=saved;
-  assert.deepEqual(await connect(),{link:saved,project});
+  assert.deepEqual(await connect(),{server:saved.id,project});
 });

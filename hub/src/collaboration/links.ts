@@ -11,7 +11,7 @@ import {queueOrder} from '../queue-order.ts';
 import type {SkillStore} from '../skills.ts';
 import {agentPublicKeys,publicKey} from '../ssh-signature.ts';
 import {SharedView} from './adapter.ts';
-import {LoginRefused,personalClient,requestMembership} from './client.ts';
+import {LoginRefused,personalClient,requestMembership,type TagsRead} from './client.ts';
 import {personalModel} from './runner.ts';
 import type {ModelLists,RunnerModels} from './execution.ts';
 import {aliasClient} from './aliases.ts';
@@ -76,7 +76,7 @@ class Link {
   private models:()=>RunnerModels|undefined;
   private shared?:SharedView;
   private client:ReturnType<typeof personalClient>;
-  private request:ReturnType<typeof aliasClient>;
+  private request:ReturnType<typeof aliasClient<TagsRead>>;
   private pending?:Promise<void>;
   private stopped=false;
   private requests=0;
@@ -94,7 +94,7 @@ class Link {
     this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},direct,catalogs,{
       prepare:async(engine,choice)=>await models()?.prepare(folder,direct,engine,choice)??{choice,run:direct},
       read:()=>this.lists(true),notice:engine=>models()?.notice(engine)});
-    this.request=aliasClient(this.db,input=>this.client.ui(input));
+    this.request=aliasClient(this.db,(input,read?:TagsRead)=>this.client.ui(input,read));
   }
   private async lists(wait:boolean):Promise<ModelLists>{
     const models=this.models();
@@ -141,20 +141,27 @@ class Link {
   /** This server as a desk workspace, made when a page first asks for shared work. */
   workspace({skills,order}:{skills:SkillStore;order:(link:string,id:string)=>number}){
     return this.shared??=new SharedView({skills,server:this.view.address,order:id=>order(this.view.id,id),online:()=>this.view.connected,
-      call:aliasClient(this.db,input=>this.client.call(input)),send:(input,read)=>this.client.ui(input,read),
+      call:aliasClient(this.db,input=>this.client.call(input)),send:(input,read)=>this.send(input,read),
       check:(input,read)=>this.client.check(input,read),models:wait=>this.lists(wait),
       approvals:()=>this.client.runner.approvals(),problems:()=>this.client.runner.problems(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
   }
   rest(){this.shared?.rest();}
+  private async send(input:Body,read?:TagsRead){
+    const result=await this.request(input,read);
+    if(input.action==='startProject'){
+      this.view.projects=[...this.view.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}];
+      this.shared?.reload();
+    }
+    return result;
+  }
   async ui(input:Body){
     this.requests++;
     try{
       if(!this.view.connected)await this.refresh();
       if(input.action==='refresh'){await this.refresh();return this.view;}
-      const result=await this.request(input);
-      if(input.action==='startProject')
-        this.view.projects=[...this.view.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}];
-      if(input.action==='startProject')this.shared?.reload();
+      const result=await this.send(input);
+      // Shown by the next check; ask for it now.
+      if(['access','role','fork','invite','decideRequest','confirm','register'].includes(String(input.action)))this.shared?.wake();
       if(input.action==='register')await this.refresh().catch(()=>{});
       return result;
     }finally{this.requests--;}

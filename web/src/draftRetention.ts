@@ -13,8 +13,17 @@ export function keepTaskDraft(key: string, draft: Draft, state: {
   approvals: ReadonlyMap<string, unknown>;
   gone: ReadonlySet<string>;
   availableSources: ReadonlySet<string>;
+  /** Shared servers in use, and those this device no longer has. */
+  shared?: ReadonlySet<string>;
+  ended?: ReadonlySet<string>;
 }): boolean {
   const taskId = draft.taskId;
+  if (taskId) {
+    const [source] = splitId(taskId);
+    if (state.ended?.has(source)) return false;
+    // Access to a shared thread may come back, and then what was being written is still wanted.
+    if (state.shared?.has(source) && !/^(?:question|ask):/.test(key)) return true;
+  }
   if (taskId && state.gone.has(taskId)) return false;
   if (taskId && !state.tasks.has(taskId)) {
     return !confirmedMissingTask(taskId, false, state.availableSources);

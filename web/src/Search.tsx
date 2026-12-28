@@ -11,11 +11,13 @@ const SEARCH_SYNTAX = "본문 검색 (fzf 문법) · abc 또는 \"a b\": 그대�
  * The search panel's head: a query field with `#key:value` completion, the match count, and
  * buttons to keep the search as a column or close it.
  */
-export function SearchHead({ value, onChange, inputRef, projects, tasks, count, unknown, onDone, onClose, onSave, plain, library }: {
+export function SearchHead({ value, onChange, inputRef, projects, tasks, count, unknown, onDone, onClose, onSave, plain, library, note }: {
   value: string; onChange: (v: string) => void; inputRef: RefObject<HTMLInputElement | null>;
   projects: Project[]; tasks: TaskView[]; count: string; unknown: string[];
   /** Enter with no completion open: leave the field for the results. */
   onDone: () => void; onClose: () => void; onSave?: () => void; plain?: boolean; library?: LibraryOrigin[];
+  /** What the results leave out for now. */
+  note?: string;
 }) {
   const [caret, setCaret] = useState(value.length);
   const [index, setIndex] = useState(0);
@@ -87,6 +89,7 @@ export function SearchHead({ value, onChange, inputRef, projects, tasks, count, 
       </div>
       <div className="search-meta">
         {value.trim() ? <span>글 {count}개</span> : <span>/ 로 언제든 검색 · Enter: 결과로 이동</span>}
+        {note && <span role="status">{note}</span>}
         {unknown.length > 0 && <span className="warn" title="찾지 못한 필터는 적용하지 않았습니다.">모르는 필터: {unknown.join(' ')}</span>}
       </div>
     </header>

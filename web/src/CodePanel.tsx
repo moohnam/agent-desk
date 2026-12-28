@@ -5,6 +5,7 @@ import { GithubCodeMenu } from './GithubCodeMenu.tsx';
 import { imeKey, latinKey, paneToggle } from './keys.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { writeClipboardText } from './clipboard.ts';
+import { language } from './codeLanguage.ts';
 import { previewFormat } from '../../shared/file-preview.ts';
 import { checkBrowserListing, startCodeOpening } from './codeOpening.ts';
 import { useFileMenu } from './FileMenu.tsx';
@@ -17,13 +18,8 @@ import hljs from 'highlight.js/lib/common';
 import { api } from './api.ts';
 import type { CodeSendResult } from './codeSend.ts';
 import { firstCodeFile, diffLines, isCodeFile, REGISTERED_WORKTREE_UNAVAILABLE, type CodeViewResult } from '../../shared/code-view.ts';
-const languages: Record<string,string> = {ts:'typescript',tsx:'typescript',js:'javascript',jsx:'javascript',py:'python',rb:'ruby',rs:'rust',go:'go',sh:'bash',yml:'yaml',yaml:'yaml',json:'json',css:'css',html:'xml',md:'markdown',sql:'sql',c:'c',h:'c',cpp:'cpp',hpp:'cpp',cc:'cpp',hh:'cpp',cxx:'cpp',hxx:'cpp',java:'java'};
 /** A linked file outside the folder, such as a temporary one, is listed by its absolute path. */
 const rootedPath = (root: string, path: string) => path.startsWith('/') ? path : root.replace(/\/$/, '') + '/' + path;
-function language(path: string) {
-  const extension = path.split('.').at(-1) ?? '';
-  return Object.hasOwn(languages, extension) ? languages[extension] : undefined;
-}
 const STATUS: Record<CodeViewResult['files'][number]['status'], [string, string]> = { modified: ['M', '수정'], added: ['A', '추가'], deleted: ['D', '삭제'], untracked: ['U', '새 파일'], unchanged: ['=', '원문'] };
 const branchLabel = (ref:string) => ref.startsWith('refs/remotes/')
   ? `${ref.slice('refs/remotes/'.length)} (원격 추적)`

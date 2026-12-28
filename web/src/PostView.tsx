@@ -28,6 +28,9 @@ import { NoteEditor } from './Note.tsx';
 import { NotePreview } from './NotePreview.tsx';
 import type { Approval, HubEvent, Post, Question, TaskView } from './types.ts';
 import type { NoteContext, Subagent } from '../../shared/api.ts';
+import { memberName, SHARED_LINKS, useSharedProject } from './sharedProjects.ts';
+import type { LineReference, SharedEventInfo, SharedProjectInfo } from '../../shared/collaboration.ts';
+import { openSharedCode } from './sharedCode.ts';
 import { SubagentChips } from './subagents.tsx';
 import { SentImages } from './imageAttachments.tsx';
 import { sentImages } from './sentImages.ts';
@@ -85,7 +88,13 @@ function userAvatar(name: unknown) {
 }
 
 /** Everything except my own posts is said by the task's engine. */
-function author(post: Post, task: TaskView | undefined) {
+function author(post: Post, task: TaskView | undefined, project?: SharedProjectInfo) {
+  const shared: SharedEventInfo | undefined = post.event.payload.shared;
+  if (shared) {
+    const name = shared.mine ? '나' : memberName(project, shared.author);
+    // Which member asked is part of who answers.
+    return post.kind === 'user' ? name : `${ENGINE_NAME[shared.engine ?? ''] ?? shared.engine ?? '에이전트'} · ${name}`;
+  }
   // A question another task's agent asked through the desk (desk_request).
   if (post.kind === 'user' && post.event.payload.request) return `@${post.event.payload.request.from}`;
   if (post.kind === 'user') return post.event.payload.author?.ownerName ?? '나';
@@ -134,8 +143,12 @@ function RelTime({ iso }: { iso: string }) {
 }
 
 function PostViewInner(props: Props) {
-  const { post, task, model, approval, question, selected, expanded, working, flash, inThread, up, down } = props;
+  const { post, task, approval, question, selected, expanded, working, flash, inThread, up, down } = props;
   const p = post.event.payload;
+  const shared: SharedEventInfo | undefined = p.shared;
+  const project = useSharedProject(shared && task?.project_id);
+  // Members choose engine and model for each request, so a post names its own.
+  const model = shared ? shared.model : props.model;
   const isNote = task?.kind === 'note' && post.kind === 'user';
   const text = useSteadyText(String(p.text ?? ''), post.id, post.kind === 'assistant' && !!p.streamId);
   // FeedColumn passes false explicitly. Auxiliary views omit inThread.
@@ -151,18 +164,18 @@ function PostViewInner(props: Props) {
       {Array.isArray(p.detail?.texts) && <ul className="dropped">{p.detail.texts.map((t: string, i: number) => <li key={i}>{t}</li>)}</ul>}</>
   ) : post.kind === 'user' && !isNote ? (() => {
     // Pasted images travel as an appended path line; show them as thumbnails instead.
-    const sent = failedImageText === text ? {text,paths:[]} : sentImages(text);
-    return <><Markdown text={sent.text} emoji={!p.request} mentions taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} /><SentImages paths={sent.paths} onError={() => setFailedImageText(text)} /></>;
-  })() : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={post.kind === 'assistant' ? questionBody(text, p.questions) : text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
-    : richText(text), [post.kind, isNote, p, text, failedImageText, onLocalLink, props.onError]);
+    const sent = shared || failedImageText === text ? {text,paths:[]} : sentImages(text);
+    return <><Markdown text={sent.text} emoji={!p.request} mentions linkPolicy={shared && SHARED_LINKS} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} /><SentImages paths={sent.paths} onError={() => setFailedImageText(text)} /></>;
+  })() : post.kind === 'assistant' || post.kind === 'user' ? <Markdown text={post.kind === 'assistant' ? questionBody(text, p.questions) : text} emoji={!p.request} mentions={post.kind === 'user' && !isNote} linkPolicy={shared && SHARED_LINKS} taskId={post.taskId} onLocalLink={onLocalLink} onNotice={props.onError} />
+    : richText(text), [post.kind, isNote, p, shared, text, failedImageText, onLocalLink, props.onError]);
   const copyText = (post.kind === 'assistant' || post.kind === 'user' || post.kind === 'question') && typeof p.text === 'string' ? p.text : '';
   // Message links are copied from the card's right-click menu, so the header keeps a single copy button.
-  const linkable = !!task && task.kind !== 'note' && !props.speaker && (post.kind === 'user' || post.kind === 'assistant');
+  const linkable = !!task && !shared && task.kind !== 'note' && !props.speaker && (post.kind === 'user' || post.kind === 'assistant');
   const [linkMenu, setLinkMenu] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => setLinkMenu(null), [post.taskId, post.id]);
   const postTime = post.event.edited_at ?? post.event.ts;
-  const engine = task?.engine ?? 'claude';
-  const avatar = props.speaker ? ['subagent', props.speaker.avatar] : post.kind === 'user' && p.request ? ['user', '⇄'] : post.kind === 'user' ? ['user', userAvatar(p.author?.ownerName)] : post.kind === 'alert' ? ['alert', '!']
+  const engine = shared?.engine ?? task?.engine ?? 'claude';
+  const avatar = props.speaker ? ['subagent', props.speaker.avatar] : post.kind === 'user' && p.request ? ['user', '⇄'] : post.kind === 'user' ? ['user', shared ? shared.mine ? '나' : userAvatar(memberName(project, shared.author)) : userAvatar(p.author?.ownerName)] : post.kind === 'alert' ? ['alert', '!']
     : [engine, ENGINE_SHORT[engineOf(engine)]];
   const tag = props.speaker ? (props.speaker.tag ? <span className="tag via">{props.speaker.tag}</span> : null) : isNote && !inThread ? <span className="tag via">메모</span>
     : post.kind === 'approval' ? <span className="tag">{isAsk(p.toolName) ? '질문' : '승인 요청'}</span>
@@ -180,12 +193,12 @@ function PostViewInner(props: Props) {
     : post.kind === 'user' && p.delivery === 'new' ? <span className="tag via" title="같은 프로젝트의 새 작업">#new</span>
     : null;
   // Like Twitter, say whom a post answers unless that post is drawn right above it.
-  const replyTo = !up && !isNote && !props.speaker && post.parent ? author(post.parent, task) : null;
+  const replyTo = !up && !isNote && !props.speaker && post.parent ? author(post.parent, task, project) : null;
   const detachedTask = window.__AGENT_DESK_WINDOWS__ && window.__AGENT_DESK_THREAD_WINDOW__?.taskId;
   const cls = ['post', post.kind, inThread && !isNote && isThreadPrompt(post) && 'own-prompt', post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
 
   return (
-    <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId} data-selection-task={!isNote&&post.kind==='assistant'?post.taskId:undefined} data-selection-event={post.id}
+    <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId} data-selection-task={!isNote&&!shared&&post.kind==='assistant'?post.taskId:undefined} data-selection-event={post.id}
       onClick={(e) => {
         // In the thread a click is for reading and copying text: it neither selects the post nor
         // scrolls. j/k still move the selection there.
@@ -210,14 +223,14 @@ function PostViewInner(props: Props) {
             <input type="checkbox" className="pick" checked={props.picked} title="재구성에 쓸 글로 고르기 (x)" aria-label="재구성에 쓸 글로 고르기"
               onClick={(e) => e.stopPropagation()} onChange={() => props.onPick?.()} />
           )}
-          <span className="name">{props.speaker?.name ?? author(post, task)}</span>
+          <span className="name">{props.speaker?.name ?? author(post, task, project)}</span>
           {post.kind !== 'user' && model && !props.speaker && <span className="handle">{modelShort(model)}</span>}
           {tag}
           {props.draft && <span className="draft-badge" title="이 작업에 전송하지 않은 메시지가 있습니다 (이 기기에 저장됨)"><PenLine /> 작성 중</span>}
           <span className="spacer" />
-          <time className="time" dateTime={postTime} title={`${post.event.edited_at ? '수정 ' : ''}${new Date(postTime).toLocaleString('ko-KR')}`}>
+          {shared?.time_unknown ? <span className="time" title="시각을 기록하기 전에 쓴 글입니다">시각 모름</span> : <time className="time" dateTime={postTime} title={`${post.event.edited_at ? '수정 ' : ''}${new Date(postTime).toLocaleString('ko-KR')}`}>
             <RelTime iso={postTime} />
-          </time>
+          </time>}
           {copyText && <CopyButton text={copyText} label="메시지 Markdown 원문 복사" className="reference-button" onNotice={props.onError} />}
           {canEditNote && !editing && <>
             {props.onAttachNote && <button type="button" className="icon-btn reference-button" title="에이전트 지시에 첨부" aria-label="에이전트 지시에 첨부"
@@ -233,6 +246,7 @@ function PostViewInner(props: Props) {
             onClick={(e) => { e.stopPropagation(); props.onReference?.(); }}><Bookmark /></button>}
         </div>
         {replyTo && <div className="replying">↳ <b>@{replyTo}</b>에게 답글</div>}
+        {post.kind === 'user' && shared?.reference && <div className="replying">↳ <SharedPlace taskId={post.taskId} at={shared.reference} open={!!inThread} /></div>}
         {post.kind === 'user' && p.request && <div className="replying">⇄ “{p.request.title}”의 에이전트가 물음</div>}
         {post.kind === 'user' && p.handoff === 'reset' && <div className="replying">↻ 새 세션: 이전 대화 없이 이 정리본으로 이어 갑니다</div>}
         {post.kind === 'user' && p.forked_from && <div className="replying">⑂ {p.forked_from.seq ? `#${p.forked_from.seq} ` : ''}“{p.forked_from.title}”에서 포크</div>}
@@ -260,7 +274,7 @@ function PostViewInner(props: Props) {
           <AsyncChoices post={post} running={task?.status === 'running'} pending={task?.pending_asks} queued={task?.queued} open={asyncOpen(task, post.id)} onError={props.onError} />
         )}
 
-        <Activity events={post.activity} expanded={expanded} onToggle={props.onToggle} />
+        <Activity events={post.activity} expanded={expanded} inThread={!!inThread} onToggle={props.onToggle} />
         {!!props.subagents?.length && <SubagentChips items={props.subagents} onOpen={props.onSubagent} />}
         {working && <div className="working"><span className="dots"><span /><span /><span /></span>작업 중…</div>}
       </div>
@@ -454,7 +468,13 @@ const STATE_LABEL: Record<string, string> = { account_changed:'계정 변경', c
 const modelSwitch = (d: { model?: ModelName | null; effort?: string | null }) =>
   `모델 → ${[d.model ? modelLabel(d.model) : null, d.effort ? `effort ${d.effort}` : null].filter(Boolean).join(' · ') || '엔진 기본'}`;
 
-function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded: boolean; onToggle: () => void }) {
+/** A line of a file on the shared server. Only a thread has the code view beside it. */
+function SharedPlace({ taskId, at, open }: { taskId: string; at: LineReference; open: boolean }) {
+  const place = `${at.path} · ${at.line}행`;
+  return open ? <button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={event => { event.stopPropagation(); openSharedCode(taskId, at); }}>{place}</button> : <>{place}</>;
+}
+
+function Activity({ events, expanded, inThread, onToggle }: { inThread: boolean; events: HubEvent[]; expanded: boolean; onToggle: () => void }) {
   const tools = events.filter((e) => e.kind === 'tool');
   const grants = new Map(events.filter(e=>(e.kind==='approval'||e.kind==='tool')&&(e.payload.whitelist||e.payload.mcpConsent)&&e.payload.toolUseId).map(e=>[e.payload.toolUseId,e.payload]));
   const results = new Map(events.filter((e) => e.kind === 'tool_result').map((e) => [e.payload.toolUseId, e]));
@@ -496,6 +516,7 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
                     <summary>{grants.has(e.payload.toolUseId)&&<span className="whitelist-mark" title={`${grants.get(e.payload.toolUseId)?.whitelist?'Whitelist 규칙':'MCP 연결 승인'}으로 허가됨 · 실행 성공 여부와 별개`} aria-label={grants.get(e.payload.toolUseId)?.whitelist?'Whitelist 허가됨':'MCP 연결 승인으로 허가됨'}>✓ </span>}<span className="tool mono">{e.payload.name}</span>
                       <span className="sum mono">{toolSummary(e.payload.name, e.payload.input)}{res?.payload.isError ? ' ✕' : ''}</span></summary>
                     {grants.has(e.payload.toolUseId)&&<ApprovalBasis payload={grants.get(e.payload.toolUseId)!}/>}
+                    {e.payload.shared?.reference && <SharedPlace taskId={e.task_id} at={e.payload.shared.reference} open={inThread} />}
                     <pre>{JSON.stringify(e.payload.input, null, 2)}</pre>
                     {res && <pre className="result">{res.payload.text}</pre>}
                     {(e.payload.clipped || res?.payload.clipped) && <p className="clip-note">피드에는 일부만 옵니다. 스레드에서 전체를 볼 수 있습니다.</p>}

@@ -1,4 +1,6 @@
 import { workspaceKey } from './workspace.ts';
+import type { ThreadVisibility } from '../../shared/collaboration.ts';
+import type { SharedChoice } from './sharedPlan.ts';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 /**
@@ -10,7 +12,10 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
  * Several windows on one device share the drafts: each writes only the keys it changed, and takes
  * the others' changes as they come (a draft sent in one window is gone from the rest too).
  */
-export interface Draft<T = unknown> { taskId?: string; value: T; at: number }
+export interface Draft<T = unknown> { taskId?: string; value: T; at: number; shared?: SharedStart }
+/** What was chosen beside a new shared thread's text: one record with the text, so neither outlives the other. */
+export interface SharedStart { audience?: Audience; /** Good only `for` that project or folder. Stored without the right to write. */ chosen?: { for: string; choice: SharedChoice } }
+export interface Audience { visibility: ThreadVisibility; users: string[] }
 
 const KEY = workspaceKey('agent-desk.drafts.v1');
 const MAX_AGE = 30 * 24 * 60 * 60_000;
@@ -24,7 +29,7 @@ export function subscribeDraftChanges(listener: () => void) {
   return () => { draftListeners.delete(listener); };
 }
 /** Per key, the boxes showing it, told when another window changes or drops it. */
-const keyListeners = new Map<string, Set<(value: unknown) => void>>();
+const keyListeners = new Map<string, Set<(value: unknown, shared?: SharedStart) => void>>();
 /** Keys this window changed since it last saved; only these are written. */
 const dirty = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -65,16 +70,19 @@ addEventListener('storage', (e) => {
   for (const k of keys) {
     if (dirty.has(k)) continue;
     const was = drafts.get(k), now = next.get(k);
-    if (JSON.stringify(was?.value) === JSON.stringify(now?.value)) continue;
+    if (same(was, now)) continue;
     if (now) drafts.set(k, now); else drafts.delete(k);
-    keyListeners.get(k)?.forEach((l) => l(now?.value));
+    keyListeners.get(k)?.forEach((l) => l(now?.value, now?.shared));
   }
   notify();
 });
 
+const same = (a?: Draft, b?: Draft) => JSON.stringify([a?.value, a?.shared]) === JSON.stringify([b?.value, b?.shared]);
+
 let snapshot = taskSet();
 function taskSet(): Set<string> {
-  return new Set([...drafts].filter(([k, d]) => (k.startsWith('reply:') || k.startsWith('images:reply:')) && d.taskId).map(([, d]) => d.taskId!));
+  const written = (d: Draft) => (d.value as { text?: unknown } | null)?.text !== '';
+  return new Set([...drafts].filter(([k, d]) => (k.startsWith('reply:') && written(d) || k.startsWith('images:reply:')) && d.taskId).map(([, d]) => d.taskId!));
 }
 /** Draft subscribers see every change; task subscribers only see changes to the task set. */
 function notify() {
@@ -94,6 +102,7 @@ function changed(...keys: string[]) {
 export function getDraft<T>(key: string): T | undefined {
   return drafts.get(key)?.value as T | undefined;
 }
+export const getDraftShared = (key: string) => drafts.get(key)?.shared;
 
 /** Pending recoveries remain discoverable after their original tab has closed. */
 export function draftsWithPrefix<T>(prefix: string): {key: string; value: T; at: number}[] {
@@ -103,14 +112,14 @@ export function draftsWithPrefix<T>(prefix: string): {key: string; value: T; at:
 }
 
 /** Stores the box's value, or drops the draft when `empty` (nothing worth keeping). */
-export function setDraft<T>(key: string, value: T, opts: { taskId?: string; empty: boolean }) {
+export function setDraft<T>(key: string, value: T, opts: { taskId?: string; empty: boolean; shared?: SharedStart }) {
   if (opts.empty) {
     if (!drafts.delete(key)) return;
   } else {
-    const was = drafts.get(key);
+    const was = drafts.get(key), next: Draft = { taskId: opts.taskId, value, at: Date.now(), ...(opts.shared && { shared: opts.shared }) };
     // Unchanged (e.g. a box taking another window's value): nothing to write back.
-    if (was && was.taskId === opts.taskId && JSON.stringify(was.value) === JSON.stringify(value)) return;
-    drafts.set(key, { taskId: opts.taskId, value, at: Date.now() });
+    if (was && was.taskId === opts.taskId && same(was, next)) return;
+    drafts.set(key, next);
   }
   changed(key);
 }
@@ -132,11 +141,11 @@ export function pruneDrafts(keep: (key: string, d: Draft) => boolean) {
  * Keeps an open box in step with its draft when another window changes or sends it: `apply` gets
  * the new value, or undefined when the draft is gone.
  */
-export function useDraftSync<T>(key: string, apply: (value: T | undefined) => void) {
+export function useDraftSync<T>(key: string, apply: (value: T | undefined, shared?: SharedStart) => void) {
   const fn = useRef(apply);
   fn.current = apply;
   useEffect(() => {
-    const l = (v: unknown) => fn.current(v as T | undefined);
+    const l = (v: unknown, shared?: SharedStart) => fn.current(v as T | undefined, shared);
     let set = keyListeners.get(key);
     if (!set) keyListeners.set(key, set = new Set());
     set.add(l);

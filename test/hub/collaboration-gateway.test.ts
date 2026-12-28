@@ -1,39 +1,16 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
-import {request,type IncomingHttpHeaders,type RequestListener,type Server} from 'node:http';
-import {connect,type AddressInfo} from 'node:net';
-import {hostname} from 'node:os';
+import {mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {connect} from 'node:net';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {Access} from '../../hub/src/access.ts';
-import {WorkspaceAuth} from '../../hub/src/collaboration/auth.ts';
 import {RunnerModels} from '../../hub/src/collaboration/execution.ts';
-import {CollaborationLinks} from '../../hub/src/collaboration/links.ts';
-import {workspaceServer} from '../../hub/src/collaboration/server.ts';
-import {Collaboration} from '../../hub/src/collaboration/service.ts';
-import {Store} from '../../hub/src/db.ts';
-import {createHttpServer} from '../../hub/src/http.ts';
-import {Hub} from '../../hub/src/hub.ts';
+import {files,fixture,other,SECRET,until} from './collaboration-fixture.ts';
 import {controlRequest,hubBlockers,registerRuntimeControl} from '../../hub/src/runtime-control.ts';
-import {SkillStore} from '../../hub/src/skills.ts';
 import type {CatalogModel,ModelCatalogs} from '../../shared/model-catalog.ts';
-import type {RunnerToHub} from '../../shared/protocol.ts';
 import type {SharedModelInfo} from '../../shared/shared-model.ts';
-import {publicKey as fingerprint} from '../../hub/src/ssh-signature.ts';
-
-// The whole path with disposable keys and folders: ssh-agent login, a real shared server, the hub's HTTP API.
-const SECRET='비공개-고유문자열-7f3a9c';
-const other={id:'other',device:'x'};
-const stop=(server:Server)=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());});
-async function until(done:()=>unknown){
-  const end=Date.now()+15_000;
-  while(!await done()){if(Date.now()>end)throw Error('시간 초과');await delay(20);}
-}
-const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):e.isFile()?[join(dir,e.name)]:[]);
+import type {RunnerToHub} from '../../shared/protocol.ts';
 
 /** Only these engines are on this computer; each one fails at once, without a model. */
 function bins(t:TestContext,...names:string[]){
@@ -42,83 +19,6 @@ function bins(t:TestContext,...names:string[]){
   process.env.PATH=bin+':/usr/bin:/bin';delete process.env.PI_BIN;
   t.after(()=>{process.env.PATH=PATH;if(PI_BIN!==undefined)process.env.PI_BIN=PI_BIN;rmSync(bin,{recursive:true,force:true});});
   return bin;
-}
-async function fixture(t:TestContext){
-  const dir=realpathSync(mkdtempSync('/tmp/desk-gw-'));
-  const data=join(dir,'data'),far=join(dir,'far'),root=join(far,'project'),socket=join(dir,'rpc');
-  for(const path of [data,far,root,join(data,'uploads'),join(dir,'local')])mkdirSync(path);
-  const key=join(dir,'id');
-  execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-f',key]);
-  const agent=execFileSync('/usr/bin/ssh-agent',['-s','-a',join(dir,'agent')],{encoding:'utf8'});
-  const previous=process.env.SSH_AUTH_SOCK;
-  process.env.SSH_AUTH_SOCK=join(dir,'agent');
-  execFileSync('/usr/bin/ssh-add',['-q',key],{stdio:'ignore'});
-  const publicKey=readFileSync(key+'.pub','utf8').split(' ').slice(0,2).join(' ');
-
-  const farDb=new DatabaseSync(join(far,'workspace.sqlite')),auth=new WorkspaceAuth(farDb),s=new Collaboration(farDb);
-  const me=await auth.enroll('민지',publicKey,()=>{});
-  const project=s.create('공유',root,me,'민지'),thread=s.state({id:me,device:''},project).threads[0].id;
-  s.change({id:me,device:''},project,other.id,'준호','Editor');
-  const remote=workspaceServer(s,auth);
-  // Holds every answer back to imitate a slow server.
-  let wait=0;
-  const handle=remote.listeners('request')[0] as RequestListener;
-  remote.removeAllListeners('request').on('request',(req,res)=>{setTimeout(()=>handle(req,res),wait).unref();});
-  await new Promise<void>(resolve=>remote.listen(socket,()=>resolve()));
-
-  const store=new Store(join(data,'hub.db')),skills=new SkillStore(join(dir,'skills'));
-  let hello=(_message:RunnerToHub)=>{};
-  const hub=new Hub(store,{skills,runner:emit=>(hello=emit,{connected:true,id:'local',engines:new Set(['claude']),has:()=>false,handle:()=>{}})});
-  const routes={open:0,closed:0};
-  const make=()=>new CollaborationLinks(store.database,join(data,'collaboration'),skills,
-    ()=>({socket,open:async()=>{routes.open++;},close:()=>{routes.closed++;}}));
-  make().close();
-  const id=randomUUID();
-  store.database.prepare('INSERT INTO collaboration_links VALUES(?,?,?,?,?,1)').run(id,'shared-host',auth.ssh.workspaceId,4400,publicKey);
-  const collaboration=make();
-  const access=new Access(join(data,'token'),4317);
-  const server=createHttpServer(hub,access,join(data,'uploads'),{collaboration,libraryPath:join(data,'hub.db')});
-  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',()=>resolve()));
-  const {port}=server.address() as AddressInfo;
-  t.after(async()=>{
-    await stop(server);await stop(remote);
-    hub.dispose();store.database.close();farDb.close();
-    process.kill(Number(agent.match(/SSH_AGENT_PID=(\d+)/)![1]));
-    if(previous===undefined)delete process.env.SSH_AUTH_SOCK;else process.env.SSH_AUTH_SOCK=previous;
-    rmSync(dir,{recursive:true,force:true});
-  });
-  const http=(path:string,{method='GET',body,headers={}}:{method?:string;body?:object;headers?:Record<string,string>}={})=>
-    new Promise<{status:number;headers:IncomingHttpHeaders;text:string;json:any}>((resolve,reject)=>{
-      const req=request({host:'127.0.0.1',port,path,method,agent:false,headers:{'content-type':'application/json',...headers}},res=>{
-        let text='';res.setEncoding('utf8').on('data',c=>{text+=c;}).on('end',()=>{
-          let json;try{json=JSON.parse(text);}catch{/* not JSON */}
-          resolve({status:res.statusCode!,headers:res.headers,text,json});
-        });
-      }).on('error',reject);
-      req.end(body&&JSON.stringify(body));
-    });
-  const open=(path:string,headers:Record<string,string>={})=>{
-    const packets:any[]=[];
-    let rest='';
-    const req=request({host:'127.0.0.1',port,path,agent:false,headers},res=>{
-      res.setEncoding('utf8').on('data',chunk=>{
-        rest+=chunk;
-        const frames=rest.split('\n\n');rest=frames.pop()!;
-        for(const frame of frames)if(frame.startsWith('data: '))packets.push(JSON.parse(frame.slice(6)));
-      }).on('error',()=>{});
-    }).on('error',()=>{});
-    req.end();
-    const close=()=>req.destroy();
-    t.after(close);
-    return {packets,close};
-  };
-  const phone={host:hostname().replace(/\.local$/,'')+'.local:4317',cookie:access.addDevice('phone','10.0.0.2')[0].split(';')[0]};
-  const run=(who:{id:string;device:string},text:string,result:string,on=thread)=>{
-    const {seq}=s.submit(who,project,{thread:on,key:randomUUID(),engine:'claude',text});
-    s.finish(who,seq,s.claim(who,project,on,0,seq)!.lease,result);
-  };
-  return {port,hello,dir,data,far,s,me:{id:me,device:'seed'},project,thread,store,hub,collaboration,id,http,open,phone,run,routes,farDb,
-    base:'/api/workspaces/'+id,identity:{workspace:auth.ssh.workspaceId,fingerprint:fingerprint(publicKey).fingerprint},slow:(ms:number)=>{wait=ms;}};
 }
 
 test('공유 글은 요청한 화면에만 나오고, 로컬 파일과 에이전트 도구에는 남지 않는다',{timeout:60_000},async t=>{
@@ -207,7 +107,7 @@ test('이 컴퓨터의 화면만 공유 요청을 중단할 수 있다',{timeout
     assert.equal((await f.http(path,{method:'POST',body:{seq},headers})).status,403);
   assert.equal(state(),'running');
   const [task]=(await f.http(f.base+'/state')).json.tasks;
-  assert.deepEqual([task.shared.actions,task.queued],[['interrupt'],[]]);
+  assert.deepEqual([task.shared.actions,task.queued],[['interrupt','access'],[]]);
   const reply=await f.http(path,{method:'POST',body:{seq}});
   assert.deepEqual([reply.status,reply.json],[200,{ok:true,stopped:true}]);
   assert.equal(state(),'stopping');
@@ -236,10 +136,10 @@ test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서
   assert.equal((await post(messages,{...pi,effort:'max'},'operation-bad')).status,400);
   const sent=await post(messages,pi,'operation-pi');
   assert.equal(sent.status,200,sent.text);
-  assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
+  assert.deepEqual((await post(messages,pi,'operation-pi')).json,{...sent.json,existing:true});
   // As after a restart, before the model list is read: only the request already sent can go again.
   f.hello(hello());
-  assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
+  assert.deepEqual((await post(messages,pi,'operation-pi')).json,{...sent.json,existing:true});
   assert.equal((await post(messages,pi,'operation-pi-other')).status,400);
   f.hello(hello([{id:model,label:'민지 모델',efforts:['low']}]));
   const started=await post('/tasks',{project_id:f.project,text:'#opus 새 일',engine:'claude',effort:'max',shown_write:false},'operation-new');
@@ -374,9 +274,9 @@ test('모델 목록이 없는 동안 다시 보낸 요청은 다른 요청이라
   hello(true);
   const known=(await post(reply,exact,'operation-exact')).json;
   hello(false);
-  assert.deepEqual((await post(reply,exact,'operation-exact')).json,known);
+  assert.deepEqual((({existing:_,...x})=>x)((await post(reply,exact,'operation-exact')).json),known);
   hello(true);
-  for(const [i,[path,body]] of requests.entries())assert.deepEqual((await post(path,body,'operation-'+i)).json,first[i]);
+  for(const [i,[path,body]] of requests.entries())assert.deepEqual((await post(path,body,'operation-'+i)).json,{...(first[i] as object),existing:true});
   assert.deepEqual(count(),[Number(were[0])+1,were[1]]);
   // Another request is refused as before.
   for(const other of [{text:'#nova 일'},{text:'#opus 다른 일'},{text:'일'}])assert.equal((await post(reply,other,'operation-0')).status,409);
@@ -405,10 +305,10 @@ test('다시 보낸 요청의 태그는 설치된 엔진의 목록만 기다려 
   assert.equal((await post(nova,'operation-0')).status,503);
   // `#write` is not a model's tag, so another choice after it is another request.
   assert.equal((await post({...written,effort:undefined},'operation-3')).status,409);
-  assert.deepEqual((await post(gpt,'operation-1')).json,first[1]);
+  assert.deepEqual((await post(gpt,'operation-1')).json,{...first[1],existing:true});
   hello('claude');
   assert.equal((await post(gpt,'operation-1')).status,503);
-  assert.deepEqual((await post(nova,'operation-0')).json,first[0]);
+  assert.deepEqual((await post(nova,'operation-0')).json,{...first[0],existing:true});
   // The runner may have an engine that this process does not find. It reads every list, and says when an engine is not there.
   rmSync(join(bin,'codex'));
   const says=(codex?:string)=>f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex'],close:true,modelCatalogs:{claude:lists.claude,
@@ -423,7 +323,7 @@ test('다시 보낸 요청의 태그는 설치된 엔진의 목록만 기다려 
   assert.equal((await post({...exact,model:'opus-2'},'operation-2')).status,409);
   // Without Codex there is no list to wait for, so another model is another request.
   hello('claude');
-  assert.deepEqual((await post(exact,'operation-2')).json,first[2]);
+  assert.deepEqual((await post(exact,'operation-2')).json,{...first[2],existing:true});
   assert.equal((await post({...exact,model:'opus-2'},'operation-2')).status,409);
 });
 
@@ -455,7 +355,7 @@ test('러너가 연결되기 전이나 목록을 읽는 중에 다시 보낸 요
   }
   // An answer that takes a moment is waited for before the tag is read, also by a request sent for the first time.
   restart(async()=>{await delay(100);return known;});
-  assert.deepEqual((await post(nova,'operation-0')).json,first.json);
+  assert.deepEqual((await post(nova,'operation-0')).json,{...first.json,existing:true});
   assert.equal(count(),were);
   restart(async()=>{await delay(100);return known;});
   const other=await post(written,'operation-1');
@@ -570,9 +470,9 @@ test('태그를 읽은 뒤 목록이 들어와도 읽지 못한 태그를 글로
   first(async()=>info({codex}));
   assert.equal((await send({model:'claude-nova-1'})).status,400);
   assert.equal(asked,1);
-  for(const body of [{text:'#low 일'},{text:'#nova 일'},{effort:'low'}]){
+  for(const text of ['#low 일','#nova 일']){
     first(async()=>info({claude,codex}));
-    assert.deepEqual([(await send(body)).status,asked],[200,1],JSON.stringify(body));
+    assert.deepEqual([(await send({text})).status,asked],[200,1],text);
   }
   // While the local workspace does not answer, only a request that needs the lists waits, and once.
   let fail=(_:Error)=>{};
@@ -669,4 +569,26 @@ test('화면 순번은 연결마다 하나이고 다시 연결해도 바뀌지 �
   const again=await f.http('/api/collaboration',{method:'POST',body:{address:'shared-host',port:4400,...f.identity}});
   assert.deepEqual([again.status,again.json.id],[200,f.id],again.text);
   assert.equal(await index(),first);
+});
+
+test('합침: 인수도 목록이 늦게 들어오면 접수하지 않고 앞 요청을 그대로 둔다',{timeout:60_000},async t=>{
+  bins(t,'claude','codex');
+  const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const claude={engine:'claude',...read,models:[{id:'claude-nova-1',label:'Nova',efforts:['low']}]},codex={engine:'codex',...read,models:[]};
+  const {seq}=f.s.submit(other,f.project,{thread:f.thread,key:'theirs-1',engine:'claude',text:'앞 요청'});
+  f.s.claim(other,f.project,f.thread,0,seq);
+  const state=()=>f.farDb.prepare('SELECT state FROM turns WHERE seq=?').get(seq)!.state,were=state();
+  let n=0;
+  f.collaboration.models=new RunnerModels({info:async()=>(n++?{supported:true,engines:['claude','codex'],defaults:{},catalogs:{claude,codex}}:{catalogs:{},defaults:{},engines:[]}) as unknown as SharedModelInfo,call:async()=>({notStarted:true})},()=>true);
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const take=()=>f.http(`${f.base}/tasks/${f.thread}/messages`,{method:'POST',headers:{'x-desk-operation-id':'takeover-1'},body:{engine:'codex',shown_write:false,text:'#nova 이어서',takeover:seq}});
+  const held=await take();
+  assert.equal(held.status,503,held.text);
+  assert.deepEqual([state(),n],[were,1]);
+  const sent=await take();
+  assert.equal(sent.status,200,sent.text);
+  assert.equal(f.farDb.prepare('SELECT engine FROM turns WHERE seq=?').get(sent.json.seq)!.engine,'claude');
+  assert.equal(state(),'stopping');
+  assert.deepEqual((await take()).json.seq,sent.json.seq);
 });

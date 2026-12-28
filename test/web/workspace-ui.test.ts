@@ -30,6 +30,9 @@ import * as format from '../../web/src/format.ts';
 import * as scheduledReply from '../../shared/scheduled-reply.ts';
 import * as runnerUsage from '../../shared/runner-usage.ts';
 import * as questionInput from '../../shared/question-input.ts';
+import * as sharedPlan from '../../web/src/sharedPlan.ts';
+import * as sharedProjects from '../../web/src/sharedProjects.ts';
+import * as sharedTarget from '../../web/src/sharedTarget.ts';
 import * as searchQuery from '../../shared/search-query.ts';
 
 // Execute the real browser modules with deterministic hooks and browser boundaries.
@@ -38,7 +41,7 @@ function load(file: string, imports: Record<string, unknown>, globals: Record<st
   if (file === 'ThreadUsage.tsx') globals = {document:{body:{}},...globals};
   imports = {'./editorHeight.ts':{useEditorHeight:()=>({remember:false,rows:{}}),saveEditorHeight(){},trackEditorHeight(){return ()=>{};}},'react-dom':{createPortal:(node:unknown)=>node},'./composeSubmit.ts':composeSubmit,'./booleanSetting.ts':{useEnterSends:()=>false,useThreadAutoScroll:()=>true,useMarkdownAssist:()=>true},...imports};
   const source = readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8') + extra;
-  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./draftRetention.ts':draftRetention,'./Workspaces.tsx':{useSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
+  imports={ './pathCompletion.ts':{pathToken:()=>null,usePathCompletion:()=>null}, './modelCatalogs.ts':{useModelCatalogs:()=>({runners:[],loading:false,error:'',refresh(){}})},'../../shared/model-catalog.ts':modelCatalog,'../../shared/search-query.ts':searchQuery,'../../shared/scheduled-reply.ts':scheduledReply,'./sourceStream.ts':{openSourceStream:()=>new (globals.EventSource as any)()},'./answerComposer.tsx':{useAnswerTarget:()=>undefined,AnswerDestination:()=>null},'./federation.ts':federation,'./sharedProjects.ts':sharedProjects,'./draftRetention.ts':draftRetention,'./sharedPlan.ts':sharedPlan,'./sharedTarget.ts':sharedTarget,'./sharedEngines.ts':{sharedModelTags:()=>({})},'./SharedOptions.tsx':{SharedRefusal:()=>null},'./SharedStart.tsx':{storedStart(){},mergeStart(){},useSharedStart:()=>({busy:false,edited(){}})},'./Workspaces.tsx':{useSources:()=>[],useAllSources:()=>[]},'./noteEvents.ts':noteEvents,'./NotePreview.tsx':{NotePreview:()=>null},'./subagents.tsx':{reportSubagent(){},SubagentChips:()=>null},'./layout.ts':layout,'./threadUsage.ts':threadUsage,'../../shared/runner-usage.ts':runnerUsage,...imports};
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;
@@ -662,7 +665,7 @@ test('native file drops remain local and explain why shared runner paths must be
       requestAnimationFrame: (fn: () => void) => fn(),
     });
     const ref = { current: input };
-    const render = () => h.render(() => files.useFileDrop(ref, '', (value: string) => { inserted = value; }, !!id));
+    const render = () => h.render(() => files.useFileDrop(ref, '', (value: string) => { inserted = value; }, !!id && files.REMOTE_FILES));
     render(); events['desk-drop']({ detail: { paths: ['/local/report.txt'] } });
     const result = render();
     if (id) { assert.equal(inserted, ''); assert.match(result.error, /공유 러너에 먼저 옮긴 뒤 원격 경로/); }
@@ -713,7 +716,7 @@ test('web drops prefer an address, fall back to a file, and explain unavailable 
       requestAnimationFrame: (fn: () => void) => fn(),
     });
     const ref = { current: input };
-    const render = () => h.render(() => files.useFileDrop(ref, '', (value: string) => { inserted = value; }, remote));
+    const render = () => h.render(() => files.useFileDrop(ref, '', (value: string) => { inserted = value; }, remote && files.REMOTE_FILES));
     const drop = render();
     assert.equal(drop.fromWeb('# Source\nfile:///local/photo.png\nhttps://example.invalid/photo.jpg', null, [photo]), true);
     assert.equal(inserted, 'https://example.invalid/photo.jpg ');
@@ -757,7 +760,7 @@ for (const pending of [false, true]) {
       const module = load('Compose.tsx', {
         react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react': {},
         '../../shared/compose.ts': compose, './api.ts': { api: { compose: () => response } }, './workspace.ts': { SharedPending },
-        './drafts.ts': { getDraft: (key:string) => key==='drawer'?draft:undefined, setDraft: (key: string, value: string, options: { empty: boolean }) => { if(key==='drawer')draft = options.empty ? undefined : value; }, useDraftSync() {} },
+        './drafts.ts': { getDraftShared(){},getDraft: (key:string) => key==='drawer'?draft:undefined, setDraft: (key: string, value: string, options: { empty: boolean }) => { if(key==='drawer')draft = options.empty ? undefined : value; }, useDraftSync() {} },
         './files.ts': {}, './projects.ts': { rankProjects: () => [] }, './skills.ts': { useSkills: () => [] },
         './settings.ts': { useSettings: () => ({ claude: {}, codex: {}, agy: {} }) }, './Modal.tsx': {}, './queuedShortcut.ts': {},
       });
@@ -782,9 +785,9 @@ test('a new shared project draft keeps its execution target after closing and re
    const h=hooks();const jsx=(type:any,props:any)=>({type,props});
    const module=load('Compose.tsx',{
      react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
-     './Workspaces.tsx':{useSources:()=>sources},
+     './Workspaces.tsx':{useAllSources:()=>sources},
      './api.ts':{api:{compose:async(text:string,source:string)=>{sent.push({text,source});return{id:'new'};}}},'./workspace.ts':{},
-     './drafts.ts':{getDraft:(key:string)=>saved.get(key),setDraft:(key:string,value:string,opts:{empty:boolean})=>{if(opts.empty)saved.delete(key);else saved.set(key,value);},useDraftSync(){}},
+     './drafts.ts':{getDraftShared(){},getDraft:(key:string)=>saved.get(key),setDraft:(key:string,value:string,opts:{empty:boolean})=>{if(opts.empty)saved.delete(key);else saved.set(key,value);},useDraftSync(){}},
      './files.ts':{},'./projects.ts':{rankProjects:()=>[]},'./skills.ts':{useSkills:()=>[]},'./settings.ts':{useSettings:()=>({claude:{},codex:{},agy:{}})},'./Modal.tsx':{},'./queuedShortcut.ts':{},
    });
    return {h,render:()=>h.render(()=>module.ComposeDrawer({projects:[],tasks:[],inputRef:{current:null},onClose(){},onSent(){}}))};
@@ -2090,7 +2093,7 @@ test('new-work drawer previews and submits fresh work while preserving explicit 
  const module=load('Compose.tsx',{
   react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
   './api.ts':{api:{compose:async(...args:any[])=>{sent.push(args);return{id:'new'};}}},'./workspace.ts':{},
-  './drafts.ts':{getDraft:(key:string)=>key==='drawer'?draft:undefined,setDraft:(key:string,value:string)=>{if(key==='drawer')draft=value;},useDraftSync(){}},
+  './drafts.ts':{getDraftShared(){},getDraft:(key:string)=>key==='drawer'?draft:undefined,setDraft:(key:string,value:string)=>{if(key==='drawer')draft=value;},useDraftSync(){}},
   './files.ts':{},'./projects.ts':{rankProjects:()=>[]},'./skills.ts':{useSkills:()=>[]},'./settings.ts':{useSettings:()=>settings},'./Modal.tsx':{},'./queuedShortcut.ts':{},
  },{},'\nexport {interpretNew};');
  const preview=(text:string)=>module.interpretNew(text,projects,tasks,[],settings,[]);

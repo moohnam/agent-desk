@@ -137,14 +137,17 @@ export interface SharedEventInfo extends ModelChoice {
   seq:number;
   /** Its present name is in the project's `members`; someone missing there has left. */
   author:string;
+  /** It is my own request. */
+  mine?:true;
   engine?:CollaborationEngine;
   write?:boolean;
+  /** The line a request is about, or where a change was made. */
   reference?:LineReference;
   /** Written before the server kept times; `ts` is only a sort position. */
   time_unknown?:boolean;
 }
-/** `interrupt`, `cancel`: my requests only. `interrupt_other`: an owner, naming whose request it is. */
-export type SharedAction='interrupt'|'cancel'|'interrupt_other';
+/** `interrupt`, `cancel`: my requests only. `interrupt_other`: an owner, naming whose request it is. `takeover`: another's running request. `access`: who can read the thread. */
+export type SharedAction='interrupt'|'cancel'|'interrupt_other'|'takeover'|'access';
 /** What an approval card shows of an edit or command of mine on the shared server. */
 export interface SharedApprovalInput {
   /** Set for a command, whole. */
@@ -153,6 +156,8 @@ export interface SharedApprovalInput {
   file_path?:string;
   diff?:string;
   content?:string;
+  /** The file does not exist yet; its `diff` says nothing when it starts out empty. */
+  created?:true;
   shared:{seq:number;server:string};
 }
 /** A request to a shared thread. The hub reads `text` with `readSharedRequest`, as the page did to show it. */
@@ -162,9 +167,24 @@ export interface SharedMessageInput extends ModelChoice {
   /** The choice beside the send button, and the `write_epoch` it was made in. */
   write?:boolean;
   write_epoch?:number;
+  /** Another's running request to stop and take over with this one. */
+  takeover?:number;
+  /** The line of a project file it is about. */
+  reference?:LineReference;
 }
+/** The first request of a new thread in a folder of the server. Its project, made if there is none, is open to its members. */
+export interface SharedFolderInput extends Omit<SharedMessageInput,'takeover'|'reference'> {
+  /** Below the home of the account that runs the server: `~/…`. */
+  path:string;
+  /** What this hub calls the project. */
+  alias?:string;
+}
+/** The page then lets the picked line go and shows the file again. */
+export const LINE_CHANGED='대상 파일과 줄을 다시 확인하세요';
+/** The server has another request with this ID: the earlier one did arrive. */
+export const EARLIER_ACCEPTED='앞 요청은 이미 접수됐습니다. 이 글을 새 요청으로 보낼까요?';
 /** The first request of a new thread; every member can read it unless `visibility` says otherwise. */
-export interface SharedThreadInput extends SharedMessageInput {
+export interface SharedThreadInput extends Omit<SharedMessageInput,'takeover'|'reference'> {
   project_id:string;
   visibility?:ThreadVisibility;
   users?:string[];
@@ -175,15 +195,18 @@ export interface SharedProjectInfo {
   /** A remembered choice to write is only good for the epoch it was made in. */
   write_epoch:number;
   me:string;
-  members:SharedPerson[];
+  members:ProjectMember[];
 }
 /** What a shared thread adds to a desk task; people are member IDs of its project. Pages offer only what `actions` lists. */
 export interface SharedTaskInfo {
-  access?:Pick<ThreadAccess,'visibility'|'users'|'creator'>;
+  access?:ThreadAccess;
   /** Requests running or waiting, in the order they run. */
-  requests:Pick<SharedTurn,'seq'|'author'|'engine'|'model'|'effort'|'write'|'state'>[];
+  requests:Pick<SharedTurn,'seq'|'author'|'engine'|'model'|'effort'|'write'|'state'|'reference'>[];
   actions:SharedAction[];
-  /** Its records could not be read; they are tried again. */
+  /**
+   * Its records could not be read, or not yet: the thread is listed without them, and they are tried again.
+   * When this turns false they are there, though no event announces them: a page reads the thread and its columns again.
+   */
   failed:boolean;
   /** Why my last request failed on this computer. Members see only that it failed. */
   problem?:string;

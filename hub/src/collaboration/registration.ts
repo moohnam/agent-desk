@@ -55,8 +55,10 @@ export function startProject(service:Collaboration,config:Registration|undefined
   return atomic(db,()=>{
     const existing=db.prepare('SELECT id,name FROM projects WHERE root=?').get(dir);
     const name=existing?String(existing.name):field(basename(dir));
+    // The same answer for both, so it does not tell that others have a project there.
+    if(existing?!service.projects(actor).some(p=>p.id===existing.id):actor.id!==config.admin)
+      throw new HttpError(403,'이 폴더에서는 시작할 수 없습니다. 이미 있는 프로젝트이면 멤버여야 하고, 새 폴더는 서버 관리자만 등록할 수 있습니다');
     const id=existing?String(existing.id):registerProject(service,config,actor.id,{name,path,create:false});
-    service.member(id,actor.id);
     if(existing){
       try{projectRoot(dir);}catch{throw new HttpError(400,'프로젝트 경로와 접근 권한을 확인하세요');}
     }
@@ -66,7 +68,8 @@ export function startProject(service:Collaboration,config:Registration|undefined
     const thread=prior?String(prior.thread):existing?service.fork(actor,id,'새 대화'):
       String(db.prepare('SELECT id FROM threads WHERE project=?').get(id)!.id);
     const sent=service.submit(actor,id,{thread,key,engine,text,model,effort});
-    // The sender compares these: an earlier server ignores them.
-    return {id,name,thread,model:sent.model,effort:sent.effort};
+    // The sender compares the model and effort: an earlier server ignores them. Sent again, it may be a request
+    // that is already here, or that was cancelled since.
+    return {id,name,thread,model:sent.model,effort:sent.effort,seq:sent.seq,state:sent.state,...('existing' in sent&&{existing:true})};
   });
 }

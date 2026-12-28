@@ -25,7 +25,7 @@ test('remote message targets resolve workspace UUIDs to current connection indic
   const fetch = globalThis.fetch, calls: string[] = [];
   globalThis.fetch = async input => {
     const path = String(input);
-    if (path === '/api/workspaces') return Response.json([
+    if (path.startsWith('/api/workspaces?')) return Response.json([
       { id: 'current-a', workspace_id: 'stable-a', view_index: 7, name: 'a', url: '', pending: 0 },
       { id: 'current-b', workspace_id: 'stable-b', view_index: 9, name: 'b', url: '', pending: 0 },
     ]);

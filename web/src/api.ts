@@ -1,3 +1,4 @@
+import type { SharedFolderInput, SharedMessageInput, SharedThreadInput } from '../../shared/collaboration.ts';
 import { validateRule, permissionRulesContainInput, type PermissionView } from '../../shared/permissions.ts';
 import type { FileApp, FileAppList, FileOpenOptions } from '../../shared/file-open.ts';
 import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
@@ -6,7 +7,7 @@ import type { AccessView, ChannelMessageInput, MessageReceipt, NoteContext, Suba
 import type { UpdateView } from '../../shared/update.ts';
 import type { Channel, ChannelEntryPage, ChannelInput, ChannelTokenReceipt, DeskState, EngineUsage, HubEvent, HubMessage, Project, Settings, Skill, TaskView } from './types.ts';
 import { workspaceId, SharedPending } from './workspace.ts';
-import { composeSource, compareEvents, discoverSources, eventSourceIndex, getSources, mapEvent, mapState, mapSubagent, mapTask, nativeEventId, scopeId, sourceBase, sourceConnected, sourceFilter, sourceIndex, splitId } from './federation.ts';
+import { composeSource, compareEvents, discoverSources, endedSources, eventSourceIndex, getSources, mapEvent, mapState, mapSubagent, mapTask, nativeEventId, readable, scopeId, type Source, sourceBase, sourceConnected, sourceFilter, sourceIndex, splitId } from './federation.ts';
 import { noteRevision, onNoteChange, reportNoteChange } from './noteEvents.ts';
 
 const noteWrites = new Set<number>();
@@ -22,11 +23,16 @@ export const workspaceOperationId = () => Array.from(crypto.getRandomValues(new 
 
 export class CodeSendRejected extends Error {}
 
+/** `state`: only for a request sent again that was cancelled since. */
+export interface SharedReceipt { task_id: string; seq: number; state?: 'cancelled'; notice?: string; /** The server already had this request. */ existing?: true }
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** An earlier try of the same request got no answer, so it may have arrived. */
+  readonly retried: boolean;
+  constructor(status: number, message: string, retried = false) {
     super(message);
     this.status = status;
+    this.retried = retried;
   }
 }
 
@@ -96,13 +102,14 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     return { res, data };
   };
   const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
-  const { res, data } = await send().catch(e=>{if(requestId&&!account&&!signal?.aborted&&!(e instanceof RequestTimeout))return send();throw e;});
+  let retried = false;
+  const { res, data } = await send().catch(e=>{if(requestId&&!account&&!signal?.aborted&&!(e instanceof RequestTimeout)){retried=true;return send();}throw e;});
   if (!res.ok) {
     if (route === '/compose/new' && ((res.status === 404 && (typeof data.error !== 'string' || data.error.startsWith('no route') || data.error === '공유 작업공간에서 지원하지 않는 요청입니다')) || (res.status === 400 && data.error === '잘못된 공유 작업 명령입니다')))
       throw new ApiError(res.status, '새 작업을 보내려면 허브와 대상 러너를 업데이트해 주세요. 입력은 전송하지 않았습니다.');
     if (codeReview && res.status >= 400 && res.status < 500 && ![408,425,429].includes(res.status) && typeof data.error === 'string')
       throw new CodeSendRejected(data.error);
-    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`);
+    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`, retried);
   }
   if ((method === 'GET' || method === 'PUT') && /^\/tasks\/[^/]+\/permission-rules$/.test(route) && data?.shared_pending !== true)
     return permissionView(data, decodeURIComponent(url.pathname.split('/')[2])) as T;
@@ -111,7 +118,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     return mapTask(source,sourceIndex(source),data) as T;
   if(!source)return data as T;
   const index=sourceIndex(source);
-  if(route==='/compose'||route==='/compose/new'||route==='/tasks'&&method==='POST'||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
+  if(route==='/compose'||route==='/compose/new'||route==='/tasks'&&method==='POST'&&!data.task_id||method==='PATCH'&&/^\/tasks\/[^/]+$/.test(route))return mapTask(source,index,data) as T;
   if(route==='/projects'&&method==='POST'||method==='PATCH'&&/^\/projects\/[^/]+$/.test(route))return {...data,id:scopeId(source,data.id)} as T;
   if(method==='PATCH'&&/^\/tasks\/[^/]+\/notes\/\d+$/.test(route))return mapEvent(source,index,data) as T;
   if(route.endsWith('/events') || /^\/tasks\/[^/]+\/subagents\/history$/.test(route)) {
@@ -141,15 +148,17 @@ function applyMessage(s:DeskState,m:HubMessage) {
   if(m.type==='task')s.tasks=[...s.tasks.filter(t=>t.id!==m.task.id),m.task];
   if(m.type==='approval')s.approvals=[...s.approvals.filter(a=>a.id!==m.approval.id),...(m.approval.status==='pending'?[m.approval]:[])];
   if(m.type==='question')s.questions=[...s.questions.filter(q=>q.id!==m.question.id),...(m.question.status==='pending'?[m.question]:[])];
-  if(m.type==='removed'){
+  if(m.type==='removed'||m.type==='access_revoked'){
     s.tasks=s.tasks.filter(t=>!m.taskIds.includes(t.id));s.projects=s.projects.filter(p=>!m.projectIds.includes(p.id));
     s.approvals=s.approvals.filter(a=>!m.taskIds.includes(a.task_id));s.questions=s.questions.filter(q=>!m.taskIds.includes(q.task_id));
   }
 }
 function remember(source:string,m:HubMessage) {
-  if(!['project','task','approval','question','removed'].includes(m.type))return;
+  if(!['project','task','approval','question','removed','access_revoked'].includes(m.type))return;
   if(m.type==='project')projects=[...projects.filter(p=>p.id!==m.project.id),m.project];
   const s=snapshots.get(source);if(s)applyMessage(s,m);
+  // Unlike a deleted project, one whose access ended may come back.
+  if(m.type==='access_revoked')projects=projects.filter(p=>!m.projectIds.includes(p.id));
   if(m.type==='removed'){
     for(const id of m.projectIds)removedProjects.add(id);
     projects=projects.filter(p=>!removedProjects.has(p.id));
@@ -160,7 +169,7 @@ let projects:Project[]=[];
 /** Publish each workspace as it arrives; pending/offline workspaces retain their last snapshot. */
 async function state(onProgress?: (value: DeskState) => void, scope?: string): Promise<DeskState> {
   if (scope === undefined) await discoverSources();
-  const sources = [{ id: '', view_index: 0 }, ...getSources()].filter(source => scope === undefined || source.id === scope);
+  const sources: Pick<Source,'id'|'view_index'|'shared'|'connected'>[] = [{ id: '', view_index: 0 }, ...getSources()].filter(source => scope === undefined || source.id === scope);
   const available = new Set<string>();
   const unavailable = new Set<string>();
   const values = new Map(sources.flatMap(source => {
@@ -171,7 +180,8 @@ async function state(onProgress?: (value: DeskState) => void, scope?: string): P
   const combined = (): DeskState => {
     const local = values.get('') ?? { projects: [], tasks: [], approvals: [], questions: [], channels: [], runner: { connected: false } };
     const current = sources.filter(source => !source.id || getSources().some(s => s.id === source.id));
-    const all = current.flatMap(source => values.get(source.id) ?? []);
+    // A read from before the server refused this member shows nothing any more.
+    const all = current.flatMap(source => !endedSources().has(source.id) ? values.get(source.id) ?? [] : []);
     const fetchedProjects = all.flatMap(s => s.projects).filter(p => !removedProjects.has(p.id));
     projects = scope === undefined ? fetchedProjects
       : [...projects.filter(p => splitId(p.id)[0] !== scope), ...fetchedProjects];
@@ -185,22 +195,25 @@ async function state(onProgress?: (value: DeskState) => void, scope?: string): P
     if (!active) refreshing.set(source.id, active = new Set());
     active.add(updates);
     try {
+      if (scope === undefined && !readable(source) && source.shared?.state !== 'denied') throw new LocalUnavailable();
       let response: Response;
       try { response = await fetch(sourceBase(source.id) + '/state'); }
       catch { throw new LocalUnavailable(); }
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
+      const refused = !!source.shared && response.status === 403;
+      if (!response.ok && !refused) {
         if (!source.id && response.status < 500) { failed = true; throw new Error(data.error ?? `HTTP ${response.status}`); }
         throw new LocalUnavailable();
       }
-      const value = source.id ? mapState(source.id, source.view_index, data) : data as DeskState;
+      // The server refused this member: nothing it showed before may stay.
+      const value = refused ? { projects: [], tasks: [], approvals: [], questions: [], runner: { connected: false } } : source.id ? mapState(source.id, source.view_index, data) : data as DeskState;
       for (const update of updates) applyMessage(value, update);
       values.set(source.id, value); snapshots.set(source.id, value); available.add(source.id);
-      if (source.id) sourceConnected(source.id, true);
+      if (source.id && !source.shared) sourceConnected(source.id, true);
     } catch (error) {
       if (failed) throw error;
       unavailable.add(source.id);
-      if (source.id) sourceConnected(source.id, false);
+      if (source.id && !source.shared) sourceConnected(source.id, false);
       const held = snapshots.get(source.id);
       if (held) values.set(source.id, { ...held, runner: { connected: false }, tasks: held.tasks.map(t => ({ ...t, runner_connected: false })) });
     } finally {
@@ -216,7 +229,7 @@ export interface FeedPage { events: HubEvent[]; complete: boolean; incompleteSou
 async function feeds(limit:number,before:HubEvent|undefined,q:FeedQuery,signal?:AbortSignal,onProgress?: (page: FeedPage) => void,scope?: string) {
   if (scope === undefined) await discoverSources();
   signal?.throwIfAborted();
-  const all=[{id:'',view_index:0},...getSources()].filter(source => scope === undefined || source.id === scope);
+  const all: Pick<Source,'id'|'view_index'|'shared'|'connected'>[]=[{id:'',view_index:0},...getSources()].filter(source => scope === undefined || source.id === scope);
   const pages = new Map<string, FeedPage>();
   let failed = false;
   const combined = (): FeedPage => ({ events: [...pages.values()].flatMap(page => page.events).sort(compareEvents).slice(-limit),
@@ -224,7 +237,8 @@ async function feeds(limit:number,before:HubEvent|undefined,q:FeedQuery,signal?:
     ...([...pages].some(([,page]) => !page.complete) && { incompleteSources: [...pages].filter(([,page]) => !page.complete).map(([id]) => id) }) });
   await Promise.all(all.map(async source=>{
     const filter=sourceFilter(source.id,q);
-    if(!filter) { pages.set(source.id, {events:[],complete:true}); return; }
+    // A shared server never holds back the others. What it misses here is read when its stream opens.
+    if(!filter || scope===undefined&&!readable(source)) { pages.set(source.id, {events:[],complete:true}); return; }
     const p=feedSearch(filter);p.set('limit',String(limit));
     // A stable timestamp + source index + native ID cursor prevents cross-store gaps/ties.
     p.set('before_ts',before?.edited_at??before?.ts??'9999-12-31T23:59:59.999Z');
@@ -237,6 +251,7 @@ async function feeds(limit:number,before:HubEvent|undefined,q:FeedQuery,signal?:
       if(!r.ok){if(!source.id&&!before&&r.status>=500)page={events:[],complete:false};else throw Error('글을 불러오지 못했습니다');}
       else page={events:(await r.json() as HubEvent[]).map(e=>mapEvent(source.id,source.view_index,e)),complete:true};
     }catch(e){
+      if(source.shared&&scope===undefined&&!signal?.aborted){pages.set(source.id,{events:[],complete:true});return;}
       if(before||signal?.aborted||(!source.id&&!(e instanceof TypeError))){failed=true;throw e;}
       page={events:[],complete:false};
     }
@@ -254,17 +269,19 @@ function sumCounts(counts: Iterable<FeedTotal>): FeedTotal {
 }
 async function feedCount(q:FeedQuery,signal?:AbortSignal,scope?:string,details=false): Promise<FeedTotal & { bySource?: Map<string, FeedTotal> }> {
   if (scope === undefined) await discoverSources();
-  const counts=await Promise.all([{id:''},...getSources()].filter(source => scope === undefined || scope === source.id).map(async source=>{
+  const counts=await Promise.all([{id:''} as Pick<Source,'id'|'shared'|'connected'>,...getSources()].filter(source => scope === undefined || scope === source.id).map(async source=>{
     const empty = [source.id, {posts:0,tasks:0}] as const;
-    const filter=sourceFilter(source.id,q);if(!filter)return empty;
+    const filter=sourceFilter(source.id,q);if(!filter||scope===undefined&&!readable(source))return empty;
     let r:Response;
     try {r=await fetch(sourceBase(source.id)+'/feed/count?'+feedSearch(filter),{signal});}
     catch(error){
+      if (source.shared && scope === undefined && !signal?.aborted) return empty;
       if (details && scope === undefined && !signal?.aborted) return;
       if (!source.id && scope === undefined && !signal?.aborted) return empty;
       throw error;
     }
     if(!r.ok){
+      if (source.shared && scope===undefined) return empty;
       if (scope===undefined && r.status>=500) {
         if (details) return;
         if (!source.id) return empty;
@@ -459,6 +476,16 @@ export const api = {
   /** Starts a separate thread from the handoff text without replacing the source session. */
   forkContext: (taskId: string, text: string, operationId: string) => call<{ task_id: string }>('POST', `/tasks/${taskId}/context-fork`, { text }, undefined, undefined, operationId),
   interrupt: (taskId: string) => call('POST', `/tasks/${taskId}/interrupt`),
+  /** Sends to a shared thread. The same `operationId` never makes a second request. */
+  sendShared: (taskId: string, input: SharedMessageInput & { shown_write: boolean }, operationId: string, signal?: AbortSignal) =>
+    call<SharedReceipt>('POST', `/tasks/${taskId}/messages`, { ...input }, signal, undefined, operationId),
+  startShared: (input: SharedThreadInput & { shown_write: boolean }, operationId: string, signal?: AbortSignal) =>
+    call<SharedReceipt>('POST', '/tasks', { ...input }, signal, undefined, operationId),
+  startSharedFolder: (source: string, input: SharedFolderInput & { shown_write: boolean }, operationId: string, signal?: AbortSignal) =>
+    call<SharedReceipt>('POST', '/tasks', { ...input }, signal, source, operationId),
+  /** Stops exactly this request of a shared thread; naming its `author` lets an owner stop another's. */
+  interruptShared: (taskId: string, seq: number, author?: string) =>
+    call<{ ok: true; stopped: boolean }>('POST', `/tasks/${taskId}/interrupt`, { seq, author }),
   /** Ends the task's engine process; the next reply resumes the conversation. */
   closeSession: (taskId: string) => call('POST', `/tasks/${taskId}/close`),
   /** Deletes a task for good, or a project with all its tasks; open sessions are closed first. */

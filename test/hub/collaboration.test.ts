@@ -1,8 +1,8 @@
-import type {RecordEntry} from "../../shared/collaboration.ts";
+import {LINE_CHANGED,type RecordEntry} from "../../shared/collaboration.ts";
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {mkdirSync as makeDir,mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
@@ -51,6 +51,25 @@ function fixture(t:TestContext){
   const input={thread,text:'#write edit',engine:'codex' as const,key:'request'};
   return {s,p,thread,input,dir,db};
 }
+
+test('지워진 폴더와 링크는 바깥 경로를 밝히지 않고 거절하며, 가리킨 줄이 없어진 요청은 다시 묻는다',t=>{
+  const {s,p,thread,dir}=fixture(t),outside=realpathSync(mkdtempSync(join(tmpdir(),'desk-outside-')));
+  t.after(()=>rmSync(outside,{recursive:true,force:true}));
+  makeDir(join(dir,'docs'));writeFileSync(join(dir,'docs/a.txt'),'하나');writeFileSync(join(outside,'secret'),'비밀');
+  symlinkSync(join(outside,'secret'),join(dir,'link'));symlinkSync(join(outside,'none'),join(dir,'broken'));symlinkSync(outside,join(dir,'folder'));
+  const refused=(work:()=>unknown,status:number,reason:RegExp)=>assert.throws(work,(e:any)=>e.status===status&&reason.test(e.message)&&!e.message.includes(outside)&&!e.message.includes(dir));
+  for(const path of ['link','broken','folder/secret'])refused(()=>s.file(a,p,path),403,/링크/);
+  refused(()=>s.browse(a,p,'folder'),403,/링크/);
+  for(const path of ['gone/a.txt','src/a.txt'])refused(()=>s.file(a,p,path),404,/폴더가 없습니다/);
+  for(const path of ['gone','src'])refused(()=>s.browse(a,p,path),404,/폴더가 없습니다/);
+  const reference={path:'docs/a.txt',line:1,revision:s.file(a,p,'docs/a.txt').revision};
+  const {seq}=s.submit(a,p,{thread,key:'line',text:'설명',engine:'codex',reference});
+  rmSync(join(dir,'docs'),{recursive:true});
+  assert.equal(s.claim(a,p,thread,0,seq),null);
+  assert.equal(s.state(a,p,thread).turns.at(-1)?.state,'confirm');
+  assert.throws(()=>s.confirm(a,seq,reference),{status:409});
+  assert.throws(()=>s.submit(a,p,{thread,key:'again',text:'설명',engine:'codex',reference}),{status:409,message:LINE_CHANGED});
+});
 
 test('shared thread FIFO, canonical retries, missing history and private sessions',t=>{
   const {s,p,thread,input}=fixture(t);
@@ -735,7 +754,8 @@ test('경로로 시작하면 등록과 첫 요청을 함께 확정하고 같은 
 
   const first=start(),{id,name,thread}=first;
   assert.equal(name,'demo');
-  assert.deepEqual(start(),first);
+  assert.equal(first.state,'queued');
+  assert.deepEqual(start(),{...first,existing:true});
   assert.throws(()=>start(a,{text:'수정'}),{status:409});
   assert.throws(()=>start({...a,device:'other'}),{status:409});
   const state=s.state(a,id,thread);
@@ -748,14 +768,19 @@ test('경로로 시작하면 등록과 첫 요청을 함께 확정하고 같은 
   assert.equal(s.claim({...a,device:'other'},id,thread,0,turn.seq),null);
   assert.ok(s.claim(a,id,thread,0,turn.seq));
 
-  assert.throws(()=>start(b),{status:403});
+  mkdirSync(join(home,'dev','demo','in'));mkdirSync(join(home,'dev','new'));
+  const refusals=['~/dev/demo','~/dev/demo/in','~/dev/new','~/missing'].map(path=>{try{start(b,{path});}catch(e){return [(e as {status?:number}).status,(e as Error).message];}});
+  assert.match(String(refusals[0]),/^403,이 폴더에서는 시작할 수 없습니다/);
+  for(const refusal of refusals)assert.deepEqual(refusal,refusals[0],'다른 사람의 프로젝트가 있는지 드러나지 않는다');
   s.change(a,id,b.id,'준호','Viewer');
-  assert.throws(()=>start(b,{text:'#write 수정'}),{status:403});
+  assert.throws(()=>start(b,{text:'#write 수정'}),{status:403,message:/현재 역할이 뷰어라서 .*편집자 이상/});
   assert.equal(s.state(a,id).threads.length,1);
   const next=start(b);
   assert.equal(next.id,id);
   assert.notEqual(next.thread,thread);
-  assert.deepEqual(start(b),next);
+  assert.deepEqual(start(b),{...next,existing:true});
+  s.cancel(b,next.seq);
+  assert.deepEqual(start(b),{...next,state:'cancelled',existing:true},'취소된 요청을 다시 보내도 새로 실행하지 않고 그렇다고 답한다');
   assert.equal(s.state(a,id).threads.length,2);
   s.change(a,id,b.id,'',null);
   assert.throws(()=>start(b),{status:403});

@@ -4,7 +4,7 @@ import {api} from './api.ts';
 import {Modal} from './Modal.tsx';
 import {RequestMessage} from './RequestMessage.tsx';
 import {Select} from './Select.tsx';
-import {getSources, scopeId, splitId, subscribeSources} from './federation.ts';
+import {getPeers, scopeId, splitId, subscribeSources} from './federation.ts';
 import type {Approval,TaskView} from './types.ts';
 
 export const RequestGrantOpener = createContext<((id:string)=>void) | undefined>(undefined);
@@ -25,7 +25,7 @@ function taskLabel(task:TaskView):Endpoint {
 
 export function RequestDirection({pair,taskId}:{taskId?:string;pair?:{from:Endpoint;to:Endpoint}}) {
   const tasks=useContext(RequestTasks);
-  const sources=useSyncExternalStore(subscribeSources,getSources);
+  const sources=useSyncExternalStore(subscribeSources,getPeers);
   if (!pair?.from || !pair.to) return null;
   const {from,to}=pair;
   const current=(endpoint:Endpoint)=>{
