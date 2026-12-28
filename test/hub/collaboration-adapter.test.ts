@@ -29,7 +29,7 @@ function fixture(t:TestContext){
   const thread=s.state(a,p).threads[0].id;
   s.change(a,p,b.id,'준호','Editor');
   const f={s,p,thread,db,dir,calls:[] as Body[],sent:[] as Body[],checked:[] as Body[],problems:[] as {seq:number;text:string}[],online:true,guards:true,approvals:[] as Pending[],decided:[] as [string,boolean][],messages:[] as HubMessage[],
-    before:async(_body:Body):Promise<unknown>=>undefined,after:async(_body:Body)=>{}};
+    reading:async(_wait:boolean)=>{},before:async(_body:Body):Promise<unknown>=>undefined,after:async(_body:Body)=>{}};
   const call=async(body:Body)=>{
     f.calls.push(body);
     const early=await f.before(body);
@@ -43,7 +43,7 @@ function fixture(t:TestContext){
     return JSON.parse(JSON.stringify(result));
   };
   const view=new SharedView({call,send:body=>{f.sent.push(body);return call(body);},check:async input=>{f.checked.push(input);if(input.engine==='codex')throw new HttpError(400,'Codex 없음');},
-    catalogs:async()=>catalogs,problems:()=>f.problems,skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,server:'서버',order:()=>7,
+    models:async wait=>{await f.reading(wait);return {catalogs,away:false,expects:()=>false};},problems:()=>f.problems,skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,server:'서버',order:()=>7,
     decide:(id,allow)=>{
       if(!f.approvals.some(x=>x.id===id))throw new HttpError(409,'이미 종료된 승인입니다');
       f.approvals=f.approvals.filter(x=>x.id!==id);f.decided.push([id,allow]);
@@ -867,6 +867,31 @@ test('고른 때의 확인값을 서버에 보내고, 다시 보낸 요청은 �
   assert.equal(count(),3);
 });
 
+test('모델 목록을 기다리는 동안 끝난 쓰기 권한과 역할로는 보내지 않는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  await f.synced();
+  // This server does not compare the choice itself.
+  f.guards=false;
+  let n=0;
+  const during=async(...roles:('Viewer'|'Editor'|null)[])=>{
+    const {write_epoch}=f.project(),{length}=f.sent.filter(x=>x.action==='submit');
+    let waited=false;
+    f.reading=async wait=>{waited=wait;for(const role of roles)s.change(a,p,b.id,'',role);await f.synced();};
+    try{await f.act('POST',`/tasks/${thread}/messages`,{text:'#opus 고쳐줘',engine:'claude',write:true,shown_write:true,write_epoch},'during-'+n++ +'-operation');}
+    finally{
+      f.reading=async()=>{};
+      assert.ok(waited);
+      assert.equal(f.sent.filter(x=>x.action==='submit').length,length+(roles.length?0:1));
+    }
+  };
+  await during();
+  await assert.rejects(during('Viewer','Editor'),/다시 고르세요/);
+  await assert.rejects(during('Viewer'),/Viewer/);
+  s.change(a,p,b.id,'','Editor');
+  await f.synced();
+  await assert.rejects(during(null),status(404));
+});
+
 test('엔진과 모델은 고른 값이나 태그로 정하고, 다른 엔진의 선택은 섞지 않는다',async t=>{
   const f=fixture(t),{thread}=f;
   await f.synced();
@@ -1037,7 +1062,7 @@ test('무작위 변경과 장애 뒤에도 새로 연 화면과 같다',{timeout
     await f.synced();
     await until(()=>[...(f.view as any).threads.values()].every(x=>x.rev===x.info.rev&&!x.failed&&!x.loading));
     await until(()=>f.view.live);await delay(20);
-    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],send:async()=>{},check:async()=>{},catalogs:async()=>({}),problems:()=>[],server:'서버',order:()=>7,decide:()=>{},
+    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],send:async()=>{},check:async()=>{},models:async()=>({catalogs:{},away:false,expects:()=>false}),problems:()=>[],server:'서버',order:()=>7,decide:()=>{},
       call:async body=>JSON.parse(JSON.stringify(body.action==='sync'?s.sync(b,body.tag):s.thread(b,String(body.project),String(body.thread),Number(body.after))))});
     void fresh.watch();
     try{

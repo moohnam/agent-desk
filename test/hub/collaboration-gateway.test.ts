@@ -471,7 +471,7 @@ test('러너가 연결되기 전이나 목록을 읽는 중에 다시 보낸 요
 test('처음 보내는 요청도 태그일 수 있는 글로 시작하면 목록을 기다리고, 다른 글은 막지 않는다',{timeout:60_000},async t=>{
   bins(t,'claude','codex');
   const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
-  const claude={engine:'claude',...read,models:[{id:'claude-nova-1',label:'Nova',efforts:['low']}]},codex={engine:'codex',...read,models:[{id:'gpt-1',label:'GPT',efforts:['low']}]};
+  const claude={engine:'claude',...read,models:['claude-nova-1','opus-1'].map(id=>({id,label:id,efforts:['low']}))},codex={engine:'codex',...read,models:[{id:'gpt-1',label:'GPT',efforts:['low']}]};
   const failed=(error:string)=>({...codex,models:[],updatedAt:null,error}),away={catalogs:{},defaults:{},engines:[]};
   const knows=(catalogs:object)=>{
     const info={supported:true,engines:['claude','codex'],defaults:{},catalogs} as unknown as SharedModelInfo;
@@ -483,7 +483,7 @@ test('처음 보내는 요청도 태그일 수 있는 글로 시작하면 목록
   await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
   let n=0;
   const post=(body:{text:string}&Record<string,unknown>,operation='operation-'+ ++n,path=`/tasks/${f.thread}/messages`)=>
-    f.http(f.base+path,{method:'POST',headers:{'x-desk-operation-id':operation},body:{engine:'codex',shown_write:/#write /.test(body.text),...body}});
+    f.http(f.base+path,{method:'POST',headers:{'x-desk-operation-id':operation},body:{engine:'codex',shown_write:/#write\s/.test(body.text),...body}});
   const count=()=>['turns','threads'].map(table=>Number(f.farDb.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n));
   const engine=(seq:number)=>f.farDb.prepare('SELECT engine,text FROM turns WHERE seq=?').get(seq);
 
@@ -493,11 +493,11 @@ test('처음 보내는 요청도 태그일 수 있는 글로 시작하면 목록
   for(const [operation,body,path] of held){
     const reply=await post(body as {text:string},operation,path);
     assert.equal(reply.status,503,reply.text);
-    assert.match(reply.json.error,/#nova이\(가\) 모델 태그인지.*러너가 연결된 뒤 그대로 다시 시도.*러너가 실행 중인지 확인.*맨 앞의 #을 빼고/);
+    assert.match(reply.json.error,/#nova이\(가\) 모델 태그인지.*러너가 연결된 뒤 그대로 다시 시도.*러너가 실행 중인지 확인.*#nova의 #을 빼고/);
   }
   assert.deepEqual(count(),none,'서버에는 아무것도 만들지 않는다');
   // Text that cannot be a tag is taken without a runner, as before.
-  for(const text of ['일','#write 일','# 제목\n본문','## 소제목','#123 이슈','#write #123 이슈','#한글 태그','본문 #nova','`#nova` 설명','    #nova'])
+  for(const text of ['일','#write 일','# 제목\n본문','## 소제목','#123 이슈','#write #123 이슈','#한글 태그','본문 #nova','`#nova` 설명','    #nova','#write\n\n    #nova 일'])
     assert.equal((await post({text})).status,200,text);
 
   // Read, and still not a model's tag: it is text.
@@ -516,11 +516,76 @@ test('처음 보내는 요청도 태그일 수 있는 글로 시작하면 목록
   assert.equal((await post({text:'#nova 일'})).status,200);
   knows({claude,codex:failed('로그인하세요')});
   assert.match((await post({text:'#gpt-1 일'})).json.error,/Codex의 설치와 로그인을 확인/);
+  assert.match((await post({text:'#write #todo 정리'})).json.error,/#todo의 #을 빼고/);
+  // The list of the engine that a tag names is enough.
+  for(const text of ['#claude #todo 정리','#opus-1 #todo 정리']){
+    const {status,json}=await post({text});
+    assert.deepEqual([status,{...engine(json.seq)}],[200,{engine:'claude',text:'#todo 정리'}],text);
+  }
+  knows({codex});
+  assert.equal((await post({text:'#claude #nova 일'})).status,503);
+  assert.equal((await post({text:'#codex #todo 정리'})).status,200);
   // Nothing more can come from an engine that is not there, or from a runner that gives no lists.
   knows({claude,codex:failed('spawn codex ENOENT')});
   assert.equal((await post({text:'#todo 정리'})).status,200);
   f.collaboration.models=new RunnerModels({info:()=>({...away,supported:false}),call:async()=>({unsupported:true})},()=>true);
   assert.equal((await post({text:'#todo 정리'})).status,200);
+});
+
+test('태그를 읽은 뒤 목록이 들어와도 읽지 못한 태그를 글로 접수하지 않는다',{timeout:60_000},async t=>{
+  bins(t,'claude','codex');
+  const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const claude={engine:'claude',...read,models:[{id:'claude-nova-1',label:'Nova',efforts:['low']}]},codex={engine:'codex',...read,models:[{id:'gpt-1',label:'GPT',efforts:['low']}]};
+  const info=(catalogs:object)=>({supported:true,engines:['claude','codex'],defaults:{},catalogs}) as unknown as SharedModelInfo;
+  let asked=0;
+  /** Every reading after the first one has all lists. */
+  const first=(answer:()=>Promise<SharedModelInfo>)=>{
+    asked=0;
+    f.collaboration.models=new RunnerModels({info:()=>asked++?Promise.resolve(info({claude,codex})):answer(),call:async()=>({notStarted:true})},()=>true);
+  };
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const epoch=(await f.http(f.base+'/state')).json.projects[0].shared.write_epoch;
+  const count=()=>['turns','threads'].map(table=>Number(f.farDb.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n));
+  const reply=`/tasks/${f.thread}/messages`,write={write:true,shown_write:true};
+  const ways:[string,object][]=[[reply,{}],['/tasks',{project_id:f.project}],[reply,{...write,write_epoch:epoch}],
+    // Another epoch makes the hub ask the shared server in between.
+    [reply,{...write,write_epoch:epoch+1}]];
+  const firsts:[string,()=>Promise<SharedModelInfo>][]=[['연결 전',async()=>({catalogs:{},defaults:{},engines:[]})],['실패',async()=>{throw Error('꺼짐');}],['Claude 목록 없음',async()=>({...info({codex}),supported:undefined})]];
+  let n=0;
+  for(const [name,answer] of firsts)for(const [path,over] of ways){
+    const send=()=>f.http(f.base+path,{method:'POST',headers:{'x-desk-operation-id':'operation-'+n},body:{engine:'codex',shown_write:false,text:'#nova 일',...over}});
+    n++;
+    first(answer);
+    const were=count(),held=await send();
+    assert.equal(held.status,503,`${name} ${path} ${held.text}`);
+    assert.deepEqual([count(),asked],[were,1],name);
+    if('write_epoch' in over&&over.write_epoch!==epoch)continue;
+    const sent=await send();
+    assert.equal(sent.status,200,sent.text);
+    assert.equal(f.farDb.prepare('SELECT engine FROM turns WHERE seq=?').get(sent.json.seq)!.engine,'claude');
+  }
+  // A model is confirmed by the lists it was read with too, and they are asked for once.
+  const send=(body:object)=>f.http(f.base+reply,{method:'POST',headers:{'x-desk-operation-id':'operation-'+ ++n},body:{engine:'claude',shown_write:false,text:'일',...body}});
+  first(async()=>info({codex}));
+  assert.equal((await send({model:'claude-nova-1'})).status,400);
+  assert.equal(asked,1);
+  for(const body of [{text:'#low 일'},{text:'#nova 일'},{effort:'low'}]){
+    first(async()=>info({claude,codex}));
+    assert.deepEqual([(await send(body)).status,asked],[200,1],JSON.stringify(body));
+  }
+  // While the local workspace does not answer, only a request that needs the lists waits, and once.
+  let fail=(_:Error)=>{};
+  first(()=>new Promise((_,reject)=>{fail=reject;}));
+  for(const text of ['일','#write 일','# 제목','#claude 일'])assert.equal((await send({text,shown_write:text==='#write 일'})).status,200,text);
+  assert.equal(asked,0);
+  let done=false;
+  const waiting=send({model:'claude-nova-1'}).finally(()=>{done=true;});
+  await until(()=>asked);await delay(100);
+  assert.equal(done,false);
+  fail(Error('시간 초과'));
+  assert.equal((await waiting).status,400);
+  assert.equal(asked,1);
 });
 
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{

@@ -13,7 +13,7 @@ import {agentPublicKeys,publicKey} from '../ssh-signature.ts';
 import {SharedView} from './adapter.ts';
 import {LoginRefused,personalClient,requestMembership} from './client.ts';
 import {personalModel} from './runner.ts';
-import type {RunnerModels} from './execution.ts';
+import type {ModelLists,RunnerModels} from './execution.ts';
 import {aliasClient} from './aliases.ts';
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 
@@ -93,8 +93,12 @@ class Link {
     const folder=join(dir,'model'),direct=personalModel(folder,catalogs);
     this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},direct,catalogs,{
       prepare:async(engine,choice)=>await models()?.prepare(folder,direct,engine,choice)??{choice,run:direct},
-      fresh:async()=>models()?.fresh(),away:()=>models()?.away===true,expects:engine=>models()?.expects(engine)===true,notice:engine=>models()?.notice(engine)});
+      read:()=>this.lists(true),notice:engine=>models()?.notice(engine)});
     this.request=aliasClient(this.db,input=>this.client.ui(input));
+  }
+  private async lists(wait:boolean):Promise<ModelLists>{
+    const models=this.models();
+    return (wait?await models?.read():models?.lists())??{catalogs:this.catalogs(),away:false,expects:()=>false};
   }
   async refresh(){
     if(this.pending)return this.pending;
@@ -137,8 +141,8 @@ class Link {
   /** This server as a desk workspace, made when a page first asks for shared work. */
   workspace({skills,order}:{skills:SkillStore;order:(link:string,id:string)=>number}){
     return this.shared??=new SharedView({skills,server:this.view.address,order:id=>order(this.view.id,id),online:()=>this.view.connected,
-      call:aliasClient(this.db,input=>this.client.call(input)),send:input=>this.client.ui(input),
-      check:input=>this.client.check(input,true),catalogs:async()=>{await this.models()?.fresh();return this.catalogs();},
+      call:aliasClient(this.db,input=>this.client.call(input)),send:(input,read)=>this.client.ui(input,read),
+      check:(input,read)=>this.client.check(input,read),models:wait=>this.lists(wait),
       approvals:()=>this.client.runner.approvals(),problems:()=>this.client.runner.problems(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
   }
   rest(){this.shared?.rest();}

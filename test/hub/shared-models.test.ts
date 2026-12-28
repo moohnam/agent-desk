@@ -300,8 +300,7 @@ test('러너가 설치되지 않은 엔진을 알리는 방식을 허브가 알�
   assert.equal(codex.updatedAt,null);
   const expects=async(info:Partial<SharedModelInfo>)=>{
     const models=new RunnerModels({info:()=>({catalogs:{},defaults:{},...info}),call:async()=>({})},()=>true);
-    await models.fresh();
-    return models.expects('codex');
+    return (await models.read()).expects('codex');
   };
   assert.deepEqual([await expects({engines:['codex'],catalogs:{codex}}),await expects({engines:['codex'],catalogs:{codex:{...codex,error:'시간 초과'}}}),
     await expects({engines:['codex']}),await expects({supported:true,engines:['claude']}),await expects({supported:false,engines:[]})],[false,true,true,false,false]);
