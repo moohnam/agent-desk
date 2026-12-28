@@ -83,5 +83,7 @@ export function useSharedSend(key: string, refresh: () => void, taskId?: string)
       if (error.status === 409 && !accepted) refresh();
     }
   });
-  return { busy, refused: refusal.text, again: refusal.again, send, edited, renew, mounted };
+  /** The last request may have been accepted, also when the box changed or was opened again since. */
+  const unsure = !busy && !!getDraft<Operation>(key)?.unsure;
+  return { busy, unsure, refused: refusal.text, again: refusal.again, send, edited, renew, mounted };
 }

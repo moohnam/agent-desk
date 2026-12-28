@@ -18,6 +18,12 @@ import { getSharedLine, openSharedCode, setSharedLine, useSharedLine } from './s
 import { useSharedSend } from './sharedSend.ts';
 import type { TaskView } from './types.ts';
 
+/**
+ * A takeover being written, kept with the text so that it never turns into an ordinary reply by itself.
+ * Without what others asked for: that is read again, and not stored on this device. `sent`: it went out at least once.
+ */
+interface Takeover { seq: number; choice: SharedChoice; sent?: true }
+
 const STATE = { queued: '대기', confirm: '줄 확인 필요', running: '실행 중', stopping: '중단 중' } as Record<string, string>;
 
 /** The reply box of a shared thread: the same input, with who reads it and what it may do beside it. */
@@ -30,8 +36,25 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const offline = source && sharedProblem(source);
   const known = useSharedEngines(splitId(task.id)[0]);
   const choice = useSharedChoice(task.id);
-  const [takeover, setTakeover] = useState<{ seq: number; requests: InheritedRequest[]; choice: SharedChoice }>(), preparing = useRef(0);
-  const draftKey = `reply:${task.id}`;
+  const draftKey = `reply:${task.id}`, takeoverKey = `shared-takeover:${task.id}`, preparing = useRef(0);
+  const [takeover, showTakeover] = useState(() => getDraft<Takeover>(takeoverKey));
+  // Every box of this thread shows the same text, so each of them has to know what it is for.
+  useDraftSync<Takeover>(takeoverKey, showTakeover);
+  const setTakeover = (value?: Takeover) => setSharedDraft(takeoverKey, value, { taskId: task.id, empty: !value });
+  const [inherited, setInherited] = useState<{ seq: number; requests?: InheritedRequest[]; error?: string }>();
+  const readInherited = async (seq: number) => {
+    const [server, thread] = splitId(task.id);
+    const state = await linkRequest<ProjectState>(server, { action: 'state', project: splitId(task.project_id)[1], thread, after: Number.MAX_SAFE_INTEGER });
+    return inheritedRequests(seq, wanted => state.turns.find(t => t.seq === wanted));
+  };
+  const reading = takeover && inherited?.seq !== takeover.seq && !offline ? takeover.seq : undefined;
+  useEffect(() => {
+    if (reading === undefined) return;
+    let live = true;
+    void readInherited(reading).then(requests => { if (live) setInherited({ seq: reading, requests }); },
+      e => { if (live) setInherited({ seq: reading, error: e instanceof Error ? e.message : String(e) }); });
+    return () => { live = false; };
+  }, [reading]);
   const [text, setText] = useState(() => getDraft<{ text: string }>(draftKey)?.text ?? '');
   const revision = useRef(0);
   const sender = useSharedSend(`shared-send:${task.id}`, known.refresh, task.id);
@@ -47,23 +70,26 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   if (!project) return <div className="reply-box external-note" role="status">공유 프로젝트의 권한을 확인하고 있습니다…</div>;
 
   const target = takeover && shared.requests.find(r => r.seq === takeover.seq && r.state === 'running');
+  const requests = takeover && inherited?.seq === takeover.seq ? inherited.requests : undefined;
   // Judged again by the server; a request whose answer was lost may have stopped the other already.
+  const maybe = !!takeover?.sent && sender.unsure;
   const lost = takeover && (project.role === 'Viewer' ? '뷰어는 작업을 인수할 수 없습니다. 인수를 취소하세요.'
-    : !target && !sender.refused ? '인수할 실행이 이미 끝났습니다. 인수를 취소하세요.' : undefined);
+    : !target && !sender.refused && !maybe ? '인수할 실행이 이미 끝났습니다. 인수를 취소하면 아래 글은 일반 답장이 됩니다.' : undefined);
   const plan = sharedPlan(text, takeover?.choice ?? choice, project, known), content = !!text.trim();
   const mine = myRunning(shared, project.me);
   const listed = shared.requests.filter(r => isWaiting(r) || r.author !== project.me);
   const waitingText = new Map((task.queued ?? []).map(q => [splitId(q.id)[1], q.text]));
-  const ready = !offline && !lost && !plan.problem && content;
+  const ready = !offline && !lost && (!takeover || !!requests) && !plan.problem && content;
   const submit = async () => {
     if (!ready || sender.busy) return;
     const unchanged = revision.current, submitted = getDraft(draftKey);
     onSend?.();
+    if (takeover && !takeover.sent) setTakeover({ ...takeover, sent: true });
     const receipt = await sender.send(takeover || line ? { text, takeover: takeover?.seq, line } : text,
       id => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }), ...(line && { reference: line }) }, id));
     if (!receipt) return;
     if (line && getSharedLine(task.id) === line) setSharedLine(task.id, undefined);
-    if (takeover && sender.mounted.current) setTakeover(undefined);
+    if (takeover && getDraft<Takeover>(takeoverKey)?.seq === takeover.seq) setTakeover(undefined);
     setSharedChoice(task.id, { last: { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) } });
     // What was typed while it went out stays.
     if (!sender.mounted.current) {
@@ -78,12 +104,11 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const fail = (error: unknown) => onNotice(error instanceof Error ? error.message : String(error));
   // Read when asked: what was requested before is confirmed before it is taken over.
   const prepare = (seq: number) => {
-    const [server, thread] = splitId(task.id), asked = ++preparing.current;
-    void linkRequest<ProjectState>(server, { action: 'state', project: splitId(task.project_id)[1], thread, after: Number.MAX_SAFE_INTEGER }).then(state => {
+    const asked = ++preparing.current;
+    void readInherited(seq).then(requests => {
       if (asked !== preparing.current || !sender.mounted.current) return;
-      const requests = inheritedRequests(seq, wanted => state.turns.find(t => t.seq === wanted));
       // Always starts without writing, and what is chosen for it is not remembered.
-      sender.edited(); setTakeover({ seq, requests, choice: { ...getSharedChoice(task.id), write_epoch: undefined } });
+      sender.edited(); setInherited({ seq, requests }); setTakeover({ seq, choice: { ...getSharedChoice(task.id), write_epoch: undefined } });
       inputRef.current?.focus();
     }).catch(e => { if (asked === preparing.current && sender.mounted.current) fail(e); });
   };
@@ -124,8 +149,13 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     {takeover && <section className="shared-takeover" aria-label="작업 인수">
       <div><b>#{takeover.seq} 요청을 중단하고 이어받습니다</b>
         <button type="button" className="link" disabled={sender.busy} onClick={() => { sender.edited(); setTakeover(undefined); }}>인수 취소</button></div>
-      <ol>{takeover.requests.map(r => <li key={r.seq}><span>#{r.seq} {memberName(project, r.author)}</span><p>{r.text}</p></li>)}</ol>
+      {requests ? <ol>{requests.map(r => <li key={r.seq}><span>#{r.seq} {memberName(project, r.author)}</span><p>{r.text}</p></li>)}</ol>
+        : inherited?.error && inherited.seq === takeover.seq ? <p role="alert">이어받을 요청을 불러오지 못했습니다. {inherited.error}{' '}
+          <button type="button" className="link" disabled={!!offline} onClick={() => setInherited(undefined)}>다시 확인</button></p>
+        : <p role="status">이어받을 요청을 확인하고 있습니다…</p>}
       <p>위의 남은 작업과 아래에 쓰는 새 요청을 내 계정과 권한으로 함께 처리합니다. 읽기 전용으로 시작하며, 여기서 고른 설정은 이 요청에만 적용합니다.</p>
+      <p>인수 요청은 대기열 끝에 들어갑니다. 다른 멤버의 대기 요청이 있으면 그 요청이 먼저 실행될 수 있습니다.</p>
+      {maybe && !sender.refused && <p role="alert">앞서 보낸 인수 요청이 이미 접수됐을 수 있습니다. 스레드에서 확인하세요.</p>}
       {lost && <p role="alert">{lost}</p>}
     </section>}
     {line && <div className="shared-line"><button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={() => openSharedCode(task.id, line)}>{line.path} · {line.line}행</button>

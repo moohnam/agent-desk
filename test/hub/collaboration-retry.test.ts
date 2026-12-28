@@ -54,6 +54,15 @@ test('같은 요청 ID로 다시 만든 스레드는 처음 것이고 첫 글도
   for(const key of ['',' x','x'.repeat(161),7,null])assert.equal((await make('b',{key})).status,400);
 });
 
+test('같은 요청 ID로 다시 만든 포크는 하나만 생긴다',async t=>{
+  const {call,threads,first}=await fixture(t),before=threads();
+  const fork=(body:object={})=>call('b',{action:'fork',title:'복사본',parent:first,key:'fork-1',...body});
+  const id=await fork();
+  assert.equal(await fork(),id);assert.equal(threads(),before+1);
+  assert.equal((await fork({title:'다른 이름'})).status,409);
+  assert.notEqual(await fork({key:'fork-2'}),id);assert.equal(threads(),before+2);
+});
+
 test('다시 만들 때도 지금의 권한을 따르고, 다른 멤버는 요청 ID가 쓰였는지 알 수 없다',async t=>{
   const {make,call,s,p}=await fixture(t);
   s.change(a,p,'c','지우','Editor');

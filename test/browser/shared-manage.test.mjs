@@ -41,8 +41,16 @@ test('인수는 내용을 확인한 뒤 읽기 전용으로 시작하고, 거기
   await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');
   await shows(page,right,'쓰기');
   const {seq}=d.s.submit(other,d.project,{thread:d.thread,key:randomUUID(),engine:'claude',text:'동료가 하던 작업'}),{lease}=d.s.claim(other,d.project,d.thread,0,seq);
+  // A viewer is offered none: checked while the button would otherwise be there.
+  await shows(page,'.thread .queued','인수…');
+  d.s.change(d.me,d.project,other.id,'','Owner');d.s.change(other,d.project,d.me.id,'','Viewer');
+  await shows(page,'.thread .queued','인수…',false);await shows(page,'.thread .queued','#'+seq);
+  d.s.change(other,d.project,d.me.id,'','Editor');d.s.change(other,d.project,d.me.id,'','Owner');
+  await shows(page,'.thread .queued','인수…');
+  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
   await press(page,'.thread .queued','인수…');
   await shows(page,'.shared-takeover','동료가 하던 작업');
+  await shows(page,'.shared-takeover','대기열 끝에 들어갑니다');
   assert.equal(d.s.state(d.me,d.project,d.thread).turns.at(-1).state,'running','확인하는 동안에는 멈추지 않는다');
   await shows(page,right,'읽기 전용');
   // Giving it up brings back what was chosen for the thread.
@@ -53,7 +61,6 @@ test('인수는 내용을 확인한 뒤 읽기 전용으로 시작하고, 거기
   // The right to take over ends while the page is open.
   d.s.change(d.me,d.project,other.id,'','Owner');d.s.change(other,d.project,d.me.id,'','Viewer');
   await shows(page,'.shared-takeover','뷰어는 작업을 인수할 수 없습니다');
-  await shows(page,'.thread .queued','인수…',false);
   assert.equal(await page.$eval('.thread .shared-reply .btn.primary',e=>e.disabled),true);
   d.s.change(other,d.project,d.me.id,'','Editor');
   await shows(page,'.shared-takeover','뷰어는',false);
@@ -140,6 +147,11 @@ test('공개 범위는 만든 사람만 바꾸고, 포크는 원본의 제한을
   d.s.setAccess(other,d.project,theirs,'private',[],1);
   await page.waitForSelector(dialog,{hidden:true});
   await d.text(page,'동료 답변',false);
+  // It was closed, not only hidden: access that comes back does not open it again.
+  d.s.setAccess(other,d.project,theirs,'project',[],2);
+  await d.text(page,'동료 답변');
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await page.$(dialog),null);
   assert.deepEqual(d.errors,[]);
 });
 
@@ -203,7 +215,8 @@ test('권한이 바뀐 직후의 요청은 서버가 거절하고 화면에 이�
     void r.continue();
   });
   await press(page,dialog,'뷰어로 변경');
-  await shows(page,dialog,'소유자 권한이 필요합니다');
+  // The change's own answer: the lists of invitations and requests are refused in the same words.
+  await page.waitForFunction(at=>/소유자 권한이 필요합니다/.test(document.querySelector(at)?.innerText),{polling:100},dialog+' .ws-members>div[role=alert]');
   await shows(page,dialog,'소유권 이전',false);
   await closeDialog(page);
   // The connection is lost: shown, and nothing is sent.
@@ -219,5 +232,149 @@ test('권한이 바뀐 직후의 요청은 서버가 거절하고 화면에 이�
   const text=await threadMenu(page,'스레드 더보기');
   assert.match(text,/포크\s+멤버 및 권한/);assert.match(text,/코드뷰/);assert.doesNotMatch(text,/권한 규칙/);
   await shot(page,'manage-phone');
+  assert.deepEqual(d.errors,[]);
+});
+
+/** The hub does what `action` asks, but its answer never arrives. */
+async function loseAnswers(page,d,matches){
+  let left=0;
+  await page.setRequestInterception(true);
+  page.on('request',r=>{
+    if(!left||r.method()!=='POST'||!matches(r))return void r.continue();
+    left--;
+    const operation=r.headers()['x-desk-operation-id'];
+    void d.http(new URL(r.url()).pathname,{method:'POST',headers:operation?{'x-desk-operation-id':operation}:{},body:JSON.parse(r.postData())}).then(()=>r.abort());
+  });
+  return times=>{left=times;};
+}
+const running=(d,text)=>{
+  const {seq}=d.s.submit(other,d.project,{thread:d.thread,key:randomUUID(),engine:'claude',text});
+  return {seq,...d.s.claim(other,d.project,d.thread,0,seq)};
+};
+const reply='.thread .shared-reply',box=reply+' textarea',right='.thread .shared-right';
+
+test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사이 끝나면 일반 답장으로 바뀌지 않고 알린다',{timeout:90_000},async t=>{
+  let second;
+  const d=await desk(t,f=>{f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);}),page=await d.open(column(d));
+  hello(d);
+  await openThread(page,'첫 답변');
+  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
+  // Another window shows the same text, so it has to say what that is for.
+  const twin=await d.open();await openThread(twin,'첫 답변');await shows(twin,right,'쓰기');
+  await page.bringToFront();
+  const work=running(d,'동료의 비밀 작업');
+  await press(page,'.thread .queued','인수…');await shows(page,right,'읽기 전용');
+  await page.focus(box);await page.keyboard.type('마저 해 주세요');
+  const kept=async()=>{
+    await shows(page,'.shared-takeover','동료의 비밀 작업');await shows(page,right,'읽기 전용');
+    assert.equal(await page.$eval(box,e=>e.value),'마저 해 주세요');
+    await page.waitForFunction(at=>document.querySelector(at)?.innerText.includes('중단하고 인수')&&!document.querySelector(at).disabled,{polling:100},reply+' .btn.primary');
+  };
+  await shows(twin,'.shared-takeover','동료의 비밀 작업');await shows(twin,right,'읽기 전용');
+  assert.equal(await twin.$eval(box,e=>e.value),'마저 해 주세요');
+  await twin.close();
+  await openThread(page,'둘째 답변');
+  assert.equal(await page.$('.shared-takeover'),null);
+  await openThread(page,'첫 답변');await kept();
+  await page.reload({waitUntil:'domcontentloaded'});
+  await openThread(page,'첫 답변');await kept();
+  assert.equal(await page.evaluate(()=>JSON.stringify({...localStorage}).includes('동료의 비밀 작업')),false,'what others wrote is not stored');
+  // It ends while another thread is open.
+  await openThread(page,'둘째 답변');
+  d.s.finish(other,work.seq,work.lease,'먼저 끝냈습니다');
+  await openThread(page,'첫 답변');
+  await shows(page,'.shared-takeover','인수할 실행이 이미 끝났습니다');
+  await shows(page,right,'읽기 전용');
+  assert.equal(await page.$eval(reply+' .btn.primary',e=>e.disabled),true);
+  await shot(page,'takeover-ended');
+  // Only the user makes it an ordinary reply, with the right shown beside it.
+  await press(page,'.shared-takeover','인수 취소');
+  await shows(page,right,'쓰기');
+  assert.equal(await page.$eval(box,e=>e.value),'마저 해 주세요');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('인수 응답을 잃은 뒤 글을 고치거나 새로 고쳐도 접수됐을 수 있다고 알린다',{timeout:90_000},async t=>{
+  engine(t,`answer('이어서 끝냈습니다');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d));
+  hello(d);
+  await openThread(page,'답변');
+  const work=running(d,'동료 작업'),lose=await loseAnswers(page,d,r=>r.url().endsWith('/messages'));
+  await press(page,'.thread .queued','인수…');await shows(page,'.shared-takeover','동료 작업');
+  await page.focus(box);await page.keyboard.type('이어받기');
+  // The page asks once more by itself.
+  lose(2);
+  await press(page,reply,'중단하고 인수');
+  await shows(page,reply,'전송 결과를 확인하지 못했습니다');
+  assert.equal(d.s.state(d.me,d.project,d.thread).turns.at(-1).takeover,work.seq);
+  d.s.stopped(other,work.seq,work.lease);
+  await d.text(page,'이어서 끝냈습니다');
+  await page.focus(box);await page.keyboard.type(' 더');
+  await shows(page,'.shared-takeover','이미 접수됐을 수 있습니다');
+  await shows(page,'.shared-takeover','이미 끝났습니다',false);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await openThread(page,'이어서 끝냈습니다');
+  await shows(page,'.shared-takeover','이미 접수됐을 수 있습니다');
+  // Sent anyway, the server knows the earlier one.
+  await press(page,reply,'중단하고 인수');
+  await shows(page,reply,'앞 요청은 이미 접수됐습니다');
+  assert.equal(d.s.state(d.me,d.project,d.thread).turns.filter(x=>x.takeover===work.seq).length,1);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('포크 응답을 잃고 창을 닫았다 다시 만들어도 하나만 생기고, 고를 때만 하나 더 만든다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d));
+  hello(d);
+  const forks=()=>d.s.state(d.me,d.project).threads.filter(x=>x.id!==d.thread).map(x=>x.title).sort();
+  const openFork=async()=>{await threadMenu(page);await press(page,menu,'포크');await page.waitForSelector(dialog+' input');};
+  const name=async value=>{await page.$eval(dialog+' input',e=>e.select());await page.keyboard.type(value);};
+  await openThread(page,'답변');
+  const lose=await loseAnswers(page,d,r=>!!r.postData()?.includes('"action":"fork"'));
+  lose(1);
+  await openFork();await name('복사본');await press(page,dialog,'포크 만들기');
+  await shows(page,dialog,'포크 결과를 확인하지 못했습니다');
+  await shows(page,dialog,'Failed to fetch',false);await shows(page,dialog,'이전 버전의 공유 서버');
+  await shot(page,'fork-unsure');
+  assert.deepEqual(forks(),['복사본']);
+  await closeDialog(page);await openFork();
+  await shows(page,dialog,'포크 결과를 확인하지 못했습니다');
+  assert.equal(await page.$eval(dialog+' input',e=>e.value),'복사본');
+  // Another name is another fork: refused until the user asks for it.
+  await name('다른 이름');await press(page,dialog,'포크 만들기');
+  await shows(page,dialog,'같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+  assert.deepEqual(forks(),['복사본']);
+  await name('복사본');await press(page,dialog,'포크 만들기');
+  await page.waitForFunction(()=>document.querySelector('.thread h2')?.innerText==='복사본',{polling:100});
+  assert.deepEqual(forks(),['복사본']);
+  await openThread(page,'답변');
+  lose(1);
+  await openFork();await shows(page,dialog,'포크 결과를',false);
+  await name('둘째');await press(page,dialog,'포크 만들기');
+  await shows(page,dialog,'포크 결과를 확인하지 못했습니다');
+  await name('셋째');await press(page,dialog,'목록을 확인했고, 새로 하나 더 만들기');
+  await page.waitForFunction(()=>document.querySelector('.thread h2')?.innerText==='셋째',{polling:100});
+  assert.deepEqual(forks(),['둘째','복사본','셋째'].sort());
+  assert.deepEqual(d.errors,[]);
+});
+
+test('초대 목록을 읽지 못해도 참여 요청은 보이고, 목록이 없는 이전 서버는 그렇게 알린다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d));
+  hello(d);
+  await openThread(page,'답변');
+  let status=403;
+  await page.setRequestInterception(true);
+  page.on('request',r=>{
+    const data=r.postData()??'',json=(status,body)=>void r.respond({status,contentType:'application/json',body:JSON.stringify(body)});
+    if(data.includes('"listRequests"'))return json(200,[{id:'r',name:'신청한 사람',fingerprint:'SHA256:x',at:Date.now()}]);
+    if(data.includes('"listInvites"'))return status?json(status,{error:'지원하지 않는 요청'}):undefined;
+    void r.continue();
+  });
+  const open=async()=>{await threadMenu(page);await press(page,menu,'멤버 및 권한');await shows(page,dialog,'신청한 사람');};
+  await open();
+  await shows(page,dialog,'만든 링크의 목록을 불러오지 못했습니다');await closeDialog(page);
+  status=404;await open();
+  await shows(page,dialog,'공유 서버를 업데이트하면');await shows(page,dialog,'불러오지 못했습니다',false);await closeDialog(page);
+  // One that never answers holds nothing else back.
+  status=0;await open();
   assert.deepEqual(d.errors,[]);
 });
