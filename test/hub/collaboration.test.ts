@@ -708,7 +708,8 @@ test('경로로 시작하면 등록과 첫 요청을 함께 확정하고 같은 
 
   const first=start(),{id,name,thread}=first;
   assert.equal(name,'demo');
-  assert.deepEqual(start(),first);
+  assert.equal(first.state,'queued');
+  assert.deepEqual(start(),{...first,existing:true});
   assert.throws(()=>start(a,{text:'수정'}),{status:409});
   assert.throws(()=>start({...a,device:'other'}),{status:409});
   const state=s.state(a,id,thread);
@@ -728,7 +729,9 @@ test('경로로 시작하면 등록과 첫 요청을 함께 확정하고 같은 
   const next=start(b);
   assert.equal(next.id,id);
   assert.notEqual(next.thread,thread);
-  assert.deepEqual(start(b),next);
+  assert.deepEqual(start(b),{...next,existing:true});
+  s.cancel(b,next.seq);
+  assert.deepEqual(start(b),{...next,state:'cancelled',existing:true},'취소된 요청을 다시 보내도 새로 실행하지 않고 그렇다고 답한다');
   assert.equal(s.state(a,id).threads.length,2);
   s.change(a,id,b.id,'',null);
   assert.throws(()=>start(b),{status:403});

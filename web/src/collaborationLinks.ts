@@ -11,28 +11,40 @@ export async function linkRequest<T>(id='',input?:Record<string,unknown>):Promis
   return data;
 }
 export const linksChanged=()=>window.dispatchEvent(new Event('desk-collaboration-links'));
+/** `failed`: the hub did not answer; `links` is then what it said before. */
+export interface Links { links:CollaborationLink[]; state:'loading'|'ready'|'failed' }
+// Kept for the next place that shows them.
+let known:Links={links:[],state:'loading'};
 export function useLinks(active:boolean){
-  const [links,setLinks]=useState<CollaborationLink[]>([]);
+  const [shown,show]=useState(known);
   useEffect(()=>{
     if(!active)return;
     let generation=0;
     const load=()=>{
       const current=++generation;
       void linkRequest<CollaborationLink[]>().then(items=>{
-        if(current===generation&&Array.isArray(items))
-          setLinks(old=>JSON.stringify(old)===JSON.stringify(items)?old:items);
-      }).catch(()=>{if(current===generation)setLinks([]);});
+        if(!Array.isArray(items))throw Error();
+        if(current!==generation)return;
+        if(known.state!=='ready'||JSON.stringify(known.links)!==JSON.stringify(items))known={links:items,state:'ready'};
+        show(known);
+      }).catch(()=>{if(current===generation)show(known=known.state==='failed'?known:{...known,state:'failed'});});
     };
     load();
     const timer=setInterval(load,5000);
     window.addEventListener('desk-collaboration-links',load);
     return ()=>{generation++;clearInterval(timer);window.removeEventListener('desk-collaboration-links',load);};
   },[active]);
-  return active?links:[];
+  return shown;
 }
-export type SharedTarget={link:CollaborationLink;project?:string;thread?:string};
-export function openShared(target:SharedTarget){
-  window.dispatchEvent(new CustomEvent('desk-open-collaboration',{detail:target}));
+/** A project of a shared server, by the server's own ID. */
+export type SharedTarget={server:string;project:string};
+const OPEN='desk-open-shared';
+/** Opens it among the desk's own columns and threads. */
+export const openShared=(target:SharedTarget)=>window.dispatchEvent(new CustomEvent(OPEN,{detail:target}));
+export function onOpenShared(open:(target:SharedTarget)=>void){
+  const receive=(event:Event)=>open((event as CustomEvent<SharedTarget>).detail);
+  window.addEventListener(OPEN,receive);
+  return ()=>window.removeEventListener(OPEN,receive);
 }
 
 const uuid=/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
@@ -64,6 +76,6 @@ export async function connectInvitation({workspace,project,port}:Invitation,addr
   const link=saved?await linkRequest<CollaborationLink>(saved.id,{action:'refresh'})
     :await linkRequest<CollaborationLink>('',{workspace,address,port,fingerprint});
   if(!link.connected||link.workspace!==workspace||!link.projects.some(p=>p.id===project))
-    throw Error('프로젝트에 참여할 수 없습니다. 오너의 승인 여부를 확인하세요.');
-  return {link,project};
+    throw Error('프로젝트에 참여할 수 없습니다. 소유자의 승인 여부를 확인하세요.');
+  return {server:link.id,project};
 }

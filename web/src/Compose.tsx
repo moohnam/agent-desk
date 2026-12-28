@@ -1,6 +1,6 @@
 import { appendImages, appendPendingImages, draftImages, ImageAttachments, removeImages, useImageAttachments, withImages } from './imageAttachments.tsx';
 import { addressTarget, projectAddress, type AddressTarget } from './projectAddress.ts';
-import { linkRequest, linksChanged, openShared } from './collaborationLinks.ts';
+import { linkRequest, linksChanged } from './collaborationLinks.ts';
 import type { CollaborationLink } from '../../shared/collaboration.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { replaceFieldText, revealCaret } from './emacsKeys.ts';
@@ -724,38 +724,24 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   const sharing = useMemo(() => location ? undefined : sharedTarget(text, { projects: allProjects, tasks: allTasks, target: source, sources, available: availableSources }),
     [location, text, allProjects, allTasks, source, sources, availableSources]);
   const toShared = sharing && 'project' in sharing ? sharing : undefined;
-  const sharedStart = useSharedStart(toShared, sources);
+  // A folder of a shared server, whether or not its project is here.
+  const folder = link && location && { link, path: location.path, alias: location.explicitName, body: location.message };
+  const sharedStart = useSharedStart(toShared, sources, folder);
   let selectedSource='';
   try{selectedSource=composeSource(composeText,allProjects,source);}catch{/* submit explains ambiguity */}
   const skills = useSkills(selectedSource);
   const settings = useSettings(selectedSource);
   const inventory = useModelCatalogs(selectedSource);
-  const command = useMemo(() => link && location ? parseCompose(location.message, [], false) : undefined, [link, location]);
-  const engine = command?.engine ?? DEFAULT_ENGINE;
   const ownHint = useMemo((): ReturnType<typeof interpretNew> => {
     if (location) {
       const blocked = (value: string): ReturnType<typeof interpretNew> => ({ok:false, rows:[{label:'대상', value, tone:'bad'}]});
       if (!selected) return blocked('실행 대상 확인 중…');
       if ('error' in selected) return blocked(selected.error);
       if (images.images.length || noteAttachment) return blocked('주소로 시작하는 작업은 첨부 없이 보내세요');
-      if (link && command) {
-        if (!link.connected) return blocked(link.error || '워크스페이스 서버 연결 대기 중');
-        if (!location.path.startsWith('~/')) return blocked('워크스페이스 서버는 ~/로 시작하는 경로를 입력하세요');
-        if (command.problem) return blocked(command.problem);
-        if (engine === 'agy' || command.model || command.effort || command.delivery || command.mode === 'default')
-          return blocked('워크스페이스 서버에서는 #claude 또는 #codex로 엔진을 선택하세요. 모델, 추론 수준, 전달 방식과 승인 모드는 지정할 수 없습니다');
-        return {ok: !!command.body, rows: [
-          {label:'대상', value:`${location.explicitName ? location.explicitName+' · ' : ''}${link.address}:${location.path} · 워크스페이스 서버`},
-          ...(location.explicitName ? [{label:'이름',value:'이 허브에서만 사용하는 프로젝트 별칭'}] : []),
-          {label:'실행', value:`${ENGINE_LABEL[engine]} · 이 허브에서 실행`},
-          {label:'권한', value:command.mode === 'auto' ? '#auto는 권한을 부여하지 않습니다. 서버의 프로젝트 권한을 따릅니다' : '서버의 프로젝트 권한을 따릅니다'},
-          {label:'할 일', value:command.body || '내용을 입력하세요'},
-        ]};
-      }
       if (!location.name || /[@#:]/.test(location.name)) return blocked('프로젝트 이름을 지정하려면 @이름:서버:~/경로로 입력하세요');
     }
     return interpretNew(withImages(composeText,images.images), projects, tasks, skills, settings, inventory.runners, noteAttachment);
-  }, [location, selected, link, command, engine, composeText, images.images, projects, tasks, skills, settings, inventory.runners, noteAttachment]);
+  }, [location, selected, composeText, images.images, projects, tasks, skills, settings, inventory.runners, noteAttachment]);
   const hint = sharing && 'problem' in sharing ? { ok: false, rows: [{ label: '대상', value: sharing.problem, tone: 'bad' as const }] }
     : !sharedStart.rows ? ownHint
     : images.images.length || noteAttachment ? { ok: false, rows: [...sharedStart.rows, { label: '첨부', value: '공유 요청은 첨부 없이 보내세요', tone: 'bad' as const }] }
@@ -786,28 +772,11 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
       if (sharedStart.send) {
         const receipt = await sharedStart.send();
         if (!receipt) return;
+        if (folder) linksChanged();
         const cleared = clearSubmitted(true);
         if (cleared && mounted.current) onSharedSent(receipt.task_id);
         else if (mounted.current) setError('이전 지시를 보냈습니다. 현재 작성 중인 내용은 보관했습니다.');
         if (receipt.notice) onNotice(receipt.notice);
-        return;
-      }
-      if (link && location && command) {
-        const payload = JSON.stringify([link.id, location.path, engine, command.body]);
-        const previous = getDraft<{payload:string; key:string}>('drawer-start');
-        const key = previous?.payload === payload ? previous.key : workspaceOperationId();
-        setDraft('drawer-start', {payload, key}, {empty:false});
-        const result = await linkRequest<{id:string; name:string; thread:string; notice?:string}>(link.id, {
-          action:'startProject', path:location.path, engine, text:command.body, key,
-          ...(location.explicitName && {alias:location.explicitName})
-        });
-        if (getDraft<{key:string}>('drawer-start')?.key === key) setDraft('drawer-start', null, {empty:true});
-        linksChanged();
-        if (result.notice) onNotice(result.notice);
-        if (clearSubmitted() && mounted.current) {
-          onClose();
-          openShared({link:{...link,projects:[...link.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}]}, project:result.id, thread:result.thread});
-        } else if (mounted.current) setError('이전 지시를 보냈습니다. 현재 작성 중인 내용은 보관했습니다.');
         return;
       }
       const task = await api.compose(withImages(composeText,attached), source,
@@ -845,10 +814,10 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
       <div className="cmp-body">
 
         <div className="drawer-editor">
-          <ComposeField shared={!!toShared} imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || (!!location && !location.explicitName) || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
+          <ComposeField shared={!!toShared || !!folder} imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || (!!location && !location.explicitName) || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
             projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote} onFileUploadingChange={fileUploads.changed}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
-              : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일\n워크스페이스는 사용자@서버:~/경로 #claude 할 일'} />
+              : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일\n워크스페이스는 사용자@서버:~/경로 할 일'} />
         </div>
         {noteAttachment && <div className="note-attachment">
           <NotePreview note={noteAttachment} />

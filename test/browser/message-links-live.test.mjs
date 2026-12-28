@@ -537,25 +537,6 @@ test('a delayed answer does not take focus back from another column', {timeout:3
  }finally{release();await f.close();}
 });
 
-test('a delayed answer preserves collaboration', {timeout:30000},async()=>{
- const f=await fixture({receipt:{answered:true}});let release;
- f.ctl.answerWait=new Promise(resolve=>{release=resolve;});
- try{
-  f.special[10]={kind:'assistant',payload:{text:'진행할까요?',questions:[{title:'방향',options:['진행']}]}};
-  f.taskPatch.t0={pending_asks:[{event_id:10,text:'질문',ts:'2026-11-25T00:00:00Z'}]};
-  await f.page.goto(f.link(10),{waitUntil:'domcontentloaded'});
-  await f.page.waitForSelector('.thread-content [data-post="10"] .ask-opt');
-  await f.page.evaluate(()=>window.addEventListener('desk-answer-sent',()=>{window.answerCompleted=true;},{once:true}));
-  await f.page.click('.thread-content [data-post="10"] .ask-opt');
-  await f.page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-open-collaboration',{detail:'manual'})));
-  await f.page.waitForFunction(()=>document.querySelector('.deck-space[style*="display: none"]'));
-  release();
-  await f.page.waitForFunction(()=>window.answerCompleted===true);
-  await f.page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  assert.equal(await f.page.$eval('.deck-space[style]',el=>el.style.display),'none');
- }finally{release();await f.close();}
-});
-
 for(const scenario of [
  {name:'default Enter',enabled:false,shift:false,multi:false,opens:false},
  {name:'Shift Enter',enabled:false,shift:true,multi:false,opens:true},

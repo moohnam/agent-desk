@@ -1,4 +1,4 @@
-import {AddServer,ServerRole,type OpenProject} from './WorkspaceServer.tsx';
+import {AddServer,LinksState,ServerRole,type OpenProject} from './WorkspaceServer.tsx';
 import {openShared,useLinks} from './collaborationLinks.ts';
 import {AccountProfiles} from './AccountProfiles.tsx';
 import { useEffect, useState } from 'react';
@@ -14,7 +14,7 @@ export function RunnersDialog({ onClose, onManagePeers, onOpenProject, accountsO
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const panel=useSettingsPanel(!!address.trim()||!!receipt,busy);
-  const links=useLinks(panel.active&&!accountsOnly);
+  const known=useLinks(panel.active&&!accountsOnly),{links}=known;
   const [addingServer,setAddingServer]=useState(false);
   const taken=!!address.trim()&&[...runners,...links].some(item=>sshAddressKey(item.address)===sshAddressKey(address.trim()));
   useEffect(()=>{
@@ -43,8 +43,9 @@ export function RunnersDialog({ onClose, onManagePeers, onOpenProject, accountsO
         {links.some(l=>sshAddressKey(l.address)===sshAddressKey(r.address))&&
           <p role="alert">한 주소에 두 역할이 등록되어 있습니다. 중복된 연결을 해제한 뒤 사용하세요.</p>}
       </div>)}
+      <LinksState {...known}/>
       {links.map(link=><div key={link.id} className="field-group">
-        <strong>{link.address}</strong><ServerRole link={link} onOpenProject={onOpenProject??((link,project)=>{onClose();openShared({link,project});})}/>
+        <strong>{link.address}</strong><ServerRole link={link} onOpenProject={onOpenProject??((link,project)=>{onClose();openShared({server:link.id,project});})}/>
       </div>)}
       <form className="form" onSubmit={async e=>{
         e.preventDefault();if(addingServer||busy||taken||receipt)return;setBusy(true);setError('');

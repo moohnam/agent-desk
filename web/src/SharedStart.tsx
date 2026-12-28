@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { ThreadVisibility } from '../../shared/collaboration.ts';
+import type { CollaborationLink, SharedProjectInfo, ThreadVisibility } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
 import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
@@ -14,24 +14,28 @@ import { useSharedSend } from './sharedSend.ts';
 import type { SharedTarget } from './sharedTarget.ts';
 
 interface Row { label: string; value: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
+/** A folder of a shared server, whose project this page may not know. */
+export interface SharedFolder { link: CollaborationLink; path: string; alias?: string; body: string }
+/** The server judges the role; a project found there may have another. */
+const NEW_PROJECT: SharedProjectInfo = { role: 'Owner', write_epoch: 0, me: '', members: [] };
 interface Chosen { for: string; choice: SharedChoice }
 interface Audience { visibility: ThreadVisibility; users: string[] }
 const AUDIENCE = 'shared-audience', EVERYONE: Audience = { visibility: 'project', users: [] };
 
 /** The part of the new work drawer that sends to a shared project. Writing is chosen anew each time it opens. */
-export function useSharedStart(target: SharedTarget | undefined, sources: Source[]) {
+export function useSharedStart(target: SharedTarget | undefined, sources: Source[], folder?: SharedFolder) {
   const [chosen, setChosen] = useState<Chosen>();
-  const source = target && splitId(target.project.id)[0], server = sources.find(s => s.id === source);
+  const source = folder?.link.id ?? (target && splitId(target.project.id)[0]), server = sources.find(s => s.id === source);
   const known = useSharedEngines(source);
-  const targetId = target?.task?.id ?? target?.project.id;
+  const targetId = folder ? `${folder.link.id}:${folder.path}` : target?.task?.id ?? target?.project.id;
   // One per target: a request that may have arrived at one says nothing about another.
-  const sender = useSharedSend(targetId ? `shared-send:drawer:${targetId}` : 'shared-send:drawer', known.refresh, targetId);
+  const sender = useSharedSend(targetId ? `shared-send:drawer:${targetId}` : 'shared-send:drawer', known.refresh, folder ? undefined : targetId);
   // Who may read it stays with the unsent text, whatever project it names by then, so it never widens by itself.
   const [audienceOf, setAudience] = useState(() => getDraft<Audience>(AUDIENCE) ?? EVERYONE);
   useDraftSync<Audience>(AUDIENCE, value => setAudience(value ?? EVERYONE));
-  if (!target?.project.shared) return { busy: sender.busy, edited: sender.edited };
+  if (!targetId || !folder && !target?.project.shared) return { busy: sender.busy, edited: sender.edited };
 
-  const { project, task, body } = target, info = project.shared!, id = task?.id ?? project.id;
+  const { project, task } = target ?? {}, body = folder?.body ?? target!.body, info = folder ? NEW_PROJECT : project!.shared!, id = targetId;
   const start = (): Chosen => {
     // Another thread's engine is worth keeping; its right to write is not.
     const { write_epoch: _, ...choice } = task ? getSharedChoice(task.id) : {} as SharedChoice;
@@ -46,12 +50,18 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
   const others = info.members.filter(m => m.id !== info.me);
   const users = visibility === 'selected' ? others.filter(m => picked.includes(m.id)).map(m => m.id) : [];
   const plan = sharedPlan(body, choice, info, known), offline = server && sharedProblem(server);
-  const audience = task ? visibilityLabel(task.shared?.access) : visibility === 'selected'
+  // Every member of the folder's project sees its threads. A narrower choice made before is not widened silently.
+  const tooNarrow = !!folder && visibility !== 'project';
+  const audience = tooNarrow ? undefined : task ? visibilityLabel(task.shared?.access) : visibility === 'selected'
     ? others.filter(m => users.includes(m.id)).map(m => m.name).join(', ') : visibilityLabel({ visibility, users });
   const rows: Row[] = [
-    { label: '대상', value: task ? `@${project.name}#${task.seq} › “${task.title}” 이어가기` : `@${project.name} · 새 공유 스레드` },
-    offline ? { label: '서버', value: `${server.name} · ${offline}`, tone: 'bad' } : { label: '서버', value: `${server?.name ?? ''} · 보낸 글과 결과가 이 서버에 저장됩니다` },
-    audience ? { label: '공개', value: audience } : { label: '공개', value: '볼 멤버를 고르세요', tone: 'bad' },
+    folder ? { label: '대상', value: `${folder.alias ? folder.alias + ' · ' : ''}${folder.link.address}:${folder.path} · 새 공유 스레드` }
+      : { label: '대상', value: task ? `@${project!.name}#${task.seq} › “${task.title}” 이어가기` : `@${project!.name} · 새 공유 스레드` },
+    ...(folder?.alias ? [{ label: '이름', value: '이 허브에서만 사용하는 프로젝트 별칭' }] : []),
+    ...(folder && !folder.path.startsWith('~/') ? [{ label: '폴더', value: '워크스페이스 서버는 ~/로 시작하는 경로를 입력하세요', tone: 'bad' as const }] : []),
+    offline ? { label: '서버', value: `${server!.name} · ${offline}`, tone: 'bad' } : folder && !server ? { label: '서버', value: folder.link.error || '워크스페이스 서버 연결 대기 중', tone: 'bad' }
+      : { label: '서버', value: `${server?.name ?? ''} · 보낸 글과 결과가 이 서버에 저장됩니다` },
+    tooNarrow ? { label: '공개', value: '서버 폴더로 시작하면 프로젝트 전체에 공개됩니다. 공개 범위를 프로젝트 전체로 바꾸세요', tone: 'bad' } : audience ? { label: '공개', value: audience } : { label: '공개', value: '볼 멤버를 고르세요', tone: 'bad' },
     { label: '실행', value: `${ENGINE_LABEL[plan.engine]} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''} · 이 컴퓨터에서 실행` },
     { label: '권한', value: plan.write ? '쓰기 · 편집과 명령은 하나씩 승인' : '읽기 전용', tone: plan.write ? 'warn' : undefined },
     plan.problem ? { label: '할 일', value: plan.problem, tone: 'bad' } : { label: '할 일', value: body.trim() },
@@ -61,20 +71,21 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
       onChange={change}>
       {!task && <Select aria-label="공개 범위" className="input" disabled={sender.busy} value={visibility} onChange={e => limit({ visibility: e.target.value as ThreadVisibility })}>
         <option value="project">프로젝트 전체에 공개</option>
-        <option value="selected" disabled={!others.length}>지정한 멤버에게 공개</option>
-        <option value="private">나만 보기</option>
+        <option value="selected" disabled={!!folder || !others.length}>지정한 멤버에게 공개</option>
+        <option value="private" disabled={!!folder}>나만 보기</option>
       </Select>}
     </SharedOptions>
-    {!task && visibility === 'selected' && <div className="shared-members" role="group" aria-label="볼 수 있는 멤버">
+    {!task && !folder && visibility === 'selected' && <div className="shared-members" role="group" aria-label="볼 수 있는 멤버">
       {others.map(m => <label key={m.id}><input type="checkbox" disabled={sender.busy} checked={users.includes(m.id)}
         onChange={e => limit({ users: e.target.checked ? [...users, m.id] : users.filter(u => u !== m.id) })} />{m.name}</label>)}
     </div>}
     {!plan.problem && <SharedPlanNotes plan={plan} />}
   </div>;
   const send = async () => {
-    const receipt = await sender.send([id, visibility, users, body], operation => task
+    const receipt = await sender.send([id, visibility, users, body], operation => folder
+      ? api.startSharedFolder(folder.link.id, { ...plan.body, path: folder.path, alias: folder.alias }, operation) : task
       ? api.sendShared(task.id, plan.body, operation)
-      : api.startShared({ ...plan.body, project_id: project.id, visibility, users }, operation));
+      : api.startShared({ ...plan.body, project_id: project!.id, visibility, users }, operation));
     if (!receipt) return;
     const last = { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) };
     // A thread that exists keeps what was chosen in it.

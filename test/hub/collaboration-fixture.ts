@@ -30,8 +30,11 @@ export async function until(done:()=>unknown){
 }
 export const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):e.isFile()?[join(dir,e.name)]:[]);
 
-/** `port`: a fixed one lets a page come back to the same hub after `restart`. */
-export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0}:{port?:number}={}){
+/**
+ * `port`: a fixed one lets a page come back to the same hub after `restart`. `admin`: I may add folders of `far` as projects.
+ * `linked` false: the hub does not know the server yet, and the ssh-agent holds the key of a `guest` too.
+ */
+export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0,admin=false,linked=true}:{port?:number;admin?:boolean;linked?:boolean}={}){
   const dir=realpathSync(mkdtempSync('/tmp/desk-gw-'));
   const data=join(dir,'data'),far=join(dir,'far'),root=join(far,'project'),socket=join(dir,'rpc');
   for(const path of [data,far,root,join(data,'uploads'),join(dir,'local')])mkdirSync(path);
@@ -41,13 +44,17 @@ export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0}:{port?:
   const previous=process.env.SSH_AUTH_SOCK;
   process.env.SSH_AUTH_SOCK=join(dir,'agent');
   execFileSync('/usr/bin/ssh-add',['-q',key],{stdio:'ignore'});
-  const publicKey=readFileSync(key+'.pub','utf8').split(' ').slice(0,2).join(' ');
+  const keyOf=(path:string)=>readFileSync(path+'.pub','utf8').split(' ').slice(0,2).join(' ');
+  const publicKey=keyOf(key),guestKey=join(dir,'guest');
+  execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-C','guest','-f',guestKey]);
+  if(!linked)execFileSync('/usr/bin/ssh-add',['-q',guestKey],{stdio:'ignore'});
 
   const farDb=new DatabaseSync(join(far,'workspace.sqlite')),auth=new WorkspaceAuth(farDb),s=new Collaboration(farDb);
   const me=await auth.enroll('민지',publicKey,()=>{});
   const project=s.create('공유',root,me,'민지'),thread=s.state({id:me,device:''},project).threads[0].id;
   s.change({id:me,device:''},project,other.id,'준호','Editor');
-  const remote=workspaceServer(s,auth);
+  const own=join(far,'server');mkdirSync(own);
+  const remote=workspaceServer(s,auth,admin?{admin:me,ownerName:'민지',home:far,data:own}:undefined);
   // Holds every answer back to imitate a slow server.
   let wait=0,down=false;
   const handle=remote.listeners('request')[0] as RequestListener;
@@ -62,7 +69,7 @@ export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0}:{port?:
     const make=()=>new CollaborationLinks(store.database,join(data,'collaboration'),skills,
       ()=>({socket,open:async()=>{routes.open++;if(down)throw Error('연결할 수 없습니다');},close:()=>{routes.closed++;}}));
     make().close();
-    store.database.prepare('INSERT OR IGNORE INTO collaboration_links VALUES(?,?,?,?,?,1)').run(id,'shared-host',auth.ssh.workspaceId,4400,publicKey);
+    if(linked)store.database.prepare('INSERT OR IGNORE INTO collaboration_links VALUES(?,?,?,?,?,1)').run(id,'shared-host',auth.ssh.workspaceId,4400,publicKey);
     const collaboration=make(),access=new Access(join(data,'token'),fixed||4317);
     const server=createHttpServer(hub,access,join(data,'uploads'),{collaboration,libraryPath:join(data,'hub.db')});
     await new Promise<void>(resolve=>server.listen(fixed,'127.0.0.1',()=>resolve()));
@@ -107,7 +114,7 @@ export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0}:{port?:
     const {seq}=s.submit(who,project,{thread:on,key:randomUUID(),engine:'claude',text});
     s.finish(who,seq,s.claim(who,project,on,0,seq)!.lease,result);
   };
-  return {hello,dir,data,far,s,me:{id:me,device:'seed'},project,thread,store,hub,collaboration,id,port,http,open,phone,run,routes,farDb,
+  return {hello,dir,data,far,s,auth,socket,guest:keyOf(guestKey),me:{id:me,device:'seed'},project,thread,store,hub,collaboration,id,port,http,open,phone,run,routes,farDb,
     base:'/api/workspaces/'+id,identity:{workspace:auth.ssh.workspaceId,fingerprint:fingerprint(publicKey).fingerprint},slow:(ms:number)=>{wait=ms;},
     /** The shared server cannot be reached. */
     offline:(on:boolean)=>{down=on;},

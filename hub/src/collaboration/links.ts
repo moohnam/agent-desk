@@ -132,22 +132,27 @@ class Link {
   /** This server as a desk workspace, made when a page first asks for shared work. */
   workspace({skills,order}:{skills:SkillStore;order:(link:string,id:string)=>number}){
     return this.shared??=new SharedView({skills,server:this.view.address,order:id=>order(this.view.id,id),online:()=>this.view.connected,
-      call:aliasClient(this.db,input=>this.client.call(input)),send:input=>this.client.ui(input),
+      call:aliasClient(this.db,input=>this.client.call(input)),send:input=>this.send(input),
       check:input=>this.client.check(input),catalogs:this.catalogs,
       approvals:()=>this.client.runner.approvals(),problems:()=>this.client.runner.problems(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
   }
   rest(){this.shared?.rest();}
+  private async send(input:Body){
+    const result=await this.request(input);
+    if(input.action==='startProject'){
+      this.view.projects=[...this.view.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}];
+      this.shared?.reload();
+    }
+    return result;
+  }
   async ui(input:Body){
     this.requests++;
     try{
       if(!this.view.connected)await this.refresh();
       if(input.action==='refresh'){await this.refresh();return this.view;}
-      const result=await this.request(input);
-      if(input.action==='startProject')
-        this.view.projects=[...this.view.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}];
-      if(input.action==='startProject')this.shared?.reload();
+      const result=await this.send(input);
       // Shown by the next check; ask for it now.
-      if(['access','role','fork','invite','decideRequest','confirm'].includes(String(input.action)))this.shared?.wake();
+      if(['access','role','fork','invite','decideRequest','confirm','register'].includes(String(input.action)))this.shared?.wake();
       if(input.action==='register')await this.refresh().catch(()=>{});
       return result;
     }finally{this.requests--;}

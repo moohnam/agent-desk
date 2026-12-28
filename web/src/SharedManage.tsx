@@ -98,7 +98,7 @@ export function SharedManage({managing,projects,tasks,onClose,onForked}:{
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
   const owner=managing.kind==='members'&&info?.me!==undefined&&info.members.some(m=>m.id===info.me&&m.role==='Owner');
-  const links=useLinks(owner);
+  const {links}=useLinks(owner);
   const open=!!project&&!!info&&(managing.kind==='members'||!!access);
   // Access ended while this was open.
   useEffect(()=>{if(!open)onClose();},[open,onClose]);

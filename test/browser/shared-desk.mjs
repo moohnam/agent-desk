@@ -15,8 +15,8 @@ async function freePort(){
   await new Promise(resolve=>server.close(resolve));
   return port;
 }
-export async function desk(t,seed){
-  const f=await fixture(t,{port:await freePort()});
+export async function desk(t,seed,options){
+  const f=await fixture(t,{port:await freePort(),...options});
   const local=f.hub.createProject('로컬',join(f.dir,'local')),task=f.hub.createTask(local.id,'로컬 작업','로컬 질문','default','claude');
   await seed?.(f);
   const browser=await puppeteer.launch({headless:true,pipe:true,executablePath:process.env.CHROME_BIN??

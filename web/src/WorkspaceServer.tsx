@@ -2,7 +2,7 @@ import {ColumnHeader} from './ColumnHeader.tsx';
 import {useEffect,useState} from 'react';
 import {flushSync} from 'react-dom';
 import type {CollaborationLink} from '../../shared/collaboration.ts';
-import {linkRequest,linksChanged,openShared,useLinks} from './collaborationLinks.ts';
+import {linkRequest,linksChanged,openShared,useLinks,type Links} from './collaborationLinks.ts';
 import {Select} from './Select.tsx';
 import {useSettingsPanel} from './settingsPanel.tsx';
 import {workspaceCall} from './Workspaces.tsx';
@@ -41,8 +41,15 @@ export function AddServer({address,clear}:{address:string;clear:()=>void}){
   </fieldset>;
 }
 
+/** Why the list of servers is empty or may be out of date. `quiet`: having none needs no word. */
+export function LinksState({links,state,quiet}:Links&{quiet?:boolean}){
+  if(state==='failed')return <p className="muted small" role="status">공유 서버 목록을 불러오지 못했습니다. 자동으로 다시 시도합니다.{links.length>0&&' 마지막으로 확인한 목록입니다.'}</p>;
+  if(state==='loading')return <p className="muted small" role="status">공유 서버 목록을 불러오는 중…</p>;
+  return links.length||quiet?null:<p className="muted small">연결한 워크스페이스 서버가 없습니다.</p>;
+}
+
 export type OpenProject=(link:CollaborationLink,project:string)=>void;
-const showProject:OpenProject=(link,project)=>openShared({link,project});
+const showProject:OpenProject=(link,project)=>openShared({server:link.id,project});
 
 function AddProject({link,onOpenProject=showProject}:{link:CollaborationLink;onOpenProject?:OpenProject}){
   const [expanded,expand]=useState(false);
@@ -102,16 +109,17 @@ export function ServerRole({link,onOpenProject=showProject}:{link:CollaborationL
 }
 
 export function SharedProjects({active,drawer=false}:{active:boolean;drawer?:boolean}){
-  const links=useLinks(active);
-  if(!links.length)return null;
+  const known=useLinks(active),{links}=known;
+  // Without a server there is nothing to show; not knowing yet is something else.
+  if(!links.length)return drawer||known.state==='failed'?<LinksState {...known} quiet/>:null;
   const items=links.map(link=><section key={link.id} className={drawer?'field':'column'} aria-label={link.address+' 공유 프로젝트'}>
     <ColumnHeader><h2>{link.address} · 워크스페이스</h2></ColumnHeader>
     <div className={drawer?'field':'feed'}>
       {!link.connected?<p className="muted">연결 대기 중</p>:<>
-        {link.projects.map(p=><button className="btn" key={p.id} onClick={()=>openShared({link,project:p.id})}>{p.name}</button>)}
+        {link.projects.map(p=><button className="btn" key={p.id} onClick={()=>showProject(link,p.id)}>{p.name}</button>)}
         {link.admin&&<AddProject link={link}/>}
       </>}
     </div>
   </section>);
-  return drawer?<details><summary>공유 프로젝트 · 이 허브에서 실행</summary>{items}</details>:<>{items}</>;
+  return drawer?<details><summary>공유 프로젝트 · 이 허브에서 실행</summary><LinksState {...known} quiet/>{items}</details>:<>{items}</>;
 }

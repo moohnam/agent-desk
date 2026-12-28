@@ -7,7 +7,6 @@ import {CopyButton} from './CopyButton.tsx';
 import {Members,ThreadAccessDialog,type Act} from './SharedManage.tsx';
 import {visibilityLabel} from './sharedProjects.ts';
 import {ThreadFrame,ThreadFeed,ThreadHeader} from './ThreadLayout.tsx';
-import {useLinks,linkRequest,type SharedTarget} from './collaborationLinks.ts';
 import {useEffect,useRef,useState} from 'react';
 import {Select} from './Select.tsx';
 import {inheritedRequests,writeRequested,type ProjectState,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
@@ -65,13 +64,13 @@ function ProjectFiles({project,call,open,revision}:{project:string;call:Call;ope
   </>;
 }
 
-function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget["link"];project:string;initialThread?:string;call:Call;onDraft?:(dirty:boolean)=>void}){
+function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(dirty:boolean)=>void}){
   const editor=useRef<DeskInput|null>(null);
   const reading=useReadingClass('chat');
   const enterSends=useEnterSends();
   const feed=useRef<HTMLDivElement>(null);
   const follow=useRef(true);
-  const [thread,setThread]=useState(initialThread??''),[state,setState]=useState<State>();
+  const [thread,setThread]=useState(''),[state,setState]=useState<State>();
   const [error,setError]=useState(''),[members,setMembers]=useState(false);
   const [draft,setDraft]=useState(''),[pickedEngine,setEngine]=useState<string>(),[busy,setBusy]=useState(false);
   const [file,setFile]=useState<FileView>(),[reference,select]=useState<LineReference>();
@@ -250,74 +249,28 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
       {file?.text.split('\n').map((line,i)=><button key={i} className="ws-line" aria-pressed={reference?.line===i+1}
         onClick={()=>select({path:file.path,line:i+1,revision:file.revision})}><small>{i+1}</small>{line}</button>)}
     </aside>}
-    {members&&<Members link={link} busy={busy} error={error} state={state} act={act} close={()=>setMembers(false)}/>}
+    {members&&<Members busy={busy} error={error} state={state} act={act} close={()=>setMembers(false)}/>}
   </main>;
 }
 
 type Projects={id:string;name:string}[];
-export function Collaboration({call,initial,onDraft,target,onClose}:{onClose?:()=>void;call:Call;initial?:Projects;onDraft?:(dirty:boolean)=>void;target?:SharedTarget}){
-  const [projects,list]=useState(initial),[project,choose]=useState(target?.project??initial?.[0]?.id??''),[error,setError]=useState('');
+/** The page of a runner started from the command line. The desk shows shared work among its own. */
+export function Collaboration({call}:{call:Call}){
+  const [projects,list]=useState<Projects>(),[project,choose]=useState(''),[error,setError]=useState('');
   const [dirty,setDirty]=useState(false);
 
-  useEffect(()=>onDraft?.(dirty),[dirty,onDraft]);
   useEffect(()=>{
     let live=true;
     const load=()=>void call('projects').then((items:Projects)=>{
       if(!live)return;
       list(items);choose(old=>old||items[0]?.id||'');
     }).catch(e=>{if(live)setError(String(e));});
-    if(!initial)load();
+    load();
     const interval=setInterval(load,15000);
     return ()=>{live=false;clearInterval(interval);};
-  },[call,initial]);
-  return <div className="ws-shell"><header className="ws-row"><strong>Agent Desk</strong> {target?.link.address??'공유 작업공간'}
+  },[call]);
+  return <div className="ws-shell"><header className="ws-row"><strong>Agent Desk</strong> 공유 작업공간
     {project&&<Select className="input" aria-label="프로젝트" value={project} onChange={e=>{if(!dirty||confirm('작성 중인 글이나 진행 중인 요청이 있습니다. 프로젝트를 바꿀까요?'))choose(e.target.value);}}>
       {projects?.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
-    {onClose&&<button className="btn" data-close-shared onClick={onClose}>스레드 닫기</button>}
-  </header>{project?<Workspace link={target?.link} key={project} project={project} initialThread={target?.project===project?target.thread:undefined} call={call} onDraft={setDirty}/>:<p>{error||(projects?'초대받은 프로젝트가 없으면 오너에게 공개키 등록을 요청하세요.':'프로젝트를 불러오는 중…')}</p>}</div>;
-}
-
-// Keeps the capability out of the hub, URL history and persistent storage.
-export function CollaborationPane({onClose,target,onDraft}:{onDraft:(dirty:boolean)=>void;onClose:()=>void;target?:SharedTarget}){
-  const links=useLinks(!target);
-  const [selected,select]=useState(target);
-  const [session,setSession]=useState<{call:Call;initial:Projects} | undefined>(()=>target?{
-    call:(action,args)=>linkRequest(target.link.id,{...args,action}),initial:target.link.projects
-  }:undefined);
-  const [error,setError]=useState('');
-  const [busy,setBusy]=useState(false);
-  const input=useRef<HTMLInputElement>(null);
-  async function pair(){
-    const match=input.current?.value.trim().match(/^http:\/\/127\.0\.0\.1:(\d{4,5})\/#([a-f0-9]{64})$/);
-    if(!match||Number(match[1])<1024||Number(match[1])>65535||Number(match[1])===Number(location.port)){
-      setError('개인 러너가 출력한 로컬 주소 전체를 입력하세요.');return;
-    }
-    const rpc=connect('http://127.0.0.1:'+match[1],match[2]);
-    setBusy(true);setError('');
-    try{
-      const initial=await rpc('projects');
-      if(!Array.isArray(initial))throw Error();
-      setSession({call:rpc,initial});
-    }catch{setError('개인 러너의 실행 상태와 주소, 허용한 데스크 주소를 확인하세요.');}
-    finally{setBusy(false);}
-  }
-  if(session)return <Collaboration {...session} target={selected} onDraft={onDraft} onClose={onClose}/>;
-  return <section className="column ws-pair">
-    <header className="ws-row">공유 작업공간 <button className="btn" data-close-shared onClick={onClose}>닫기</button></header>
-    <form className="form" onSubmit={e=>{e.preventDefault();if(!busy)void pair();}}>
-      {links.map(link=><fieldset key={link.id} disabled={!link.connected} className="field">
-        <legend>{link.address} · {link.connected?'이 허브에서 실행':'연결 대기'}</legend>
-        {link.projects.map(project=><button type="button" className="btn" key={project.id} onClick={()=>{
-          select({link,project:project.id});
-          setSession({call:(action:string,args?:Record<string,unknown>)=>linkRequest(link.id,{...args,action}),initial:link.projects});
-        }}>{project.name}</button>)}
-      </fieldset>)}
-      <label className="field"><span className="lbl">개인 러너 연결 주소</span>
-        <input disabled={busy} ref={input} className="input" autoComplete="off" type="password" placeholder="http://127.0.0.1:4451/#…" required/>
-      </label>
-      <p className="muted small">이 기기에서 실행한 개인 러너의 주소를 붙여 넣으세요. 주소는 이 창을 닫으면 잊어버립니다.</p>
-      {error&&<p role="alert">{error}</p>}
-      <button className="btn primary" disabled={busy}>{busy?'연결 중…':'연결'}</button>
-    </form>
-  </section>;
+  </header>{project?<Workspace key={project} project={project} call={call} onDraft={setDirty}/>:<p>{error||(projects?'초대받은 프로젝트가 없으면 소유자에게 공개키 등록을 요청하세요.':'프로젝트를 불러오는 중…')}</p>}</div>;
 }

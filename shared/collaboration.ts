@@ -172,6 +172,13 @@ export interface SharedMessageInput extends ModelChoice {
   /** The line of a project file it is about. */
   reference?:LineReference;
 }
+/** The first request of a new thread in a folder of the server. Its project, made if there is none, is open to its members. */
+export interface SharedFolderInput extends Omit<SharedMessageInput,'takeover'|'reference'> {
+  /** Below the home of the account that runs the server: `~/…`. */
+  path:string;
+  /** What this hub calls the project. */
+  alias?:string;
+}
 /** The server has another request with this ID: the earlier one did arrive. */
 export const EARLIER_ACCEPTED='앞 요청은 이미 접수됐습니다. 이 글을 새 요청으로 보낼까요?';
 /** The first request of a new thread; every member can read it unless `visibility` says otherwise. */

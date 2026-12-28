@@ -1,4 +1,4 @@
-import type { SharedMessageInput, SharedThreadInput } from '../../shared/collaboration.ts';
+import type { SharedFolderInput, SharedMessageInput, SharedThreadInput } from '../../shared/collaboration.ts';
 import { validateRule, permissionRulesContainInput, type PermissionView } from '../../shared/permissions.ts';
 import type { FileApp, FileAppList, FileOpenOptions } from '../../shared/file-open.ts';
 import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
@@ -481,6 +481,8 @@ export const api = {
     call<SharedReceipt>('POST', `/tasks/${taskId}/messages`, { ...input }, undefined, undefined, operationId),
   startShared: (input: SharedThreadInput & { shown_write: boolean }, operationId: string) =>
     call<SharedReceipt>('POST', '/tasks', { ...input }, undefined, undefined, operationId),
+  startSharedFolder: (source: string, input: SharedFolderInput & { shown_write: boolean }, operationId: string) =>
+    call<SharedReceipt>('POST', '/tasks', { ...input }, undefined, source, operationId),
   /** Stops exactly this request of a shared thread; naming its `author` lets an owner stop another's. */
   interruptShared: (taskId: string, seq: number, author?: string) =>
     call<{ ok: true; stopped: boolean }>('POST', `/tasks/${taskId}/interrupt`, { seq, author }),

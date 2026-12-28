@@ -66,7 +66,8 @@ export function startProject(service:Collaboration,config:Registration|undefined
     const thread=prior?String(prior.thread):existing?service.fork(actor,id,'새 대화'):
       String(db.prepare('SELECT id FROM threads WHERE project=?').get(id)!.id);
     const sent=service.submit(actor,id,{thread,key,engine,text,model,effort});
-    // The sender compares these: an earlier server ignores them.
-    return {id,name,thread,model:sent.model,effort:sent.effort};
+    // The sender compares the model and effort: an earlier server ignores them. Sent again, it may be a request
+    // that is already here, or that was cancelled since.
+    return {id,name,thread,model:sent.model,effort:sent.effort,seq:sent.seq,state:sent.state,...('existing' in sent&&{existing:true})};
   });
 }

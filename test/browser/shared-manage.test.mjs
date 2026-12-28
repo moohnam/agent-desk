@@ -203,7 +203,7 @@ test('권한이 바뀐 직후의 요청은 서버가 거절하고 화면에 이�
     void r.continue();
   });
   await press(page,dialog,'뷰어로 변경');
-  await shows(page,dialog,'오너 권한이 필요합니다');
+  await shows(page,dialog,'소유자 권한이 필요합니다');
   await shows(page,dialog,'소유권 이전',false);
   await closeDialog(page);
   // The connection is lost: shown, and nothing is sent.

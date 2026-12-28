@@ -35,7 +35,7 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
     const a={...auth.identify(token),device:field(b.device)};
     const {project:p,seq,lease}=b;
     const owner=()=>{
-      if(auth.identify(token).id!==a.id||s.member(p,a.id).role!=='Owner')throw new HttpError(403,'오너 권한이 필요합니다');
+      if(auth.identify(token).id!==a.id||s.member(p,a.id).role!=='Owner')throw new HttpError(403,'소유자 권한이 필요합니다');
     };
     switch(b.action){
       // `engineChoice`: requests may name any engine, a model and an effort. A server without it ignores the last two.

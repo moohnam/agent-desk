@@ -237,8 +237,8 @@ export class SharedView {
   }
 
   /** What a message asks for, by the rules the page showed it with. */
-  private async request(project:string,body:Body,key:string,fresh=false):Promise<Request>{
-    const {role,writeEpoch}=this.projects.get(project)!,catalogs=this.options.catalogs(),skills=this.options.skills.names();
+  private async request({role,writeEpoch}:Pick<SyncProject,'role'|'writeEpoch'>,body:Body,key:string,fresh=false):Promise<Request>{
+    const catalogs=this.options.catalogs(),skills=this.options.skills.names();
     if(typeof body.text!=='string')throw new HttpError(400,'요청할 내용을 입력하세요');
     const read=readSharedRequest(body.text,{write:body.write===true,role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
     if(read.problem)throw new HttpError(400,read.problem);
@@ -268,12 +268,17 @@ export class SharedView {
   private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
 
   private async submit(project:string,thread:string,key:string,request:Request,more:{takeover?:number;reference?:LineReference}={}){
+    return {...await this.sent({action:'submit',project,input:{key,thread,...request,...more}}),task_id:thread};
+  }
+
+  /** What the page hears about a request that has just gone out with this. */
+  private async sent(body:Body){
     const {latest}=this;
-    const {seq,state,notice,existing}=await this.call({action:'submit',project,input:{key,thread,...request,...more}},this.options.send)
+    const {thread,seq,state,notice,existing}=await this.call(body,this.options.send)
       .catch(error=>{throw error instanceof HttpError&&error.status===409&&error.message===SAME_ID?new HttpError(409,EARLIER_ACCEPTED):error;});
     // Sent again, it may be a request that was cancelled since: then nothing will run.
     // An earlier server does not say that it already had it, but its number is then no new one.
-    return {task_id:thread,seq:Number(seq),...((existing===true||Number(seq)<=latest)&&{existing:true}),...(state==='cancelled'&&{state}),...(notice!==undefined&&{notice:String(notice)})};
+    return {task_id:String(thread),seq:Number(seq),...((existing===true||Number(seq)<=latest)&&{existing:true}),...(state==='cancelled'&&{state}),...(notice!==undefined&&{notice:String(notice)})};
   }
 
   private async reply(id:string,body:Body,operation:unknown){
@@ -282,7 +287,7 @@ export class SharedView {
     if(!thread)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
     if(takeover!==undefined&&(!Number.isSafeInteger(takeover)||Number(takeover)<1))throw new HttpError(400,'인수할 요청 번호를 확인하세요');
     const reference=body.reference===undefined?undefined:lineReference(body.reference);
-    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body,key),
+    const sent=await this.submit(thread.project,id,key,await this.request(this.projects.get(thread.project)!,body,key),
       {...(takeover!==undefined&&{takeover:takeover as number}),...(reference&&{reference})});
     // It is sent, whether or not it can be read back at once.
     if(this.threads.get(id)===thread)await this.read(id,thread).catch(()=>this.wake());
@@ -292,9 +297,10 @@ export class SharedView {
   /** Makes a thread with its first request. It appears with the next check. */
   private async start(body:Body,operation:unknown){
     this.requireOnline();
+    if(body.path!==undefined)return this.startFolder(body,this.key(operation));
     const key=this.key(operation),project=String(body.project_id);
     if(!this.projects.has(project))throw new HttpError(404,'볼 수 있는 프로젝트가 아닙니다');
-    const {visibility='project',users=[]}=body,request=await this.request(project,body,key,!this.created.has(key));
+    const {visibility='project',users=[]}=body,request=await this.request(this.projects.get(project)!,body,key,!this.created.has(key));
     const title=requestText(request.text).replace(/[\0-\x1f]+/g,' ').trim().slice(0,60);
     const input=JSON.stringify([project,title,visibility,users]);
     let made=this.created.get(key);
@@ -307,6 +313,16 @@ export class SharedView {
     if(made.input!==input)throw new HttpError(409,SAME_ID);
     try{return await this.submit(project,await made.thread,key,request);}
     finally{this.wake();}
+  }
+
+  /** A folder of the server: its project, made if there is none, gets a thread with this request. */
+  private async startFolder(body:Body,key:string){
+    const {path,alias}=body;
+    if(typeof path!=='string'||!path.startsWith('~/'))throw new HttpError(400,'서버의 ~/로 시작하는 폴더를 입력하세요');
+    // The server knows the role there. A choice to write was made just now, for a project this page cannot see yet.
+    const {writeEpoch:_,...request}=await this.request({role:'Owner',writeEpoch:0},body,key);
+    try{return await this.sent({action:'startProject',path,key,...request,...(alias!==undefined&&{alias})});}
+    finally{this.reload();}
   }
 
   /** The request as the server has it now, not as it was at the last check. */

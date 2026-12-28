@@ -162,7 +162,7 @@ function JoinProject({invitation,close}:{invitation:Invitation;close:()=>void}){
         <p className="muted small">초대한 사람에게 주소와 서버 ID를 확인하세요. 신청하면 서버에 이름과 SSH 공개키를 보냅니다.</p>
         <button className="btn primary" disabled={!ready||!name.trim()} onClick={()=>void send(true)}>참여 신청</button>
       </>}
-      {stage==='pending'&&<p role="status">참여를 신청했습니다. 오너가 승인한 뒤 아래 버튼으로 연결하세요. 창을 닫았다면 같은 초대 링크를 다시 열 수 있습니다.</p>}
+      {stage==='pending'&&<p role="status">참여를 신청했습니다. 소유자가 승인한 뒤 아래 버튼으로 연결하세요. 창을 닫았다면 같은 초대 링크를 다시 열 수 있습니다.</p>}
       {error&&<p role="alert">{error}</p>}
       <button className="btn" disabled={!ready} onClick={()=>void send(false)}>
         {stage==='apply'?'이미 승인을 받았다면 연결하기':'연결하고 프로젝트 열기'}

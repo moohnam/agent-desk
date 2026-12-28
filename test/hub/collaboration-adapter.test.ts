@@ -9,6 +9,7 @@ import type {DeskState,HubMessage,Project,TaskView} from '../../shared/api.ts';
 import {SharedView} from '../../hub/src/collaboration/adapter.ts';
 import {LoginRefused} from '../../hub/src/collaboration/client.ts';
 import type {PersonalRunner} from '../../hub/src/collaboration/runner.ts';
+import {startProject} from '../../hub/src/collaboration/registration.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import type {ModelCatalogs} from '../../shared/model-catalog.ts';
 import {HttpError} from '../../hub/src/errors.ts';
@@ -24,7 +25,7 @@ const catalogs:ModelCatalogs={claude:{engine:'claude',...read,models:[{id:'opus-
 function fixture(t:TestContext){
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-adapter-')));
   const db=new DatabaseSync(':memory:');
-  mkdirSync(join(dir,'one'));writeFileSync(join(dir,'one','src'),'one\ntwo');
+  mkdirSync(join(dir,'data'));mkdirSync(join(dir,'one'));writeFileSync(join(dir,'one','src'),'one\ntwo');
   const s=new Collaboration(db),p=s.create('demo',join(dir,'one'),a.id,'민지');
   const thread=s.state(a,p).threads[0].id;
   s.change(a,p,b.id,'준호','Editor');
@@ -38,6 +39,7 @@ function fixture(t:TestContext){
     const result=body.action==='sync'?s.sync(b,body.tag):body.action==='cancel'?(s.cancel(b,seq),true)
       :body.action==='source'?s.file(b,project,body.path):body.action==='submit'?s.submit(b,project,body.input)
       :body.action==='createThread'?s.fork(b,project,body.title,undefined,body.visibility,body.users,body.key)
+      :body.action==='startProject'?startProject(s,{home:dir,admin:b.id,ownerName:'준호',data:join(dir,'data')},b,body as any)
       :body.action==='catalog'?{requestGuards:f.guards}:s.thread(b,project,thread,body.after);
     await f.after(body);
     return JSON.parse(JSON.stringify(result));
@@ -999,6 +1001,32 @@ test('다시 보낸 요청이 이미 취소됐으면 그 상태를 함께 답한
   f.before=async body=>{if(body.action!=='submit')return;const {existing:_,...turn}=f.s.submit(b,body.project,body.input) as any;return turn;};
   assert.deepEqual(await send(),{...first,existing:true,state:'cancelled'});
   assert.equal((await f.act('POST',`/tasks/${thread}/messages`,{text:'다른 일',engine:'claude',shown_write:false},'another-operation')).existing,undefined);
+});
+
+test('서버 폴더로 시작하면 그 스레드로 답하고, 다시 보내면 이미 받은 요청이나 취소됐다고 답한다',async t=>{
+  const f=fixture(t);await f.synced();
+  mkdirSync(join(f.dir,'quick'));
+  const start=(over:Body={},operation='folder-operation')=>f.act('POST','/tasks',{path:'~/quick',alias:'보고서',text:'#write 작업 시작',engine:'claude',shown_write:true,...over},operation);
+  for(const path of ['quick','/etc','',7])await assert.rejects(start({path}),{status:400});
+  await assert.rejects(start({shown_write:false}),{status:409});
+  await assert.rejects(start({},'x'),{status:400});
+  assert.deepEqual(f.sent,[],'확인에 걸리면 서버에 보내지 않는다');
+  // The answer is lost once.
+  let lost=true;f.after=async body=>{if(lost&&body.action==='startProject'){lost=false;throw new HttpError(503,'끊김');}};
+  await assert.rejects(start(),{status:503});
+  const again=await start();
+  assert.equal(again.existing,true);
+  const last=(f.sent as Body[]).at(-1)!;
+  assert.deepEqual([last.alias,last.path],['보고서','~/quick']);
+  await f.synced();
+  const quick=String(f.s.projects(b).find(x=>x.name==='quick')!.id);
+  assert.equal(f.task(again.task_id).project_id,quick);
+  assert.deepEqual(f.s.state(b,quick).turns.map(x=>[x.seq,x.write]),[[again.seq,true]]);
+  await assert.rejects(start({text:'#write 다른 글'}),{status:409});
+  f.s.cancel(b,again.seq);
+  assert.equal((await start()).state,'cancelled');
+  assert.equal(f.s.state(b,quick).turns.length,1);
+  f.online=false;await assert.rejects(start({},'later-operation'),{status:503});
 });
 
 test('이 컴퓨터에서 실패한 이유는 마지막 요청에만 보인다',async t=>{
