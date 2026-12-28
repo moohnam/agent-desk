@@ -28,7 +28,7 @@ test('copied document links preserve source task and encoded file path instead o
 
 
 test('source dispatch recognizes code and configuration links while preserving document previews',()=>{
- for(const href of ['/tmp/a.ts:12:3','config.yaml#L2-L5','file:///tmp/a%20b.rs#L8','./Dockerfile','~/project/.env.local','package.json'])assert.equal(isCodeLink(href),true,href);
+ for(const href of ['/tmp/a.ts:12:3','config.yaml#L2-L5','file:///tmp/a%20b.rs#L8','./Dockerfile','~/project/.env.local','package.json','./box.hpp:3','box.cxx','box.hxx#L2'])assert.equal(isCodeLink(href),true,href);
  for(const href of ['https://host/a.ts','lectern:config.json','file://other/tmp/a.ts','report.md','report.html','picture.png','broken%ZZ.ts'])assert.equal(isCodeLink(href),false,href);
 });
 

@@ -695,7 +695,7 @@ export class AgentRequests {
       this.core.atomic(() => {
         this.markResume(r.id, 'cancelled', r.from_session_id);
         const session = store.getSession(r.from_session_id);
-        if (session?.status === 'waiting' && !waitingSessions.has(session.id)) {
+        if (session && ['waiting', 'idle'].includes(session.status) && !waitingSessions.has(session.id)) {
           // Reconcile treats a missing waiting session as a crash. Clear the old session even if a newer one owns the task.
           store.updateSession(session.id, { status: 'done' });
           if (store.latestSession(session.task_id)?.id === session.id && store.getTask(session.task_id)?.status === 'waiting'

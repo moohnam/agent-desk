@@ -1933,7 +1933,11 @@ export class Hub extends DeskCore {
           // waiting with no card or question to answer (one ended just above) is done instead.
           if (status === 'waiting' && this.store.pendingApprovals().every((a) => a.task_id !== taskId)
             && this.store.pendingQuestions().every((q) => q.task_id !== taskId)) this.setStatus(taskId, session.id, 'done');
-          else this.publishTask(taskId);
+          else {
+            // The task waits on; its session does not. Left as waiting, the next hello would take it for one that died.
+            if (status === 'waiting' && m.reason === 'idle') this.store.updateSession(session.id, { status: 'idle' });
+            this.publishTask(taskId);
+          }
         }
         break;
       }
