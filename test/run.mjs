@@ -28,7 +28,9 @@ const env={
   // Starting a hub or a runner asks the Claude bundled with the SDK for its models. It has no login here.
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',
 };
-const child=spawn(process.execPath,['--test',...args],{env,stdio:'inherit'});
+// Node ignores an option after the first file, which is where `npm run test:browser -- --test-shard=1/2` puts it.
+const option=arg=>/^--[\w-]+=/.test(arg);
+const child=spawn(process.execPath,['--test',...args.filter(option),...args.filter(arg=>!option(arg))],{env,stdio:'inherit'});
 for(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));
 child.on('error',error=>{console.error(error);process.exitCode=1;});
 child.on('close',code=>{
