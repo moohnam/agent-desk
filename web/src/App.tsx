@@ -30,7 +30,7 @@ import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
 import { ANSWER_COMPOSE, ANSWER_START, ANSWER_SENT } from './answerComposer.tsx';
 import { FileAppPickerHost } from './FileAppPicker.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
-import { compareEvents, discoverSources, endedSources, scopeId, sharedSource, splitId } from './federation.ts';
+import { compareEvents, discoverSources, endedSources, requestOrigin, scopeId, sharedSource, splitId, UNKNOWN_ORIGIN } from './federation.ts';
 import { sharedProblem, sharedUnavailable } from './sharedProjects.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -702,7 +702,7 @@ export function App() {
     const task = hub.tasks.get(item.task_id);
     const source = splitId(item.task_id)[0];
     const workspace = source ? sources.find(s => s.id === source)?.name ?? source : undefined;
-    if (task?.shared) return [workspace, '공유'].filter(Boolean).join(' · ');
+    if (requestOrigin(item.task_id) === 'shared') return [workspace, '공유'].filter(Boolean).join(' · ');
     const runnerId = task?.runner_id ? splitId(task.runner_id)[1] : undefined;
     const runner = task?.runner_label ?? (runnerId?.startsWith('remote-') ? runnerId : undefined);
     return [workspace, runner ?? (source ? '공유 러너' : '이 기기')].filter(Boolean).join(' · ');
@@ -1525,6 +1525,7 @@ export function App() {
       setToast('이미 처리되었거나 종료된 요청입니다. 현재 대기 목록을 확인해 주세요.');
       return false;
     }
+    if (requestOrigin(a.task_id) === 'unknown') { setToast(UNKNOWN_ORIGIN); return false; }
     if (!resolvingApprovals.current.has(a.id)) return true;
     setToast('요청을 처리하고 있습니다. 결과가 반영될 때까지 기다려 주세요.');
     return false;
@@ -1589,8 +1590,10 @@ export function App() {
   };
   /** The one place that sends a decision, so every button and key passes the check for shared changes. */
   const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) => {
+    const origin = requestOrigin(a.task_id);
+    if (origin === 'unknown') return Promise.reject(new Error(UNKNOWN_ORIGIN));
     // A shared change is allowed only from the list, where all of it is open: that is its first request.
-    if (allowed && (a.input?.shared || sharedSource(a.task_id)) && (detached || !fromQueue || queue[0]?.id !== a.id)) {
+    if (allowed && origin === 'shared' && (detached || !fromQueue || queue[0]?.id !== a.id)) {
       if (!queueActive) {
         openResponseQueue();
         guardOpenedQueue();
@@ -1603,7 +1606,7 @@ export function App() {
     if (detached && a.task_id !== detached.taskId) { openResponseQueue(); return; }
     if (!approvalReady(a) || fromQueue && !queueDecisionReady()) return;
     // The shared server takes only a yes or a no.
-    if (hub.tasks.get(a.task_id)?.shared) { void resolveApproval(a, false, undefined, fromQueue).catch(fail); return; }
+    if (requestOrigin(a.task_id) === 'shared') { void resolveApproval(a, false, undefined, fromQueue).catch(fail); return; }
     denyingFromQueue.current = fromQueue;
     setDenying(a);
   };
