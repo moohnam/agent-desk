@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
-import { Users } from 'lucide-react';
+import { Users, X } from 'lucide-react';
 import { inheritedRequests, type InheritedRequest, type ProjectState } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
@@ -14,6 +14,7 @@ import { useSharedEngines } from './sharedEngines.ts';
 import { SharedOptions, SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
 import { isWaiting, myRunning, sharedPlan, type SharedChoice } from './sharedPlan.ts';
 import { memberName, sharedProblem, stopMine, useSharedProject, visibilityLabel } from './sharedProjects.ts';
+import { getSharedLine, openSharedCode, setSharedLine, useSharedLine } from './sharedCode.ts';
 import { useSharedSend } from './sharedSend.ts';
 import type { TaskView } from './types.ts';
 
@@ -34,6 +35,9 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const [text, setText] = useState(() => getDraft<{ text: string }>(draftKey)?.text ?? '');
   const revision = useRef(0);
   const sender = useSharedSend(`shared-send:${task.id}`, known.refresh, task.id);
+  const line = useSharedLine(task.id), lineKey = line && JSON.stringify(line);
+  // Another line makes it another request.
+  useEffect(() => { if (lineKey) sender.edited(); }, [lineKey]);
   const edit = (value: string) => { revision.current++; sender.edited(); setText(value); };
   useEffect(() => { setDraft(draftKey, { text }, { taskId: task.id, empty: !text.trim() }); }, [draftKey, text, task.id]);
   // Another window edits or sends its own request; this one only shows the text.
@@ -55,9 +59,10 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (!ready || sender.busy) return;
     const unchanged = revision.current, submitted = getDraft(draftKey);
     onSend?.();
-    const receipt = await sender.send(takeover ? { text, takeover: takeover.seq } : text,
-      id => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }) }, id));
+    const receipt = await sender.send(takeover || line ? { text, takeover: takeover?.seq, line } : text,
+      id => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }), ...(line && { reference: line }) }, id));
     if (!receipt) return;
+    if (line && getSharedLine(task.id) === line) setSharedLine(task.id, undefined);
     if (takeover && sender.mounted.current) setTakeover(undefined);
     setSharedChoice(task.id, { last: { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) } });
     // What was typed while it went out stays.
@@ -87,6 +92,16 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (confirm(`${who === '이전 멤버' ? who : who + ' 님'}의 #${r.seq} 요청을 중단할까요?`))
       void api.interruptShared(task.id, r.seq, r.author).then(({ stopped }) => onNotice(stopped ? '중단을 요청했습니다.' : '이미 끝난 요청입니다.'), fail);
   };
+  const confirmLine = (seq: number) => {
+    void linkRequest(splitId(task.id)[0], { action: 'confirm', seq, reference: line }).then(() => {
+      if (getSharedLine(task.id) === line) setSharedLine(task.id, undefined);
+      onNotice(`#${seq} 요청을 고른 줄로 다시 확인했습니다.`);
+    }, error => {
+      fail(error);
+      // The file changed again: show it as it is now.
+      if (error?.status === 409 && line) { setSharedLine(task.id, undefined); openSharedCode(task.id, line); }
+    });
+  };
   const sendKey = enterSends ? 'Enter' : /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + ↩' : 'Ctrl + Enter';
   return <div className="reply-box shared-reply">
     {listed.length > 0 && <ol className="queued" aria-label="실행 중이거나 대기 중인 공유 요청">
@@ -96,6 +111,9 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
           <span className="n">{STATE[r.state] ?? r.state} #{r.seq}</span>
           <span className="t" title={waitingText.get(String(r.seq))}>{name}{waitingText.has(String(r.seq)) && ` · ${waitingText.get(String(r.seq))}`}</span>
           <span className="q-acts">
+            {own && r.state === 'confirm' && r.reference && (line?.path === r.reference.path
+              ? <button className="link" disabled={!!offline} onClick={() => confirmLine(r.seq)}>고른 {line.line}행으로 다시 확인</button>
+              : <button className="link" title="가리킨 파일이 바뀌었습니다. 줄을 다시 골라야 실행합니다" onClick={() => openSharedCode(task.id, r.reference!)}>파일 열고 줄 고르기</button>)}
             {own && isWaiting(r) && shared.actions.includes('cancel') && <button className="link" onClick={() => void api.cancelQueued(task.id, String(r.seq)).catch(fail)}>취소</button>}
             {!own && r.state === 'running' && takeover?.seq !== r.seq && shared.actions.includes('takeover') && <button className="link" disabled={sender.busy || !!offline} onClick={() => prepare(r.seq)}>인수…</button>}
             {!own && r.state !== 'stopping' && shared.actions.includes('interrupt_other') && <button className="link" onClick={() => stopOther(r)}>중단…</button>}
@@ -110,6 +128,8 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       <p>위의 남은 작업과 아래에 쓰는 새 요청을 내 계정과 권한으로 함께 처리합니다. 읽기 전용으로 시작하며, 여기서 고른 설정은 이 요청에만 적용합니다.</p>
       {lost && <p role="alert">{lost}</p>}
     </section>}
+    {line && <div className="shared-line"><button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={() => openSharedCode(task.id, line)}>{line.path} · {line.line}행</button>
+      <button type="button" className="icon-btn" aria-label="고른 줄 빼기" title="고른 줄 빼기" disabled={sender.busy} onClick={() => { sender.edited(); setSharedLine(task.id, undefined); }}><X size={13} /></button></div>}
     <div className="shared-audience"><Users aria-hidden="true" /><span title="보내는 글과 결과를 볼 수 있는 사람">{source?.name} · {task.project_name} · {visibilityLabel(shared.access)}에 공개</span></div>
     <SharedOptions choice={takeover?.choice ?? choice} project={project} plan={plan} engines={known.engines} disabled={sender.busy}
       onChange={change => takeover ? setTakeover({ ...takeover, choice: { ...takeover.choice, ...change } }) : setSharedChoice(task.id, change)} />

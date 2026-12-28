@@ -834,6 +834,29 @@ test('답장은 요청 ID마다 한 번만 보내고 바로 대기 목록에 보
   await assert.rejects(reply('끊김',{},'operation-6'),status(503));
 });
 
+test('파일의 줄을 붙인 답장은 그 줄로 접수되고, 변경 글에도 바뀐 자리가 남는다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  await f.synced();
+  const {revision}=s.file(b,p,'src'),at={path:'src',line:2,revision};
+  const reply=(reference:unknown,operation:string,text='이 줄?')=>f.act('POST',`/tasks/${thread}/messages`,{text,engine:'claude',shown_write:false,reference},operation);
+  for(const wrong of [null,'src',{},{...at,line:0},{...at,line:'2'},{...at,path:''},{...at,revision:'new'}])
+    await assert.rejects(reply(wrong,'operation-0'),status(400));
+  await assert.rejects(reply({...at,line:3},'operation-1'),status(409));
+  await assert.rejects(reply({...at,revision:'다름'},'operation-1'),status(409));
+  const {seq}=await reply({...at,secret:'넘기지 않음'},'operation-2');
+  assert.deepEqual(f.sent.at(-1)!.input.reference,at);
+  assert.deepEqual(f.task().shared!.requests.at(-1)!.reference,at);
+  await assert.rejects(reply({...at,line:1},'operation-2'),/앞 요청은 이미 접수됐습니다/,'줄이 다르면 다른 요청이다');
+  s.finish(b,seq,s.claim(b,p,thread,0,seq)!.lease,'답');
+  const edit=s.submit(b,p,{key:'edit',thread,engine:'claude',text:'#write 고쳐줘'}).seq,{lease}=s.claim(b,p,thread,0,edit)!;
+  s.edit(b,edit,lease,'src',revision,'one\nTWO');
+  await f.synced();
+  const events=f.events();
+  assert.deepEqual(events.find(e=>e.kind==='user').payload.shared.reference,at);
+  const {reference}=events.find(e=>e.kind==='tool').payload.shared;
+  assert.deepEqual([reference.path,reference.line,reference.revision===revision],['src',2,false]);
+});
+
 test('쓰기는 고른 때의 권한이 그대로일 때만 보낸다',async t=>{
   const f=fixture(t),{s,p,thread}=f;
   await f.synced();

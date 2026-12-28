@@ -147,7 +147,7 @@ class Link {
         this.view.projects=[...this.view.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}];
       if(input.action==='startProject')this.shared?.reload();
       // Shown by the next check; ask for it now.
-      if(['access','role','fork','invite','decideRequest'].includes(String(input.action)))this.shared?.wake();
+      if(['access','role','fork','invite','decideRequest','confirm'].includes(String(input.action)))this.shared?.wake();
       if(input.action==='register')await this.refresh().catch(()=>{});
       return result;
     }finally{this.requests--;}

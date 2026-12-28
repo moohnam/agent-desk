@@ -217,7 +217,7 @@ test('권한이 바뀐 직후의 요청은 서버가 거절하고 화면에 이�
   await page.setViewport({width:420,height:800});
   await page.waitForSelector('.thread button[aria-label="스레드 더보기"]',{visible:true});
   const text=await threadMenu(page,'스레드 더보기');
-  assert.match(text,/포크\s+멤버 및 권한/);assert.doesNotMatch(text,/코드뷰|권한 규칙/);
+  assert.match(text,/포크\s+멤버 및 권한/);assert.match(text,/코드뷰/);assert.doesNotMatch(text,/권한 규칙/);
   await shot(page,'manage-phone');
   assert.deepEqual(d.errors,[]);
 });

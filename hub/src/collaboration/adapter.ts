@@ -10,7 +10,7 @@ import {checkInputSize} from '../../../shared/input-limits.ts';
 import {catalogModelTags,type ModelCatalogs} from '../../../shared/model-catalog.ts';
 import {readSharedRequest} from '../../../shared/shared-request.ts';
 import {EARLIER_ACCEPTED,requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,type SharedProjectInfo,
-  type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
+  type LineReference,type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
 import {LoginRefused} from './client.ts';
 import {ENGINES,modelId} from './engines.ts';
 import type {PersonalRunner} from './runner.ts';
@@ -67,6 +67,13 @@ interface Thread {
 /** The server's words for a request it has with other content. Said here too, which proves nothing about the server. */
 const SAME_ID='같은 요청 ID로 다른 내용을 보낼 수 없습니다';
 const INTERVAL=2000,RETRY=10_000,PARALLEL=4;
+/** `new` stands for a file that is not there. */
+function lineReference(value:unknown):LineReference{
+  const {path,line,revision}=(value??{}) as Partial<LineReference>;
+  if(typeof path!=='string'||!path||!Number.isSafeInteger(line)||line!<1||typeof revision!=='string'||!revision||revision==='new')
+    throw new HttpError(400,'대상 파일과 줄을 다시 고르세요');
+  return {path,line:line!,revision};
+}
 const waiting=(state:string)=>state==='queued'||state==='confirm';
 const active=(state:string)=>state==='running'||state==='stopping';
 const iso=(at:number)=>new Date(at).toISOString();
@@ -260,9 +267,9 @@ export class SharedView {
   /** Whether the server compares `writeEpoch` itself. Asked each time, as it may have gone back to an earlier version. */
   private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
 
-  private async submit(project:string,thread:string,key:string,request:Request,takeover?:number){
+  private async submit(project:string,thread:string,key:string,request:Request,more:{takeover?:number;reference?:LineReference}={}){
     const {latest}=this;
-    const {seq,state,notice,existing}=await this.call({action:'submit',project,input:{key,thread,...request,...(takeover!==undefined&&{takeover})}},this.options.send)
+    const {seq,state,notice,existing}=await this.call({action:'submit',project,input:{key,thread,...request,...more}},this.options.send)
       .catch(error=>{throw error instanceof HttpError&&error.status===409&&error.message===SAME_ID?new HttpError(409,EARLIER_ACCEPTED):error;});
     // Sent again, it may be a request that was cancelled since: then nothing will run.
     // An earlier server does not say that it already had it, but its number is then no new one.
@@ -274,7 +281,9 @@ export class SharedView {
     const key=this.key(operation),thread=this.threads.get(id),{takeover}=body;
     if(!thread)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
     if(takeover!==undefined&&(!Number.isSafeInteger(takeover)||Number(takeover)<1))throw new HttpError(400,'인수할 요청 번호를 확인하세요');
-    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body,key),takeover as number|undefined);
+    const reference=body.reference===undefined?undefined:lineReference(body.reference);
+    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body,key),
+      {...(takeover!==undefined&&{takeover:takeover as number}),...(reference&&{reference})});
     // It is sent, whether or not it can be read back at once.
     if(this.threads.get(id)===thread)await this.read(id,thread).catch(()=>this.wake());
     return sent;
@@ -655,7 +664,9 @@ export class SharedView {
         Object.assign(shared,{write:writeRequested(text),reference});
         return event('user',{text:requestText(text)});
       case 'answer':return event('assistant',{text});
-      case 'change':return event('tool',{kind:'tool',toolUseId:'shared-'+entry.id,name:'Edit',input:{file_path:reference?.path,diff:text}});
+      case 'change':
+        Object.assign(shared,{reference});
+        return event('tool',{kind:'tool',toolUseId:'shared-'+entry.id,name:'Edit',input:{file_path:reference?.path,diff:text}});
       default:return event('status',{kind:'status',state:kind==='failure'?'error':'interrupted',detail:{message:text}});
     }
   }
@@ -697,6 +708,6 @@ export class SharedView {
       queued:open.filter(t=>waiting(t.state)).map(t=>({id:String(t.seq),text:requestText(t.text),created_at:this.since(thread,t.at)})),
       shared:{failed:thread.failed,problem,actions,time_unknown:info.updated===null,
         access:info.access,
-        requests:open.map(({seq,author,engine,model,effort,write,state})=>({seq,author,engine,model,effort,write,state}))}};
+        requests:open.map(({seq,author,engine,model,effort,write,state,reference})=>({seq,author,engine,model,effort,write,state,reference}))}};
   }
 }

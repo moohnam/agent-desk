@@ -234,8 +234,7 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
         !['[', ']', 'r', 'i', 'a', '/', '?', 'F'].includes(key)) return;
     if (toggling) {
       const toggle = toggling === 'code' ? c.toggleCode : c.toggleReferences;
-      if (!help && toggling === 'code' && threadTask && tasks.get(threadTask)?.shared) { ev.preventDefault(); setToast(sharedUnavailable('코드뷰를 아직')); }
-      else if (!help && threadTask && toggle) {
+      if (!help && threadTask && toggle) {
         ev.preventDefault();
         if (!ev.repeat) toggle();
       }

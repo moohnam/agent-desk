@@ -17,8 +17,10 @@ import { useMessageNavigation } from './useMessageNavigation.ts';
 import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
+import type { LineReference } from '../../shared/collaboration.ts';
+import { keepSharedLines, onSharedCode, sharedCodeRequest, type SharedCodeRequest } from './sharedCode.ts';
 import { sendCode } from './codeSend.ts';
-import { CodePanelBoundary, DeferredCodePanel } from './CodePanelBoundary.tsx';
+import { CodePanelBoundary, DeferredCodePanel, DeferredSharedCodePanel } from './CodePanelBoundary.tsx';
 import { useRemovalView } from './useRemovalView.ts';
 import { feedCursor } from './feedCache.ts';
 import { ThreadPrompt } from './ThreadPrompt.tsx';
@@ -119,10 +121,10 @@ export function App() {
   const windows = window.__AGENT_DESK_WINDOWS__;
   const [detached] = useState(() => windows && window.__AGENT_DESK_THREAD_WINDOW__);
   const editorMode = useEditorMode();
-  const [codeRequest,setCodeRequest]=useState<ReturnType<typeof startCodeOpening> | null>(null);
+  const [codeRequest,setCodeRequest]=useState<ReturnType<typeof startCodeOpening> | SharedCodeRequest | null>(null);
   const codeTask=codeRequest?.taskId;
   const closeCode=useCallback(()=>setCodeRequest(null),[]);
-  useEffect(()=>()=>codeRequest?.controller.abort(),[codeRequest]);
+  useEffect(()=>()=>codeRequest?.controller?.abort(),[codeRequest]);
   /** The task whose subagent pane is open; it shows only beside that task's thread. */
   const [subagentTask, setSubagentTask] = useState<string | null>(null);
   /** The subagent a chip asked the pane to show. */
@@ -1059,7 +1061,7 @@ export function App() {
     restoredPane.current = true;
     if (detached.fileHref || pendingFile) return;
     if (detached.referencesVisible) references.show(true);
-    else if (detached.codeVisible) setCodeRequest(startCodeOpening(detached.taskId));
+    else if (detached.codeVisible) openCode(detached.taskId);
     else if (detached.subagentsVisible) setSubagentTask(detached.taskId);
   }, [detached, hub.tasks, pendingFile, references]);
   const permissionOpenHandler=useRef<(taskId:string,approvalId?:string)=>void>(()=>{});
@@ -1102,6 +1104,20 @@ export function App() {
   useEffect(() => {
     if (messageNavigation.state.status === 'error') setToast(messageNavigation.state.message);
   }, [messageNavigation.state]);
+  /** A shared thread shows the files of its server, never those of this computer. */
+  const openCode = (taskId: string, at?: LineReference) =>
+    setCodeRequest(hub.tasks.get(taskId)?.shared ? sharedCodeRequest(taskId, at) : startCodeOpening(taskId));
+  // Only the thread on screen names lines to open.
+  useEffect(() => onSharedCode((taskId, at) => {
+    if (taskId !== threadTask || !hub.tasks.get(taskId)?.shared) return;
+    setAttachmentImage(null); references.show(false); if (drawerOverlays) setDrawer(false);
+    openCode(taskId, at);
+  }));
+  useEffect(() => {
+    keepSharedLines(hub.tasks);
+    // What was open does not come back by itself with the access.
+    if (codeRequest && 'shared' in codeRequest && !hub.tasks.has(codeRequest.taskId)) closeCode();
+  }, [hub.tasks, codeRequest]);
   const openFileInPane = (taskId:string,href:string) => {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
@@ -2174,7 +2190,6 @@ export function App() {
         if (permissionContext) permissionLeave.current(() => {});
         else setPermissionContext({taskId: threadTaskView.id, opening: crypto.randomUUID()});
       } : undefined;
-  const canCode = !threadTaskView?.shared;
   const [managing, setManaging] = useState<SharedManaging>();
   const stopManaging = useCallback(() => setManaging(undefined), []);
   /** The menu of a shared thread or project offers what this member may do there. */
@@ -2189,13 +2204,15 @@ export function App() {
       {item('멤버 및 권한', { kind: 'members', project })}
     </>;
   };
+  /** The last change a request of this thread made to the project's files. */
+  const sharedChange = threadTaskView?.shared && threadEvents.findLast(e => e.kind === 'tool')?.id;
   const toggleThreadCode = () => {
     setAttachmentImage(null);
     if (codeVisible) { closeFilePane(); return; }
     if (!threadTask) return;
     if (drawerOverlays) setDrawer(false);
     setActive(threadSlot(threadAfter));
-    setCodeRequest(startCodeOpening(threadTask));
+    openCode(threadTask);
   };
   const searchCovered = !!attachmentImage || codeVisible || referencesVisible || subagentsVisible || (activeCol?.id === THREAD && (!floatThread || paneCover));
   /** One deck column; the thread is drawn outside the deck when it floats. */
@@ -2253,7 +2270,7 @@ export function App() {
             running: subagents.length ? subagents.filter(s => isCommand(s) ? isCurrentCommand(s) : isActive(s)).length : backgroundRunningCount(threadTaskView.background) } : undefined}
           onSubagents={toggleSubagents}
           permissionOpen={permissionContext?.taskId===threadTask} onPermissions={phone ? undefined : togglePermissions}
-          codeOpen={codeTask===threadTask} onCode={phone || !canCode ? undefined : toggleThreadCode}
+          codeOpen={codeTask===threadTask} onCode={phone ? undefined : toggleThreadCode}
           onMenu={button => {
             const r = button.getBoundingClientRect();
             setMenu(current => phone && current?.colId === col.id ? null : { colId: col.id, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
@@ -2449,7 +2466,10 @@ export function App() {
             openThread(threadTaskView.id, { post: id });
           }} onError={setToast} />}
         {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeFilePane}>
-          <DeferredCodePanel expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
+          {'shared' in codeRequest ? threadTaskView?.shared && <DeferredSharedCodePanel key={codeRequest.id} task={threadTaskView} request={codeRequest} changed={sharedChange}
+            expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} onClose={closeFilePane}
+            onReply={() => { if (documentOverlay) closeCode(); if (paneExpanded) setExpandedPane(null); requestAnimationFrame(() => replyRef.current?.focus()); }} />
+          : <DeferredCodePanel expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
             onDocument={href=>{closeCode();references.addFile(codeTask,href);}}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{
@@ -2460,7 +2480,7 @@ export function App() {
               if(documentOverlay)closeCode();
               if(paneExpanded)setExpandedPane(null);
               requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
-            }:undefined} />
+            }:undefined} />}
         </CodePanelBoundary>}
         {subagentsVisible && threadTaskView && <SubagentPanel expanded={paneExpanded} onExpand={togglePaneSize} key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}
           projectColor={taskColor(threadTaskView.id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
@@ -2505,7 +2525,7 @@ export function App() {
           setMenu(null);setGrantListTask(threadTaskView.id);
         }:undefined} sharedActions={sharedActions()} mobileThreadActions={phone && menu.colId === THREAD ? <>
           {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
-          {canCode && <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>}
+          <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>
         </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
           fixed={!editable} reorderable={reorderable}
           sort={editable || !reorderable ? undefined : typeof viewOrder[view] === 'string' ? viewOrder[view] as ViewSort : null}

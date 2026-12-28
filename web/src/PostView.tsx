@@ -28,7 +28,8 @@ import { NotePreview } from './NotePreview.tsx';
 import type { Approval, HubEvent, Post, Question, TaskView } from './types.ts';
 import type { NoteContext, Subagent } from '../../shared/api.ts';
 import { memberName, SHARED_LINKS, useSharedProject } from './sharedProjects.ts';
-import type { SharedEventInfo, SharedProjectInfo } from '../../shared/collaboration.ts';
+import type { LineReference, SharedEventInfo, SharedProjectInfo } from '../../shared/collaboration.ts';
+import { openSharedCode } from './sharedCode.ts';
 import { SubagentChips } from './subagents.tsx';
 import { SentImages } from './imageAttachments.tsx';
 import { sentImages } from './sentImages.ts';
@@ -244,6 +245,7 @@ function PostViewInner(props: Props) {
             onClick={(e) => { e.stopPropagation(); props.onReference?.(); }}><Bookmark /></button>}
         </div>
         {replyTo && <div className="replying">↳ <b>@{replyTo}</b>에게 답글</div>}
+        {post.kind === 'user' && shared?.reference && <div className="replying">↳ <SharedPlace taskId={post.taskId} at={shared.reference} open={!!inThread} /></div>}
         {post.kind === 'user' && p.request && <div className="replying">⇄ “{p.request.title}”의 에이전트가 물음</div>}
         {post.kind === 'user' && p.handoff === 'reset' && <div className="replying">↻ 새 세션: 이전 대화 없이 이 정리본으로 이어 갑니다</div>}
         {post.kind === 'user' && p.forked_from && <div className="replying">⑂ {p.forked_from.seq ? `#${p.forked_from.seq} ` : ''}“{p.forked_from.title}”에서 포크</div>}
@@ -271,7 +273,7 @@ function PostViewInner(props: Props) {
           <AsyncChoices post={post} running={task?.status === 'running'} pending={task?.pending_asks} queued={task?.queued} open={asyncOpen(task, post.id)} onError={props.onError} />
         )}
 
-        <Activity events={post.activity} expanded={expanded} onToggle={props.onToggle} />
+        <Activity events={post.activity} expanded={expanded} inThread={!!inThread} onToggle={props.onToggle} />
         {!!props.subagents?.length && <SubagentChips items={props.subagents} onOpen={props.onSubagent} />}
         {working && <div className="working"><span className="dots"><span /><span /><span /></span>작업 중…</div>}
       </div>
@@ -465,7 +467,13 @@ const STATE_LABEL: Record<string, string> = { account_changed:'계정 변경', c
 const modelSwitch = (d: { model?: ModelName | null; effort?: string | null }) =>
   `모델 → ${[d.model ? modelLabel(d.model) : null, d.effort ? `effort ${d.effort}` : null].filter(Boolean).join(' · ') || '엔진 기본'}`;
 
-function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded: boolean; onToggle: () => void }) {
+/** A line of a file on the shared server. Only a thread has the code view beside it. */
+function SharedPlace({ taskId, at, open }: { taskId: string; at: LineReference; open: boolean }) {
+  const place = `${at.path} · ${at.line}행`;
+  return open ? <button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={event => { event.stopPropagation(); openSharedCode(taskId, at); }}>{place}</button> : <>{place}</>;
+}
+
+function Activity({ events, expanded, inThread, onToggle }: { inThread: boolean; events: HubEvent[]; expanded: boolean; onToggle: () => void }) {
   const tools = events.filter((e) => e.kind === 'tool');
   const grants = new Map(events.filter(e=>(e.kind==='approval'||e.kind==='tool')&&(e.payload.whitelist||e.payload.mcpConsent)&&e.payload.toolUseId).map(e=>[e.payload.toolUseId,e.payload]));
   const results = new Map(events.filter((e) => e.kind === 'tool_result').map((e) => [e.payload.toolUseId, e]));
@@ -507,6 +515,7 @@ function Activity({ events, expanded, onToggle }: { events: HubEvent[]; expanded
                     <summary>{grants.has(e.payload.toolUseId)&&<span className="whitelist-mark" title={`${grants.get(e.payload.toolUseId)?.whitelist?'Whitelist 규칙':'MCP 연결 승인'}으로 허가됨 · 실행 성공 여부와 별개`} aria-label={grants.get(e.payload.toolUseId)?.whitelist?'Whitelist 허가됨':'MCP 연결 승인으로 허가됨'}>✓ </span>}<span className="tool mono">{e.payload.name}</span>
                       <span className="sum mono">{toolSummary(e.payload.name, e.payload.input)}{res?.payload.isError ? ' ✕' : ''}</span></summary>
                     {grants.has(e.payload.toolUseId)&&<ApprovalBasis payload={grants.get(e.payload.toolUseId)!}/>}
+                    {e.payload.shared?.reference && <SharedPlace taskId={e.task_id} at={e.payload.shared.reference} open={inThread} />}
                     <pre>{JSON.stringify(e.payload.input, null, 2)}</pre>
                     {res && <pre className="result">{res.payload.text}</pre>}
                     {(e.payload.clipped || res?.payload.clipped) && <p className="clip-note">피드에는 일부만 옵니다. 스레드에서 전체를 볼 수 있습니다.</p>}

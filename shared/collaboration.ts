@@ -141,6 +141,7 @@ export interface SharedEventInfo extends ModelChoice {
   mine?:true;
   engine?:CollaborationEngine;
   write?:boolean;
+  /** The line a request is about, or where a change was made. */
   reference?:LineReference;
   /** Written before the server kept times; `ts` is only a sort position. */
   time_unknown?:boolean;
@@ -168,11 +169,13 @@ export interface SharedMessageInput extends ModelChoice {
   write_epoch?:number;
   /** Another's running request to stop and take over with this one. */
   takeover?:number;
+  /** The line of a project file it is about. */
+  reference?:LineReference;
 }
 /** The server has another request with this ID: the earlier one did arrive. */
 export const EARLIER_ACCEPTED='앞 요청은 이미 접수됐습니다. 이 글을 새 요청으로 보낼까요?';
 /** The first request of a new thread; every member can read it unless `visibility` says otherwise. */
-export interface SharedThreadInput extends Omit<SharedMessageInput,'takeover'> {
+export interface SharedThreadInput extends Omit<SharedMessageInput,'takeover'|'reference'> {
   project_id:string;
   visibility?:ThreadVisibility;
   users?:string[];
@@ -189,7 +192,7 @@ export interface SharedProjectInfo {
 export interface SharedTaskInfo {
   access?:ThreadAccess;
   /** Requests running or waiting, in the order they run. */
-  requests:Pick<SharedTurn,'seq'|'author'|'engine'|'model'|'effort'|'write'|'state'>[];
+  requests:Pick<SharedTurn,'seq'|'author'|'engine'|'model'|'effort'|'write'|'state'|'reference'>[];
   actions:SharedAction[];
   /**
    * Its records could not be read, or not yet: the thread is listed without them, and they are tried again.

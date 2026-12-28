@@ -1251,6 +1251,8 @@ textarea.input { resize: none; }
 .shared-options .select-control { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .shared-options .select-trigger { min-height: 28px; padding-block: 2px; font-size: 12px; }
 .shared-audience { display: flex; align-items: center; gap: 5px; margin-bottom: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.shared-line { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; padding: 2px 4px 2px 8px; width: fit-content; max-width: 100%; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; }
+.shared-line .link { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .shared-takeover { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: 6px; font-size: 12px; }
 .shared-takeover > div { display: flex; justify-content: space-between; gap: 8px; }
 .shared-takeover ol { list-style: none; margin: 6px 0; padding: 0; max-height: 24vh; overflow: auto; }

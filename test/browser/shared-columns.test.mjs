@@ -39,7 +39,6 @@ test('공유 글이 기존 컬럼과 스레드에 로컬 글과 함께 보인다
   await page.waitForSelector('.thread .shared-reply',{visible:true});
   assert.match(await page.$eval('.thread',e=>e.innerText),/프로젝트 전체/);
   await page.waitForFunction(()=>document.querySelectorAll('.thread article[data-post]').length===6);
-  assert.equal(await page.$('.thread [aria-label="코드뷰 열기"]'),null);
   const before=d.farDb.prepare('SELECT count(*) AS n FROM turns').get().n;
   for(const key of ['s','b','r'])await page.keyboard.press(key);
   assert.equal(d.farDb.prepare('SELECT count(*) AS n FROM turns').get().n,before);
@@ -376,7 +375,7 @@ test('이전 글을 불러오는 중에 늦은 스레드가 와도 공유 글과
   assert.deepEqual(d.errors,[]);
 });
 
-test('좁은 창의 공유 스레드에는 코드뷰로 가는 메뉴가 없다',{timeout:60_000},async t=>{
+test('좁은 창의 공유 스레드에는 권한 규칙 메뉴가 없고 코드뷰는 있다',{timeout:60_000},async t=>{
   const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));
   await d.text(page,'공유 답변');
   await page.click('.compose [aria-label="닫기"]');
@@ -392,7 +391,7 @@ test('좁은 창의 공유 스레드에는 코드뷰로 가는 메뉴가 없다'
   await open('공유 답변');
   await page.click('.thread [aria-label="스레드 더보기"]');
   await page.waitForFunction(()=>document.querySelector('.mobile-thread-menu')?.innerText.includes('멤버 및 권한'),{polling:100});
-  assert.equal(await page.$eval('.mobile-thread-menu',e=>e.innerText.includes('코드뷰')),false);
+  assert.deepEqual(await page.$eval('.mobile-thread-menu',e=>[e.innerText.includes('코드뷰'),e.innerText.includes('권한 규칙')]),[true,false]);
   await page.keyboard.press('Escape');
   await shot(page,'narrow-thread');
   await open('로컬 질문');
