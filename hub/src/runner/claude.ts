@@ -468,6 +468,8 @@ export const startClaude: StartEngine = (opts) => {
           reply.finish(block.text);
         } else if (block.type === 'tool_use') {
           if(turn)turn.progress=true;
+          // A request made again can go straight to a tool: what the first one wrote ends before it.
+          reply.finish();
           emit({ type: 'event', sessionId, event: { kind: 'tool', toolUseId: block.id, name: block.name, input: block.input } });
         }
       }

@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { hostname } from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import { ReusingDatabase } from '../sqlite.ts';
+import { replyKey } from './wire.ts';
 import type { Sequenced } from '../../../shared/remote.ts';
 import type { HubToRunner, RunnerToHub } from '../../../shared/protocol.ts';
 import { checkHubToRunner } from '../../../shared/protocol.ts';
@@ -14,6 +15,10 @@ export class RemoteJournal {
   readonly id: string;
   readonly path: string;
   private claimed = false;
+  /** Up to here the hub may have the events, so they no longer change. */
+  private offered: number;
+  /** The last event of each reply being written. */
+  private replies = new Map<string, number>();
   constructor(path: string) {
     this.path = path;
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -27,6 +32,7 @@ export class RemoteJournal {
     if (!(this.db.prepare('PRAGMA table_info(inbox)').all() as {name:string}[]).some(c=>c.name==='digest')) this.db.exec('ALTER TABLE inbox ADD COLUMN digest TEXT');
     this.db.prepare("INSERT OR IGNORE INTO meta VALUES ('id', ?)").run(randomUUID());
     this.id = this.get('id')!;
+    this.offered = this.lastEvent;
   }
   claim() {
     this.db.exec('BEGIN IMMEDIATE');
@@ -151,9 +157,14 @@ export class RemoteJournal {
   }
 
   emit(message: RunnerToHub) {
-    const row = this.db.prepare('INSERT INTO outbox (payload,created_at) VALUES (?,?)').run(JSON.stringify(message),new Date().toISOString());
+    const payload = JSON.stringify(message), reply = replyKey(message);
+    // A reply not offered yet keeps its place and takes the newer text, which contains the older.
+    let seq = reply === undefined ? 0 : this.replies.get(reply) ?? 0;
+    if (seq > this.offered) this.db.prepare('UPDATE outbox SET payload=? WHERE seq=?').run(payload,seq);
+    else seq = Number(this.db.prepare('INSERT INTO outbox (payload,created_at) VALUES (?,?)').run(payload,new Date().toISOString()).lastInsertRowid);
     if (message.type === 'event' && message.event.kind === 'assistant') {
-      this.lastReply = Number(row.lastInsertRowid);
+      if (reply !== undefined) { if (message.event.streamComplete) this.replies.delete(reply); else this.replies.set(reply,seq); }
+      this.lastReply = seq;
       this.wakeReply?.();
     }
   }
@@ -161,7 +172,9 @@ export class RemoteJournal {
     // Bound each HTTP batch by bytes too; a single large user question must still fit the hub limit.
     const rows = this.db.prepare('SELECT seq,payload,created_at FROM outbox ORDER BY seq LIMIT 64').all() as unknown as {seq:number;payload:string;created_at:string}[];
     let bytes=0;
-    return rows.filter(r => { bytes += Buffer.byteLength(r.payload); return bytes <= 1024*1024; }).map(r=>({seq:r.seq,value:JSON.parse(r.payload),created_at:r.created_at ?? undefined}));
+    const batch = rows.filter(r => { bytes += Buffer.byteLength(r.payload); return bytes <= 1024*1024; });
+    this.offered = Math.max(this.offered, batch.at(-1)?.seq ?? 0);
+    return batch.map(r=>({seq:r.seq,value:JSON.parse(r.payload),created_at:r.created_at ?? undefined}));
   }
   get lastEvent() { return Number((this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='outbox'").get() as {seq:number}|undefined)?.seq ?? 0); }
   acknowledge(ack: number, sentThrough: number) {

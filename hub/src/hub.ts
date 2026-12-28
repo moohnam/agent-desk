@@ -337,8 +337,9 @@ export class Hub extends DeskCore {
       }
     }
     // App sessions the runner no longer has died with it (runner restart, crash): say so instead of going quiet.
+    const running = new Set(sessions.map((s) => s.sessionId));
+    for (const id of this.store.writingSessions()) if (ownedSession(id) && !running.has(id)) this.finishStreams(id);
     for (const r of lost) {
-      this.finishStreams(r.id);
       this.addEvent(r.id, r.task_id, 'status', { kind: 'status', state: 'error', detail: {
         message: '세션이 비정상 종료되었습니다. 메시지를 전송하면 이어서 재개합니다.', reason: 'session_lost',
       } });

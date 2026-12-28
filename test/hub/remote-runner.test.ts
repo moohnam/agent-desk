@@ -999,3 +999,38 @@ test('skill delivery uses the selected snapshot on remote start and follow-up',(
     assert.ok(t.sent[0].endsWith('second'));
   } finally {t.cleanup();}
 });
+
+test('a reply written while the remote hub is away keeps one place; what was offered never changes',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-remote-reply-')),path=join(dir,'runner.db');
+  let journal=new RemoteJournal(path);
+  try {
+    const say=(text:string,revision:number,more={},sessionId='s')=>journal.emit({type:'event',sessionId,event:{kind:'assistant',text,streamId:'44444444-4444-4444-8444-444444444444',revision,...more}});
+    const held=()=>journal.events().map(e=>[e.seq,e.value.type==='event'&&e.value.event.kind==='assistant'?e.value.event.text:e.value.type]);
+    say('하나',1);journal.emit({type:'busy',sessionId:'s',busy:true});say('다른 세션',1,{},'other');say('하나 둘',2);
+    assert.deepEqual(held(),[[1,'하나 둘'],[2,'busy'],[3,'다른 세션']]);
+    // That exchange may have reached the hub although its answer was lost.
+    say('셋',3);say('넷',4);
+    journal.emit({type:'busy',sessionId:'s',busy:false});say('전체',5,{streamComplete:true});
+    assert.deepEqual(held(),[[1,'하나 둘'],[2,'busy'],[3,'다른 세션'],[4,'전체'],[5,'busy']]);
+    assert.equal(journal.lastEvent,5,'no sequence is skipped: the hub refuses a gap');
+    journal.close();journal=new RemoteJournal(path);
+    say('재시작 뒤',2,{},'other');
+    assert.deepEqual(held().slice(2),[[3,'다른 세션'],[4,'전체'],[5,'busy'],[6,'재시작 뒤']]);
+    journal.acknowledge(6,6);assert.deepEqual(held(),[]);
+  } finally {journal.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a remote reply cut short by lost exchanges reaches the hub whole and once',()=>{
+  const t=setup();
+  try {
+    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex 시작`),session=t.store.latestSession(task.id)!.id;
+    t.exchange();t.exchange();
+    const say=(text:string,revision:number,more={})=>t.starts[0].emit({type:'event',sessionId:session,event:{kind:'assistant',text,streamId:'44444444-4444-4444-8444-444444444444',revision,...more}});
+    say('하나',1);t.request();say('하나 둘',2);say('하나 둘 셋',3);
+    const input=t.request();t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,input)); // The answer is lost.
+    say('하나 둘 셋 넷',4);say('전체',5,{streamComplete:true});
+    t.exchange();t.exchange();
+    assert.deepEqual(t.store.listEvents(task.id).filter(e=>e.kind==='assistant').map(e=>e.payload),
+      [{kind:'assistant',text:'전체',streamId:'44444444-4444-4444-8444-444444444444',revision:5,streamComplete:true}]);
+  } finally {t.cleanup();}
+});

@@ -17,9 +17,12 @@ export class ReplyStream {
   private id?: string;
   private revision = 0;
   private timer?: NodeJS.Timeout;
+  /** The next words start the text over. */
+  private again = false;
   constructor(emit: (event: RunnerEvent) => void, streaming = false) { this.emit = emit; this.streaming = streaming; }
 
   append(text: string) {
+    if (this.again) { this.text = ''; this.shown = 0; this.again = false; }
     this.text += text;
     if (!this.streaming || this.timer) return;
     this.timer = setTimeout(() => this.show(), this.id ? Math.max(NEXT_MS, this.text.length / CHARS_PER_MS) : FIRST_MS);
@@ -32,12 +35,15 @@ export class ReplyStream {
     this.shown = this.text.length;
     this.emit({ kind: 'assistant', text: this.text, streamId: this.id, revision: ++this.revision });
   }
-  /** The engine lost what it was writing and starts over: the new text takes its place. */
+  /**
+   * The engine lost what it was writing and starts over: the new text takes its place. Until there is
+   * some, what was shown stays, and `finish` ends it as it is. What was never shown is dropped.
+   */
   restart() {
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.text = '';
-    this.shown = 0;
+    if (this.id) this.again = true;
+    else this.text = '';
   }
   /** Ends the reply with the engine's own final text, or with what was written of it when the engine gives none. */
   finish(final?: string, questions?: AsyncQuestion[]) {
@@ -49,5 +55,6 @@ export class ReplyStream {
     this.text = '';
     this.shown = this.revision = 0;
     this.id = undefined;
+    this.again = false;
   }
 }

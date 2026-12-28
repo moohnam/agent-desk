@@ -41,11 +41,12 @@ export class LocalOutputJournal {
       yield {sequence,line};
     }
   }
-  commit(rows:JournalRecord[],ack:number) {
-    if(!rows.length && !ack)return;
+  commit(rows:JournalRecord[],ack:number,changed:JournalRecord[]=[]) {
+    if(!rows.length && !ack && !changed.length)return;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if(ack)this.db.prepare('DELETE FROM pending WHERE sequence<=?').run(ack);
+      for(const row of changed)this.db.prepare('UPDATE pending SET line=? WHERE sequence=?').run(row.line,row.sequence);
       if(rows.length){
         const save=this.db.prepare('INSERT INTO pending VALUES (?,?)');
         for(const row of rows)save.run(row.sequence,row.line);

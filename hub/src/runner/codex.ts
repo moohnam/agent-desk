@@ -261,6 +261,8 @@ export const startCodex: StartEngine = (opts) => {
   const asking = new Set<string>();
   /** What a broken connection cut off. Codex asks again and writes the answer as another item, never ending this one. */
   let cut: ReplyStream | undefined;
+  /** The turn that ended last: a piece of it that comes late has no reply left to go on. */
+  let endedTurn: string | undefined;
   /** An ended turn or process writes no more of them. */
   const finishReplies = () => {
     for (const reply of [cut, ...replies.values()]) reply?.finish();
@@ -302,6 +304,8 @@ export const startCodex: StartEngine = (opts) => {
           ? item.questions.map((q: Json) => ({ title: String(q.title ?? ''), options: (q.options ?? []).map(String) })) : undefined;
         let reply = replies.get(item.id);
         replies.delete(item.id);
+        // A question is a post of its own: in the place of an earlier one it would count as answered by what came since.
+        if (questions) { cut?.finish(); cut = undefined; }
         if (!reply) { reply = cut ?? new ReplyStream(event); cut = undefined; }
         reply.finish(item.text, questions);
         break;
@@ -349,15 +353,15 @@ export const startCodex: StartEngine = (opts) => {
           replies.delete(id);
           cut?.finish();
           cut = reply;
+          cut.restart();
         }
         break;
       case 'item/agentMessage/delta': {
-        if (typeof p.delta !== 'string' || asking.has(p.itemId)) break;
+        if (typeof p.delta !== 'string' || asking.has(p.itemId) || endedTurn && p.turnId === endedTurn) break;
         let reply = replies.get(p.itemId);
         if (!reply) {
           reply = cut ?? new ReplyStream(event, opts.assistantStreaming);
           cut = undefined;
-          reply.restart();
           replies.set(p.itemId, reply);
         }
         reply.append(p.delta);
@@ -373,6 +377,7 @@ export const startCodex: StartEngine = (opts) => {
       }
       case 'turn/completed': {
         const turn = p.turn ?? {};
+        endedTurn = turn.id ?? turnId ?? undefined;
         turnId = null;
         stopAsked = false;
         finishReplies();

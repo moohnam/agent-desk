@@ -2172,6 +2172,19 @@ test('a reply still being written ends with its session, and a later whole text 
   }
 });
 
+test('a reply an older hub left open ends once its session is known to be gone, not while it runs', () => {
+  const t = setup(), gone = started(t, '끝난 작업'), live = started(t, '도는 작업');
+  const ids = [gone, live].map(({taskId, sessionId}) => t.hub.store.addEvent(sessionId, taskId, 'assistant', {kind:'assistant', text:'쓰다 만', streamId:'s', revision:1}).id);
+  t.hub.store.database.prepare("UPDATE session SET status='done' WHERE id=?").run(gone.sessionId);
+  const writing = () => ids.map(id => t.hub.store.beingWritten(id));
+  assert.deepEqual(writing(), [true, true]);
+  t.runner.hello([{sessionId: live.sessionId, busy: true, approvals: []}]);
+  assert.deepEqual(writing(), [false, true]);
+  t.runner.say({type:'event', sessionId: live.sessionId, event:{kind:'status', state:'error', detail:{message:'대기 입력 전달 실패'}}});
+  assert.deepEqual(writing(), [false, true], 'an error that does not end the turn');
+  t.hub.dispose();
+});
+
 test('pieces of a reply change nothing but its text: the task, its questions and requests wait for the whole', () => {
   const t = setup(), target = started(t, '대상 작업'), asker = started(t, '묻는 작업');
   const request = t.hub.requests.request({to: target.taskId, text: '확인해 주세요', fromTaskId: asker.taskId});
@@ -2181,7 +2194,8 @@ test('pieces of a reply change nothing but its text: the task, its questions and
   const streamId = '55555555-5555-4555-8555-555555555555';
   const say = (revision: number, text: string, more = {}) => t.runner.say({type:'event', sessionId: target.sessionId, event:{kind:'assistant', streamId, revision, text, ...more}});
   say(1, '답');
-  const messages: HubMessage[] = [], updated = t.hub.store.getTask(target.taskId)!.updated_at;
+  const messages: HubMessage[] = [], updated = '2026-01-01T00:00:00.000Z';
+  t.hub.store.database.prepare('UPDATE task SET updated_at=? WHERE id=?').run(updated, target.taskId);
   t.hub.bus.on('message', message => messages.push(message));
   say(2, '답을 쓰는'); say(3, '답을 쓰는 중');
   assert.deepEqual(messages.map(m => m.type), ['event_updated', 'event_updated']);

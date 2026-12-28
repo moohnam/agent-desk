@@ -224,14 +224,15 @@ test('쓰는 중인 글에만 표시가 붙고, 턴이 끝나면 사라진다', 
   assert.deepEqual(Object.keys(searchMessages(db, { query: '답' }).results[0]),
     ['task_id', 'task_title', 'event_id', 'kind', 'ts', 'excerpt', 'truncated']);
   assert.equal(marks(say('done', { streamComplete: true }).id), null);
-  for (const state of ['turn_done', 'interrupted', 'error']) {
+  for (const [state, detail] of [['turn_done'], ['interrupted'], ['closed'], ['error', { subtype: 'failed' }], ['error', { reason: 'session_lost' }]] as const) {
     // As left by a hub that did not close replies.
-    const open = say(state);
+    const open = say(state + JSON.stringify(detail));
     assert.equal(marks(open.id), true);
     db.addEvent('session', 't', 'status', { state: 'warning' });
-    db.addEvent('another', 't', 'status', { state });
-    assert.equal(marks(open.id), true, 'neither a warning nor another session ends it');
-    db.addEvent('session', 't', 'status', { state });
+    db.addEvent('session', 't', 'status', { state: 'error', detail: { message: '대기 입력 전달 실패' } });
+    db.addEvent('another', 't', 'status', { state, detail });
+    assert.equal(marks(open.id), true, 'neither a warning, a failed follow-up nor another session ends it');
+    db.addEvent('session', 't', 'status', { state, detail });
     assert.equal(marks(open.id), null, state);
   }
 });

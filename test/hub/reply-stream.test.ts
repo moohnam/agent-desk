@@ -38,6 +38,11 @@ test('a long reply is sent less often, and a restarted one takes the same place'
   reply.append('다시');t.mock.timers.tick(5000);
   assert.equal(said.length,before+1);
   assert.deepEqual([said.at(-1)!.text,said.at(-1)!.streamId],['다시',said[0].streamId]);
+  const place=said[0].streamId;
+  reply.restart();t.mock.timers.tick(5000);reply.finish();
+  assert.deepEqual([said.at(-1)!.text,said.at(-1)!.streamId,said.at(-1)!.streamComplete],['다시',place,true],'nothing new came: what was shown is ended');
+  reply.append('안 보인 글');reply.restart();reply.finish();
+  assert.equal(said.length,before+2,'what was never shown is dropped');
   const whole:Reply[]=[],plain=new ReplyStream(e=>whole.push(e as Reply));
   plain.append('조각');t.mock.timers.tick(5000);plain.finish('전체');
   assert.deepEqual(whole,[{kind:'assistant',text:'전체'}]);
@@ -75,7 +80,7 @@ console.log('RESULT'+JSON.stringify({messages,partial:globalThis.partial??null})
     for(const m of messages)if(m.event&&['assistant','tool'].includes(m.event.kind)){
       const held=m.event.streamId&&streams.get(m.event.streamId);
       if(held){assert.equal(m.event.revision,held.revision!+1);updates++;Object.assign(held,m.event);continue;}
-      order.push(m.event);if(m.event.streamId)streams.set(m.event.streamId,m.event);
+      const said={...m.event};order.push(said);if(said.streamId)streams.set(said.streamId,said);
     }
     assert.ok([...streams.values()].every(e=>e.streamComplete),'no reply is left being written');
     return {messages,partial,updates,order:order.map(e=>e.kind==='tool'?'<'+e.name+'>':e.text)};
@@ -87,19 +92,37 @@ for(const streaming of [true,false])test(`Claude writes its own text only, aroun
 const part=(event,parent=null)=>sdk({type:'stream_event',parent_tool_use_id:parent,event});
 const text=(t,parent)=>part({type:'content_block_delta',index:0,delta:{type:'text_delta',text:t}},parent);
 const whole=(content,parent=null)=>sdk({type:'assistant',parent_tool_use_id:parent,message:{content}});
-await part({type:'message_start',message:{}});await text('도구 ');await wait(80);await text('앞');await text('서브 조각','agent');
+await part({type:'message_start',message:{}});await text('도구 ');await wait(80);await text('앞');await text('서브 조각','agent');await wait(450);
 await part({type:'content_block_delta',index:0,delta:{type:'thinking_delta',thinking:'생각'}});
 await whole([{type:'text',text:'도구 앞\\n'}]);
 await whole([{type:'tool_use',id:'t',name:'Bash',input:{command:'x'}}]);
 await whole([{type:'text',text:'서브 에이전트의 글'}],'agent');
 await part({type:'message_start',message:{}});await text('끊긴 ');await wait(80);
-await part({type:'message_start',message:{}});await text('다시 쓴 ');await wait(80);
+await part({type:'message_start',message:{}});await text('다시 쓴 ');await wait(450);
 await whole([{type:'text',text:'다시 쓴 답'}]);await whole([{type:'text',text:'둘째 문단'}]);
 await sdk({type:'result',subtype:'success',num_turns:1});await ended();`,streaming);
   assert.deepEqual(order,['도구 앞\n','<Bash>','다시 쓴 답','둘째 문단']);
   assert.equal(partial,streaming||null,'asks for pieces only when they are shown');
   assert.equal(updates>0,streaming);
   assert.ok(!JSON.stringify(messages.filter(m=>m.type==='event')).includes('서브'));
+  if(streaming)assert.deepEqual(messages.filter(m=>m.event?.kind==='assistant').map(m=>m.event.text),
+    ['도구 ','도구 앞','도구 앞\n','끊긴 ','다시 쓴 ','다시 쓴 답','둘째 문단'],'every piece is the main text so far');
+});
+
+test('Claude ends what a broken request wrote before the tool its retry calls',()=>{
+  const cli=`
+const part=event=>sdk({type:'stream_event',parent_tool_use_id:null,event}),begin=()=>part({type:'message_start',message:{}});
+const text=t=>part({type:'content_block_delta',index:0,delta:{type:'text_delta',text:t}});
+const whole=(...content)=>sdk({type:'assistant',parent_tool_use_id:null,message:{content}});
+const tool=async()=>{await whole({type:'tool_use',id:'t',name:'Bash',input:{command:'x'}});await sdk({type:'user',parent_tool_use_id:null,message:{content:[{type:'tool_result',tool_use_id:'t',content:'ok'}]}});};
+const done=async()=>{await sdk({type:'result',subtype:'success',num_turns:1});await ended();};
+await begin();await text('끊긴 글');await wait(80);`;
+  const answer="await begin();await text('결과');await wait(80);await whole({type:'text',text:'결과입니다'});await done();";
+  assert.deepEqual(run('claude','',cli+'await begin();await tool();'+answer).order,['끊긴 글','<Bash>','결과입니다']);
+  assert.deepEqual(run('claude','',cli+'await tool();'+answer).order,['끊긴 글','<Bash>','결과입니다'],'also when the retry is not streamed');
+  // run() checks that no reply is left open.
+  assert.deepEqual(run('claude','',cli+'await begin();await tool();await done();').order,['끊긴 글','<Bash>']);
+  assert.deepEqual(run('claude','',cli+'await begin();await done();').order,['끊긴 글']);
 });
 
 test('Claude ends what it was writing when the turn stops or the process dies',()=>{
@@ -140,6 +163,14 @@ test('Codex ends what it was writing when the turn stops, the process dies or a 
   assert.deepEqual(run('codex',codex(part+`note('error',{willRetry:true});done({type:'agentMessage',id:'b',text:'한 번에 온 답'});${over}`),'await ended();').order,['한 번에 온 답']);
   assert.deepEqual(run('codex',codex(part+`note('error',{willRetry:true});start({type:'commandExecution',id:'c',command:'x'});
 delta('b','도구 뒤');done({type:'agentMessage',id:'b',text:'도구 뒤'});${over}`),'await ended();').order,['쓰다 만 글','<Bash>','도구 뒤']);
+});
+
+test('Codex asks in a new post after a reply that was cut off, and drops pieces of a turn that ended',()=>{
+  const {messages,order}=run('codex',codex(`start({type:'agentMessage',id:'a',text:''});delta('a','끊긴 글');await wait(80);note('error',{willRetry:true});
+start({type:'agentMessage',id:'q',text:'',delivery:'async'});done({type:'agentMessage',id:'q',text:'어느 쪽?',delivery:'async',questions:[{title:'방향',options:['왼쪽']}]});${over}
+delta('late','늦은 조각');await wait(80);delta('late',' 더');`),'await ended();await wait(250);');
+  assert.deepEqual(order,['끊긴 글','어느 쪽?']);
+  assert.deepEqual(messages.filter(m=>m.event?.questions).map(m=>m.event),[{kind:'assistant',text:'어느 쪽?',questions:[{title:'방향',options:['왼쪽']}]}]);
 });
 
 const pi=(turn:string)=>`import {createInterface} from 'node:readline';import {setTimeout as wait} from 'node:timers/promises';
