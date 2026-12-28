@@ -16,7 +16,7 @@ const exec=promisify(execFile);
 async function git(cwd:string,...args:string[]){return (await exec('git',['--no-optional-locks','-c','core.fsmonitor=false','-C',cwd,...args],{timeout:5000,maxBuffer:1024*1024,env:{...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_TERMINAL_PROMPT:'0',LC_ALL:'C'}})).stdout.trim();}
 const inside=(root:string,path:string)=>{const p=relative(root,path);return !p||p!=='..'&&!p.startsWith('..'+sep)&&!isAbsolute(p);};
 async function identity(path:string){const s=await stat(path);return [await realpath(path),s.dev,s.ino,s.birthtimeMs];}
-export interface ActivityTarget {root:string;repo?:string;checkout:string;kind:'edit'|'commit'|'pr';paths?:string[];commit?:string;pr?:string;prRepositories?:string[];git:boolean;choices?:ActivityTarget[]}
+export interface ActivityTarget {root:string;repo?:string;checkout:string;kind:'edit'|'commit'|'pr';paths?:string[];commit?:string;pr?:string;prRepositories?:string[];git:boolean;choices?:ActivityTarget[];/** Some folders of the same work are gone. */omitted?:true}
 async function targetIdentity(root:string){
  const repo=await git(root,'rev-parse','--path-format=absolute','--git-common-dir');
  const admin=await git(root,'rev-parse','--absolute-git-dir');
@@ -50,7 +50,17 @@ async function targetAtWorkspace(hub:Hub,task:string,fact:CodeFact,shared:boolea
  try{worktrees=await registeredWorktrees(original);}catch(error){if(!/not a git repository/.test(String((error as {stderr?:string}).stderr??'')))throw error;}
  const normalized=normalizeCodePaths(fact.kind==='edit'?fact.paths??[]:[fact.cwd],[original,...worktrees.map(tree=>tree.path)],{path:workspace,root:original});
  fact={...fact,...(fact.kind==='edit'?{paths:normalized}:{cwd:normalized[0]})};
- let root=original;
+ let root=original,omitted:{omitted?:true}={};
+ if(fact.kind==='edit'&&fact.locations){
+  const {locations,paths}=fact,gone=new Set<Location>();
+  for(const location of locations)if(await missingFolder([location]))gone.add(location);
+  if(gone.size===locations.length)throw await missingFolder(locations)??new Error('작업 폴더의 원래 식별자를 확인하지 못했습니다');
+  if(gone.size){
+   const owner=(path:string)=>locations.filter(location=>inside(location.root,path)).sort((a,b)=>b.root.length-a.root.length)[0];
+   fact={...fact,locations:locations.filter(location=>!gone.has(location)),paths:paths?.filter(path=>!gone.has(owner(path)))};
+   omitted={omitted:true};
+  }
+ }
  const candidates=fact.kind==='edit'?fact.paths??[]:[fact.cwd];
  if(!candidates.length)throw new Error('수정 파일 경로를 확인하지 못했습니다');
  const known=[...fact.locations??[],...fact.observed?[fact.observed]:[]];
@@ -66,17 +76,22 @@ async function targetAtWorkspace(hub:Hub,task:string,fact:CodeFact,shared:boolea
  const resolveTree=(path:string)=>{let value=resolved.get(path);if(!value){value=resolveRegisteredWorktree(original,path);resolved.set(path,value);}return value;};
  for(const path of candidates){
   const nested=worktrees.filter(w=>w.path!==original&&inside(original,w.path)&&inside(w.path,path)).sort((a,b)=>b.path.length-a.path.length)[0];
-  if(nested){roots.add(await nestedAt(nested.path,path)??await resolveTree(nested.path));continue;}
+  if(nested){
+   const tree=await resolveTree(nested.path).catch(()=>undefined);
+   roots.add(await nestedAt(tree??original,path)??tree??await resolveTree(nested.path));continue;
+  }
   if(inside(original,path)){roots.add(await nestedAt(original,path)??original);continue;}
   const w=worktrees.filter(w=>inside(w.path,path)).sort((a,b)=>b.path.length-a.path.length)[0];
   if(!w)throw new Error('이 작업의 저장소 밖에서 수행한 작업입니다');
-  roots.add(await nestedAt(w.path,path)??await resolveTree(w.path));
+  // A deleted worktree stays registered, and anything may be in its place.
+  const tree=await resolveTree(w.path);
+  roots.add(await nestedAt(tree,path)??tree);
  }
  if(roots.size!==1){
   const ordered=[...roots].sort((a,b)=>b.length-a.length);
   const choices=await Promise.all(ordered.map(root=>validatedTarget(hub,task,{...fact,paths:fact.paths?.filter(path=>ordered.find(candidate=>inside(candidate,path))===root)},shared)));
   const ids=await repositoryIdentity(original);
-  return {root:original,...ids,checkout:ids?.checkout??JSON.stringify(await identity(original)),kind:'edit',git:!!ids,choices};
+  return {root:original,...ids,checkout:ids?.checkout??JSON.stringify(await identity(original)),kind:'edit',git:!!ids,choices,...omitted};
  }
  root=[...roots][0];
  let ids:Awaited<ReturnType<typeof targetIdentity>>|undefined;
@@ -85,7 +100,7 @@ async function targetAtWorkspace(hub:Hub,task:string,fact:CodeFact,shared:boolea
  const observed=fact.locations?.find(location=>location.checkout===checkout&&(!location.repo||inside(location.root,root)))??fact.observed;
  if(fact.locations&&!observed)throw new Error('작업 폴더의 원래 식별자를 확인하지 못했습니다');
  if(observed&&(observed.repo!==ids?.repo||observed.checkout!==checkout))throw new Error('마지막 작업 이후 저장소 또는 작업 폴더가 바뀌었습니다');
- const result:ActivityTarget={root,...ids,checkout,git:!!ids,kind:fact.kind as ActivityTarget['kind']};
+ const result:ActivityTarget={root,...ids,checkout,git:!!ids,kind:fact.kind as ActivityTarget['kind'],...omitted};
  if(fact.kind==='edit'){
   result.paths=[...new Set(fact.paths!.map(p=>relative(root,p)))];
   for(const p of result.paths){if(!p||!inside(root,resolve(root,p))||p.split(sep).some(x=>x.toLowerCase()==='.git'))throw new Error('작업 폴더 안의 파일만 열 수 있습니다');}
@@ -104,7 +119,7 @@ async function targetAtWorkspace(hub:Hub,task:string,fact:CodeFact,shared:boolea
 }
 export async function validatedTarget(hub:Hub,task:string,fact:CodeFact,shared:boolean):Promise<ActivityTarget>{
  try{return await targetAtWorkspace(hub,task,fact,shared);}catch(error){
-  const missing=await missingFolder(fact.locations??(fact.observed?[fact.observed]:[]));
+  const missing=fact.observed&&await missingFolder([fact.observed]);
   if(!['commit','pr'].includes(fact.kind)||!fact.observed?.repo)throw missing??error;
   if(fact.kind==='commit'&&(!fact.commit||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(fact.commit)))throw missing??error;
   const kept=await survivingRepository(await realpath(taskCodeRoot(hub,task,shared)),fact.observed.repo);
@@ -153,8 +168,8 @@ export class CodeActivities {
    if(row.target)this.rememberPaths(row.task,JSON.parse(row.target),row.visible);
   }
  }
- // Verdicts of versions that did not look for repositories inside the task's folder. Opening checks them again.
- const outdated="target IS NULL AND error IN ('마지막 작업 이후 저장소 또는 작업 폴더가 바뀌었습니다','작업 폴더의 원래 식별자를 확인하지 못했습니다','이 작업의 저장소 밖에서 수행한 작업입니다')";
+ // Verdicts that another version, or a folder that came back, can change. Opening checks them again.
+ const outdated="target IS NULL AND error IN ('마지막 작업 이후 저장소 또는 작업 폴더가 바뀌었습니다','작업 폴더의 원래 식별자를 확인하지 못했습니다','이 작업의 저장소 밖에서 수행한 작업입니다','등록된 worktree가 사라졌거나 저장소가 변경됐습니다','작업하던 워크트리가 정리되었습니다','작업하던 저장소 폴더가 삭제되었거나 옮겨졌습니다')";
  hub.store.database.exec(`DELETE FROM code_activity_validation WHERE activity IN (SELECT id FROM code_activity WHERE ${outdated})`);
  hub.store.database.exec(`UPDATE code_activity SET error=NULL WHERE ${outdated}`);
  for(const row of hub.store.database.prepare('SELECT activity,retry_at FROM code_activity_validation WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 32').all())this.scheduleRetry(Number(row.activity),Number(row.retry_at));
@@ -538,13 +553,14 @@ export class CodeActivities {
    if(work)notice=[notice,'최근 명령을 실행한 워크트리입니다. 수정 파일은 확인하지 못했습니다.'].filter(Boolean).join(' ');
    return {version:1,revision,mode:'folder',...(work&&{worktree:work.worktree,estimated:true}),...(notice&&{notice})};
   }
-  const evidence=target?'native':chosen!.evidence,estimated=!!target&&!!work?.paths,unsure=estimated||!!target&&!!work?.guessed;
+  const evidence=target?'native':chosen!.evidence,estimated=!!target&&!!work?.paths,guessed=!!target&&!!work?.guessed;
   if(!target){
    await this.validate(chosen!,shared,retry);
    if(chosen!.error){const pending=this.hub.store.database.prepare('SELECT retry_at FROM code_activity_validation WHERE activity=?').get(chosen!.id)?.retry_at;return {version:1,revision:this.revision(task),mode:'unavailable',reason:pending?chosen!.error+' 일시적인 오류로 재확인 중입니다. 최근 작업 버튼으로 다시 확인할 수 있습니다.':chosen!.error,notice};}
    target=JSON.parse(chosen!.target!) as ActivityTarget;
    try{await this.check(target,task,shared);}catch(e){return {version:1,revision,mode:'unavailable',reason:(e as Error).message};}
   }
+  if(target.omitted)notice=[notice,'함께 작업한 폴더 중 없어진 곳은 제외했습니다.'].filter(Boolean).join(' ');
   const pendingEdits=this.hub.store.database.prepare("SELECT * FROM code_activity WHERE task=? AND visible>0 AND target IS NULL AND error IS NULL AND json_extract(fact,'$.kind')='edit' ORDER BY visible DESC LIMIT 32").all(task) as unknown as Row[];
   await Promise.all(pendingEdits.map(row=>this.validate(row,shared)));
   if(!estimated)this.withWorkingFiles(task,target);
@@ -552,7 +568,7 @@ export class CodeActivities {
   this.prune();
   const owned=[...this.handles].filter(([,v])=>v.owner===owner);if(owned.length>=16)throw new HttpError(429,'열린 코드뷰가 많습니다. 기존 코드뷰를 닫고 다시 시도해 주세요');
   const handle=randomUUID(),now=Date.now();this.handles.set(handle,{task,owner,target,created:now,expires:now+30*60_000,partial,notice:notice||undefined,evidence});
-  return {version:1,revision:this.revision(task),handle,...(partial?{partial:true}:{}),...(unsure?{estimated:true}:{}),mode:target.choices?'ambiguous':target.kind==='edit'?'working':target.kind,worktree:target.root,paths:target.paths,commit:target.commit,pr:target.pr,prRepositories:target.prRepositories,evidence,...(target.choices?{choices:target.choices.map((choice,i)=>({id:String(i),label:choice.root}))}:{}),...(notice&&{notice})};
+  return {version:1,revision:this.revision(task),handle,...(partial?{partial:true}:{}),...(estimated||guessed||target.omitted?{estimated:true}:{}),mode:target.choices?'ambiguous':target.kind==='edit'?'working':target.kind,worktree:target.root,paths:target.paths,commit:target.commit,pr:target.pr,prRepositories:target.prRepositories,evidence,...(target.choices?{choices:target.choices.map((choice,i)=>({id:String(i),label:choice.root}))}:{}),...(notice&&{notice})};
  }
  private prune(){for(const [key,h] of this.handles)if(h.expires<Date.now()||Date.now()-h.created>24*3600_000)this.handles.delete(key);}
  async handle(task:string,owner:string,id:string,shared=false){

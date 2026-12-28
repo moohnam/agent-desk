@@ -1171,3 +1171,55 @@ test('records an older version refused are checked again after an update, and st
  assert.equal((await reopen(fact,1)).mode,'working');
  assert.equal((await reopen({...fact,observed:{...fact.observed!,repo:'["/other",1,2,3]'}},2)).reason,refused);
 }));
+test('a repository put where a deleted worktree is still registered does not open',()=>fixture(async({root,hub,task,git,accept})=>{
+ const outside=realpathSync(mkdtempSync(join(tmpdir(),'desk-stale-'))),tree=join(outside,'tree');
+ try{
+  git('worktree','add','-b','stale',tree);const live=nestedRepo(join(tree,'inner'));writeFileSync(join(live.path,'rust','lib.rs'),'fn edited(){}\n');
+  const requests=[{},{path:'rust/lib.rs',kind:'tracked'},{browseFiles:true,directory:''},{path:'rust/lib.rs',sourceView:true},{href:'rust/lib.rs'}];
+  for(const more of requests)assert.equal((await taskCodeView(hub,{task_id:task,worktree:live.path,...more})).root,live.path);
+  accept({kind:'edit',cwd:root,paths:[live.file]});const {opening}=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(opening?.worktree,live.path);
+  rmSync(tree,{recursive:true,force:true});const other=nestedRepo(join(tree,'inner'));
+  assert.match(git('worktree','list'),/desk-stale-/);
+  for(const more of requests)await assert.rejects(taskCodeView(hub,{task_id:task,worktree:other.path,...more}),/등록된 worktree만/);
+  await assert.rejects(taskCodeView(hub,{task_id:task,openingHandle:opening!.handle}),/변경되었습니다/);
+  for(const fact of [{kind:'edit',cwd:root,paths:[other.file]},{kind:'commit',cwd:other.path,commit:other.git('rev-parse','HEAD')}] as CodeFact[])for(const recorded of [fact,observedCodeFact(fact,root)]){
+   accept(recorded);assert.match((await taskCodeView(hub,{task_id:task,openingContext:true})).opening!.reason!,/등록된 worktree가 사라졌거나/);
+  }
+ }finally{rmSync(outside,{recursive:true,force:true});}
+}));
+test('of the folders one operation changed, those that are gone are left out and the rest still opens',()=>fixture(async({root,hub,task,git,accept})=>{
+ const outside=realpathSync(mkdtempSync(join(tmpdir(),'desk-several-'))),trees=[join(root,'inside'),join(outside,'one'),join(outside,'two')];
+ let windows=0;
+ const open=()=>taskCodeView(hub,{task_id:task,openingContext:true},false,'window'+ ++windows),cleaned='작업하던 워크트리가 정리되었습니다';
+ const work=()=>{
+  for(const [i,tree] of trees.entries()){git('worktree','add','--force','-B','several'+i,tree);writeFileSync(join(tree,'a.ts'),'edited '+tree+'\n');}
+  return observedCodeFact({kind:'edit',cwd:root,paths:trees.map(tree=>join(tree,'a.ts'))},root);
+ };
+ // Git may still list a folder that was only deleted.
+ const remove=(tree:string,listed:boolean)=>listed?rmSync(tree,{recursive:true,force:true}):git('worktree','remove','--force',tree);
+ try{
+  for(const listed of [false,true])for(const kept of trees){
+   const fact=work(),[first,second]=trees.filter(tree=>tree!==kept);
+   remove(first,listed);accept(fact);
+   let {opening}=await open();
+   assert.deepEqual([opening?.mode,new Set(opening?.choices?.map(choice=>choice.label)),opening?.estimated],['ambiguous',new Set([second,kept]),true]);assert.match(opening!.notice!,/없어진 곳은 제외/);
+   const choice=opening!.choices!.find(choice=>choice.label===kept)!;
+   assert.equal((await taskCodeView(hub,{task_id:task,openingHandle:opening!.handle,openingChoice:choice.id},false,'window'+windows)).root,kept);
+   remove(second,listed);accept(fact);
+   const view=await open();assert.deepEqual([view.opening?.mode,view.root,view.opening?.estimated],['working',kept,true]);assert.match(view.diff!,/\+edited/);assert.match(view.opening!.notice!,/없어진 곳은 제외/);
+   remove(kept,listed);accept(fact);
+   assert.equal((await open()).opening?.reason,cleaned);
+   git('worktree','prune');
+  }
+  // A folder that did change is not left out, whatever else is gone.
+  const fact=work();git('worktree','remove','--force',trees[1]);
+  accept({...fact,locations:fact.locations!.map(location=>location.root===trees[2]?{...location,checkout:'["/other",1,2,3]'}:location)});
+  assert.match((await open()).opening!.reason!,/식별자를 확인하지 못했습니다|바뀌었습니다/);
+  // Refused by a version that did not leave them out.
+  const row=()=>hub.store.database.prepare('SELECT id,error FROM code_activity WHERE task=? ORDER BY id DESC LIMIT 1').get(task)!;
+  accept(fact);await open();
+  hub.store.database.prepare('UPDATE code_activity SET target=NULL,error=? WHERE id=?').run(cleaned,row().id);
+  assert.equal((await open()).opening?.reason,cleaned);
+  const after=new CodeActivities(hub);try{assert.equal((await after.opening(task,'t')).mode,'ambiguous');}finally{after.dispose();}
+ }finally{rmSync(outside,{recursive:true,force:true});}
+}));

@@ -74,8 +74,9 @@ export const beneath = (root: string, path: string) => {
   return !!rel && rel !== '..' && !rel.startsWith('..'+sep) && !isAbsolute(rel);
 };
 /**
- * The innermost independent repository or submodule beneath `base` that holds `folder`, which may be gone. Never one
- * reached through a link, nor a checkout of the repository `base` itself belongs to: Git registers those.
+ * The innermost repository, submodule or checkout of another repository beneath `base` that holds `folder`, which may
+ * be gone. Its files are all beneath `base`: a linked folder does not count. Its history may be kept elsewhere, as that
+ * of the task's folder may. Not a checkout of the repository `base` itself belongs to: Git registers those.
  */
 export async function nestedRepository(base: string, folder: string, accept: (root: string) => Promise<boolean> = async () => true) {
   for (let dir = folder; beneath(base,dir); dir = dirname(dir)) {
@@ -94,8 +95,12 @@ export async function nestedRepository(base: string, folder: string, accept: (ro
 /** `path` when it is itself a repository beneath the task's folder or one of its registered worktrees. */
 export async function nestedCodeRoot(root: string, path: string) {
   const trees = await registeredWorktrees(root).catch(() => []);
-  for (const base of [root,...trees.map(tree => tree.path)])
-    if (beneath(base,path) && await nestedRepository(base,path,async found => found === path)) return path;
+  for (const base of [root,...trees.map(tree => tree.path)]) {
+    if (!beneath(base,path)) continue;
+    // A deleted worktree stays registered, and anything may be in its place.
+    if (base !== root && await resolveRegisteredWorktree(root,base).catch(() => undefined) !== base) continue;
+    if (await nestedRepository(base,path,async found => found === path)) return path;
+  }
 }
 export function taskCodeRoot(hub:Hub,taskId:string,shared=false) {
   const task=hub.store.getTask(taskId);if(!task)throw new HttpError(404,'작업을 찾을 수 없습니다');
