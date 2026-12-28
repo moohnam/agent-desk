@@ -54,10 +54,11 @@ export function startProject(service:Collaboration,config:Registration|undefined
   const db=service.db;
   return atomic(db,()=>{
     const existing=db.prepare('SELECT id,name FROM projects WHERE root=?').get(dir);
-    const name=existing?String(existing.name):field(basename(dir));
-    // The same answer for both, so it does not tell that others have a project there.
-    if(existing?!service.projects(actor).some(p=>p.id===existing.id):actor.id!==config.admin)
+    // The same answer after the same reads for both, so it does not tell that others have a project there.
+    const member=db.prepare('SELECT 1 FROM members WHERE project=? AND user=? AND role IS NOT NULL').get(existing?String(existing.id):'',actor.id);
+    if(existing?!member:actor.id!==config.admin)
       throw new HttpError(403,'이 폴더에서는 시작할 수 없습니다. 이미 있는 프로젝트이면 멤버여야 하고, 새 폴더는 서버 관리자만 등록할 수 있습니다');
+    const name=existing?String(existing.name):field(basename(dir));
     const id=existing?String(existing.id):registerProject(service,config,actor.id,{name,path,create:false});
     if(existing){
       try{projectRoot(dir);}catch{throw new HttpError(400,'프로젝트 경로와 접근 권한을 확인하세요');}

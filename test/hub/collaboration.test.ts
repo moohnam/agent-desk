@@ -772,6 +772,12 @@ test('경로로 시작하면 등록과 첫 요청을 함께 확정하고 같은 
   const refusals=['~/dev/demo','~/dev/demo/in','~/dev/new','~/missing'].map(path=>{try{start(b,{path});}catch(e){return [(e as {status?:number}).status,(e as Error).message];}});
   assert.match(String(refusals[0]),/^403,이 폴더에서는 시작할 수 없습니다/);
   for(const refusal of refusals)assert.deepEqual(refusal,refusals[0],'다른 사람의 프로젝트가 있는지 드러나지 않는다');
+  // A name that is too long for a project is not told apart either, but its admin hears of it.
+  const long='가'.repeat(80)+'a'.repeat(5),longer='a'.repeat(200);
+  for(const path of [long,longer])mkdirSync(join(home,path));
+  s.create('긴 이름',join(home,longer),'someone','준수');
+  for(const path of [long,longer,'b'.repeat(200)])assert.throws(()=>start(b,{path:'~/'+path}),{status:403,message:refusals[0]![1] as string});
+  assert.throws(()=>start(a,{path:'~/'+'b'.repeat(200)}),{status:400});
   s.change(a,id,b.id,'준호','Viewer');
   assert.throws(()=>start(b,{text:'#write 수정'}),{status:403,message:/현재 역할이 뷰어라서 .*편집자 이상/});
   assert.equal(s.state(a,id).threads.length,1);
