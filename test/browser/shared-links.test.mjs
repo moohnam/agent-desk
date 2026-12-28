@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Invitations} from '../../hub/src/collaboration/invitations.ts';
@@ -80,6 +81,25 @@ test('서버 폴더로 시작한 작업은 일반 스레드로 열리고, 응답
   await enabled(page,post);await page.click(post);
   await until(()=>turns(d).filter(x=>x.text==='취소될 작업').length===2);
   await shows(page,'.thread','취소될 작업');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('결과를 모르는 폴더 작업의 글은 서버 연결을 해제하면 지우고, 다른 서버의 기록은 남긴다',{timeout:60_000},async t=>{
+  const elsewhere='shared-send:drawer:elsewhere:~/quick',at=Date.now();
+  const d=await desk(t,undefined,{admin:true}),page=await d.open({...columns([all]),
+    'agent-desk.drafts.v1':{[elsewhere]:{taskId:'w:elsewhere:~/quick',at,value:{text:'다른 서버 글',id:randomUUID(),unsure:true,refused:0}}}});hello(d);
+  mkdirSync(join(d.far,'quick'));
+  await d.text(page,'로컬 질문');
+  await page.setRequestInterception(true);
+  page.on('request',r=>void(r.method()==='POST'&&r.url().endsWith('/tasks')?r.abort():r.continue()));
+  await drawer(page);await write(page,'shared-host:~/quick 확인하지 못한 글');await enabled(page,post);await page.click(post);
+  await shows(page,'.compose','한 번만 실행합니다');
+  const kept=()=>page.evaluate(()=>Object.entries(JSON.parse(localStorage.getItem('agent-desk.drafts.v1')??'{}')).filter(([key])=>key.startsWith('shared-send:')).map(([key,d])=>[key,d.value.text]));
+  await until(async()=>(await kept()).some(([,text])=>text.includes('확인하지 못한 글')));
+  await until(async()=>(await d.http('/api/collaboration/'+d.id('').split(':')[1],{method:'POST',body:{action:'disconnect'}})).status===200);
+  await page.waitForFunction(()=>!Object.entries(JSON.parse(localStorage.getItem('agent-desk.drafts.v1')??'{}')).some(([key,d])=>key.startsWith('shared-send:')&&d.value.text.includes('확인하지 못한 글')),{polling:100})
+    .catch(async()=>assert.fail('연결을 해제한 서버의 글이 남았습니다: '+JSON.stringify(await kept())));
+  assert.deepEqual(await kept(),[[elsewhere,'다른 서버 글']]);
   assert.deepEqual(d.errors,[]);
 });
 

@@ -96,6 +96,24 @@ test('접수됐을 수 있는 요청의 ID는 사용자가 새 요청이라고 �
   forgetOperation('send');
 });
 
+test('선택을 300개까지만 기억해도 쓰던 글이 있는 스레드의 선택은 남긴다',async t=>{
+  const had=globalThis.addEventListener,storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage'),items=new Map<string,string>();
+  globalThis.addEventListener??=()=>{};
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>items.get(key)??null,setItem:(key:string,value:string)=>void items.set(key,value)}});
+  t.after(()=>{globalThis.addEventListener=had;if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete (globalThis as {localStorage?:unknown}).localStorage;});
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const {getSharedChoice,setSharedChoice}=await import('../../web/src/sharedChoice.ts'),{changeSharedDraft}=await import('../../web/src/sharedDraft.ts');
+  const chosen={engine:'claude' as const,model:'opus-1',last:{engine:'claude' as const,model:'opus-1'}};
+  for(const id of ['w:s:written','w:s:sent']){setSharedChoice(id,chosen);changeSharedDraft(id,{text:'쓰던 글'});}
+  changeSharedDraft('w:s:sent',{text:''});
+  for(let i=0;i<301;i++){t.mock.timers.tick(1);setSharedChoice('w:s:'+i,{engine:'codex'});}
+  assert.partialDeepStrictEqual(getSharedChoice('w:s:written'),chosen);
+  assert.deepEqual(getSharedChoice('w:s:sent'),{});
+  assert.deepEqual(getSharedChoice('w:s:0'),{});assert.equal(getSharedChoice('w:s:300').engine,'codex');
+  assert.equal(Object.keys(JSON.parse(items.get('agent-desk.sharedChoices.v1')!)).length,301);
+  changeSharedDraft('w:s:written',{text:''});
+});
+
 test('보내는 동안에는 같은 입력란에서 다시 보내지 않고, 실패해도 풀린다',async()=>{
   const {isSending,sendOnce}=await import('../../web/src/sending.ts');
   let release=()=>{},runs=0;

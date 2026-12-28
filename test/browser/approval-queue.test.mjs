@@ -561,7 +561,7 @@ test('response queue always sends shortcuts to its global first request and keep
           await active(page);
           // The key pressed twice in a thread's own window must not decide the first request here.
           await page.keyboard.press('y');
-          await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('잠시 뒤 다시 눌러 주세요'));
+          await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('응답 대기를 방금 열었습니다. 잠시 뒤 다시 눌러 주세요'));
           await resolved([]);
           await new Promise(done => setTimeout(done, 500));
           await page.keyboard.press('y');

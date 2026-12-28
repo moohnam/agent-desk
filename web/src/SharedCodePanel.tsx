@@ -10,7 +10,7 @@ import { splitId } from './federation.ts';
 import { imeKey, latinKey, paneToggle } from './keys.ts';
 import { PaneSizeButton } from './PaneSizeButton.tsx';
 import type { SharedCodeRequest } from './sharedCode.ts';
-import { getSharedLine, setSharedLine, useSharedDraft } from './sharedDraft.ts';
+import { getSharedDraft, getSharedLine, setSharedLine, useSharedDraft } from './sharedDraft.ts';
 import type { TaskView } from './types.ts';
 
 interface Source { path: string; text: string; revision: string }
@@ -81,7 +81,9 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
       setError(problem(error));
       if (!refused(error)) return;
       setFile(undefined);
-      if (getSharedLine(task.id)?.path === path) setSharedLine(task.id, undefined);
+      // With a text the line stays: without it the text would ask something else. The server judges the line when it is sent.
+      const { line, text } = getSharedDraft(task.id);
+      if (line?.path === path && !text.trim()) setSharedLine(task.id, undefined);
     }).finally(() => { if (live) setReading(false); });
     return () => { live = false; };
   }, [server, project, path, changed, reload, task.id]);
