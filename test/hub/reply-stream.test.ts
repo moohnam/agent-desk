@@ -147,11 +147,13 @@ for(const streaming of [true,false])test(`Codex writes each message in its place
 start({type:'agentMessage',id:'a',text:''});delta('a','도구 ');delta('s','서브 조각','child');await wait(80);delta('a','앞');done({type:'agentMessage',id:'a',text:'도구 앞\\n'});
 start({type:'commandExecution',id:'c',command:'x'});done({type:'commandExecution',id:'c',status:'completed',exitCode:0});
 start({type:'agentMessage',id:'b',text:''});delta('b','끊긴 글');await wait(80);note('error',{willRetry:true,error:{message:'again'}});
-start({type:'agentMessage',id:'d',text:''});delta('d','다시 ');await wait(80);done({type:'agentMessage',id:'d',text:'다시 쓴 답'});
+start({type:'agentMessage',id:'d',text:''});delta('d','다시 ');await wait(450);done({type:'agentMessage',id:'d',text:'다시 쓴 답'});
 start({type:'agentMessage',id:'q',text:'',delivery:'async'});delta('q','어느 쪽');await wait(80);
 done({type:'agentMessage',id:'q',text:'어느 쪽으로 할까요?',delivery:'async',questions:[{title:'방향',options:['왼쪽']}]});${over}`),'await ended();',streaming);
   assert.deepEqual(order,['도구 앞\n','<Bash>','다시 쓴 답','어느 쪽으로 할까요?']);
   assert.equal(updates>0,streaming);
+  if(streaming)assert.deepEqual(messages.filter(m=>m.event?.kind==='assistant').map(m=>m.event.text),
+    ['도구 ','도구 앞\n','끊긴 글','다시 ','다시 쓴 답','어느 쪽으로 할까요?'],'every piece is the main text so far');
   const asked=messages.filter(m=>m.event?.kind==='assistant'&&m.event.text.startsWith('어느'));
   assert.deepEqual(asked.map(m=>[m.event.streamId,m.event.questions]),[[undefined,[{title:'방향',options:['왼쪽']}]]],'a question comes once and whole');
 });
