@@ -102,7 +102,14 @@ export function documentPath(href:string) {
 const pathHref=(path:string)=>path.split('/').map(encodeURIComponent).join('/');
 type Entry = { snapshot?:{owner?:string;allowed:()=>boolean}; read?:PreviewReader; approvedPath?:string; identity?:string; source:string; task:string; href:string; name:string; at:number; busy:number; files:Map<string,Promise<string>>; textSnapshot?:Promise<TextSnapshot> };
 type Grant = { entry:Entry; until:number; allowed:()=>boolean; owner?:string; scripts?:string };
-export type PreviewReader = (source:string,task:string,href:string,base:string|undefined,receive:(r:Response)=>Promise<string>,approvedPath?:string)=>Promise<string>;
+export type PreviewReader = (source:string,task:string,href:string,base:string|undefined,receive:(r:Response)=>Promise<string>,approvedPath?:string,signal?:AbortSignal)=>Promise<string>;
+
+/** Aborts when the browser's request ends, finished or not. */
+export function requestSignal(res:ServerResponse):AbortSignal {
+  const gone=new AbortController();
+  if(res.destroyed)gone.abort();else res.once('close',()=>gone.abort());
+  return gone.signal;
+}
 
 /** Private copies with document-scoped, revocable read capabilities for sandboxed frames. */
 export class DocumentPreviews {
@@ -113,7 +120,7 @@ export class DocumentPreviews {
   private grants = new Map<string,Grant>();
   private queue: { source: string; start: () => void }[] = [];
   private activeSources = new Set<string>();
-  private transfers = new Set<Promise<string>>();
+  private transfers = new Map<Promise<string>,{waiting:number;cancel:()=>void}>();
   private stopped = false;
   private timer = setInterval(()=>{void this.collect().catch(()=>{});},60_000);
   private read:PreviewReader;
@@ -201,39 +208,56 @@ export class DocumentPreviews {
       job.start();
     }
   }
-  private schedule(source: string, read: () => Promise<string>) {
+  private schedule(source: string, read: () => Promise<string>, signal: AbortSignal) {
     const work = new Promise<string>((resolve, reject) => {
-      this.queue.push({ source, start: () => {
+      const job = { source, start: () => {
         void Promise.resolve().then(read).then(resolve, reject).finally(() => {
           this.activeSources.delete(source);
           this.drain();
         });
-      } });
+      } };
+      this.queue.push(job);
+      signal.addEventListener('abort', () => {
+        const at = this.queue.indexOf(job);
+        if (at >= 0) { this.queue.splice(at, 1); reject(signal.reason); }
+      }, { once: true });
     });
     this.drain();
     return work;
   }
-  private file(entry:Entry,path:string):Promise<string> {
+  /** Waits for a transfer until `signal` aborts; the last one to stop waiting cancels it. Without a signal it runs to its end. */
+  private wait(work:Promise<string>,signal?:AbortSignal) {
+    const transfer=this.transfers.get(work);
+    if(!transfer)return work;
+    transfer.waiting++;
+    if(!signal)return work;
+    const leave=()=>{if(!--transfer.waiting)transfer.cancel();};
+    if(signal.aborted){leave();return work;}
+    signal.addEventListener('abort',leave,{once:true});
+    return work.finally(()=>signal.removeEventListener('abort',leave));
+  }
+  private file(entry:Entry,path:string,signal?:AbortSignal):Promise<string> {
     if(entry.approvedPath!==undefined&&path!==entry.name)throw new HttpError(403,'허용한 문서 한 파일만 볼 수 있습니다. 부속 파일은 포함하지 않습니다');
     const prior=entry.files.get(path);
-    if(prior)return prior.then(async file=>{
+    if(prior)return this.wait(prior,signal).then(async file=>{
       try {await stat(file);return file;}
       catch(error) {
         if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
         // Another hub may reap crash-age copies while this process is suspended.
         await this.files.discard(file);
         if(entry.files.get(path)===prior){entry.files.delete(path);entry.textSnapshot=undefined;}
-        return this.file(entry,path);
+        return this.file(entry,path,signal);
       }
     });
     if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
     if(this.transfers.size>=MAX_TRANSFERS)throw new HttpError(429,'문서를 불러오는 중입니다. 잠시 뒤 다시 시도해 주세요');
     entry.busy++;
+    const canceled=new AbortController();
     // A runner gets one transfer at a time. Another runner can fill an unused global slot.
     const work=this.schedule(entry.source,async()=>{
       if(this.stopped)throw new HttpError(503,'허브가 종료 중입니다');
       const href=path===entry.name?entry.href:posix.join(posix.dirname(entry.href),path);
-      return (entry.read??this.read)(entry.source,entry.task,pathHref(href),path===entry.name?undefined:pathHref(entry.href),async response=>{
+      const copy=await (entry.read??this.read)(entry.source,entry.task,pathHref(href),path===entry.name?undefined:pathHref(entry.href),async response=>{
         const type=previewFormat(entry.name);
         const limit=type?.format==='log'||type?.kind==='pdf'||type?.kind==='image'?SHARED_FILE_LIMIT:5*1024*1024;
         if(path===entry.name&&Number(response.headers.get('content-length'))>limit)
@@ -245,14 +269,22 @@ export class DocumentPreviews {
           entry.identity=identity&&/^[a-f0-9]{64}$/.test(identity)?identity:undefined;
         }
         return result.path;
-      },entry.approvedPath);
-    }).catch(error=>{
+      },entry.approvedPath,canceled.signal);
+      // Nothing refers to a copy completed just after its transfer was canceled.
+      if(canceled.signal.aborted)await this.files.discard(copy);
+      canceled.signal.throwIfAborted();
+      return copy;
+    },canceled.signal).catch(error=>{
       if(entry.files.get(path)===work)entry.files.delete(path);
-      throw error;
+      throw canceled.signal.aborted?new HttpError(499,'문서를 기다리는 화면이 없어 가져오기를 취소했습니다'):error;
     }).finally(()=>{this.transfers.delete(work);entry.busy--;});
     entry.files.set(path,work);
-    this.transfers.add(work);
-    return work;
+    this.transfers.set(work,{waiting:0,cancel:()=>{
+      // A screen that opens the document from now on starts its own transfer.
+      if(entry.files.get(path)===work)entry.files.delete(path);
+      canceled.abort();
+    }});
+    return this.wait(work,signal);
   }
   async snapshot(source:string,task:string,name:string,bytes:Buffer,allowed:()=>boolean,owner?:string,resource?:(path:string)=>Promise<Buffer>) {
     if(!previewFormat(name)||name.includes('/')||bytes.length>5*1024*1024)throw new HttpError(413,'렌더링할 파일 형식과 크기를 확인해 주세요 (최대 5 MB)');
@@ -278,7 +310,7 @@ export class DocumentPreviews {
     };
     return pathHref(href);
   }
-  async prepare(source:string,task:string,href:string,refresh:boolean,allowed:()=>boolean,approvedPath?:string,owner?:string):Promise<PreviewResult> {
+  async prepare(source:string,task:string,href:string,refresh:boolean,allowed:()=>boolean,approvedPath?:string,owner?:string,signal?:AbortSignal):Promise<PreviewResult> {
     href=href.startsWith('/_code_snapshot/')?decodeURIComponent(href):documentPath(href);
     if(approvedPath!==undefined&&(typeof approvedPath!=='string'||!posix.isAbsolute(approvedPath)||approvedPath.length>4096||/[\x00-\x1f]/.test(approvedPath)))throw new HttpError(400,'확인한 문서의 절대 경로가 필요합니다');
     const format=previewFormat(href);
@@ -302,7 +334,7 @@ export class DocumentPreviews {
     this.readRevision.set(entry,(this.readRevision.get(entry)??0)+1);
     entry.busy++;entry.at=Date.now();
     try {
-      const path=await this.file(entry,entry.name);
+      const path=await this.file(entry,entry.name,signal);
       const {kind}=format;
       const text=kind==='table'?await readTable(path):kind==='markdown'||kind==='text'&&format.format!=='log'?await readFile(path,'utf8'):undefined;
       if(kind==='text')entry.textSnapshot??=TextSnapshot.inspect(path);
@@ -331,12 +363,12 @@ export class DocumentPreviews {
       return page;
     }finally{entry.busy--;}
   }
-  async interactive(id: string, version: string, owner: string) {
+  async interactive(id: string, version: string, owner: string, signal?: AbortSignal) {
     this.expireGrants();
     const grant = this.grants.get(id);
     if (!grant || grant.owner!==owner || !/\.html?$/i.test(grant.entry.name)) throw new HttpError(404,'HTML 미리보기를 다시 열어 주세요');
     const {source,task,href,approvedPath}=grant.entry;
-    const refreshed=await this.prepare(source,task,pathHref(href),true,grant.allowed,approvedPath,owner);
+    const refreshed=await this.prepare(source,task,pathHref(href),true,grant.allowed,approvedPath,owner,signal);
     const nextId=refreshed.url.split('/')[2];
     try {
       if(refreshed.scriptVersion!==version)throw new HttpError(409,'문서가 변경되었습니다. 다시 확인한 뒤 JavaScript를 허용하세요.');
@@ -363,7 +395,8 @@ export class DocumentPreviews {
     const entry = grant.entry;
     return entry.source === source && entry.task === task && entry.href === documentPath(href) ? entry.approvedPath : undefined;
   }
-  async serve(id:string,rawPath:string,res:ServerResponse,origin:string) {
+  /** `sending` is told whose file is about to be streamed. */
+  async serve(id:string,rawPath:string,res:ServerResponse,origin:string,sending?:(owner:string|undefined)=>void) {
     this.expireGrants();const grant=this.grants.get(id);
     if(!grant||!grant.allowed())throw new HttpError(404,'문서 미리보기가 만료됐습니다. 다시 열어 주세요');
     let path:string;
@@ -375,7 +408,7 @@ export class DocumentPreviews {
     if(!mime)throw new HttpError(415,'미리보기를 지원하지 않는 부속 파일입니다');
     const entry=grant.entry;entry.busy++;entry.at=Date.now();
     try {
-    const file=await this.file(entry,path);
+    const file=await this.file(entry,path,requestSignal(res));
     if(this.grants.get(id)!==grant||grant.until<=Date.now()||!grant.allowed())throw new HttpError(403,'문서 접근 권한이 취소되었습니다');
     // Only the explicitly approved top-level HTML gets scripts. Other HTML/SVG
     // files in the document directory remain static, including direct navigation.
@@ -413,8 +446,8 @@ export class DocumentPreviews {
       // Defense in depth on supporting browsers, not a cross-browser guarantee.
       'connection-allowlist':`("${origin}/_preview/${id}/*" "${origin.replace(/^http:/,'https:')}/_preview/${id}/*")`,
       'permissions-policy':'camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), payment=()'});
-    if(body)res.end(body);else await sendStream(()=>createReadStream(file),res);
+    if(body)res.end(body);else{sending?.(grant.owner);await sendStream(()=>createReadStream(file),res);}
     } finally {entry.busy--;void this.collect().catch(()=>{});}
   }
-  async close(){this.stopped=true;clearInterval(this.timer);await Promise.allSettled(this.transfers);await this.maintenance;this.grants.clear();this.entries.clear();this.versions.clear();await this.files.close();}
+  async close(){this.stopped=true;clearInterval(this.timer);await Promise.allSettled(this.transfers.keys());await this.maintenance;this.grants.clear();this.entries.clear();this.versions.clear();await this.files.close();}
 }

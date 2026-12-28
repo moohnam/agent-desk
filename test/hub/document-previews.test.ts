@@ -220,6 +220,29 @@ test('waiting prepares cannot be evicted while a previous transfer is delayed',a
  }finally{release();await cache.close();}
 });
 
+test('a transfer is canceled only once nobody waits for it, and a later screen starts its own',async()=>{
+ const asked:{href:string;signal:AbortSignal;finish:()=>void}[]=[];
+ const cache=new DocumentPreviews(async(_s,_t,href,_b,receive,_approved,signal)=>{
+  await new Promise<void>((finish,reject)=>{asked.push({href,signal:signal!,finish});signal!.addEventListener('abort',()=>reject(signal!.reason));});
+  return receive(new Response('ok',{headers:{'content-length':'2','x-desk-filename':'doc.md'}}));
+ });
+ const screen=(href:string)=>{const closed=new AbortController();return {close:()=>closed.abort(),document:cache.prepare('r','t',href,false,()=>true,undefined,undefined,closed.signal)};};
+ const until=async(count:number)=>{for(let n=0;n<200&&asked.length<count;n++)await new Promise(r=>setTimeout(r,5));assert.equal(asked.length,count);};
+ const canceled=(e:{status?:number})=>e.status===499;
+ try {
+  const first=screen('a.md'),second=screen('a.md');await until(1);await new Promise(r=>setTimeout(r,20));
+  first.close();assert.equal(asked[0].signal.aborted,false,'the second screen still waits');
+  asked[0].finish();assert.equal((await second.document).text,'ok');await first.document;
+
+  const gone=screen('b.md'),queued=screen('c.md');await until(2);await new Promise(r=>setTimeout(r,20));
+  const refused=[assert.rejects(gone.document,canceled),assert.rejects(queued.document,canceled)];
+  queued.close();await refused[1];
+  gone.close();const again=screen('b.md');await refused[0];await until(3);
+  assert.deepEqual(asked.map(a=>a.href),['a.md','b.md','b.md'],'a document closed in the queue is never asked for');
+  asked[2].finish();assert.equal((await again.document).text,'ok');
+ }finally{for(const a of asked)a.finish();await cache.close();}
+});
+
 test('a slow preview blocks only its own runner while another runner completes', async () => {
  const held = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
  const reads: string[] = [];
@@ -327,6 +350,7 @@ async function capturePreview(cache:DocumentPreviews,url:string,path=url.split('
   const chunks:Buffer[]=[];let headers:Record<string,string|number>={};
   const response=Object.assign(new Writable({write(chunk,_encoding,callback){chunks.push(Buffer.from(chunk));callback();}}),{
    writeHead(status:number,value:Record<string,string|number>){assert.equal(status,200);headers=value;},
+   setTimeout(){},
   });
   await cache.serve(url.split('/')[2],path,response as unknown as ServerResponse,'http://preview.invalid');
   await finished(response);
