@@ -1059,3 +1059,167 @@ test('looking for commit commands stays fast on long option lists',()=>{
  commitCommand('git '.repeat(30_000));
  assert.ok(performance.now()-started<500);
 });
+/** The fixture's folder without Git of its own, and independent repositories in it. */
+function plainWorkspace(root:string,...names:string[]){
+ rmSync(join(root,'.git'),{recursive:true,force:true});
+ return names.map(name=>nestedRepo(join(root,name)));
+}
+function nestedRepo(path:string){
+ const git=(...args:string[])=>execFileSync('git',['-C',path,...args],{stdio:'pipe'}).toString().trim();
+ mkdirSync(join(path,'rust'),{recursive:true});writeFileSync(join(path,'rust','README.md'),'before\n');writeFileSync(join(path,'rust','lib.rs'),'fn main(){}\n');
+ git('init');git('config','user.name','Test');git('config','user.email','test@example.com');git('add','.');git('commit','-m','nested base');
+ return {path,git,file:join(path,'rust','README.md')};
+}
+for(const plain of [true,false])test(`work in a repository inside a workspace ${plain?'without Git':'with its own'} opens there`,()=>fixture(async({root,hub,task,accept})=>{
+ const [{path,git,file}]=plain?plainWorkspace(root,'engine'):[nestedRepo(join(root,'engine'))];
+ git('remote','add','origin','https://github.com/me/nested.git');
+ const open=()=>taskCodeView(hub,{task_id:task,openingContext:true});
+ writeFileSync(file,'edited\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[file]},root));
+ let view=await open();
+ assert.deepEqual([view.opening?.mode,view.opening?.reason,view.root,view.path],['working',undefined,path,'rust/README.md']);assert.match(view.diff!,/\+edited/);
+ // The panel asks for the same folder by its path once it leaves the opened activity.
+ const listed=await taskCodeView(hub,{task_id:task,worktree:path});assert.equal(listed.root,path);assert.deepEqual(listed.worktrees?.map(tree=>tree.path),[path]);
+ assert.equal((await taskCodeView(hub,{task_id:task,worktree:path,path:'rust/README.md',kind:'tracked'})).root,path);
+ assert.equal((await taskCodeView(hub,{task_id:task,worktree:path,path:'rust/lib.rs',sourceView:true})).source,'fn main(){}\n');
+ assert.equal((await taskCodeView(hub,{task_id:task,worktree:path,browseFiles:true,directory:'rust'})).root,path);
+ git('commit','-am','nested change');const sha=git('rev-parse','HEAD');
+ accept(observedCodeFact({kind:'commit',cwd:join(path,'rust'),commit:sha.slice(0,8)},root));
+ view=await open();assert.deepEqual([view.opening?.mode,view.commit,view.root],['commit',sha,path]);
+ accept(observedCodeFact({kind:'pr',cwd:path,pr:'https://github.com/me/nested/pull/3'},root));
+ view=await open();assert.deepEqual([view.opening?.mode,view.opening?.prRepositories,view.root],['pr',['me/nested'],path]);
+}));
+test('a submodule and a repository inside a linked worktree open as themselves',()=>fixture(async({root,hub,task,git,accept})=>{
+ const source=realpathSync(mkdtempSync(join(tmpdir(),'desk-submodule-')));
+ try{
+  nestedRepo(source);git('-c','protocol.file.allow=always','submodule','add',source,'lib');git('commit','-m','submodule');
+  const tree=join(root,'tmp','feature');git('worktree','add','-b','feature',tree);const inner=nestedRepo(join(tree,'inner'));
+  for(const path of [join(root,'lib'),inner.path]){
+   writeFileSync(join(path,'rust','README.md'),'edited\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(path,'rust','README.md')]},root));
+   const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.deepEqual([view.opening?.reason,view.root],[undefined,path]);assert.match(view.diff!,/\+edited/);
+  }
+ }finally{rmSync(source,{recursive:true,force:true});}
+}));
+test('one operation across the workspace and several repositories in it offers each of them',()=>fixture(async({root,hub,task,accept})=>{
+ const repos=plainWorkspace(root,'one','two'),files=[...repos.map(repo=>repo.file),join(root,'a.ts')];
+ for(const file of files)writeFileSync(file,'edited '+file+'\n');
+ accept(observedCodeFact({kind:'edit',cwd:root,paths:files},root));
+ const {opening}=await taskCodeView(hub,{task_id:task,openingContext:true});
+ assert.equal(opening?.mode,'ambiguous');assert.deepEqual(new Set(opening!.choices!.map(choice=>choice.label)),new Set([root,...repos.map(repo=>repo.path)]));
+ for(const {id,label} of opening!.choices!){
+  const view=await taskCodeView(hub,{task_id:task,openingHandle:opening!.handle,openingChoice:id});
+  assert.equal(view.root,label);assert.match(view.diff??view.source!,/edited/);
+ }
+}));
+test('only a repository really inside the workspace opens, and only while it is the recorded one',()=>fixture(async({root,hub,task,accept})=>{
+ const [{path,file}]=plainWorkspace(root,'engine'),outside=nestedRepo(realpathSync(mkdtempSync(join(tmpdir(),'desk-outside-'))));
+ const reason=async()=>(await taskCodeView(hub,{task_id:task,openingContext:true})).opening?.reason;
+ try{
+  symlinkSync(outside.path,join(root,'link'));
+  for(const worktree of [outside.path,join(root,'link'),path+'/rust',path+'/.git',join(root,'link/../engine/../link')])
+   for(const more of [{},{browseFiles:true,directory:''},{path:'rust/lib.rs',sourceView:true}])
+    await assert.rejects(taskCodeView(hub,{task_id:task,worktree,...more}),/등록된 worktree만|Git 저장소가 아닙니다/,worktree);
+  accept(observedCodeFact({kind:'edit',cwd:root,paths:[outside.file]}));assert.match((await reason())!,/저장소 밖/);
+  accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(root,'link','rust','README.md')]}));assert.ok(await reason());
+  accept(observedCodeFact({kind:'edit',cwd:root,paths:[file]},root));assert.equal(await reason(),undefined);
+  accept(observedCodeFact({kind:'edit',cwd:root,paths:[file]},root));
+  rmSync(path,{recursive:true,force:true});nestedRepo(path);
+  assert.match((await reason())!,/바뀌었습니다/);
+  // Recorded before there was a repository.
+  mkdirSync(join(root,'later'));const plain=join(root,'later','README.md');writeFileSync(plain,'plain\n');
+  accept(observedCodeFact({kind:'edit',cwd:root,paths:[plain]},root));mkdirSync(join(root,'later','rust'));nestedRepo(join(root,'later'));
+  const view=await taskCodeView(hub,{task_id:task,openingContext:true});assert.deepEqual([view.root,view.source],[root,'plain\n']);
+ }finally{rmSync(outside.path,{recursive:true,force:true});}
+}));
+test('an open activity in a nested repository stops when that repository is replaced or removed',()=>fixture(async({root,hub,task,accept})=>{
+ const [{path,file}]=plainWorkspace(root,'engine');writeFileSync(file,'edited\n');accept(observedCodeFact({kind:'edit',cwd:root,paths:[file]},root));
+ const {opening}=await taskCodeView(hub,{task_id:task,openingContext:true}),again=()=>taskCodeView(hub,{task_id:task,openingHandle:opening!.handle});
+ assert.equal((await again()).root,path);
+ rmSync(path,{recursive:true,force:true});await assert.rejects(again(),/저장소 폴더가 삭제되었거나 옮겨졌습니다/);
+ nestedRepo(path);await assert.rejects(again(),/변경되었습니다/);
+}));
+for(const nested of [false,true])test(`a cleaned up worktree is named as such, and its commits stay readable${nested?' in a nested repository':''}`,()=>fixture(async f=>{
+ const {root,hub,task,accept}=f,repo=nested?plainWorkspace(root,'engine')[0]:{path:root,git:f.git};
+ const open=async()=>(await taskCodeView(hub,{task_id:task,openingContext:true}));
+ const outside=realpathSync(mkdtempSync(join(tmpdir(),'desk-trees-')));
+ try{
+  for(const [i,tree] of [join(root,'feature'),...nested?[]:[join(outside,'feature')]].entries())for(const opened of [false,true]){
+   repo.git('worktree','add','-b',`feature${i}${opened}`,tree);writeFileSync(join(tree,'new.ts'),'new\n');
+   accept(observedCodeFact({kind:'edit',cwd:root,paths:[join(tree,'new.ts')]},root));
+   if(opened)assert.equal((await open()).root,tree);
+   // Git may still list a folder that was only deleted.
+   if(opened)repo.git('worktree','remove','--force',tree);else rmSync(tree,{recursive:true,force:true});
+   assert.equal((await open()).opening?.reason,'작업하던 워크트리가 정리되었습니다');
+   repo.git('worktree','prune');
+   repo.git('worktree','add','-b',`commit${i}${opened}`,tree);
+   execFileSync('git',['-C',tree,'commit','--allow-empty','-m','kept'],{stdio:'pipe'});const sha=execFileSync('git',['-C',tree,'rev-parse','HEAD']).toString().trim();
+   accept(observedCodeFact({kind:'commit',cwd:tree,commit:sha},root));
+   if(opened)assert.equal((await open()).root,tree);
+   repo.git('worktree','remove','--force',tree);
+   const view=await open();assert.deepEqual([view.opening?.mode,view.commit,view.root],['commit',sha,repo.path]);
+  }
+ }finally{rmSync(outside,{recursive:true,force:true});}
+}));
+test('records an older version refused are checked again after an update, and stay refused when the folder did change',()=>fixture(async({root,hub,task,session,accept})=>{
+ const refused='마지막 작업 이후 저장소 또는 작업 폴더가 바뀌었습니다',[{file}]=plainWorkspace(root,'engine'),db=hub.store.database;
+ const reopen=async(fact:CodeFact,seq:number)=>{
+  const before=new CodeActivities(hub,async()=>{throw new Error(refused);});
+  before.accept(session,{version:1,epoch:'test',seq,operation:'done:old'+seq,fact});assert.equal((await before.opening(task,'t')).reason,refused);before.dispose();
+  assert.equal(db.prepare('SELECT error FROM code_activity WHERE seq=?').get(seq)!.error,refused);
+  const after=new CodeActivities(hub);try{return await after.opening(task,'t');}finally{after.dispose();}
+ };
+ const fact=observedCodeFact({kind:'edit',cwd:root,paths:[file]},root);
+ assert.equal((await reopen(fact,1)).mode,'working');
+ assert.equal((await reopen({...fact,observed:{...fact.observed!,repo:'["/other",1,2,3]'}},2)).reason,refused);
+}));
+test('a repository put where a deleted worktree is still registered does not open',()=>fixture(async({root,hub,task,git,accept})=>{
+ const outside=realpathSync(mkdtempSync(join(tmpdir(),'desk-stale-'))),tree=join(outside,'tree');
+ try{
+  git('worktree','add','-b','stale',tree);const live=nestedRepo(join(tree,'inner'));writeFileSync(join(live.path,'rust','lib.rs'),'fn edited(){}\n');
+  const requests=[{},{path:'rust/lib.rs',kind:'tracked'},{browseFiles:true,directory:''},{path:'rust/lib.rs',sourceView:true},{href:'rust/lib.rs'}];
+  for(const more of requests)assert.equal((await taskCodeView(hub,{task_id:task,worktree:live.path,...more})).root,live.path);
+  accept({kind:'edit',cwd:root,paths:[live.file]});const {opening}=await taskCodeView(hub,{task_id:task,openingContext:true});assert.equal(opening?.worktree,live.path);
+  rmSync(tree,{recursive:true,force:true});const other=nestedRepo(join(tree,'inner'));
+  assert.match(git('worktree','list'),/desk-stale-/);
+  for(const more of requests)await assert.rejects(taskCodeView(hub,{task_id:task,worktree:other.path,...more}),/등록된 worktree만/);
+  await assert.rejects(taskCodeView(hub,{task_id:task,openingHandle:opening!.handle}),/변경되었습니다/);
+  for(const fact of [{kind:'edit',cwd:root,paths:[other.file]},{kind:'commit',cwd:other.path,commit:other.git('rev-parse','HEAD')}] as CodeFact[])for(const recorded of [fact,observedCodeFact(fact,root)]){
+   accept(recorded);assert.match((await taskCodeView(hub,{task_id:task,openingContext:true})).opening!.reason!,/등록된 worktree가 사라졌거나/);
+  }
+ }finally{rmSync(outside,{recursive:true,force:true});}
+}));
+test('of the folders one operation changed, those that are gone are left out and the rest still opens',()=>fixture(async({root,hub,task,git,accept})=>{
+ const outside=realpathSync(mkdtempSync(join(tmpdir(),'desk-several-'))),trees=[join(root,'inside'),join(outside,'one'),join(outside,'two')];
+ let windows=0;
+ const open=()=>taskCodeView(hub,{task_id:task,openingContext:true},false,'window'+ ++windows),cleaned='작업하던 워크트리가 정리되었습니다';
+ const work=()=>{
+  for(const [i,tree] of trees.entries()){git('worktree','add','--force','-B','several'+i,tree);writeFileSync(join(tree,'a.ts'),'edited '+tree+'\n');}
+  return observedCodeFact({kind:'edit',cwd:root,paths:trees.map(tree=>join(tree,'a.ts'))},root);
+ };
+ // Git may still list a folder that was only deleted.
+ const remove=(tree:string,listed:boolean)=>listed?rmSync(tree,{recursive:true,force:true}):git('worktree','remove','--force',tree);
+ try{
+  for(const listed of [false,true])for(const kept of trees){
+   const fact=work(),[first,second]=trees.filter(tree=>tree!==kept);
+   remove(first,listed);accept(fact);
+   let {opening}=await open();
+   assert.deepEqual([opening?.mode,new Set(opening?.choices?.map(choice=>choice.label)),opening?.estimated],['ambiguous',new Set([second,kept]),true]);assert.match(opening!.notice!,/없어진 곳은 제외/);
+   const choice=opening!.choices!.find(choice=>choice.label===kept)!;
+   assert.equal((await taskCodeView(hub,{task_id:task,openingHandle:opening!.handle,openingChoice:choice.id},false,'window'+windows)).root,kept);
+   remove(second,listed);accept(fact);
+   const view=await open();assert.deepEqual([view.opening?.mode,view.root,view.opening?.estimated],['working',kept,true]);assert.match(view.diff!,/\+edited/);assert.match(view.opening!.notice!,/없어진 곳은 제외/);
+   remove(kept,listed);accept(fact);
+   assert.equal((await open()).opening?.reason,cleaned);
+   git('worktree','prune');
+  }
+  // A folder that did change is not left out, whatever else is gone.
+  const fact=work();git('worktree','remove','--force',trees[1]);
+  accept({...fact,locations:fact.locations!.map(location=>location.root===trees[2]?{...location,checkout:'["/other",1,2,3]'}:location)});
+  assert.match((await open()).opening!.reason!,/식별자를 확인하지 못했습니다|바뀌었습니다/);
+  // Refused by a version that did not leave them out.
+  const row=()=>hub.store.database.prepare('SELECT id,error FROM code_activity WHERE task=? ORDER BY id DESC LIMIT 1').get(task)!;
+  accept(fact);await open();
+  hub.store.database.prepare('UPDATE code_activity SET target=NULL,error=? WHERE id=?').run(cleaned,row().id);
+  assert.equal((await open()).opening?.reason,cleaned);
+  const after=new CodeActivities(hub);try{assert.equal((await after.opening(task,'t')).mode,'ambiguous');}finally{after.dispose();}
+ }finally{rmSync(outside,{recursive:true,force:true});}
+}));
