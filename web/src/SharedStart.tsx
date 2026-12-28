@@ -7,6 +7,8 @@ import { Select } from './Select.tsx';
 import { keepSharedPlan, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
 import { SharedPlanNotes } from './SharedOptions.tsx';
+import { parseComposeTarget } from '../../shared/compose.ts';
+import { projectAddress } from './projectAddress.ts';
 import { sharedPlan } from './sharedPlan.ts';
 import { sharedProblem, visibilityLabel } from './sharedProjects.ts';
 import { useSharedSend } from './sharedSend.ts';
@@ -15,7 +17,7 @@ import type { SharedTarget } from './sharedTarget.ts';
 
 interface Row { label: string; value: ReactNode; action?: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
 /** A folder of a shared server, whose project this page may not know. */
-export interface SharedFolder { link: CollaborationLink; path: string; alias?: string; body: string }
+export interface SharedFolder { link: CollaborationLink; /** As it is written. */ address: string; path: string; alias?: string; body: string }
 /** The server judges the role; a project found there may have another. */
 const NEW_PROJECT: SharedProjectInfo = { role: 'Owner', write_epoch: 0, me: '', members: [] };
 const EVERYONE: Audience = { visibility: 'project', users: [] };
@@ -72,6 +74,15 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     </div>}
     {!plan.problem && <SharedPlanNotes plan={plan} />}
   </div>;
+  /** What the button writes must leave the text going to the same place. */
+  const bodyOf = (text: string) => {
+    if (folder) {
+      const to = projectAddress(text);
+      return to?.path === folder.path && to.address === folder.address && to.explicitName === folder.alias ? to.message : undefined;
+    }
+    const { mention, text: rest } = parseComposeTarget(text);
+    return mention && !mention.path && mention.no === task?.seq && mention.name.toLowerCase() === project!.name.toLowerCase() ? rest : undefined;
+  };
   const send = async () => {
     // A refused request may have made its thread: sent with other tags, it goes to the same one.
     const receipt = await sender.send([id, visibility, users, plan.asks], (operation, signal) => folder
@@ -82,5 +93,5 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     keepSharedPlan(receipt.task_id, plan);
     return receipt;
   };
-  return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: { plan, viewer: info.role === 'Viewer', body, writes: (body: string) => sharedPlan(body, choice, info, known).write }, sender, busy: sender.busy, send, edited: sender.edited };
+  return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: { plan, viewer: info.role === 'Viewer', bodyOf, writes: (body: string) => sharedPlan(body, choice, info, known).write }, sender, busy: sender.busy, send, edited: sender.edited };
 }

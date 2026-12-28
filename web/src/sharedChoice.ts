@@ -34,8 +34,8 @@ export function setSharedChoice(taskId: string, change: Partial<SharedChoice>) {
   try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(choices))); unsaved.clear(); } catch { unsaved.add(taskId); }
   tell();
 }
-/** A request went out: what its tags chose stays with the thread. */
-export const keepSharedPlan = (taskId: string, { tagged, engine, model, effort }: SharedPlan) =>
-  setSharedChoice(taskId, { ...(tagged && { engine, model, effort }), last: { engine, ...(model !== undefined && { model }) } });
+/** A request went out: what it chose stays with the thread. */
+export const keepSharedPlan = (taskId: string, { keeps, engine, model, effort }: SharedPlan) =>
+  setSharedChoice(taskId, { ...(keeps && { engine, model, effort }), last: { engine, ...(model !== undefined && { model }) } });
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const useSharedChoice = (taskId: string) => useSyncExternalStore(subscribe, () => getSharedChoice(taskId));

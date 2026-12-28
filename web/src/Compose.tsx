@@ -729,7 +729,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
     [location, text, allProjects, allTasks, source, sources, availableSources]);
   const toShared = sharing && 'project' in sharing ? sharing : undefined;
   // A folder of a shared server, whether or not its project is here.
-  const folder = link && location && { link, path: location.path, alias: location.explicitName, body: location.message };
+  const folder = link && location && { link, address: location.address, path: location.path, alias: location.explicitName, body: location.message };
   const sharedStart = useSharedStart(toShared, sources, folder, forShared, (next: SharedStart) => { revision.current++; setForShared(next); });
   let selectedSource='';
   try{selectedSource=composeSource(composeText,allProjects,source);}catch{/* submit explains ambiguity */}
@@ -844,7 +844,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
             {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
           </Select></div>}
           <span className="spacer" />
-          {sharedStart.right && <SharedRight {...sharedStart.right} text={editorText(text)} body={editorText(sharedStart.right.body)} inputRef={inputRef} onNotice={onNotice} />}
+          {sharedStart.right && <SharedRight {...sharedStart.right} text={editorText(text)} inputRef={inputRef} onNotice={onNotice} />}
           <button className="btn primary" disabled={!hint.ok || busy || fileUploads.uploading || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
           <SubmitShortcut className="cmp-shortcut" />
         </div>

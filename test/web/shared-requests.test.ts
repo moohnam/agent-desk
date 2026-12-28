@@ -4,6 +4,8 @@ import {myRunning,sharedPlan} from '../../web/src/sharedPlan.ts';
 import {writeTagEdit} from '../../web/src/writeTag.ts';
 import {readSharedRequest} from '../../shared/shared-request.ts';
 import {parseComposeTarget} from '../../shared/compose.ts';
+import {projectAddress} from '../../web/src/projectAddress.ts';
+import {choiceProblem} from '../../hub/src/collaboration/engines.ts';
 import {sharedTarget} from '../../web/src/sharedTarget.ts';
 import {sharedOutcome} from '../../web/src/notifyTasks.ts';
 import type {SharedEngines} from '../../shared/collaboration.ts';
@@ -11,7 +13,7 @@ import type {SharedEngines} from '../../shared/collaboration.ts';
 const editor={role:'Editor' as const},viewer={role:'Viewer' as const};
 const engines:SharedEngines={engineChoice:true,engines:[
   {engine:'codex',label:'Codex',available:false,reason:'없음',modelShared:true,models:[]},
-  {engine:'claude',label:'Claude',available:true,modelShared:true,models:[{id:'opus-1',label:'Opus',efforts:['low'],isDefault:true}]},
+  {engine:'claude',label:'Claude',available:true,modelShared:true,models:[{id:'opus-1',label:'Opus',efforts:['low','high'],isDefault:true}]},
   {engine:'pi',label:'Pi',available:true,modelShared:false,models:[{id:'local',label:'로컬',efforts:[]}]}]};
 const plan=(text:string,choice={},project:typeof editor|typeof viewer=editor)=>sharedPlan(text,choice,project,{engines});
 
@@ -40,13 +42,43 @@ test('태그로 고른 엔진·모델·강도는 이어지고, 허브도 화면�
   assert.deepEqual(at('#write #haiku\n\n    코드',kept),['claude','haiku','low']);
   assert.deepEqual(at('#codex 봐 주세요',kept),['codex',undefined,undefined],'다른 엔진에는 앞의 모델과 강도를 쓰지 않는다');
   assert.deepEqual(at('#sol #ultra 봐 주세요',kept),['codex','sol','ultra']);
-  assert.equal(plan('봐 주세요',kept).tagged,false);assert.equal(plan('#high 봐 주세요',kept).tagged,true);
+  assert.equal(plan('봐 주세요',kept).keeps,false);assert.equal(plan('#low 봐 주세요',kept).keeps,true);
   assert.equal(plan('#pi 봐 주세요',{last:{engine:'claude',model:'opus-1'}}).changed,true);
   assert.equal(plan('봐 주세요').engine,'claude','쓸 수 있는 첫 엔진');
   assert.equal(plan('봐 주세요',{engine:'codex'}).problem,'없음');
   assert.match(plan('#agy 봐 주세요').problem!,/사용할 수 없습니다/);
   assert.ok(sharedPlan('글',{},editor,{}).problem,'엔진을 알기 전에는 보내지 않는다');
   assert.equal(sharedPlan('글',{model:'opus-1'},editor,{engines:{...engines,engineChoice:false}}).body.model,undefined);
+});
+
+test('이어받은 강도는 새 모델이 지원하는 가장 가까운 값으로 바뀌고, 화면·전송·저장이 같다',()=>{
+  const models=[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high','max'],isDefault:true},{id:'claude-haiku-8',label:'Haiku 8',efforts:['max']},
+    {id:'claude-haiku-9',label:'Haiku 9',aliases:['haiku'],efforts:['low']},{id:'claude-nova-9',label:'Nova 9',aliases:['nova'],efforts:[]}];
+  const modelTags={nova:'model:claude:claude-nova-9','claude-haiku-9':'model:claude:claude-haiku-9'} as const,lists=[{claude:{engine:'claude',models,checkedAt:'2026-01-01',updatedAt:'2026-01-01'}}] as never;
+  const listed={engineChoice:true,engines:[{engine:'claude',label:'Claude',available:true,modelShared:true,models}]} as never;
+  const at=(text:string,choice:object)=>{
+    const x=sharedPlan(text,choice,editor,{engines:listed,modelTags,lists}),{body}=x;
+    const read=readSharedRequest(body.text,{write:false,role:'Editor',engines:['claude'],modelTags}),same=read.model===undefined;
+    const model=read.model??(same?body.model:undefined),effort=read.effort??(same?body.effort:undefined);
+    if(!x.problem){
+      assert.equal(choiceProblem('claude',{model:model?.replace('model:claude:',''),effort},(lists as object[])[0],true),undefined,text);
+      assert.deepEqual([model?.replace('model:claude:',''),effort,read.write],[x.model,x.effort,x.write],text);
+      assert.equal(x.runs.endsWith(' · '+x.effort),x.effort!==undefined,text);
+    }
+    return x;
+  };
+  const high={engine:'claude',effort:'high'};
+  assert.equal(at('#haiku 봐',high).effort,'low');assert.equal(at('#claude-haiku-9 봐',high).effort,'low');
+  assert.equal(at('#nova 봐',high).effort,undefined);assert.equal(at('#opus 봐',high).effort,'high');
+  // Kept by an earlier request, with no tag now: what runs is kept instead.
+  const old=at('#write 봐',{...high,model:'haiku'});assert.deepEqual([old.effort,old.keeps],['low',true]);
+  const none=at('봐',{...high,model:'claude-nova-9'});assert.deepEqual([none.effort,none.keeps],[undefined,true]);
+  assert.equal(at('봐',{engine:'claude',effort:'xhigh'}).effort,'high');
+  // A tag of this text: near enough for a family, refused for an exact model, as in the desk's own threads.
+  assert.equal(at('#write #haiku #high 봐 #low',{}).effort,'low');assert.equal(at('#high\n\n    코드',{model:'haiku'}).effort,'low');
+  assert.match(at('#claude-haiku-9 #high 봐',{}).problem!,/high effort를 지원하지 않습니다/);
+  assert.match(at('#high 봐',{model:'claude-nova-9'}).problem!,/지원하지 않습니다/);
+  assert.equal(sharedPlan('봐',{engine:'claude',model:'claude-gone-1',effort:'high'},editor,{engines:listed,lists}).effort,'high','목록에 없는 모델은 그대로');
 });
 
 test('Pi는 설정의 모델과 강도만 쓰고, 예전에 고른 값은 보내지 않는다',()=>{
@@ -60,7 +92,7 @@ test('Pi는 설정의 모델과 강도만 쓰고, 예전에 고른 값은 보내
 
 test('권한 버튼은 맨 앞의 #write만 넣고 빼며, 켰다 끄면 원래 글이 된다',()=>{
   const writes=(body:string)=>plan(body).write;
-  const press=(text:string,body=text)=>{const e=writeTagEdit(text,body,writes);return e?text.slice(0,e.from)+e.insert+text.slice(e.to):text;};
+  const press=(text:string,bodyOf:(text:string)=>string|undefined=t=>t)=>{const e=writeTagEdit(text,bodyOf,writes);return e?text.slice(0,e.from)+e.insert+text.slice(e.to):text;};
   for(const text of ['','고쳐 주세요','  들여 쓴 글','\n\n글','#opus #high 고쳐','#없는태그 고쳐','본문 속 #write 는 글','`#write` 고쳐','    #write 코드','```\n#write\n```\n고쳐','> #write 인용']){
     const on=press(text);
     assert.equal(writes(on),true,text);assert.equal(press(on),text);
@@ -72,14 +104,26 @@ test('권한 버튼은 맨 앞의 #write만 넣고 빼며, 켰다 끄면 원래 
     ['#WRITE `#write` 고쳐','`#write` 고쳐'],['#write\n\n    코드','    코드']];
   for(const [text,wanted] of off)assert.equal(press(text),wanted);
   // In the new work drawer it goes after the project or folder, wherever that is.
-  const drawer:[string,string,string][]=[['@공유 할 일',' 할 일','@공유 #write 할 일'],['#opus @공유 할 일','#opus  할 일','#opus @공유 #write 할 일'],
-    ['@공유#3\n할 일','\n할 일','@공유#3 #write\n할 일'],['host:~/quick 할 일','할 일','host:~/quick #write 할 일']];
-  for(const [text,body,wanted] of drawer){
-    assert.equal(press(text,body),wanted);
-    const now=wanted.startsWith('host')?'#write 할 일':parseComposeTarget(wanted).text;
-    assert.equal(writes(now),true,wanted);assert.equal(press(wanted,now),text);
+  const mention=(text:string)=>parseComposeTarget(text).text,folder=(text:string)=>projectAddress(text)?.message;
+  const drawer:[string,string][]=[['@공유 할 일','@공유 #write 할 일'],['#opus @공유 할 일','#opus @공유 #write 할 일'],['@공유#3\n할 일','@공유#3 #write\n할 일'],
+    ['@공유 ```\n코드\n```','@공유  #write\n\n ```\n코드\n```'],['@공유\n\n```\n코드\n```','@공유 #write\n\n```\n코드\n```'],
+    ['@공유\n```\n코드\n```','@공유 #write\n```\n코드\n```'],['@공유 \n\n```\n코드\n```','@공유  #write\n\n \n\n```\n코드\n```'],
+    ['@공유    #write 코드','@공유  #write\n\n    #write 코드'],['@공유  두 칸','@공유 #write  두 칸']];
+  const folders:[string,string][]=[['host:~/quick 할 일','host:~/quick #write 할 일'],['host:~/quick ```\n코드\n```','host:~/quick  #write\n\n ```\n코드\n```'],
+    ['host:~/quick\n\n```\n코드\n```','host:~/quick #write\n\n```\n코드\n```']];
+  for(const [cases,bodyOf] of [[drawer,mention],[folders,folder]] as const)for(const [text,wanted] of cases){
+    assert.equal(press(text,bodyOf),wanted);
+    assert.equal(writes(bodyOf(wanted)!),true,wanted);assert.equal(press(wanted,bodyOf),text);
   }
-  assert.equal(press('@공유',''),'@공유 #write ');assert.equal(press('#write @공유 고쳐','#write  고쳐'),'@공유 고쳐');
+  assert.equal(press('@공유',mention),'@공유 #write ');assert.equal(press('#write @공유 고쳐',mention),'@공유 고쳐');
+  // A `#` right after the project's name.
+  assert.equal(press('@공유#write 고쳐',mention),'@공유 고쳐');assert.equal(press('@공유#write',mention),'@공유');
+  assert.equal(press('#opus @공유#write #write 고쳐',mention),'#opus @공유 고쳐');
+  assert.equal(press('@공유# 할 일',mention),'@공유 #write # 할 일');assert.equal(press('@공유 #write # 할 일',mention),'@공유 # 할 일');
+  assert.equal(press('@공유#',mention),'@공유 #write #');
+  // An edit that would not do what the button says is not made.
+  assert.equal(writeTagEdit('고쳐',t=>t==='고쳐'?t:undefined,writes),undefined);
+  assert.equal(writeTagEdit('고쳐',t=>t,()=>false),undefined);
 });
 
 test('중단할 수 있는 것은 실행 중인 내 요청뿐이다',()=>{
