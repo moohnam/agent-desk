@@ -885,6 +885,41 @@ test('invalid queued input is rejected without blocking later input; only one ru
  }finally{await links.close();store.database.close();await stop(server);f.close();}
 });
 
+test('a shared workspace shows a reply being written to its own desk and to other desks alike',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'desk-peer-reply-'));
+ const store=new Store(join(dir,'hub.db'));let say!:(m:any)=>void;
+ const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:onMessage=>{say=onMessage;return {connected:true,id:'local',engines:new Set(['codex']),has:()=>true,handle(){}} as any;}});
+ const task=hub.compose(`@test:${dir} #codex 시작`),sessionId=store.latestSession(task.id)!.id;
+ const event=(revision:number,text:string,more={})=>say({type:'event',sessionId,event:{kind:'assistant',streamId:'66666666-6666-4666-8666-666666666666',revision,text,...more}});
+ const servers:Server[]=[],stops:AbortController[]=[];
+ try{
+  const open=async(localAuthority:boolean)=>{
+   const workspace=new SharedWorkspace(hub,undefined,{localAuthority}),server=workspace.server(),url=await listen(server);servers.push(server);
+   const headers={authorization:`Bearer ${workspace.grant(localAuthority?'own':'peer').token}`,'x-workspace-id':workspace.id};
+   const stop=new AbortController();stops.push(stop);
+   const view={seen:'',read:async(path:string)=>JSON.stringify(await fetch(`${url}/v1/read?path=${encodeURIComponent(path)}`,{headers}).then(r=>r.json())),
+    tool:async(name:string,args:unknown)=>JSON.stringify(await fetch(url+'/v1/mcp',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}).then(r=>r.json()))};
+   const stream=await fetch(url+'/v1/stream',{headers,signal:stop.signal});
+   void(async()=>{try{for await(const chunk of stream.body! as any)view.seen+=new TextDecoder().decode(chunk);}catch{}})();
+   return view;
+  };
+  const own=await open(true),peer=await open(false);
+  event(1,'쓰는 중 하나');event(2,'쓰는 중 하나 둘');
+  await wait(()=>own.seen.includes('쓰는 중 하나 둘')&&peer.seen.includes('쓰는 중 하나 둘'));
+  const id=store.listEvents(task.id).find(e=>e.kind==='assistant')!.id;
+  for(const path of [`/tasks/${task.id}/events`,`/tasks/${task.id}/events?ids=${id}`,'/feed']){
+   for(const view of [own,peer])assert.match(await view.read(path),/쓰는 중 하나 둘/);
+  }
+  for(const [name,args] of [['desk_search_messages',{query:'쓰는 중'}],['desk_read_message',{task_id:task.id,event_id:id}]] as const){
+   for(const view of [own,peer]){const text=await view.tool(name,args);assert.match(text,/쓰는 중 하나 둘/);assert.match(text,/incomplete.{1,4}:true/);}
+  }
+  event(3,'완성한 답',{streamComplete:true});
+  await wait(()=>peer.seen.includes('완성한 답'));
+  assert.match(await peer.read(`/tasks/${task.id}/events`),/완성한 답/);
+  const whole=await peer.tool('desk_read_message',{task_id:task.id,event_id:id});assert.match(whole,/완성한 답/);assert.doesNotMatch(whole,/incomplete/);
+ }finally{for(const s of stops)s.abort();for(const s of servers)await stop(s);hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 test('the shipped shared CLI starts without a model turn and accepts independently granted hub credentials',async()=>{
  const {spawn,execFile}=await import('node:child_process');const {promisify}=await import('node:util');const {readFileSync}=await import('node:fs');const {createServer}=await import('node:net');
  const run=promisify(execFile);const dir=mkdtempSync(join(tmpdir(),'desk-shared-cli-'));

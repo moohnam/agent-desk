@@ -13,6 +13,7 @@ import { open } from 'node:fs/promises';
 import { query, type PermissionResult, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { modelReference, type ModelName, type Effort } from '../../../shared/compose.ts';
 import { clipResult, type StartEngine } from './engine.ts';
+import { ReplyStream } from './reply-stream.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import type { BackgroundTask, SubagentEvent, SubagentInfo, SubagentStatus } from '../../../shared/protocol.ts';
@@ -306,6 +307,7 @@ export const startClaude: StartEngine = (opts) => {
       effort: claudeEffort(opts.effort),
       // Subagents' own words, not just their tool calls (subagentTracker).
       ...(opts.subagents && { forwardSubagentText: true }),
+      ...(opts.assistantStreaming && { includePartialMessages: true }),
       plugins: opts.skillsHome ? [{ type: 'local', path: opts.skillsHome }] : undefined,
       ...managedMcp,
       mcpServers:{...inheritedMcp,...managedMcp.mcpServers},
@@ -358,6 +360,8 @@ export const startClaude: StartEngine = (opts) => {
     emit(message);
   }, opts.subagentLinks,commands.answers) : undefined;
   const forkParents=new Map<string,string>();
+  // The main conversation's text block being written. Its whole message follows and replaces it.
+  const reply = new ReplyStream(event => emit({ type: 'event', sessionId, event }), opts.assistantStreaming);
   const handle = (m: SDKMessage) => {
     if (inherited && m.type==='system') {
       if (m.subtype==='background_tasks_changed') {
@@ -379,9 +383,18 @@ export const startClaude: StartEngine = (opts) => {
     if (m.type==='system' && (m.subtype==='task_started' || m.subtype==='task_updated')) commands.trackStart(m);
     if (m.type==='system' && m.subtype==='task_notification') commands.finish(m,outputTail);
     if (commands.draining) {
+      reply.finish();
       if ((m.type==='system' && m.subtype==='task_started') ||
           ((m.type==='assistant' || m.type==='user') && m.parent_tool_use_id)) subagents?.(m);
       if (m.type==='system' && m.subtype==='background_tasks_changed') commands.observe(m,[]);
+      return;
+    }
+    if (m.type === 'stream_event') {
+      const { event } = m;
+      if (m.parent_tool_use_id !== null) return;
+      // A request made again writes its answer from the start.
+      if (event.type === 'message_start') reply.restart();
+      else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') reply.append(event.delta.text);
       return;
     }
     if (m.type==='rate_limit_event') {
@@ -442,9 +455,11 @@ export const startClaude: StartEngine = (opts) => {
       setBusy(true);
       for (const block of m.message.content) {
         if (block.type === 'text' && block.text.trim()) {
-          emit({ type: 'event', sessionId, event: { kind: 'assistant', text: block.text } });
+          reply.finish(block.text);
         } else if (block.type === 'tool_use') {
           if(turn)turn.progress=true;
+          // A request made again can go straight to a tool: what the first one wrote ends before it.
+          reply.finish();
           emit({ type: 'event', sessionId, event: { kind: 'tool', toolUseId: block.id, name: block.name, input: block.input } });
         }
       }
@@ -481,6 +496,7 @@ export const startClaude: StartEngine = (opts) => {
       }
       turn=undefined;
       interrupting = false;
+      reply.finish();
       emit({ type: 'event', sessionId, event: {
         kind: 'status', state,
         detail: { subtype: m.subtype, cost_usd: m.total_cost_usd, duration_ms: m.duration_ms, num_turns: m.num_turns },
@@ -492,9 +508,11 @@ export const startClaude: StartEngine = (opts) => {
   (async () => {
     try {
       for await (const m of q) handle(m);
+      reply.finish();
       if (commands.draining) { commands.lost(); return; }
       emit({ type: 'closed', sessionId });
     } catch (err) {
+      reply.finish();
       if (commands.draining) { commands.lost(); return; }
       if (closing) emit({ type: 'closed', sessionId });
       else emit({ type: 'closed', sessionId, error: err instanceof Error ? err.message : String(err) });

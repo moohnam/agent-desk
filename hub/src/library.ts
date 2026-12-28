@@ -6,13 +6,17 @@ import { LibraryBackup, type BackupThread } from './library-backup.ts';
 import { LibraryStorage } from './library-storage.ts';
 import type { DocumentPreviews } from './document-previews.ts';
 import type { WorkspaceLinks } from './workspace-links.ts';
-import type { Store } from './db.ts';
+import { BEING_WRITTEN, type Store } from './db.ts';
 import { HttpError } from './errors.ts';
 
 import { matchesSearch,parseSearchQuery } from '../../shared/search-query.ts';
 
 type ThreadInfo=Omit<BackupThread,'messages'>;
 const missing=()=>new HttpError(404,'선택한 백업을 다시 열어 주세요');
+/** Row by row, as read: a long thread is not held whole. */
+function* marked(rows:Iterable<Record<string,unknown>>){
+  for(const {incomplete,...message} of rows)yield {...message,...(incomplete?{incomplete:true}:{})} as Record<string,unknown>;
+}
 const meta=({id,projectId,project,seq,title}:ThreadInfo)=>({id,projectId,project,seq,title});
 function queryText(value:unknown) {
   if(value===undefined)return '';
@@ -101,7 +105,8 @@ export function createLibrary(store:Store,path:string,localId:string|undefined,u
       const rows=db().prepare(tasks+(match?' WHERE p.name=? AND t.seq=?':' WHERE t.id=?')).all(...(match?[match[1],Number(match[2])]:[target])) as unknown as ThreadInfo[];
       if(rows.length>1)throw new HttpError(409,'같은 이름의 작업이 여러 개입니다. 작업 ID를 지정하세요');
       if(rows.length){
-        const messages=db().prepare("SELECT id,ts,kind AS role,json_extract(payload_json,'$.text') AS text FROM event WHERE task_id=? AND kind IN ('user','assistant') AND json_valid(payload_json) AND json_type(payload_json,'$.text')='text' ORDER BY id").iterate(rows[0].id);
+        const messages=marked(db().prepare("SELECT id,ts,kind AS role,json_extract(payload_json,'$.text') AS text,"+BEING_WRITTEN+" AS incomplete FROM event e WHERE task_id=? AND kind IN ('user','assistant') AND json_valid(payload_json) AND json_type(payload_json,'$.text')='text' ORDER BY id")
+          .iterate(rows[0].id));
         return {thread:{...meta(rows[0]),messages},backup:null};
       }
     }

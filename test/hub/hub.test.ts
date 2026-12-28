@@ -2220,6 +2220,63 @@ test('assistant snapshots update one durable event and ignore duplicate or older
   assert.equal(hub.store.listEvents(taskId).filter(e => e.kind === 'assistant').length, 3);
 });
 
+test('a reply still being written ends with its session, and a later whole text still replaces it', () => {
+  for (const end of ['idle', 'user', 'shutdown', 'lost'] as const) {
+    const t = started();
+    const streamId = '44444444-4444-4444-8444-444444444444';
+    const say = (revision: number, text: string, more = {}) => t.runner.say({type:'event', sessionId: t.sessionId, event:{kind:'assistant', streamId, revision, text, ...more}});
+    const reply = () => t.hub.store.listEvents(t.taskId).filter(e => e.kind === 'assistant').map(e => e.payload);
+    say(1, '쓰다 만');
+    const messages: HubMessage[] = [];
+    t.hub.bus.on('message', message => messages.push(message));
+    if (end === 'lost') t.runner.hello([]);
+    else t.runner.say({type:'closed', sessionId: t.sessionId, reason: end, busy: end !== 'idle'});
+    assert.deepEqual(reply(), [{kind:'assistant', streamId, revision:1, text:'쓰다 만', streamComplete:true}], end);
+    assert.equal(messages.filter(m => m.type === 'event_updated').length, 1, 'open pages learn of it');
+    say(2, '늦은 조각');
+    assert.equal((reply()[0] as {text:string}).text, '쓰다 만', 'it is not being written again');
+    say(3, '쓰다 만 글의 전체', {streamComplete:true});
+    assert.deepEqual(reply(), [{kind:'assistant', streamId, revision:3, text:'쓰다 만 글의 전체', streamComplete:true}]);
+    t.hub.dispose(); t.hub.store.database.close();
+  }
+});
+
+test('a reply an older hub left open ends once its session is known to be gone, not while it runs', () => {
+  const t = setup(), gone = started(t, '끝난 작업'), live = started(t, '도는 작업');
+  const ids = [gone, live].map(({taskId, sessionId}) => t.hub.store.addEvent(sessionId, taskId, 'assistant', {kind:'assistant', text:'쓰다 만', streamId:'s', revision:1}).id);
+  t.hub.store.database.prepare("UPDATE session SET status='done' WHERE id=?").run(gone.sessionId);
+  const writing = () => ids.map(id => t.hub.store.beingWritten(id));
+  assert.deepEqual(writing(), [true, true]);
+  t.runner.hello([{sessionId: live.sessionId, busy: true, approvals: []}]);
+  assert.deepEqual(writing(), [false, true]);
+  t.runner.say({type:'event', sessionId: live.sessionId, event:{kind:'status', state:'error', detail:{message:'대기 입력 전달 실패'}}});
+  assert.deepEqual(writing(), [false, true], 'an error that does not end the turn');
+  t.hub.dispose();
+});
+
+test('pieces of a reply change nothing but its text: the task, its questions and requests wait for the whole', () => {
+  const t = setup(), target = started(t, '대상 작업'), asker = started(t, '묻는 작업');
+  const request = t.hub.requests.request({to: target.taskId, text: '확인해 주세요', fromTaskId: asker.taskId});
+  t.runner.say({type:'busy', sessionId: target.sessionId, busy:false});
+  t.hub.resolveApproval(request.approval_id!, true);
+  t.runner.say({type:'busy', sessionId: target.sessionId, busy:true});
+  const streamId = '55555555-5555-4555-8555-555555555555';
+  const say = (revision: number, text: string, more = {}) => t.runner.say({type:'event', sessionId: target.sessionId, event:{kind:'assistant', streamId, revision, text, ...more}});
+  say(1, '답');
+  const messages: HubMessage[] = [], updated = '2026-01-01T00:00:00.000Z';
+  t.hub.store.database.prepare('UPDATE task SET updated_at=? WHERE id=?').run(updated, target.taskId);
+  t.hub.bus.on('message', message => messages.push(message));
+  say(2, '답을 쓰는'); say(3, '답을 쓰는 중');
+  assert.deepEqual(messages.map(m => m.type), ['event_updated', 'event_updated']);
+  assert.equal(t.hub.store.getTask(target.taskId)!.updated_at, updated);
+  assert.equal(t.hub.store.getRequest(request.id)?.status, 'running');
+  assert.equal(t.hub.store.openAsyncQuestions(target.taskId).length, 0);
+  say(4, '답을 썼습니다', {streamComplete:true, questions:[{title:'방향', options:['왼쪽']}]});
+  assert.ok(messages.some(m => m.type === 'task'));
+  assert.equal(t.hub.store.openAsyncQuestions(target.taskId).length, 1);
+  t.hub.dispose();
+});
+
 test('assistant stream lookup survives a fresh hub instance without creating another event', t => {
   const initial = started();
   const {store} = initial.hub;

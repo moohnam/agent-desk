@@ -28,7 +28,8 @@ export function mergeEvents(a: HubEvent[], b: HubEvent[], cap = Infinity, compar
       if (held) {
         const previous = noteRevision(held) ?? 0;
         const revision = noteRevision(e) ?? 0;
-        if (revision < previous || (revision === previous && !(held.payload?.clipped && !e.payload?.clipped))) {
+        const ended = e.payload?.streamComplete && !held.payload?.streamComplete;
+        if (revision < previous || (revision === previous && !ended && !(held.payload?.clipped && !e.payload?.clipped))) {
           if (!e.resolution || held.resolution) continue;
           byId.set(e.id, { ...held, resolution: e.resolution });
           changed = true;

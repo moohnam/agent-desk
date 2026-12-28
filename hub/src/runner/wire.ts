@@ -53,6 +53,12 @@ export function isRunnerOutput(message: RunnerToHub): message is Extract<RunnerT
   return kind === 'assistant' || kind === 'tool' || kind === 'tool_result';
 }
 
+/** Names the reply a message carries while it is being written. Each later message of it has the whole text so far. */
+export function replyKey(message: RunnerToHub): string | undefined {
+  return message.type === 'event' && message.event.kind === 'assistant' && message.event.streamId
+    ? `${message.sessionId} ${message.event.streamId}` : undefined;
+}
+
 export function wireSequence(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }

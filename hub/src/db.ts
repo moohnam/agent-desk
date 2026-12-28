@@ -92,8 +92,22 @@ function conversationTime(column: string) {
   return `coalesce(strftime('%Y-%m-%dT%H:%M:%S', CASE WHEN ${column} GLOB '????-??-??*' AND (substr(${column},20,1) <> '.' OR (length(${digits}) > 0 AND ${zone} NOT GLOB '.*')) THEN ${whole} END) || '.' || ${fraction}, '')`;
 }
 interface ConversationRow {
-  task_id: string; task_title: string; event_id: number; kind: EventKind; ts: string; text: string;
+  task_id: string; task_title: string; event_id: number; kind: EventKind; ts: string; text: string; incomplete: number;
 }
+/** A reply no one has ended yet. */
+const OPEN_REPLY = `kind='assistant' AND json_valid(payload_json)
+  AND json_extract(payload_json,'$.streamId') IS NOT NULL AND json_extract(payload_json,'$.streamComplete') IS NULL`;
+/**
+ * Whether `event e` is a reply still being written. One left open by a turn or session that has since
+ * ended is not: older hubs did not close those. An error alone does not end a turn (a follow-up that
+ * could not be delivered, say); one that does has the engine's `subtype` or the hub's own reason.
+ */
+export const BEING_WRITTEN = `CASE WHEN e.kind='assistant' AND json_valid(e.payload_json)
+  AND json_extract(e.payload_json,'$.streamId') IS NOT NULL AND json_extract(e.payload_json,'$.streamComplete') IS NULL
+  THEN NOT EXISTS (SELECT 1 FROM event n WHERE n.task_id=e.task_id AND n.id>e.id AND n.session_id=e.session_id AND n.kind='status'
+    AND json_valid(n.payload_json) AND (json_extract(n.payload_json,'$.state') IN ('turn_done','interrupted','closed')
+      OR json_extract(n.payload_json,'$.state')='error' AND (json_extract(n.payload_json,'$.detail.subtype') IS NOT NULL
+        OR json_extract(n.payload_json,'$.detail.reason') IN ('session_lost','closed_mid_turn','runner_shutdown')))) ELSE 0 END`;
 /** The text a post shows (web postText), so a search does not match JSON keys or other fields. */
 const VALID_PAYLOAD = `CASE WHEN json_valid(e.payload_json) THEN json_type(e.payload_json)='object' ELSE 0 END`;
 const POST_TEXT = `CASE WHEN (${VALID_PAYLOAD}) THEN coalesce(json_extract(e.payload_json, '$.text'), json_extract(e.payload_json, '$.toolName'), json_extract(e.payload_json, '$.detail.message'), '') ELSE '손상된 기록을 표시할 수 없습니다.' END`;
@@ -206,6 +220,7 @@ CREATE INDEX IF NOT EXISTS event_task_conversation_utc_v2 ON event(task_id, ${co
   WHERE kind IN (${conversationKindsSql});
 CREATE INDEX IF NOT EXISTS event_assistant_stream ON event(session_id, json_extract(payload_json, '$.streamId'))
   WHERE kind='assistant' AND json_valid(payload_json) AND json_extract(payload_json, '$.streamId') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS event_open_reply ON event(session_id) WHERE ${OPEN_REPLY};
 CREATE INDEX IF NOT EXISTS event_turn_input ON event(task_id, session_id, id DESC)
   WHERE kind='user' AND json_valid(payload_json) AND COALESCE(json_extract(payload_json, '$.continues_turn'), 0) != 1;
 CREATE INDEX IF NOT EXISTS event_async_answers ON event(task_id, id,
@@ -709,6 +724,18 @@ export class Store {
       AND json_valid(payload_json) AND json_extract(payload_json,'$.streamId')=? ORDER BY id LIMIT 1`).get(sessionId, streamId) as EventRow | undefined;
     return row && readEventRow(row);
   }
+  beingWritten(id: number): boolean {
+    return !!this.db.prepare(`SELECT ${BEING_WRITTEN} AS incomplete FROM event e WHERE e.id=?`).get(id)?.incomplete;
+  }
+  /** Replies a session has not finished writing. */
+  openAssistantStreams(sessionId: string): Event[] {
+    return (this.db.prepare(`SELECT * FROM event WHERE session_id=? AND ${OPEN_REPLY} ORDER BY id`)
+      .all(sessionId) as unknown as EventRow[]).map(readEventRow);
+  }
+  /** Sessions with a reply no one has ended. */
+  writingSessions(): string[] {
+    return (this.db.prepare(`SELECT DISTINCT session_id FROM event WHERE ${OPEN_REPLY}`).all() as { session_id: string }[]).map(r => r.session_id);
+  }
   updateAssistantEvent(id: number, payload: unknown) {
     this.db.prepare("UPDATE event SET payload_json=? WHERE id=? AND kind='assistant'").run(JSON.stringify(payload), id);
   }
@@ -839,7 +866,8 @@ export class Store {
           SELECT e.id FROM event e WHERE e.task_id = t.id AND ${matches} ${order}
         ) WHERE t.project_id = :project`
       : `event e JOIN task t ON t.id = e.task_id WHERE ${matches}${project ? ' AND t.project_id = :project' : ''}`;
-    return this.db.prepare(`SELECT e.task_id, t.title AS task_title, e.id AS event_id, e.kind, e.ts, ${body} AS text
+    return this.db.prepare(`SELECT e.task_id, t.title AS task_title, e.id AS event_id, e.kind, e.ts, ${body} AS text,
+      ${BEING_WRITTEN} AS incomplete
       FROM ${from} ${order}`).all(params) as unknown as ConversationRow[];
   }
   /**
