@@ -129,10 +129,10 @@ test('요청과 새 스레드를 보내고, Pi에서 고른 모델 이름은 서
   assert.equal((await post(messages,{...pi,effort:'max'},'operation-bad')).status,400);
   const sent=await post(messages,pi,'operation-pi');
   assert.equal(sent.status,200,sent.text);
-  assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
+  assert.deepEqual((await post(messages,pi,'operation-pi')).json,{...sent.json,existing:true});
   // As after a restart, before the model list is read: only the request already sent can go again.
   f.hello(hello());
-  assert.deepEqual((await post(messages,pi,'operation-pi')).json,sent.json);
+  assert.deepEqual((await post(messages,pi,'operation-pi')).json,{...sent.json,existing:true});
   assert.equal((await post(messages,pi,'operation-pi-other')).status,400);
   f.hello(hello([{id:model,label:'민지 모델',efforts:['low']}]));
   const started=await post('/tasks',{project_id:f.project,text:'#opus 새 일',engine:'claude',effort:'max',shown_write:false},'operation-new');
