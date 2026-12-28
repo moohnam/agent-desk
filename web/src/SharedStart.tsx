@@ -11,9 +11,10 @@ import { SharedOptions, SharedPlanNotes, SharedRight } from './SharedOptions.tsx
 import { sharedPlan, type SharedChoice } from './sharedPlan.ts';
 import { sharedProblem, visibilityLabel } from './sharedProjects.ts';
 import { useSharedSend } from './sharedSend.ts';
+import { addSharedProject } from './collaborationLinks.ts';
 import type { SharedTarget } from './sharedTarget.ts';
 
-interface Row { label: string; value: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
+interface Row { label: string; value: ReactNode; action?: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
 /** A folder of a shared server, whose project this page may not know. */
 export interface SharedFolder { link: CollaborationLink; path: string; alias?: string; body: string }
 /** The server judges the role; a project found there may have another. */
@@ -50,6 +51,9 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
   const tooNarrow = !!folder && visibility !== 'project';
   const audience = tooNarrow ? undefined : task ? visibilityLabel(task.shared?.access) : visibility === 'selected'
     ? others.filter(m => users.includes(m.id)).map(m => m.name).join(', ') : visibilityLabel({ visibility, users });
+  // Until the server has answered, whether I am its admin is not known.
+  const narrower = folder && { hint: folder.link.admin || !folder.link.connected ? '더 좁게 공개하려면 프로젝트를 추가한 뒤 @프로젝트로 시작하세요' : '더 좁게 공개하려면 @프로젝트로 시작하세요. 새 프로젝트는 서버 관리자만 추가할 수 있습니다',
+    action: folder.link.admin && <button type="button" className="link" disabled={sender.busy} onClick={() => addSharedProject(folder.link.id)}>프로젝트 추가</button> };
   const rows: Row[] = [
     folder ? { label: '대상', value: `${folder.alias ? folder.alias + ' · ' : ''}${folder.link.address}:${folder.path} · 새 공유 스레드` }
       : { label: '대상', value: task ? `@${project!.name}#${task.seq} › “${task.title}” 이어가기` : `@${project!.name} · 새 공유 스레드` },
@@ -57,7 +61,8 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     ...(folder && !folder.path.startsWith('~/') ? [{ label: '폴더', value: '워크스페이스 서버는 ~/로 시작하는 경로를 입력하세요', tone: 'bad' as const }] : []),
     offline ? { label: '서버', value: `${server!.name} · ${offline}`, tone: 'bad' } : folder && !server ? { label: '서버', value: folder.link.error || '워크스페이스 서버 연결 대기 중', tone: 'bad' }
       : { label: '서버', value: `${server?.name ?? ''} · 보낸 글과 결과가 이 서버에 저장됩니다` },
-    tooNarrow ? { label: '공개', value: '서버 폴더로 시작하면 프로젝트 전체에 공개됩니다. 공개 범위를 프로젝트 전체로 바꾸세요', tone: 'bad' } : audience ? { label: '공개', value: audience } : { label: '공개', value: '볼 멤버를 고르세요', tone: 'bad' },
+    narrower ? { label: '공개', value: `${tooNarrow ? '서버 폴더로 시작하면 프로젝트 전체에 공개됩니다. 공개 범위를 프로젝트 전체로 바꾸세요' : audience}. ${narrower.hint}`, action: narrower.action, ...(tooNarrow && { tone: 'bad' as const }) }
+      : audience ? { label: '공개', value: audience } : { label: '공개', value: '볼 멤버를 고르세요', tone: 'bad' },
     { label: '실행', value: `${ENGINE_LABEL[plan.engine]} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''} · 이 컴퓨터에서 실행` },
     { label: '권한', value: plan.write ? '쓰기 · 편집과 명령은 하나씩 승인' : '읽기 전용', tone: plan.write ? 'warn' : undefined },
     plan.problem ? { label: '할 일', value: plan.problem, tone: 'bad' } : { label: '할 일', value: body.trim() },

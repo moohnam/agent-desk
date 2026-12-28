@@ -539,7 +539,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
 const engineName = (e: string | null | undefined) => ENGINE_LABEL[(e ?? DEFAULT_ENGINE) as EngineName] ?? e;
 
-interface Row { label: string; value: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
+interface Row { label: string; value: ReactNode; action?: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
 
 const skillNames = (skills: Skill[]) => skills.map((s) => s.name);
 
@@ -643,7 +643,7 @@ function Preview({ ok, rows }: { ok: boolean; rows: Row[] }) {
     <dl className="preview">
       <div className="title"><span>해석 미리보기</span><span className={ok ? 'ok' : 'bad'}>{ok ? '보낼 수 있음' : '입력 필요'}</span></div>
       {rows.map((r) => (
-        <div key={r.label} style={{ display: 'contents' }}><dt>{r.label}</dt><dd className={r.tone}>{r.value}</dd></div>
+        <div key={r.label} style={{ display: 'contents' }}><dt>{r.label}</dt><dd className={r.tone}>{r.value}{r.action && <> {r.action}</>}</dd></div>
       ))}
     </dl>
   );

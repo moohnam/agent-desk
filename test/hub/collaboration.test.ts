@@ -722,9 +722,12 @@ test('경로로 시작하면 등록과 첫 요청을 함께 확정하고 같은 
   assert.equal(s.claim({...a,device:'other'},id,thread,0,turn.seq),null);
   assert.ok(s.claim(a,id,thread,0,turn.seq));
 
-  assert.throws(()=>start(b),{status:403});
+  mkdirSync(join(home,'dev','demo','in'));mkdirSync(join(home,'dev','new'));
+  const refusals=['~/dev/demo','~/dev/demo/in','~/dev/new','~/missing'].map(path=>{try{start(b,{path});}catch(e){return [(e as {status?:number}).status,(e as Error).message];}});
+  assert.match(String(refusals[0]),/^403,이 폴더에서는 시작할 수 없습니다/);
+  for(const refusal of refusals)assert.deepEqual(refusal,refusals[0],'다른 사람의 프로젝트가 있는지 드러나지 않는다');
   s.change(a,id,b.id,'준호','Viewer');
-  assert.throws(()=>start(b,{text:'#write 수정'}),{status:403});
+  assert.throws(()=>start(b,{text:'#write 수정'}),{status:403,message:/현재 역할이 뷰어라서 .*편집자 이상/});
   assert.equal(s.state(a,id).threads.length,1);
   const next=start(b);
   assert.equal(next.id,id);

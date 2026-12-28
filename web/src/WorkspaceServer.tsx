@@ -1,8 +1,8 @@
 import {ColumnHeader} from './ColumnHeader.tsx';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import type {CollaborationLink} from '../../shared/collaboration.ts';
-import {linkRequest,linksChanged,openShared,useLinks,type Links} from './collaborationLinks.ts';
+import {linkRequest,linksChanged,onAddSharedProject,openShared,useLinks,type Links} from './collaborationLinks.ts';
 import {Select} from './Select.tsx';
 import {useSettingsPanel} from './settingsPanel.tsx';
 import {workspaceCall} from './Workspaces.tsx';
@@ -51,8 +51,10 @@ export function LinksState({links,state,quiet}:Links&{quiet?:boolean}){
 export type OpenProject=(link:CollaborationLink,project:string)=>void;
 const showProject:OpenProject=(link,project)=>openShared({server:link.id,project});
 
-function AddProject({link,onOpenProject=showProject}:{link:CollaborationLink;onOpenProject?:OpenProject}){
+/** `summoned`: `addSharedProject` asked for this one. */
+function AddProject({link,onOpenProject=showProject,summoned,onSummoned}:{link:CollaborationLink;onOpenProject?:OpenProject;summoned?:boolean;onSummoned?:()=>void}){
   const [expanded,expand]=useState(false);
+  useEffect(()=>{if(summoned){expand(true);onSummoned?.();}},[summoned]);
   if(!expanded)return <button type="button" className="btn" onClick={()=>expand(true)}>＋ 프로젝트 추가</button>;
   return <ProjectForm link={link} close={()=>expand(false)} onOpenProject={onOpenProject}/>;
 }
@@ -109,7 +111,14 @@ export function ServerRole({link,onOpenProject=showProject}:{link:CollaborationL
 }
 
 export function SharedProjects({active,drawer=false}:{active:boolean;drawer?:boolean}){
-  const known=useLinks(active),{links}=known;
+  const known=useLinks(active),{links}=known,details=useRef<HTMLDetailsElement>(null);
+  const [adding,add]=useState<string>();
+  useEffect(()=>drawer?onAddSharedProject(server=>{
+    if(details.current)details.current.open=true;
+    add(server);
+    // This list may not know yet that the server is connected.
+    linksChanged();
+  }):undefined,[drawer]);
   // Without a server there is nothing to show; not knowing yet is something else.
   if(!links.length)return drawer||known.state==='failed'?<LinksState {...known} quiet/>:null;
   const items=links.map(link=><section key={link.id} className={drawer?'field':'column'} aria-label={link.address+' 공유 프로젝트'}>
@@ -117,9 +126,9 @@ export function SharedProjects({active,drawer=false}:{active:boolean;drawer?:boo
     <div className={drawer?'field':'feed'}>
       {!link.connected?<p className="muted">연결 대기 중</p>:<>
         {link.projects.map(p=><button className="btn" key={p.id} onClick={()=>showProject(link,p.id)}>{p.name}</button>)}
-        {link.admin&&<AddProject link={link}/>}
+        {link.admin&&<AddProject link={link} summoned={adding===link.id} onSummoned={()=>add(undefined)}/>}
       </>}
     </div>
   </section>);
-  return drawer?<details><summary>공유 프로젝트 · 이 허브에서 실행</summary><LinksState {...known} quiet/>{items}</details>:<>{items}</>;
+  return drawer?<details ref={details}><summary>공유 프로젝트 · 이 허브에서 실행</summary><LinksState {...known} quiet/>{items}</details>:<>{items}</>;
 }

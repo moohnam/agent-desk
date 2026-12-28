@@ -19,7 +19,6 @@
 .ws-members h3 {margin:20px 0 6px;}
 .ws-shell [role=alert],.ws-members [role=alert] {color:var(--bad);}
 
-.deck-space > .ws-shell { height:100%;width:100%;min-width:0; }
 .ws-grid > .thread-surface {width:100%;min-width:0;min-height:0;}
 .ws-grid:has(> aside:last-of-type:nth-of-type(2)) {grid-template-columns:minmax(175px,1fr) minmax(320px,2.4fr) minmax(230px,1.7fr);}
 .ws-shell > header .input {width:auto;max-width:50%;}

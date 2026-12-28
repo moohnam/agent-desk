@@ -210,3 +210,94 @@ test('설정과 프로젝트 목록에서도 일반 컬럼으로 열고, 서버 
   await d.text(page,'러너가 출력한 주소를 그대로 여세요');
   assert.deepEqual(d.errors,[]);
 });
+
+const openShared=(page,server,project)=>page.evaluate(detail=>window.dispatchEvent(new CustomEvent('desk-open-shared',{detail})),{server,project});
+const toast=(page,wanted,shown=true)=>shows(page,'.toast',wanted,shown);
+
+test('최근 프로젝트가 많아도 연 공유 프로젝트의 컬럼이 스레드 옆에 나온다',{timeout:60_000},async t=>{
+  const d=await desk(t,async f=>{
+    f.run(f.me,'질문','공유 답변');
+    await new Promise(done=>setTimeout(done,1100));
+    for(let i=0;i<14;i++){
+      const root=join(f.dir,'local'+i);mkdirSync(root);
+      f.hub.createTask(f.hub.createProject('프로젝트'+i,root).id,'작업','질문','default','claude');
+    }
+  }),page=await d.open(columns([all]));hello(d);
+  await d.text(page,'프로젝트13'); // The shared answer is older than what the feed shows first.
+  await openShared(page,d.collaboration.list()[0].id,d.project);
+  const column=`section[data-col="v:p:${d.id(d.project)}"]`;
+  await page.waitForSelector(column);await shows(page,'.thread','공유 답변');
+  assert.equal(await page.$eval(column,e=>e.nextElementSibling?.classList.contains('thread')||!!document.querySelector('.thread-split')),true);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('공유 프로젝트를 열 수 없으면 이유를 말하고, 이동을 취소하면 나중에도 열지 않는다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
+  const server=d.collaboration.list()[0].id;
+  await d.text(page,'공유 답변');
+  // Changes in the permission panel that are not saved.
+  await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),d.task.id);
+  await page.waitForSelector('.permission-panel');
+  await press(page,'.permission-panel','규칙 추가');await page.waitForSelector('.permission-editor');
+  await openShared(page,server,d.project);
+  await shows(page,dialog,'저장하지 않은 변경이 있습니다');
+  await press(page,dialog,'계속 편집');await page.waitForSelector(dialog,{hidden:true});
+  await press(page,'.permission-panel','Whitelist 닫기');await press(page,dialog,'버리고 이동');
+  await page.waitForSelector('.permission-panel',{hidden:true});
+  // Going there by hand later does not bring the thread that was called off.
+  await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('F2');
+  await page.waitForSelector('section[data-col^="v:p:w:"]');await new Promise(done=>setTimeout(done,1000));
+  assert.equal(await page.$('.thread .shared-reply'),null);
+  // Discarded, it opens.
+  await page.keyboard.press('F1');await page.waitForSelector('section[data-col="all"]');
+  await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),d.task.id);
+  await page.waitForSelector('.permission-panel');
+  await press(page,'.permission-panel','규칙 추가');await page.waitForSelector('.permission-editor');
+  await openShared(page,server,d.project);await press(page,dialog,'버리고 이동');
+  await page.waitForSelector('.thread .shared-reply');await page.waitForSelector('section[data-col^="v:p:w:"]');
+  // A server of an earlier version never lists its projects.
+  await page.setRequestInterception(true);
+  page.on('request',r=>{
+    if(new URL(r.url()).pathname!=='/api/workspaces')return void r.continue();
+    void d.http('/api/workspaces?shared=1').then(({json})=>r.respond({contentType:'application/json',body:JSON.stringify(json.map(s=>({...s,shared:{...s.shared,state:'outdated',connected:false}})))})).catch(()=>{});
+  });
+  await openShared(page,server,'11111111-1111-4111-8111-111111111111');
+  await toast(page,'공유 서버를 업데이트해야 합니다');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('분리한 창에서 공유 프로젝트를 누르면 메인 창에서 스레드가 열린다',{timeout:60_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open();hello(d);
+  await page.evaluateOnNewDocument(taskId=>{
+    window.opened=[];
+    window.__AGENT_DESK_WINDOWS__={detach:async()=>{},openMain:async x=>{window.opened.push(x);},sync:async()=>{},close:async()=>{}};
+    window.__AGENT_DESK_DETACHED_TASKS__=[];window.__AGENT_DESK_THREAD_WINDOW__={taskId};
+  },d.task.id);
+  await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'로컬 질문');
+  await openShared(page,d.collaboration.list()[0].id,d.project);
+  await page.waitForFunction(()=>window.opened.length,{polling:100});
+  assert.deepEqual(await page.evaluate(()=>window.opened),[{taskId:d.id(d.thread)}]);
+  assert.equal(await page.$eval('.thread',e=>e.dataset.task),d.task.id);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('서버 폴더로 시작할 때 좁게 공개하는 방법과, 뷰어라서 쓰지 못한 이유를 알려 준다',{timeout:90_000},async t=>{
+  const d=await desk(t,undefined,{admin:true}),page=await d.open(columns([all]));hello(d);
+  const root=join(d.far,'theirs');mkdirSync(root);
+  const theirs=d.s.create('준호의 것',root,other.id,'준호');d.s.change(other,theirs,d.me.id,'민지','Viewer');
+  await d.text(page,'로컬 질문');await drawer(page);
+  await write(page,'shared-host:~/theirs #write 고쳐 주세요');await enabled(page,post);await page.click(post);
+  await shows(page,'.compose','현재 역할이 뷰어라서');
+  assert.equal(await page.$eval(input,e=>e.value),'shared-host:~/theirs #write 고쳐 주세요');assert.deepEqual(turns(d),[]);
+  await shot(page,'viewer-write');
+  await write(page,'@공유 비밀 이야기');await shows(page,'.compose','새 공유 스레드');
+  await chooseSelect(page,'.compose select[aria-label="공개 범위"]','private');
+  await write(page,'shared-host:~/fresh 작업');
+  await shows(page,'.compose','프로젝트를 추가한 뒤 @프로젝트로 시작하세요');
+  assert.equal(await page.$('aside.compose form'),null);await shot(page,'narrower');await phone(page,'narrower-phone');
+  await press(page,'.compose .preview','프로젝트 추가');
+  await page.waitForSelector('aside.compose form input',{visible:true});
+  await shows(page,'aside.compose form','공유 프로젝트 추가');
+  assert.equal(await page.evaluate(()=>document.activeElement===document.querySelector('aside.compose form input')),true);
+  assert.deepEqual(d.errors,[]);
+});
