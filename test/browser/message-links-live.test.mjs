@@ -382,6 +382,9 @@ test('answer-target composer submits without a confirmation notice', {timeout:30
   await f.page.waitForSelector('.thread-content [data-post="44"] .ask-card .link');
   await f.page.click('.thread-content [data-post="44"] .ask-card .link');
   await f.page.type('.reply-box textarea','- 답변입니다');
+  // about:blank runs in another process, so the page left behind may save only after the next one has read its drafts.
+  await f.page.waitForFunction(()=>Object.keys(localStorage).some(key=>key.includes('agent-desk.drafts.v1')&&
+    JSON.parse(localStorage.getItem(key))['reply:t0']?.value.text==='- 답변입니다'));
   await f.page.goto('about:blank');
   // Reload an older client's saved delivery choice while answering a question.
   await f.page.evaluateOnNewDocument(() => {
