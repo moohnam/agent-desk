@@ -39,6 +39,7 @@ import { toolSummary } from './format.ts';
 import { QueuedShortcut, type QueuedTarget } from './queuedShortcut.ts';
 import { SHARED_TAGS } from './sharedPlan.ts';
 import { sharedModelTags } from './sharedEngines.ts';
+import { SharedRefusal } from './SharedOptions.tsx';
 import { useSharedStart } from './SharedStart.tsx';
 import { sharedTarget } from './sharedTarget.ts';
 import type { Approval, Project, Settings, Skill, TaskView } from './types.ts';
@@ -858,7 +859,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
         {showMissingInput && !hint.ok && <p className="error" role="alert">
           {hint.rows.filter(row => row.tone === 'bad').map(row => `${row.label}: ${row.value}`).join(' · ')}
         </p>}
-        {sharedStart.refused && <p className="error" role="alert">{sharedStart.refused}</p>}
+        {sharedStart.sender && <SharedRefusal sender={sharedStart.sender} disabled={!hint.ok || busy} onRenew={() => void submit()} />}
         {error && <p className="error">{error}</p>}
         <div className="cmp-actions">
           <ImageAttachments draft="drawer" images={images.images} disabled={busy} onEdit={() => { revision.current++; }} />

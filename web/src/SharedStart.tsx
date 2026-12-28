@@ -60,8 +60,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     {!plan.problem && <SharedPlanNotes plan={plan} />}
   </div>;
   const send = async () => {
-    const { engine, model, effort, write } = plan.body;
-    const receipt = await sender.send([id, visibility, users, body], [engine, model, effort, write], operation => task
+    const receipt = await sender.send([id, visibility, users, body], operation => task
       ? api.sendShared(task.id, plan.body, operation)
       : api.startShared({ ...plan.body, project_id: project.id, visibility, users }, operation));
     if (!receipt) return;
@@ -71,5 +70,5 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     setChosen(undefined);
     return receipt;
   };
-  return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: <SharedRight plan={plan} />, refused: sender.refused, busy: sender.busy, send, edited: sender.edited };
+  return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: <SharedRight plan={plan} />, sender, busy: sender.busy, send, edited: sender.edited };
 }

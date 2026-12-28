@@ -9,8 +9,8 @@ import {chooseSelect} from './select-control.mjs';
 
 // Requests to shared threads from the desk's own reply box and new work drawer.
 const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
-const hello=d=>d.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex','pi'],close:true,modelCatalogs:{
-  claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true},{id:'claude-haiku-9',label:'Haiku 9',efforts:['low']}]}}}});
+const hello=(d,more=[])=>d.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex','pi'],close:true,modelCatalogs:{
+  claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true},{id:'claude-haiku-9',label:'Haiku 9',efforts:['low']},...more]}}}});
 const column=d=>columns([{id:'shared',title:'공유',filter:{projectIds:[d.id(d.project)]}},all]);
 /** Every request the page sends to the shared workspace. */
 function requests(page){
@@ -179,6 +179,41 @@ test('다시 보낸 요청이 그사이 취소됐으면 보냈다고 하지 않�
   assert.equal(turns(d).length,before);
   await page.click(send);
   await until(()=>turns(d).length===before+1);
+  assert.equal(new Set(sent.map(r=>r.operation)).size,2);
+  await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('접수됐을 수 있는 요청은 두 번 거절돼도 새 요청으로 보내지 않고, 사용자가 고를 때만 보낸다',{timeout:90_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d)),sent=requests(page);
+  hello(d);
+  await openThread(page,'답변');
+  await page.setRequestInterception(true);
+  let lose=1;
+  page.on('request',r=>{
+    if(!lose||r.method()!=='POST'||!r.url().endsWith('/messages'))return void r.continue();
+    lose--;
+    // The hub takes it as plain text; before the page asks again by itself, the model of that name is known.
+    void d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())})
+      .then(()=>{hello(d,[{id:'claude-nova-9',label:'Nova 9',aliases:['nova'],efforts:['low']}]);return r.abort();});
+  });
+  const mine=()=>turns(d).filter(r=>r.text.includes('일을 해 주세요')).length,renew='.thread .shared-reply .reply-note button';
+  await write(page,'#nova 일을 해 주세요');await enabled(page,send);
+  await page.click(send);
+  await shows(page,'.thread .shared-reply','이미 접수됐을 수 있습니다');
+  await shot(page,'reply-unsure');
+  assert.equal(mine(),1);
+  for(const count of [3,4]){
+    await enabled(page,send);await page.click(send);
+    await until(()=>sent.length===count);
+    await shows(page,'.thread .shared-reply','이미 접수됐을 수 있습니다');
+  }
+  assert.equal(new Set(sent.map(r=>r.operation)).size,1);
+  assert.equal(mine(),1,'같은 일이 두 번 접수되지 않는다');
+  assert.equal(await page.$eval(box,e=>e.value),'#nova 일을 해 주세요');
+  await enabled(page,renew);await page.click(renew);
+  await until(()=>mine()===2);
   assert.equal(new Set(sent.map(r=>r.operation)).size,2);
   await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
   assert.deepEqual(d.errors,[]);

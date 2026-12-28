@@ -9,7 +9,7 @@ import { useEnterSends } from './booleanSetting.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
 import { setSharedChoice, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
-import { SharedOptions, SharedPlanNotes, SharedRight } from './SharedOptions.tsx';
+import { SharedOptions, SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
 import { isWaiting, myRunning, sharedPlan } from './sharedPlan.ts';
 import { memberName, sharedProblem, stopMine, useSharedProject, visibilityLabel } from './sharedProjects.ts';
 import { useSharedSend } from './sharedSend.ts';
@@ -47,9 +47,8 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const submit = async () => {
     if (!ready || sender.busy) return;
     const unchanged = revision.current, submitted = getDraft(draftKey);
-    const { engine, model, effort, write } = plan.body;
     onSend?.();
-    const receipt = await sender.send(text, [engine, model, effort, write], id => api.sendShared(task.id, plan.body, id));
+    const receipt = await sender.send(text, id => api.sendShared(task.id, plan.body, id));
     if (!receipt) return;
     setSharedChoice(task.id, { last: { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) } });
     // What was typed while it went out stays.
@@ -90,7 +89,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       stopTitle="내 요청 중단 (s)" onStop={mine ? () => void stopMine(task).then(onNotice, fail) : undefined}>
       {offline && <div className="reply-note warn" role="status">{offline}. 연결되면 보낼 수 있습니다.</div>}
       {content && plan.problem && <div className="reply-note warn" role="alert">{plan.problem}</div>}
-      {sender.refused && <div className="reply-note warn" role="alert">{sender.refused}</div>}
+      <SharedRefusal sender={sender} disabled={!ready} onRenew={() => void submit()} />
       {content && <SharedPlanNotes plan={plan} />}
       {shared.failed && <div className="reply-note" role="status">글을 불러오지 못했습니다. 자동으로 다시 시도합니다.</div>}
       {shared.problem && <div className="reply-note" role="status">마지막 요청이 실패한 이유: {shared.problem}</div>}

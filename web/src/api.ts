@@ -27,9 +27,12 @@ export class CodeSendRejected extends Error {}
 export interface SharedReceipt { task_id: string; seq: number; state?: 'cancelled'; notice?: string }
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** An earlier try of the same request got no answer, so it may have arrived. */
+  readonly retried: boolean;
+  constructor(status: number, message: string, retried = false) {
     super(message);
     this.status = status;
+    this.retried = retried;
   }
 }
 
@@ -99,13 +102,14 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     return { res, data };
   };
   const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
-  const { res, data } = await send().catch(e=>{if(requestId&&!account&&!signal?.aborted&&!(e instanceof RequestTimeout))return send();throw e;});
+  let retried = false;
+  const { res, data } = await send().catch(e=>{if(requestId&&!account&&!signal?.aborted&&!(e instanceof RequestTimeout)){retried=true;return send();}throw e;});
   if (!res.ok) {
     if (route === '/compose/new' && ((res.status === 404 && (typeof data.error !== 'string' || data.error.startsWith('no route') || data.error === '공유 작업공간에서 지원하지 않는 요청입니다')) || (res.status === 400 && data.error === '잘못된 공유 작업 명령입니다')))
       throw new ApiError(res.status, '새 작업을 보내려면 허브와 대상 러너를 업데이트해 주세요. 입력은 전송하지 않았습니다.');
     if (codeReview && res.status >= 400 && res.status < 500 && ![408,425,429].includes(res.status) && typeof data.error === 'string')
       throw new CodeSendRejected(data.error);
-    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`);
+    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`, retried);
   }
   if ((method === 'GET' || method === 'PUT') && /^\/tasks\/[^/]+\/permission-rules$/.test(route) && data?.shared_pending !== true)
     return permissionView(data, decodeURIComponent(url.pathname.split('/')[2])) as T;

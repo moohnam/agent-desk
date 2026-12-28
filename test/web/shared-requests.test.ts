@@ -71,22 +71,24 @@ test('알림은 내 요청의 완료와 실패만 고른다',()=>{
   assert.equal(sharedOutcome(null),undefined);
 });
 
-test('거절된 요청은 글이 같으면 권한을 바꿔도 같은 ID를 쓰고, 다시 거절되면 새 ID를 쓴다',async t=>{
+test('접수됐을 수 있는 요청의 ID는 사용자가 새 요청이라고 할 때까지 바뀌지 않는다',async t=>{
   // Drafts save themselves when the page closes.
   const had=globalThis.addEventListener;
   globalThis.addEventListener??=()=>{};t.after(()=>{globalThis.addEventListener=had;});
-  const {forgetOperation,operationFor,refuseOperation}=await import('../../web/src/sharedSend.ts');
-  const send=(text:string,options:string)=>operationFor('send',text,text+options);
-  const first=send('글','쓰기');
-  assert.equal(send('글','쓰기'),first,'응답을 잃은 요청');
-  const other=send('글','읽기');
-  assert.notEqual(other,first,'이미 접수됐을 수 있는 요청과 내용이 다르다');
-  refuseOperation('send');
-  assert.equal(send('글','쓰기'),other);
-  assert.notEqual(send('다른 글','쓰기'),other);
+  const {forgetOperation,beginOperation,refuseOperation}=await import('../../web/src/sharedSend.ts');
+  const send=(text:string)=>beginOperation('send',text),refuse=(unsure:boolean)=>refuseOperation('send',unsure);
+  // Surely refused: the same text keeps the ID once, for the thread that may have been made.
+  const first=send('글');
+  assert.equal(first.unsure,false);
+  refuse(false);assert.deepEqual(send('글'),{id:first.id,unsure:false});
+  refuse(false);const second=send('글');assert.notEqual(second.id,first.id);
+  refuse(false);const other=send('다른 글');assert.notEqual(other.id,second.id);
+  // No answer: however often it is refused then, and whatever is written, the ID stays.
+  for(const text of ['다른 글','다른 글','고친 글','다른 글']){
+    assert.deepEqual(send(text),{id:other.id,unsure:true});
+    refuse(true);
+  }
   forgetOperation('send');
-  const again=send('글','쓰기');
-  refuseOperation('send');assert.equal(send('글','쓰기'),again);
-  refuseOperation('send');assert.notEqual(send('글','쓰기'),again);
+  assert.notEqual(send('다른 글').id,other.id);
   forgetOperation('send');
 });
