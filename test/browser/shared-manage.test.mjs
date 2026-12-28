@@ -254,6 +254,7 @@ const running=(d,text)=>{
 const reply='.thread .shared-reply',box=reply+' textarea',right='.thread .shared-right';
 
 test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사이 끝나면 일반 답장으로 바뀌지 않고 알린다',{timeout:90_000},async t=>{
+  engine(t,`process.exit(1);`); // Only its presence matters here; CI has no engine installed.
   let second;
   const d=await desk(t,f=>{f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);}),page=await d.open(column(d));
   hello(d);

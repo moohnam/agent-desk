@@ -262,6 +262,7 @@ test('보내는 동안 줄만 바뀌면 접수된 글은 비우고 새로 고른
 });
 
 test('코드뷰가 파일을 읽지 못해도 쓰던 글의 줄은 남고, 보내면 줄 없이 실행하지 않고 알린다',{timeout:60_000},async t=>{
+  engine(t,`process.exit(1);`); // Only its presence matters here; CI has no engine installed.
   const d=await desk(t,f=>{write(f,'src/note.txt','하나\n둘');f.run(f.me,'질문','첫 답변');});
   const page=await d.open(column(d)),line='.thread .shared-line',turns=()=>d.s.state(d.me,d.project,d.thread).turns.length;hello(d);
   await openThread(page,'첫 답변');await toggle(page);
