@@ -4,11 +4,11 @@ import {randomUUID,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {realpath,stat} from 'node:fs/promises';
-import {dirname,isAbsolute,relative,resolve,sep} from 'node:path';
+import {basename,dirname,isAbsolute,relative,resolve,sep} from 'node:path';
 import type {Hub} from './hub.ts';
 import type {HubToRunner,RunnerToHub} from '../../shared/protocol.ts';
 import {codeIntent,onlyLooks,workFolder} from './code-activity-evidence.ts';
-import {storedCodeContext,taskCodeRoot,registeredWorktrees,resolveRegisteredWorktree} from './code-context.ts';
+import {nestedCodeRoot,nestedRepository,storedCodeContext,taskCodeRoot,registeredWorktrees,resolveRegisteredWorktree} from './code-context.ts';
 import {validCodeFact,type CodeFact,type CodeReceipt,type CodeOpeningPlan} from '../../shared/code-activity.ts';
 import {changedSince,commitCommand,madeCommit,type CommitRun} from './code-reflog.ts';
 import {HttpError,retryableStatus} from './errors.ts';
@@ -22,6 +22,28 @@ async function targetIdentity(root:string){
  const admin=await git(root,'rev-parse','--absolute-git-dir');
  return {repo:JSON.stringify(await identity(repo)),checkout:JSON.stringify(await identity(admin))};
 }
+/** The same, or nothing where there is no repository. */
+const repositoryIdentity=(root:string)=>targetIdentity(root).catch(error=>{
+ if(/not a git repository/.test(String((error as {stderr?:string}).stderr??'')))return undefined;
+ throw error;
+});
+type Location=NonNullable<CodeFact['observed']>;
+/** The task's folder or a repository in it that still holds the history of a checkout that is gone. */
+async function survivingRepository(original:string,repo:string){
+ const ids=await repositoryIdentity(original);
+ if(ids?.repo===repo)return {root:original,...ids};
+ const common=String(JSON.parse(repo)[0]),home=dirname(common);
+ if(basename(common)!=='.git'||!await nestedCodeRoot(original,home))return;
+ const nested=await targetIdentity(home);
+ if(nested.repo===repo)return {root:home,...nested};
+}
+/** What to say when a folder worked in is no longer there. A linked worktree has a Git folder of its own. */
+async function missingFolder(locations:Location[]){
+ for(const {root,repo,checkout} of locations){
+  if(!repo||await stat(root).then(()=>true,error=>!['ENOENT','ENOTDIR'].includes(error.code)))continue;
+  return new Error(checkout===repo?'작업하던 저장소 폴더가 삭제되었거나 옮겨졌습니다':'작업하던 워크트리가 정리되었습니다');
+ }
+}
 async function targetAtWorkspace(hub:Hub,task:string,fact:CodeFact,shared:boolean):Promise<ActivityTarget>{
  const workspace=taskCodeRoot(hub,task,shared),original=await realpath(workspace);
  let worktrees:Awaited<ReturnType<typeof registeredWorktrees>>=[];
@@ -31,28 +53,39 @@ async function targetAtWorkspace(hub:Hub,task:string,fact:CodeFact,shared:boolea
  let root=original;
  const candidates=fact.kind==='edit'?fact.paths??[]:[fact.cwd];
  if(!candidates.length)throw new Error('수정 파일 경로를 확인하지 못했습니다');
+ const known=[...fact.locations??[],...fact.observed?[fact.observed]:[]];
+ // A repository made here after the work was recorded is not where it happened.
+ const recorded=async(root:string)=>{if(!known.length)return true;const {checkout}=await targetIdentity(root);return known.some(location=>location.checkout===checkout);};
+ const repositories=new Map<string,Promise<string|undefined>>();
+ const nestedAt=(base:string,path:string)=>{
+  const folder=fact.kind==='edit'?dirname(path):path,key=base+'\0'+folder;let value=repositories.get(key);
+  if(!value){value=nestedRepository(base,folder,recorded);repositories.set(key,value);}
+  return value;
+ };
  const roots=new Set<string>(),resolved=new Map<string,Promise<string>>();
  const resolveTree=(path:string)=>{let value=resolved.get(path);if(!value){value=resolveRegisteredWorktree(original,path);resolved.set(path,value);}return value;};
  for(const path of candidates){
   const nested=worktrees.filter(w=>w.path!==original&&inside(original,w.path)&&inside(w.path,path)).sort((a,b)=>b.path.length-a.path.length)[0];
-  if(nested){roots.add(await resolveTree(nested.path));continue;}
-  if(inside(original,path)){roots.add(original);continue;}
+  if(nested){roots.add(await nestedAt(nested.path,path)??await resolveTree(nested.path));continue;}
+  if(inside(original,path)){roots.add(await nestedAt(original,path)??original);continue;}
   const w=worktrees.filter(w=>inside(w.path,path)).sort((a,b)=>b.path.length-a.path.length)[0];
   if(!w)throw new Error('이 작업의 저장소 밖에서 수행한 작업입니다');
-  roots.add(await resolveTree(w.path));
+  roots.add(await nestedAt(w.path,path)??await resolveTree(w.path));
  }
  if(roots.size!==1){
   const ordered=[...roots].sort((a,b)=>b.length-a.length);
   const choices=await Promise.all(ordered.map(root=>validatedTarget(hub,task,{...fact,paths:fact.paths?.filter(path=>ordered.find(candidate=>inside(candidate,path))===root)},shared)));
-  return {root:original,...await targetIdentity(original),kind:'edit',git:true,choices};
+  const ids=await repositoryIdentity(original);
+  return {root:original,...ids,checkout:ids?.checkout??JSON.stringify(await identity(original)),kind:'edit',git:!!ids,choices};
  }
  root=[...roots][0];
  let ids:Awaited<ReturnType<typeof targetIdentity>>|undefined;
  try{ids=await targetIdentity(root);}catch(error){if(worktrees.length||!/not a git repository/.test(String((error as {stderr?:string}).stderr??'')))throw error;}
- const observed=fact.locations?.find(location=>location.checkout===ids?.checkout&&inside(location.root,root))??fact.observed;
+ const checkout=ids?.checkout??JSON.stringify(await identity(root));
+ const observed=fact.locations?.find(location=>location.checkout===checkout&&(!location.repo||inside(location.root,root)))??fact.observed;
  if(fact.locations&&!observed)throw new Error('작업 폴더의 원래 식별자를 확인하지 못했습니다');
- if(observed&&(observed.repo!==ids?.repo||observed.checkout!==(ids?.checkout??JSON.stringify(await identity(root)))))throw new Error('마지막 작업 이후 저장소 또는 작업 폴더가 바뀌었습니다');
- const result:ActivityTarget={root,...ids,checkout:ids?.checkout??JSON.stringify(await identity(root)),git:!!ids,kind:fact.kind as ActivityTarget['kind']};
+ if(observed&&(observed.repo!==ids?.repo||observed.checkout!==checkout))throw new Error('마지막 작업 이후 저장소 또는 작업 폴더가 바뀌었습니다');
+ const result:ActivityTarget={root,...ids,checkout,git:!!ids,kind:fact.kind as ActivityTarget['kind']};
  if(fact.kind==='edit'){
   result.paths=[...new Set(fact.paths!.map(p=>relative(root,p)))];
   for(const p of result.paths){if(!p||!inside(root,resolve(root,p))||p.split(sep).some(x=>x.toLowerCase()==='.git'))throw new Error('작업 폴더 안의 파일만 열 수 있습니다');}
@@ -71,13 +104,13 @@ async function targetAtWorkspace(hub:Hub,task:string,fact:CodeFact,shared:boolea
 }
 export async function validatedTarget(hub:Hub,task:string,fact:CodeFact,shared:boolean):Promise<ActivityTarget>{
  try{return await targetAtWorkspace(hub,task,fact,shared);}catch(error){
-  if(!['commit','pr'].includes(fact.kind)||!fact.observed?.repo)throw error;
-  if(fact.kind==='commit'&&(!fact.commit||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(fact.commit)))throw error;
-  const root=await realpath(taskCodeRoot(hub,task,shared)),ids=await targetIdentity(root);
-  if(ids.repo!==fact.observed.repo)throw error;
-  if(fact.kind==='pr')return targetAtWorkspace(hub,task,{...fact,cwd:root,observed:undefined},shared);
-  const commit=await git(root,'rev-parse','--verify',fact.commit+'^{commit}');
-  return {root,...ids,git:true,kind:'commit',commit};
+  const missing=await missingFolder(fact.locations??(fact.observed?[fact.observed]:[]));
+  if(!['commit','pr'].includes(fact.kind)||!fact.observed?.repo)throw missing??error;
+  if(fact.kind==='commit'&&(!fact.commit||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(fact.commit)))throw missing??error;
+  const kept=await survivingRepository(await realpath(taskCodeRoot(hub,task,shared)),fact.observed.repo);
+  if(!kept)throw missing??error;
+  if(fact.kind==='pr')return targetAtWorkspace(hub,task,{...fact,cwd:kept.root,observed:undefined},shared);
+  return {...kept,git:true,kind:'commit',commit:await git(kept.root,'rev-parse','--verify',fact.commit+'^{commit}')};
  }
 }
 interface Row {id:number;visible:number;task:string;session:string;epoch:string;seq:number;operation:string;fact:string;target:string|null;error:string|null;evidence:'native'|'reported'}
@@ -120,6 +153,10 @@ export class CodeActivities {
    if(row.target)this.rememberPaths(row.task,JSON.parse(row.target),row.visible);
   }
  }
+ // Verdicts of versions that did not look for repositories inside the task's folder. Opening checks them again.
+ const outdated="target IS NULL AND error IN ('마지막 작업 이후 저장소 또는 작업 폴더가 바뀌었습니다','작업 폴더의 원래 식별자를 확인하지 못했습니다','이 작업의 저장소 밖에서 수행한 작업입니다')";
+ hub.store.database.exec(`DELETE FROM code_activity_validation WHERE activity IN (SELECT id FROM code_activity WHERE ${outdated})`);
+ hub.store.database.exec(`UPDATE code_activity SET error=NULL WHERE ${outdated}`);
  for(const row of hub.store.database.prepare('SELECT activity,retry_at FROM code_activity_validation WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 32').all())this.scheduleRetry(Number(row.activity),Number(row.retry_at));
  }
  private markPartial(task:string){this.hub.store.database.prepare('INSERT OR IGNORE INTO code_activity_partial VALUES(?)').run(task);}
@@ -327,11 +364,13 @@ export class CodeActivities {
  private async check(target:ActivityTarget,task:string,shared:boolean){
   const original=await realpath(taskCodeRoot(this.hub,task,shared));
   if(!target.git){if(original!==target.root||JSON.stringify(await identity(target.root))!==target.checkout)throw new Error('작업 폴더가 변경되었습니다');return;}
-  const originalIds=await targetIdentity(original);
-  if(originalIds.repo!==target.repo)throw new Error('작업 저장소가 변경되었습니다');
-  try{const ids=await targetIdentity(target.root);if(ids.repo===target.repo&&ids.checkout===target.checkout)return;}catch{}
-  if(target.kind==='commit'||target.kind==='pr') {target.root=original;target.checkout=originalIds.checkout;return;}
-  throw new Error('마지막 작업 폴더가 삭제되거나 변경되었습니다');
+  const ids=await targetIdentity(target.root).catch(()=>undefined),same=ids?.repo===target.repo&&ids?.checkout===target.checkout;
+  if((await repositoryIdentity(original))?.repo===target.repo||await nestedCodeRoot(original,target.root)){if(same)return;}
+  if(target.kind==='commit'||target.kind==='pr'){
+   const kept=await survivingRepository(original,target.repo!);
+   if(kept){target.root=kept.root;target.checkout=kept.checkout;return;}
+  }
+  throw await missingFolder([target])??new Error('작업 저장소나 작업 폴더가 변경되었습니다');
  }
  /** When a confirmed activity finished, in the order of the task's events. */
  private eventOrder(row:Row):number|undefined {

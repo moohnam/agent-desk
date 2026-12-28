@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Hub } from './hub.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { expandHome } from './paths.ts';
@@ -68,6 +68,34 @@ export async function resolveRegisteredWorktree(cwd: string, worktree: string) {
     throw unavailable();
   }
   throw unavailable();
+}
+export const beneath = (root: string, path: string) => {
+  const rel = relative(root,path);
+  return !!rel && rel !== '..' && !rel.startsWith('..'+sep) && !isAbsolute(rel);
+};
+/**
+ * The innermost independent repository or submodule beneath `base` that holds `folder`, which may be gone. Never one
+ * reached through a link, nor a checkout of the repository `base` itself belongs to: Git registers those.
+ */
+export async function nestedRepository(base: string, folder: string, accept: (root: string) => Promise<boolean> = async () => true) {
+  for (let dir = folder; beneath(base,dir); dir = dirname(dir)) {
+    if (dir.split(sep).includes('.git') || !await lstat(join(dir,'.git')).catch(() => undefined)) continue;
+    try {
+      const top = (await runGit(dir,'rev-parse','--show-toplevel')).stdout.replace(/\n$/,'');
+      if (await realpath(dir) !== dir || await realpath(top) !== dir) continue;
+      if (await gitCommonDir(dir) === await gitCommonDir(base).catch(() => undefined)) continue;
+    } catch (error) {
+      if ((error as {killed?:boolean}).killed) throw error;
+      continue;
+    }
+    if (await accept(dir)) return dir;
+  }
+}
+/** `path` when it is itself a repository beneath the task's folder or one of its registered worktrees. */
+export async function nestedCodeRoot(root: string, path: string) {
+  const trees = await registeredWorktrees(root).catch(() => []);
+  for (const base of [root,...trees.map(tree => tree.path)])
+    if (beneath(base,path) && await nestedRepository(base,path,async found => found === path)) return path;
 }
 export function taskCodeRoot(hub:Hub,taskId:string,shared=false) {
   const task=hub.store.getTask(taskId);if(!task)throw new HttpError(404,'작업을 찾을 수 없습니다');
