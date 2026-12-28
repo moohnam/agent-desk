@@ -35,7 +35,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
   const users = visibility === 'selected' ? others.filter(m => picked.includes(m.id)).map(m => m.id) : [];
   const plan = sharedPlan(body, choice, info, known), offline = server && sharedProblem(server);
   const audience = task ? visibilityLabel(task.shared?.access) : visibility === 'selected'
-    ? others.filter(m => users.includes(m.id)).map(m => m.name).join(', ') : visibilityLabel({ visibility, users, creator: info.me });
+    ? others.filter(m => users.includes(m.id)).map(m => m.name).join(', ') : visibilityLabel({ visibility, users });
   const rows: Row[] = [
     { label: '대상', value: task ? `@${project.name}#${task.seq} › “${task.title}” 이어가기` : `@${project.name} · 새 공유 스레드` },
     offline ? { label: '서버', value: `${server.name} · ${offline}`, tone: 'bad' } : { label: '서버', value: `${server?.name ?? ''} · 보낸 글과 결과가 이 서버에 저장됩니다` },

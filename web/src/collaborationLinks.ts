@@ -7,7 +7,7 @@ export async function linkRequest<T>(id='',input?:Record<string,unknown>):Promis
     ...(input&&{headers:{'content-type':'application/json'},body:JSON.stringify(input)})
   });
   const data=await response.json();
-  if(!response.ok)throw Error(data.error??'서버 연결 실패');
+  if(!response.ok)throw Object.assign(Error(data.error??'서버 연결 실패'),{status:response.status});
   return data;
 }
 export const linksChanged=()=>window.dispatchEvent(new Event('desk-collaboration-links'));

@@ -16,6 +16,7 @@
 .ws-item:hover,.ws-line:hover {background:var(--hover);}
 .ws-item[aria-current=true],.ws-line[aria-pressed=true] {color:var(--accent);background:var(--sel);}
 .ws-members {overflow:auto;}
+.ws-members h3 {margin:20px 0 6px;}
 .ws-shell [role=alert],.ws-members [role=alert] {color:var(--bad);}
 
 .deck-space > .ws-shell { height:100%;width:100%;min-width:0; }

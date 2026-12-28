@@ -64,8 +64,20 @@ test('서명한 참여 신청은 프로젝트 오너가 역할을 승인해야 �
   await invites.decide(actor,project,String(invites.list(project)[0].id),'Editor',owner);
   assert.equal(s.member(project,guest.peerId).role,'Editor');
   assert.equal(auth.ssh.peers().length,2);
-  db.prepare('UPDATE project_invites SET expires=0').run();
+  // A cancelled link ends at once, also for one who already asked with it.
+  const [open]=invites.links(project),waiting=invites.challenge(input);
+  assert.deepEqual([invites.links(project).length,JSON.stringify(open).includes(token)],[1,false]);
+  invites.cancel('other',String(open.id));
+  assert.equal(invites.links(project).length,1);
+  invites.cancel(project,String(open.id));
+  assert.deepEqual(invites.links(project),[]);
+  await assert.rejects(invites.request(waiting.id,sign(waiting)));
   assert.throws(()=>invites.challenge(input));
+  const again=invites.create(project);
+  assert.equal(invites.links(project)[0].id,again.id);
+  db.prepare('UPDATE project_invites SET expires=0').run();
+  assert.throws(()=>invites.challenge({...input,token:again.token}));
+  assert.deepEqual(invites.links(project),[]);
 });
 
 test('동일 신규 키를 두 프로젝트에서 동시에 승인하면 각 역할이 한 번씩 적용된다',async t=>{

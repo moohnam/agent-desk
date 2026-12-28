@@ -256,17 +256,18 @@ export class SharedView {
   /** Whether the server compares `writeEpoch` itself. Asked each time, as it may have gone back to an earlier version. */
   private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
 
-  private async submit(project:string,thread:string,key:string,request:Request){
-    const {seq,state,notice}=await this.call({action:'submit',project,input:{key,thread,...request}},this.options.send);
+  private async submit(project:string,thread:string,key:string,request:Request,takeover?:number){
+    const {seq,state,notice}=await this.call({action:'submit',project,input:{key,thread,...request,...(takeover!==undefined&&{takeover})}},this.options.send);
     // Sent again, it may be a request that was cancelled since: then nothing will run.
     return {task_id:thread,seq:Number(seq),...(state==='cancelled'&&{state}),...(notice!==undefined&&{notice:String(notice)})};
   }
 
   private async reply(id:string,body:Body,operation:unknown){
     this.requireOnline();
-    const key=this.key(operation),thread=this.threads.get(id);
+    const key=this.key(operation),thread=this.threads.get(id),{takeover}=body;
     if(!thread)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
-    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body,key));
+    if(takeover!==undefined&&(!Number.isSafeInteger(takeover)||Number(takeover)<1))throw new HttpError(400,'인수할 요청 번호를 확인하세요');
+    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body,key),takeover as number|undefined);
     // It is sent, whether or not it can be read back at once.
     if(this.threads.get(id)===thread)await this.read(id,thread).catch(()=>this.wake());
     return sent;
@@ -529,8 +530,8 @@ export class SharedView {
   }
 
   private sharedProject(id:string):SharedProjectInfo{
-    const {role,writeEpoch}=this.projects.get(id)!;
-    return {role,write_epoch:writeEpoch,me:this.me,members:[...this.names.get(id)!].map(([id,name])=>({id,name}))};
+    const {role,writeEpoch,members}=this.projects.get(id)!;
+    return {role,write_epoch:writeEpoch,me:this.me,members:members.map(({id,name,role})=>({id,name,role}))};
   }
 
   private describe(project:Project):Project{return {...project,shared:this.sharedProject(project.id)};}
@@ -681,11 +682,13 @@ export class SharedView {
     if(mine.some(t=>t.state==='running'))actions.push('interrupt');
     if(mine.some(t=>waiting(t.state)))actions.push('cancel');
     if(role==='Owner'&&open.some(t=>t.author!==this.me&&t.state==='running'))actions.push('interrupt_other');
+    if(role!=='Viewer'&&open.some(t=>t.author!==this.me&&t.state==='running'))actions.push('takeover');
+    if(info.access?.creator===this.me&&!info.access.restrictedFork)actions.push('access');
     return {...view,source:'app',engine:open.at(-1)?.engine??thread.engine??null,runner_connected:this.connected,
       last_turn_input_id:view.last_user_message_id,
       queued:open.filter(t=>waiting(t.state)).map(t=>({id:String(t.seq),text:requestText(t.text),created_at:this.since(thread,t.at)})),
       shared:{failed:thread.failed,problem,actions,time_unknown:info.updated===null,
-        access:info.access&&{visibility:info.access.visibility,users:info.access.users,creator:info.access.creator},
+        access:info.access,
         requests:open.map(({seq,author,engine,model,effort,write,state})=>({seq,author,engine,model,effort,write,state}))}};
   }
 }

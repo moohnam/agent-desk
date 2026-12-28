@@ -75,7 +75,7 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
     return post(body,session!.token);
   };
   const runner=new PersonalRunner(db,call,model);
-  const allowed=new Set(['catalog','register','startProject','projects','state','createInvite','listRequests','decideRequest','invite','role','access','createThread','fork','source','files','browse','submit','cancel','confirm']);
+  const allowed=new Set(['catalog','register','startProject','projects','state','createInvite','listInvites','cancelInvite','listRequests','decideRequest','invite','role','access','createThread','fork','source','files','browse','submit','cancel','confirm']);
   // An earlier server ignores a model without saying so. Ask again until it knows them.
   let engineChoice=false;
   const canChoose=async()=>engineChoice||=(await call({action:'catalog'}))?.engineChoice===true;

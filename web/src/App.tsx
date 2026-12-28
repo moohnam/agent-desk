@@ -72,6 +72,7 @@ import { SEARCH, THREAD, columnTitle, firstPostBelow, isAllFilter, observeThread
 import { NARROW, PHONE, isNarrow, useMedia } from './media.ts';
 import { FIXED_NOTE, onDeckKey, type DeckKeyContext } from './deckKeys.ts';
 import { Chip } from './badges.tsx';
+import { SharedManage, type SharedManaging } from './SharedManage.tsx';
 import { SharedReplyBox } from './SharedReply.tsx';
 import { EXTERNAL_NOTE, FeedColumn, sameCtx, type ColumnActions, type ColumnCtx, type DeckColumn } from './FeedColumn.tsx';
 import { ThreadHead } from './ThreadHead.tsx';
@@ -2170,6 +2171,20 @@ export function App() {
         else setPermissionContext({taskId: threadTaskView.id, opening: crypto.randomUUID()});
       } : undefined;
   const canCode = !threadTaskView?.shared;
+  const [managing, setManaging] = useState<SharedManaging>();
+  const stopManaging = useCallback(() => setManaging(undefined), []);
+  /** The menu of a shared thread or project offers what this member may do there. */
+  const sharedActions = () => {
+    const task = menu?.colId === THREAD ? threadTaskView : undefined;
+    const project = task?.shared ? task.project_id : menu?.colId.startsWith('v:p:') ? menu.colId.slice(4) : undefined;
+    if (!project || !projectsById.get(project)?.shared) return undefined;
+    const item = (label: string, next: SharedManaging) => <button className="item" role="menuitem" onClick={() => { setMenu(null); setManaging(next); }}>{label}</button>;
+    return <>
+      {task?.shared?.actions.includes('access') && item('공개 범위 변경', { kind: 'access', task: task.id })}
+      {task?.shared?.access && item('포크', { kind: 'fork', task: task.id })}
+      {item('멤버 및 권한', { kind: 'members', project })}
+    </>;
+  };
   const toggleThreadCode = () => {
     setAttachmentImage(null);
     if (codeVisible) { closeFilePane(); return; }
@@ -2484,7 +2499,7 @@ export function App() {
       {menu && menuCol >= 0 && (
         <ColumnMenu trigger={menu.trigger} onRequestGrants={menu.colId===THREAD&&threadTaskView&&!threadTaskView.shared&&threadTaskView.kind!=='note'?()=>{
           setMenu(null);setGrantListTask(threadTaskView.id);
-        }:undefined} mobileThreadActions={phone && menu.colId === THREAD ? <>
+        }:undefined} sharedActions={sharedActions()} mobileThreadActions={phone && menu.colId === THREAD ? <>
           {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
           {canCode && <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>}
         </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
@@ -2509,6 +2524,8 @@ export function App() {
           onDelete={() => { if (menu.colId === THREAD) closeThread(); else deleteColumn(menu.colId); setMenu(null); }}
           remove={removable(menu.colId)} onRemoved={() => setMenu(null)} />
       )}
+      {managing && <SharedManage key={JSON.stringify(managing)} managing={managing} projects={hub.projects} tasks={hub.tasks} onClose={stopManaging}
+        onForked={id => { stopManaging(); setToast('포크를 만들었습니다.'); openWhenReady(id); }} />}
       {renamingProject && hub.projects.some(p => p.id === renamingProject) && <ProjectRenameDialog
         key={renamingProject} project={hub.projects.find(p => p.id === renamingProject)!}
         onClose={() => setRenamingProject(null)} onRenamed={hub.updateProject} onNotice={setToast} />}

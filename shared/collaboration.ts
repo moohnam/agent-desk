@@ -145,8 +145,8 @@ export interface SharedEventInfo extends ModelChoice {
   /** Written before the server kept times; `ts` is only a sort position. */
   time_unknown?:boolean;
 }
-/** `interrupt`, `cancel`: my requests only. `interrupt_other`: an owner, naming whose request it is. */
-export type SharedAction='interrupt'|'cancel'|'interrupt_other';
+/** `interrupt`, `cancel`: my requests only. `interrupt_other`: an owner, naming whose request it is. `takeover`: another's running request. `access`: who can read the thread. */
+export type SharedAction='interrupt'|'cancel'|'interrupt_other'|'takeover'|'access';
 /** What an approval card shows of an edit or command of mine on the shared server. */
 export interface SharedApprovalInput {
   /** Set for a command, whole. */
@@ -166,9 +166,11 @@ export interface SharedMessageInput extends ModelChoice {
   /** The choice beside the send button, and the `write_epoch` it was made in. */
   write?:boolean;
   write_epoch?:number;
+  /** Another's running request to stop and take over with this one. */
+  takeover?:number;
 }
 /** The first request of a new thread; every member can read it unless `visibility` says otherwise. */
-export interface SharedThreadInput extends SharedMessageInput {
+export interface SharedThreadInput extends Omit<SharedMessageInput,'takeover'> {
   project_id:string;
   visibility?:ThreadVisibility;
   users?:string[];
@@ -179,11 +181,11 @@ export interface SharedProjectInfo {
   /** A remembered choice to write is only good for the epoch it was made in. */
   write_epoch:number;
   me:string;
-  members:SharedPerson[];
+  members:ProjectMember[];
 }
 /** What a shared thread adds to a desk task; people are member IDs of its project. Pages offer only what `actions` lists. */
 export interface SharedTaskInfo {
-  access?:Pick<ThreadAccess,'visibility'|'users'|'creator'>;
+  access?:ThreadAccess;
   /** Requests running or waiting, in the order they run. */
   requests:Pick<SharedTurn,'seq'|'author'|'engine'|'model'|'effort'|'write'|'state'>[];
   actions:SharedAction[];

@@ -347,8 +347,8 @@ test('SSH agent → personal runner → browser → approved workspace edit', {t
   assert.equal(auth.ssh.peers().some(p=>p.fingerprint===guest.fingerprint),false);
   await page.bringToFront();
   await page.waitForFunction(()=>document.querySelector('[aria-modal=true]')?.innerText.includes('철수'),{timeout:10000});
-  await page.evaluate(()=>Array.from(document.querySelectorAll('[aria-modal=true] button')).find(el=>el.textContent==='Viewer로 승인').click());
-  await page.waitForFunction(()=>Array.from(document.querySelectorAll('.ws-members .ws-row')).some(el=>el.innerText.includes('철수')&&el.innerText.includes('Viewer')),{timeout:6000});
+  await page.evaluate(()=>Array.from(document.querySelectorAll('[aria-modal=true] button')).find(el=>el.textContent==='뷰어로 승인').click());
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll('.ws-members .ws-row')).some(el=>el.innerText.includes('철수')&&el.innerText.includes('뷰어')),{timeout:6000});
   const guestId=auth.ssh.peers().find(p=>p.fingerprint===guest.fingerprint).peerId;
   const quick=s.projects({id:owner,device:'test'}).find(item=>item.name==='quick');
   assert.equal(s.member(quick.id,guestId).role,'Viewer');

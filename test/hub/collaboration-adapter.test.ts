@@ -99,14 +99,14 @@ test('공유 스레드를 데스크의 작업과 글로 바꾼다',async t=>{
   assert.deepEqual(task.queued.map(q=>[q.id,q.text]),[[String(mine),'다음 일']]);
   assert.equal(f.project().role,'Editor');
   assert.deepEqual(task.shared!.requests.map(r=>[r.seq,r.author,r.write,r.state]),[[seq,'a',true,'running'],[mine,'b',true,'queued']]);
-  assert.deepEqual(task.shared!.access,{visibility:'project',users:[],creator:'a'});
+  assert.deepEqual(task.shared!.access,{visibility:'project',users:[],creator:'a',version:1,restrictedFork:false});
   const events=f.events();
   assert.deepEqual(events.map(e=>e.kind),['user','assistant','user','tool']);
   assert.deepEqual(events.map(e=>e.id),s.state(b,p,thread).entries.map(e=>e.id),'글 번호는 서버의 번호를 그대로 쓴다');
   assert.equal(events[0].payload.text,'고쳐줘');
   assert.equal(events[0].payload.shared.write,true);
   assert.equal(events[1].payload.shared.author,'a');
-  assert.deepEqual(f.project().members,[{id:'a',name:'민지'},{id:'b',name:'준호'}]);
+  assert.deepEqual(f.project().members,[{id:'a',name:'민지',role:'Owner'},{id:'b',name:'준호',role:'Editor'}]);
   assert.match(events[3].payload.input.diff,/바뀜/);
   assert.equal(events[3].payload.input.file_path,'src');
   assert.deepEqual({...f.get<object>('/feed/count')},{posts:3,tasks:1});
@@ -674,9 +674,34 @@ test('Owner는 누구의 요청인지 밝혀야 다른 멤버의 요청을 멈�
   s.change(a,p,b.id,'','Owner');
   const other=send(s,a,p,thread);s.claim(a,p,thread,0,other);
   await f.synced();
-  assert.deepEqual(f.task().shared!.actions,['interrupt_other']);
+  assert.deepEqual(f.task().shared!.actions,['interrupt_other','takeover']);
   await assert.rejects(f.act('POST',`/tasks/${thread}/interrupt`,{seq:other}),/민지 님의 요청/);
   assert.deepEqual(await f.act('POST',`/tasks/${thread}/interrupt`,{seq:other,author:'a'}),{ok:true,stopped:true});
+});
+
+test('다른 멤버의 실행은 Editor 이상만 번호를 밝혀 인수하고, 공개 범위는 만든 사람만 바꾼다',async t=>{
+  const f=fixture(t),{s,p,thread}=f;
+  const other=send(s,a,p,thread,'남은 일'),{lease}=s.claim(a,p,thread,0,other)!;
+  const take=(takeover:unknown,operation='takeover-1')=>f.act('POST',`/tasks/${thread}/messages`,{text:'이어서',engine:'claude',shown_write:false,takeover},operation);
+  await f.synced();
+  assert.deepEqual(f.task().shared!.actions,['takeover']);
+  for(const bad of ['1',0,1.5,null])await assert.rejects(take(bad),status(400));
+  s.change(a,p,b.id,'','Viewer');await f.synced();
+  assert.deepEqual(f.task().shared!.actions,[]);
+  await assert.rejects(take(other),status(409),'화면이 늦어도 서버가 막는다');
+  s.change(a,p,b.id,'','Editor');await f.synced();
+  await assert.rejects(take(other+1),status(409));
+  assert.equal(f.db.prepare('SELECT state FROM turns WHERE seq=?').get(other)!.state,'running');
+  const sent=await take(other);
+  // Its answer was lost: the same request comes back though the other already stops.
+  assert.deepEqual(await take(other),sent);
+  s.stopped(a,other,lease);
+  const claimed=s.claim(b,p,thread,0,Number(sent.seq))!;
+  assert.deepEqual([claimed.turn.write,claimed.inherited!.map(r=>r.text)],[false,['남은 일']]);
+  const mine=s.fork(b,p,'내 스레드',undefined,'private'),copy=s.fork(b,p,'포크',mine);
+  await f.synced();
+  assert.deepEqual(f.task(mine).shared!.actions,['access']);
+  assert.deepEqual([f.task(copy).shared!.actions,f.task(copy).shared!.access!.restrictedFork],[[],true]);
 });
 
 test('내 대기 요청만 취소하고, 시작한 요청은 취소 대신 중단하게 한다',async t=>{

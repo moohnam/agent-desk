@@ -1251,6 +1251,13 @@ textarea.input { resize: none; }
 .shared-options .select-control { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .shared-options .select-trigger { min-height: 28px; padding-block: 2px; font-size: 12px; }
 .shared-audience { display: flex; align-items: center; gap: 5px; margin-bottom: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.shared-takeover { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: 6px; font-size: 12px; }
+.shared-takeover > div { display: flex; justify-content: space-between; gap: 8px; }
+.shared-takeover ol { list-style: none; margin: 6px 0; padding: 0; max-height: 24vh; overflow: auto; }
+.shared-takeover li span, .shared-takeover > p { color: var(--muted); }
+.shared-takeover li p { margin: 2px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.shared-takeover > p { margin: 0; }
+.shared-takeover > p[role=alert] { color: var(--bad); margin-top: 4px; }
 .shared-audience svg { width: 13px; height: 13px; flex: none; }
 .shared-right { flex: none; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .shared-right.write { border-color: currentColor; color: var(--warn); }

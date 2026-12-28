@@ -390,7 +390,10 @@ test('좁은 창의 공유 스레드에는 코드뷰로 가는 메뉴가 없다'
     await page.waitForFunction(()=>document.querySelector('.thread .thread-details-toggle')&&!document.querySelector('.thread [aria-label="컬럼 메뉴"]'),{polling:100});
   };
   await open('공유 답변');
-  assert.equal(await page.$('.thread [aria-label="스레드 더보기"]'),null);
+  await page.click('.thread [aria-label="스레드 더보기"]');
+  await page.waitForFunction(()=>document.querySelector('.mobile-thread-menu')?.innerText.includes('멤버 및 권한'),{polling:100});
+  assert.equal(await page.$eval('.mobile-thread-menu',e=>e.innerText.includes('코드뷰')),false);
+  await page.keyboard.press('Escape');
   await shot(page,'narrow-thread');
   await open('로컬 질문');
   await page.click('.thread [aria-label="스레드 더보기"]');

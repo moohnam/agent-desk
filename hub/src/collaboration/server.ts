@@ -48,6 +48,8 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
       case 'sync':return s.sync(a,b.tag);
       case 'thread':return s.thread(a,p,b.thread,b.after);
       case 'createInvite':owner();return invites.create(p);
+      case 'listInvites':owner();return invites.links(p);
+      case 'cancelInvite':owner();invites.cancel(p,b.id);return;
       case 'listRequests':owner();return invites.list(p);
       case 'decideRequest':return invites.decide(a,p,b.id,b.role,owner);
       case 'invite':{
@@ -70,7 +72,7 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
       case 'createThread':
         if(!b.visibility||!Array.isArray(b.users))throw new HttpError(400,'공개 범위를 선택하세요');
         return s.fork(a,p,b.title,undefined,b.visibility,b.users,b.key);
-      case 'fork':return s.fork(a,p,b.title,b.parent);
+      case 'fork':return s.fork(a,p,b.title,b.parent,undefined,undefined,b.key);
       case 'source':return s.file(a,p,b.path);
       case 'browse':return s.browse(a,p,b.folder,b.after);
       case 'files':return s.list(a,p);

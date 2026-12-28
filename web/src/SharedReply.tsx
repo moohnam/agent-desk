@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { Users } from 'lucide-react';
+import { inheritedRequests, type InheritedRequest, type ProjectState } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
 import { editorFocused, ReplyComposer, subscribeEditorFocus } from './Compose.tsx';
+import { linkRequest } from './collaborationLinks.ts';
 import type { DeskInput } from './EditorInput.tsx';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
 import { useEnterSends } from './booleanSetting.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
-import { setSharedChoice, useSharedChoice } from './sharedChoice.ts';
+import { getSharedChoice, setSharedChoice, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
 import { SharedOptions, SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
-import { isWaiting, myRunning, sharedPlan } from './sharedPlan.ts';
+import { isWaiting, myRunning, sharedPlan, type SharedChoice } from './sharedPlan.ts';
 import { memberName, sharedProblem, stopMine, useSharedProject, visibilityLabel } from './sharedProjects.ts';
 import { useSharedSend } from './sharedSend.ts';
 import type { TaskView } from './types.ts';
@@ -27,6 +29,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const offline = source && sharedProblem(source);
   const known = useSharedEngines(splitId(task.id)[0]);
   const choice = useSharedChoice(task.id);
+  const [takeover, setTakeover] = useState<{ seq: number; requests: InheritedRequest[]; choice: SharedChoice }>(), preparing = useRef(0);
   const draftKey = `reply:${task.id}`;
   const [text, setText] = useState(() => getDraft<{ text: string }>(draftKey)?.text ?? '');
   const revision = useRef(0);
@@ -39,17 +42,23 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const enterSends = useEnterSends();
   if (!project) return <div className="reply-box external-note" role="status">공유 프로젝트의 권한을 확인하고 있습니다…</div>;
 
-  const plan = sharedPlan(text, choice, project, known), content = !!text.trim();
+  const target = takeover && shared.requests.find(r => r.seq === takeover.seq && r.state === 'running');
+  // Judged again by the server; a request whose answer was lost may have stopped the other already.
+  const lost = takeover && (project.role === 'Viewer' ? '뷰어는 작업을 인수할 수 없습니다. 인수를 취소하세요.'
+    : !target && !sender.refused ? '인수할 실행이 이미 끝났습니다. 인수를 취소하세요.' : undefined);
+  const plan = sharedPlan(text, takeover?.choice ?? choice, project, known), content = !!text.trim();
   const mine = myRunning(shared, project.me);
   const listed = shared.requests.filter(r => isWaiting(r) || r.author !== project.me);
   const waitingText = new Map((task.queued ?? []).map(q => [splitId(q.id)[1], q.text]));
-  const ready = !offline && !plan.problem && content;
+  const ready = !offline && !lost && !plan.problem && content;
   const submit = async () => {
     if (!ready || sender.busy) return;
     const unchanged = revision.current, submitted = getDraft(draftKey);
     onSend?.();
-    const receipt = await sender.send(text, id => api.sendShared(task.id, plan.body, id));
+    const receipt = await sender.send(takeover ? { text, takeover: takeover.seq } : text,
+      id => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }) }, id));
     if (!receipt) return;
+    if (takeover && sender.mounted.current) setTakeover(undefined);
     setSharedChoice(task.id, { last: { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) } });
     // What was typed while it went out stays.
     if (revision.current === unchanged && (sender.mounted.current || getDraft(draftKey) === submitted)) {
@@ -59,6 +68,17 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (receipt.notice) onNotice(receipt.notice);
   };
   const fail = (error: unknown) => onNotice(error instanceof Error ? error.message : String(error));
+  // Read when asked: what was requested before is confirmed before it is taken over.
+  const prepare = (seq: number) => {
+    const [server, thread] = splitId(task.id), asked = ++preparing.current;
+    void linkRequest<ProjectState>(server, { action: 'state', project: splitId(task.project_id)[1], thread, after: Number.MAX_SAFE_INTEGER }).then(state => {
+      if (asked !== preparing.current || !sender.mounted.current) return;
+      const requests = inheritedRequests(seq, wanted => state.turns.find(t => t.seq === wanted));
+      // Always starts without writing, and what is chosen for it is not remembered.
+      sender.edited(); setTakeover({ seq, requests, choice: { ...getSharedChoice(task.id), write_epoch: undefined } });
+      inputRef.current?.focus();
+    }).catch(e => { if (asked === preparing.current && sender.mounted.current) fail(e); });
+  };
   const stopOther = (r: typeof listed[number]) => {
     const who = memberName(project, r.author);
     if (confirm(`${who === '이전 멤버' ? who : who + ' 님'}의 #${r.seq} 요청을 중단할까요?`))
@@ -74,18 +94,26 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
           <span className="t" title={waitingText.get(String(r.seq))}>{name}{waitingText.has(String(r.seq)) && ` · ${waitingText.get(String(r.seq))}`}</span>
           <span className="q-acts">
             {own && isWaiting(r) && shared.actions.includes('cancel') && <button className="link" onClick={() => void api.cancelQueued(task.id, String(r.seq)).catch(fail)}>취소</button>}
+            {!own && r.state === 'running' && takeover?.seq !== r.seq && shared.actions.includes('takeover') && <button className="link" disabled={sender.busy || !!offline} onClick={() => prepare(r.seq)}>인수…</button>}
             {!own && r.state !== 'stopping' && shared.actions.includes('interrupt_other') && <button className="link" onClick={() => stopOther(r)}>중단…</button>}
           </span>
         </li>;
       })}
     </ol>}
+    {takeover && <section className="shared-takeover" aria-label="작업 인수">
+      <div><b>#{takeover.seq} 요청을 중단하고 이어받습니다</b>
+        <button type="button" className="link" disabled={sender.busy} onClick={() => { sender.edited(); setTakeover(undefined); }}>인수 취소</button></div>
+      <ol>{takeover.requests.map(r => <li key={r.seq}><span>#{r.seq} {memberName(project, r.author)}</span><p>{r.text}</p></li>)}</ol>
+      <p>위의 남은 작업과 아래에 쓰는 새 요청을 내 계정과 권한으로 함께 처리합니다. 읽기 전용으로 시작하며, 여기서 고른 설정은 이 요청에만 적용합니다.</p>
+      {lost && <p role="alert">{lost}</p>}
+    </section>}
     <div className="shared-audience"><Users aria-hidden="true" /><span title="보내는 글과 결과를 볼 수 있는 사람">{source?.name} · {task.project_name} · {visibilityLabel(shared.access)}에 공개</span></div>
-    <SharedOptions choice={choice} project={project} plan={plan} engines={known.engines} disabled={sender.busy}
-      onChange={change => setSharedChoice(task.id, change)} />
+    <SharedOptions choice={takeover?.choice ?? choice} project={project} plan={plan} engines={known.engines} disabled={sender.busy}
+      onChange={change => takeover ? setTakeover({ ...takeover, choice: { ...takeover.choice, ...change } }) : setSharedChoice(task.id, change)} />
     <ReplyComposer inlineReply shared value={text} onChange={edit} onSubmit={() => void submit()} onEscape={onEscape} inputRef={inputRef} onBeforeResize={onBeforeResize}
       projects={[]} tasks={[]} placeholder="" attachments={<SharedRight plan={plan} />}
       submitHint={mine && stopShortcutActive && !editing ? `${sendKey} · 중단 s` : sendKey}
-      submitLabel={shared.requests.length && content ? '대기' : '전송'} submitDisabled={!ready || sender.busy} onSendClick={() => void submit()}
+      submitLabel={takeover ? '중단하고 인수' : shared.requests.length && content ? '대기' : '전송'} submitDisabled={!ready || sender.busy} onSendClick={() => void submit()}
       stopTitle="내 요청 중단 (s)" onStop={mine ? () => void stopMine(task).then(onNotice, fail) : undefined}>
       {offline && <div className="reply-note warn" role="status">{offline}. 연결되면 보낼 수 있습니다.</div>}
       {content && plan.problem && <div className="reply-note warn" role="alert">{plan.problem}</div>}

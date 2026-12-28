@@ -9,14 +9,14 @@ import {stalledMinutes} from '../../web/src/format.ts';
 import type {Post,TaskView} from '../../web/src/types.ts';
 
 test('이름은 지금 멤버 목록에서 찾고, 떠난 사람은 이전 멤버로 보인다',()=>{
-  const project={role:'Editor' as const,write_epoch:1,me:'b',members:[{id:'a',name:'민지'},{id:'b',name:'준호'}]};
+  const project={role:'Editor' as const,write_epoch:1,me:'b',members:[{id:'a',name:'민지',role:'Owner' as const},{id:'b',name:'준호',role:'Editor' as const}]};
   assert.deepEqual(['a','b','c'].map(id=>memberName(project,id)),['민지','나','이전 멤버']);
 });
 
 test('공개 범위와 서버 상태를 알린다',()=>{
-  assert.equal(visibilityLabel({visibility:'project',users:[],creator:'a'}),'프로젝트 전체');
-  assert.equal(visibilityLabel({visibility:'private',users:[],creator:'a'}),'나만 보기');
-  assert.equal(visibilityLabel({visibility:'selected',users:['a','b'],creator:'a'}),'지정 멤버 2명');
+  assert.equal(visibilityLabel({visibility:'project',users:[]}),'프로젝트 전체');
+  assert.equal(visibilityLabel({visibility:'private',users:[]}),'나만 보기');
+  assert.equal(visibilityLabel({visibility:'selected',users:['a','b']}),'지정 멤버 2명');
   const problem=(state:string,connected:boolean,checked_at:string|null=null)=>sharedProblem({shared:{state,connected,checked_at} as never});
   assert.equal(problem('ready',true),undefined);
   assert.equal(problem('loading',true),'공유 서버 준비 중');

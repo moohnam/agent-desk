@@ -4,13 +4,13 @@ import {useEnterSends} from './booleanSetting.ts';
 import {useReadingClass} from './reading.ts';
 import {Markdown} from './Markdown.tsx';
 import {CopyButton} from './CopyButton.tsx';
-import {ProjectInvitations} from './SharedInvitation.tsx';
+import {Members,ThreadAccessDialog,type Act} from './SharedManage.tsx';
+import {visibilityLabel} from './sharedProjects.ts';
 import {ThreadFrame,ThreadFeed,ThreadHeader} from './ThreadLayout.tsx';
 import {useLinks,linkRequest,type SharedTarget} from './collaborationLinks.ts';
 import {useEffect,useRef,useState} from 'react';
-import {Modal} from './Modal.tsx';
 import {Select} from './Select.tsx';
-import {inheritedRequests,writeRequested,type ProjectState,type ThreadAccess,type ThreadVisibility,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
+import {inheritedRequests,writeRequested,type ProjectState,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
 import './styles.css';
 import './collaboration.css';
 
@@ -29,75 +29,7 @@ type Call=ReturnType<typeof connect>;
 const states:Record<RunState,string>={running:'진행 중',queued:'대기',stopping:'종료 확인 중',confirm:'다시 확인',cancelled:'취소',done:'완료',failed:'실패'};
 type State=ProjectState & {approvals:{id:string;seq:number;proposal:unknown}[];problems?:{seq:number;text:string}[]};
 type FileView={path:string;text:string;revision:string};
-type Action=(name:string,args:Record<string,unknown>,then?:(result:any)=>void)=>void;
-
-const scopes={project:'프로젝트 전체',selected:'지정 멤버',private:'나만 보기'} as const;
-
-function ThreadAccessDialog({state,access,busy,error,close,save}:{
-  state:State;access?:ThreadAccess;busy:boolean;error:string;close:()=>void;
-  save:(visibility:ThreadVisibility,users:string[],title:string)=>void;
-}){
-  const [title,setTitle]=useState('');
-  const [visibility,setVisibility]=useState<ThreadVisibility>(access?.visibility??'project');
-  const [users,setUsers]=useState(access?.users??[]);
-  const creator=access?.creator??state.me;
-  const editable=creator===state.me&&!access?.restrictedFork;
-  const candidates=state.members.filter(m=>m.id!==creator);
-  const selected=visibility==='selected'?users.filter(id=>candidates.some(m=>m.id===id)):[];
-  const invalid=(!access&&!title.trim())||(visibility==='selected'&&!selected.length);
-  const form=<>
-    <form className="form ws-members" onSubmit={e=>{
-      e.preventDefault();
-      if(editable&&!busy&&!invalid)save(visibility,selected,title.trim());
-    }}>
-      {!access&&<label className="field">스레드 이름<input className="input" aria-label="스레드 이름" required disabled={busy} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
-      {access&&<p>작성자 · {state.members.find(m=>m.id===creator)?.name??'이전 멤버'}</p>}
-      {access?.restrictedFork?<p>원본 스레드의 공개 범위가 제한되어 있어 변경할 수 없습니다.</p>:
-        !editable&&<p>작성자만 공개 범위를 변경할 수 있습니다.</p>}
-      <div className="ws-row" role="radiogroup" aria-label="공개 범위">
-        {(['project','selected','private'] as const).map(scope=><label key={scope}>
-          <input type="radio" name="visibility" value={scope} checked={scope===visibility} disabled={!editable||busy} onChange={()=>setVisibility(scope)}/> {scopes[scope]}
-        </label>)}
-      </div>
-      {visibility==='selected'&&<>
-        <p>작성자와 선택한 멤버만 볼 수 있습니다.</p>
-        {candidates.map(m=><label key={m.id}>
-          <input type="checkbox" aria-label={m.name} disabled={!editable||busy} checked={users.includes(m.id)}
-            onChange={e=>setUsers(e.target.checked?[...users,m.id]:users.filter(id=>id!==m.id))}/> {m.name} · {m.role}
-        </label>)}
-        {!candidates.length&&<p>선택할 다른 멤버가 없습니다.</p>}
-      </>}
-      <p className="muted small">공개 범위는 스레드의 제목과 대화에 적용됩니다. 프로젝트 권한은 그대로 유지되며 공유 파일과 변경 내용은 프로젝트 멤버가 볼 수 있습니다.</p>
-      {error&&<p role="alert">{error}</p>}
-      {editable&&<button className="btn primary" disabled={busy||invalid}>{access?'저장':'만들기'}</button>}
-      <button type="button" className="btn" disabled={busy} onClick={close}>닫기</button>
-    </form>
-  </>;
-  return access?<Modal title="스레드 공개 범위" onClose={close}>{form}</Modal>:<section aria-label="새 스레드">{form}</section>;
-}
-
-function Members({state,act,close,error,link,busy}:{link?:SharedTarget["link"];busy:boolean;error:string;state:State;act:Action;close:()=>void}){
-  const owner=state.members.some(m=>m.id===state.me&&m.role==='Owner');
-  const [name,setName]=useState(''),[key,setKey]=useState(''),[role,setRole]=useState('Viewer');
-  return <Modal title={state.name+' · 멤버 및 권한'} onClose={close} wide>
-    <div className="ws-members">{error&&<div role="alert">{error}</div>}
-      <p>기본은 읽기 전용입니다. Owner와 Editor만 문장 맨 앞에 <code>#write</code>를 붙여 한 요청의 편집과 명령을 허용할 수 있습니다.</p>
-      {state.members.map(m=><div className="ws-row" key={m.id}><b>{m.name}{m.id===state.me?' (나)':''}</b><small>{m.role}</small>
-        {owner&&m.id!==state.me&&<>{[m.role==='Editor'?'Viewer':'Editor','Owner',null].map(r=>
-          <button className="btn" key={r??'remove'} onClick={()=>{
-            if(confirm(m.name+' 님의 권한을 '+(r??'회수')+' 상태로 변경할까요?'))act('role',{user:m.id,role:r});
-          }}>{r==='Owner'?'소유권 이전':r??'접근 회수'}</button>)}</>}</div>)}
-      {owner&&<>
-        <ProjectInvitations state={state} link={link} act={act} busy={busy}/>
-        <h3>SSH 공개키로 초대</h3>
-        <div className="ws-row"><input className="input" placeholder="이름" value={name} onChange={e=>setName(e.target.value)}/>
-        <Select className="input" aria-label="초대 역할" value={role} onChange={e=>setRole(e.target.value)}><option>Viewer</option><option>Editor</option></Select></div>
-        <textarea className="input" placeholder="SSH 공개키 한 줄" value={key} onChange={e=>setKey(e.target.value)}/>
-        <button className="btn primary" disabled={!name||!key} onClick={()=>act('invite',{name,key,role},()=>{setName('');setKey('');})}>초대</button>
-      </>}
-    </div>
-  </Modal>;
-}
+type Action=Act;
 
 function ProjectFiles({project,call,open,revision}:{project:string;call:Call;open:(path:string)=>void;revision:number}){
   const [folder,setFolder]=useState('');
@@ -239,7 +171,7 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
         <button className="btn primary" disabled={busy||!title.trim()}>만들기</button>
       </form>}
     {((dialog==='create'&&state.canSetThreadAccess)||(dialog==='access'&&access))&&<ThreadAccessDialog key={dialog==='create'?'create':JSON.stringify(access)}
-      state={state} access={dialog==='access'?access:undefined} busy={busy} error={error}
+      me={state.me} members={state.members} access={dialog==='access'?access:undefined} busy={busy} error={error}
       close={()=>{if(!busy)setDialog(undefined);}}
       save={(visibility,users,title)=>{
         if(dialog==='create'){
@@ -255,7 +187,7 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
       <ThreadHeader meta={<><span>실행 · 내 허브</span><span>{me.name} · {me.role}</span></>}><h2>{current.title}</h2>
         <button className="btn" onClick={()=>{setError('');setMembers(true);}}>멤버 및 권한</button>
         {access&&<button className="btn" title="스레드 공개 범위" disabled={busy} onClick={()=>{setError('');setDialog('access');}}>
-          {access.visibility==='selected'?'지정 멤버 '+access.users.length+'명':scopes[access.visibility]}
+          {visibilityLabel(access)}
         </button>}
       </ThreadHeader>
       <ThreadFeed ref={feed} onScroll={e=>{const f=e.currentTarget;follow.current=f.scrollHeight-f.scrollTop-f.clientHeight<32;}}>

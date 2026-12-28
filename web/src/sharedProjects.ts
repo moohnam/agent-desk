@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { SharedProjectInfo, SharedTaskInfo } from '../../shared/collaboration.ts';
+import type { SharedProjectInfo, ThreadAccess } from '../../shared/collaboration.ts';
 import type { Source } from './federation.ts';
 import { api } from './api.ts';
 import { isWaiting, myRunning } from './sharedPlan.ts';
@@ -41,7 +41,7 @@ export const SHARED_LINKS = { kind: 'external' } as const;
 export const ROLE_LABEL = { Owner: '소유자', Editor: '편집자', Viewer: '뷰어' } as const;
 
 /** Who can open a shared thread. */
-export function visibilityLabel(access: SharedTaskInfo['access']) {
+export function visibilityLabel(access: Pick<ThreadAccess, 'visibility' | 'users'> | undefined) {
   if (!access) return '공개 범위 확인 중';
   return access.visibility === 'project' ? '프로젝트 전체' : access.visibility === 'private' ? '나만 보기' : `지정 멤버 ${access.users.length}명`;
 }

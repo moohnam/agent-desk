@@ -1,31 +1,36 @@
 import {useEffect,useState} from 'react';
-import type {CollaborationLink,ProjectState} from '../../shared/collaboration.ts';
+import type {CollaborationLink} from '../../shared/collaboration.ts';
 import {connectInvitation,invitationPrefix,linkRequest,linksChanged,openShared,parseInvitation,sharedInvitationUrl,type Invitation} from './collaborationLinks.ts';
 import {workspaceCall} from './Workspaces.tsx';
 import {CopyButton} from './CopyButton.tsx';
 import {Modal} from './Modal.tsx';
 import {Select} from './Select.tsx';
+import {ROLE_LABEL} from './sharedProjects.ts';
 
 type RequestEntry={id:string;name:string;fingerprint:string;at:number};
 type Act=(action:string,args:Record<string,unknown>,then?:(response:any)=>void)=>void;
 
-export function ProjectInvitations({state,link,act,busy}:{
-  state:ProjectState;link?:CollaborationLink;act:Act;busy:boolean;
+type Invite={id:string;expires:number};
+export function ProjectInvitations({project,link,act,busy}:{
+  project:string;link?:Pick<CollaborationLink,'id'|'workspace'|'port'>;act:Act;busy:boolean;
 }){
-  const [invite,setInvite]=useState<{url:string;expires:number}>();
+  const [invite,setInvite]=useState<Invite&{url:string}>();
+  /** Undefined until read; false when the server is too old to list and cancel them. */
+  const [invites,setInvites]=useState<Invite[]|false>();
   const [requests,setRequests]=useState<RequestEntry[]>([]);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const [revision,reload]=useState(0);
-  const id=link?.id,project=state.id;
+  const id=link?.id;
   useEffect(()=>{
     if(!id)return;
     let live=true;
     let timer:ReturnType<typeof setTimeout>;
     async function load(){
       try{
-        const rows=await linkRequest<RequestEntry[]>(id,{action:'listRequests',project});
-        if(live){setRequests(rows);setError('');}
+        const [rows,links]=await Promise.all([linkRequest<RequestEntry[]>(id,{action:'listRequests',project}),
+          linkRequest<Invite[]>(id,{action:'listInvites',project}).catch(e=>{if(e.status===404)return false as const;throw e;})]);
+        if(live){setRequests(rows);setInvites(links);setError('');}
       }catch(e){if(live)setError((e as Error).message);}
       if(live)timer=setTimeout(load,5000);
     }
@@ -35,11 +40,11 @@ export function ProjectInvitations({state,link,act,busy}:{
   if(!link)return null;
   return <>
     <h3>초대 링크</h3>
-    <p className="small muted">링크와 함께 SSH 접속 주소를 따로 알려 주세요. 오너가 승인해야 프로젝트에 참여할 수 있습니다.</p>
-    <button className="btn" disabled={busy} onClick={()=>act('createInvite',{},({token,expires})=>{
+    <p className="small muted">링크와 함께 SSH 접속 주소를 따로 알려 주세요. 소유자가 승인해야 프로젝트에 참여할 수 있습니다.</p>
+    <button className="btn" disabled={busy} onClick={()=>act('createInvite',{},({id,token,expires})=>{
       try{
         const url=sharedInvitationUrl({workspace:link.workspace,project,port:link.port,token});
-        setInvite({url,expires});setNotice('');
+        setInvite({id,url,expires});setNotice('');reload(v=>v+1);
       }catch(e){setNotice((e as Error).message);}
     })}>{invite?'새 초대 링크 만들기':'초대 링크 만들기'}</button>
     {invite&&<>
@@ -47,9 +52,17 @@ export function ProjectInvitations({state,link,act,busy}:{
         <input className="input" aria-label="초대 링크" readOnly onFocus={e=>e.target.select()} value={invite.url}/>
         <CopyButton text={invite.url} label="초대 링크 복사" onNotice={setNotice}/>
       </div>
-      <small>{new Date(invite.expires).toLocaleString()} 만료</small>
+      <small>{new Date(invite.expires).toLocaleString()} 만료 · 이 창을 닫으면 링크를 다시 볼 수 없습니다.</small>
     </>}
     {notice&&<p role="status">{notice}</p>}
+    {invites===false&&<p className="small muted">만든 링크의 목록과 취소는 공유 서버를 업데이트하면 쓸 수 있습니다.</p>}
+    {!!invites&&invites.map(row=><div className="ws-row" key={row.id}>
+      <span>{row.id===invite?.id?'방금 만든 링크':'사용할 수 있는 링크'} · {new Date(row.expires).toLocaleString()} 만료</span>
+      <button className="btn" disabled={busy} onClick={()=>{
+        if(confirm('이 초대 링크를 취소할까요? 이 링크로는 더 신청할 수 없습니다. 이미 받은 참여 요청은 아래에 남습니다.'))
+          act('cancelInvite',{id:row.id},()=>{if(row.id===invite?.id)setInvite(undefined);reload(v=>v+1);});
+      }}>초대 취소</button>
+    </div>)}
     <h3>참여 요청 · {requests.length}</h3>
     {error&&<p role="alert">{error}</p>}
     {requests.length>0&&<p className="small muted">신청자에게 SSH 키 지문을 확인한 뒤 승인하세요.</p>}
@@ -59,7 +72,7 @@ export function ProjectInvitations({state,link,act,busy}:{
       <div className="ws-row">
         {(['Viewer','Editor',null] as const).map(role=><button className="btn" key={role??'deny'} disabled={busy}
           onClick={()=>act('decideRequest',{id:row.id,role},()=>reload(v=>v+1))}>
-          {role?role+'로 승인':'거절'}
+          {role?ROLE_LABEL[role]+'로 승인':'거절'}
         </button>)}
       </div>
     </div>)}

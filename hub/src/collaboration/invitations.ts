@@ -32,7 +32,15 @@ export class Invitations {
     const token=nonce(),expires=Date.now()+7*86400000;
     this.service.db.prepare('DELETE FROM project_invites WHERE expires<=?').run(Date.now());
     this.service.db.prepare('INSERT INTO project_invites VALUES(?,?,?)').run(digest(token),project,expires);
-    return {token,expires};
+    return {id:digest(token),token,expires};
+  }
+  /** The links that still work. Their tokens are not kept, so a link cannot be shown again. */
+  links(project:string){
+    return this.service.db.prepare('SELECT hash AS id,expires FROM project_invites WHERE project=? AND expires>? ORDER BY expires DESC').all(project,Date.now());
+  }
+  /** Ends a link at once. Requests already made with it stay for the owner to decide. */
+  cancel(project:string,id:string){
+    this.service.db.prepare('DELETE FROM project_invites WHERE project=? AND hash=?').run(project,field(id));
   }
   private check(project:string,token:string){
     if(!this.service.db.prepare('SELECT 1 FROM project_invites WHERE hash=? AND project=? AND expires>?')

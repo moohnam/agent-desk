@@ -96,7 +96,7 @@ test('이 컴퓨터의 화면만 공유 요청을 중단할 수 있다',{timeout
     assert.equal((await f.http(path,{method:'POST',body:{seq},headers})).status,403);
   assert.equal(state(),'running');
   const [task]=(await f.http(f.base+'/state')).json.tasks;
-  assert.deepEqual([task.shared.actions,task.queued],[['interrupt'],[]]);
+  assert.deepEqual([task.shared.actions,task.queued],[['interrupt','access'],[]]);
   const reply=await f.http(path,{method:'POST',body:{seq}});
   assert.deepEqual([reply.status,reply.json],[200,{ok:true,stopped:true}]);
   assert.equal(state(),'stopping');

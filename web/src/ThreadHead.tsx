@@ -171,7 +171,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onCloseMe
           {detailsOpen && task && <span className="detail-status"><StatusBadge task={task} now={now} />{draft && <DraftBadge />}</span>}
           {workdir && <span className="workdir"><code dir="ltr">{workdir}</code></span>}
           {shared && <>
-            <span>{visibilityLabel(shared.access)}</span>
+            <span>{visibilityLabel(shared.access)}{shared.access?.visibility === 'selected' && ` (${shared.access.users.map(id => memberName(project?.shared, id)).join(', ')})`}{shared.access?.restrictedFork && ' · 원본의 공개 제한을 따름'}</span>
             {project?.shared && <span>내 역할 {ROLE_LABEL[project.shared.role]}</span>}
             {shared.access && <span>작성자 {memberName(project?.shared, shared.access.creator)}</span>}
             {server && <span>공유 서버 {server.name}{serverProblem ? ` · ${serverProblem}` : ' · 연결됨'}</span>}
@@ -251,10 +251,9 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onCloseMe
             aria-label={phone ? "컴팩션" : "컨텍스트 재구성"} onClick={onHandoff}><ListRestart /></button>
         )}
         </div>
-        {/* On a narrow page this menu holds only what shared threads do not have. */}
-        {!(phone && shared) && <button className="icon-btn phone-thread-action" title={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-label={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-haspopup="menu" aria-expanded={menuOpen}
+        <button className="icon-btn phone-thread-action" title={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-label={phone ? "스레드 더보기" : "컬럼 메뉴"} aria-haspopup="menu" aria-expanded={menuOpen}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
-          onClick={event => onMenu(event.currentTarget)}><Ellipsis /></button>}
+          onClick={event => onMenu(event.currentTarget)}><Ellipsis /></button>
     </ThreadHeader>
   );
 }
