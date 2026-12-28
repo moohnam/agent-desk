@@ -688,6 +688,43 @@ test('a queued remote follow-up does not become uncertain on an unrelated runner
 });
 
 
+test('a remote asker goes on past its waiting send card, which is then sent once', async () => {
+  const t=setup();
+  try {
+    t.exchange();
+    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex start`);
+    const start=t.exchange().commands[0].value;
+    assert.ok(start.type==='start');
+    t.exchange();
+    const project=t.hub.createProject('local',t.dir);
+    const {signRequest,toolFields}=await import('../../hub/src/request-proof.ts');
+    const [first,second]=['하나','둘'].map(question=>{
+      const args={session_id:'engine-1',to:t.hub.createTask(project.id,question,'test','default','codex').id,question};
+      return t.hub.requests.request({sessionId:args.session_id,to:args.to,text:question,
+        resumeProof:signRequest(start.requestCredential,toolFields('desk_request',args))});
+    });
+    t.finish();t.exchange();
+    t.hub.sendMessage(task.id,'기다리지 않을 글');
+    t.exchange();t.exchange();
+    assert.deepEqual(t.sent,['기다리지 않을 글']);
+    t.hub.resolveApproval(first.approval_id!,false);
+    t.finish();t.exchange();
+    await new Promise(resolve=>setImmediate(resolve));
+    t.exchange();t.exchange();
+    assert.equal(t.hub.requests.resumeState(first.id),'received');
+    assert.equal(t.sent.length,2);
+    t.finish();t.exchange();
+    assert.equal(t.store.getTask(task.id)?.status,'waiting');
+    assert.equal(t.store.getApproval(second.approval_id!)?.status,'pending');
+    const to=second.to_session_id,sends=()=>t.localSent.filter(c=>(c.type==='send'||c.type==='start')&&c.sessionId===to).length,before=sends();
+    t.hub.resolveApproval(second.approval_id!,true);
+    t.exchange();
+    assert.equal(t.store.getTask(task.id)?.status,'done');
+    assert.ok(['running','queued'].includes(t.store.getRequest(second.id)!.status));
+    assert.ok(sends()-before<=1);
+  } finally {t.cleanup();}
+});
+
 test('approval receipt uses the legacy event envelope and cannot block later remote output',()=>{
  const t=setup();
  try {
