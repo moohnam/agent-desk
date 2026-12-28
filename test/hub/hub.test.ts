@@ -779,6 +779,8 @@ test('a session that closed idle while the hub was away ends as usual once its r
   const request = t.hub.requests.request({ to: target.taskId, text: '질문', fromTaskId: asker.taskId });
   t.hub.resolveApproval(request.approval_id!, true);
   assert.equal(t.hub.store.getRequest(request.id)?.status, 'queued', 'nor is a question handed to it');
+  for (const { taskId } of [t, target]) assert.throws(() => t.hub.sendQueuedNow(taskId, t.hub.store.queued({ taskId })[0].id), /닫는 중/);
+  assert.equal(t.hub.store.getRequest(request.id)?.status, 'queued', 'nor by sending it now');
   assert.equal(starts(), 1, 'nothing starts before the old session is reported closed');
   t.runner.say({ type: 'event', sessionId: t.sessionId, event: { kind: 'assistant', text: '마지막 글' } });
   t.runner.say({ type: 'busy', sessionId: t.sessionId, busy: false });

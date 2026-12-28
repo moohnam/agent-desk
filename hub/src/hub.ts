@@ -1296,6 +1296,7 @@ export class Hub extends DeskCore {
     if (this.approvalBlocks(q.session_id)) throw new HttpError(409,'먼저 대기 중인 승인·질문에 답해 주세요. 메시지는 대기열에 보관됩니다');
     this.requireRunner(q.session_id);
     this.requireSkillSnapshotRunner(q.skill_snapshot, q.session_id);
+    if (this.closing.has(q.session_id)) throw new HttpError(409, '이전 세션을 닫는 중입니다. 잠시 후 다시 시도해 주세요. 메시지는 대기열에 보관됩니다');
     if (!this.remotes.ready(q.session_id)) throw new HttpError(409, '러너 재연결 후 즉시 전달할 수 있습니다. 메시지는 대기열에 보관됩니다');
     if (this.requests.awaitsContinuation(q.session_id))
       throw new HttpError(409, '백그라운드 조사 결과를 받는 중입니다. 메시지는 대기열에 보관됩니다');
@@ -1528,7 +1529,7 @@ export class Hub extends DeskCore {
 
   interrupt(taskId: string) {
     const session = this.store.latestSession(taskId);
-    if (session && !this.runner.has(session.id) && this.endWaits(session)) return;
+    if (session && !this.runner.has(session.id) && this.endWaits(session, '중단해서')) return;
     if (!session || !this.runner.has(session.id)) throw new HttpError(409, 'no live session');
     // Stopping means stopping: what was waiting to run next does not start either.
     this.requests.cancelResumes(session.id);
@@ -1538,22 +1539,26 @@ export class Hub extends DeskCore {
   }
 
   /** Stopping or closing what no longer runs ends what is left of it: results to go on with, and cards still to answer. */
-  private endWaits(session: Session): boolean {
+  private endWaits(session: Session, why: string): boolean {
     return this.atomic(() => {
       const cards = !this.remotes.ready(session.id) || this.closing.has(session.id) ? []
         : this.store.pendingApprovals().filter(a => a.session_id === session.id && this.store.sendCard(a));
       for (const card of cards) this.assertApprovalReply(card, false);
       const cancelled = this.requests.cancelResumes(session.id);
+      if (!cancelled && !cards.length) return false;
+      // As for a live session, and before the cards: settling them lets what waited behind them start.
+      this.cancelScheduledReplies(session, why);
+      this.dropQueue(session.id, session.task_id, why);
       for (const card of cards) this.requests.settleRequest(this.store.openRequests().find(r => r.approval_id === card.id)!, 'failed',
         '묻는 작업을 중단하거나 닫아서 이 문의를 보내지 않았습니다.', true);
-      return cancelled || !!cards.length;
+      return true;
     });
   }
 
   /** Ends the task's live session to free its process; the history stays and the next reply resumes it. */
   closeSession(taskId: string) {
     const session = this.store.latestSession(taskId);
-    if (session?.source === 'app' && !this.runner.has(session.id) && this.endWaits(session)) return;
+    if (session?.source === 'app' && !this.runner.has(session.id) && this.endWaits(session, '세션을 닫아서')) return;
     if (!session || session.source !== 'app' || !this.runner.has(session.id)) throw new HttpError(409, '열려 있는 세션이 없습니다');
     if (!this.runnerCloses && !this.remotes.canQueue(session.id)) throw new HttpError(409, '지금 러너는 세션 닫기를 지원하지 않습니다. 러너를 재시작하면 쓸 수 있습니다');
     this.runner.handle({ type: 'close', sessionId: session.id });

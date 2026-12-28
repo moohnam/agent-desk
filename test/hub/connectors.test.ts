@@ -677,6 +677,59 @@ test('HTTP connector bridge binds gateway input to session MCP and returns a pro
   }
 });
 
+test("a gateway's user turns down the card of a closed session after reconnecting or removing the account it was asked under", async () => {
+  const f = fixture(), workspaceStore = new Store(':memory:'), gatewayStore = new Store(':memory:');
+  const live = new Set<string>(), starts: Extract<HubToRunner, { type: 'start' }>[] = [];
+  let say!: (message: RunnerToHub) => void;
+  const canonical = new Hub(workspaceStore, { skills: new SkillStore(join(f.dir, 'workspace-skills')), runner: emit => {
+    say = message => { if (message.type === 'closed') live.delete(message.sessionId); emit(message); };
+    return { connected: true, id: 'local-test', engines: new Set(['claude']), connectorMcpSupported: true, has: id => live.has(id),
+      handle: command => { if (command.type === 'start') { starts.push(command); live.add(command.sessionId); } } };
+  } });
+  const workspace = new SharedWorkspace(canonical, undefined, { localAuthority: true }), remote = workspace.server();
+  const gateway = new Hub(gatewayStore, { skills: new SkillStore(join(f.dir, 'gateway-skills')),
+    runner: () => ({ connected: false, id: null, engines: new Set(), has: () => false, handle: () => { throw Error('unexpected gateway execution'); } }) });
+  const links = new WorkspaceLinks(gatewayStore);
+  const listen = (server: Server) => new Promise<string>((resolve, reject) => {
+    server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as { port: number }).port}`));
+  });
+  const stop = (server: Server) => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
+  let server: Server | undefined;
+  try {
+    const localAuthorityId = await links.configureLocal(await listen(remote), workspace.grant('gateway').token);
+    server = createHttpServer(gateway, new Access(join(f.dir, 'gateway-access'), 4317), join(f.dir, 'uploads'), { workspaces: links, localAuthorityId, connectors: f.connectors });
+    const origin = await listen(server);
+    const post = async (path: string, body: unknown) => {
+      const response = await fetch(origin + '/api' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    assert.equal(canonical.ownPeer, undefined, 'the workspace runs apart from the hub');
+    const project = canonical.createProject('connector', f.dir), other = canonical.createProject('other', f.dir);
+    const target = await post('/tasks', { project_id: other.id, prompt: '#claude 대상' });
+    assert.equal(target.status, 201, JSON.stringify(target.body));
+    for (const change of ['reconnect', 'disconnect'] as const) for (const end of ['deny', 'interrupt'] as const) {
+      await f.connect();
+      const asker = await post('/tasks', { project_id: project.id, prompt: '#claude #jira 조회' });
+      assert.equal(asker.status, 201, JSON.stringify(asker.body));
+      const { sessionId } = starts.at(-1)!;
+      const request = canonical.requests.request({ fromTaskId: asker.body.id, to: target.body.id, text: `${change} ${end}` });
+      assert.equal(canonical.connectorBroker!.boundApproval(request.approval_id!), true);
+      say({ type: 'busy', sessionId, busy: false });
+      say({ type: 'closed', sessionId, reason: 'idle', busy: false });
+      if (change === 'reconnect') await f.connect(); else await f.connectors.disconnect('jira');
+      assert.equal((await post(`/approvals/${request.approval_id}`, { allow: true })).status, 409);
+      assert.equal(workspaceStore.getRequest(request.id)?.status, 'approval');
+      const answer = end === 'deny' ? await post(`/approvals/${request.approval_id}`, { allow: false }) : await post(`/tasks/${asker.body.id}/interrupt`, {});
+      assert.equal(answer.status, end === 'deny' ? 200 : 202, JSON.stringify(answer.body));
+      assert.equal(workspaceStore.getRequest(request.id)?.status, end === 'deny' ? 'denied' : 'failed');
+      assert.equal(workspaceStore.getTask(asker.body.id)?.status, 'done');
+    }
+  } finally {
+    await links.close(); if (server) await stop(server); await stop(remote);
+    canonical.dispose(); gateway.dispose(); workspaceStore.database.close(); gatewayStore.database.close(); f.close();
+  }
+});
+
 test('HTTP connector direct hub uses the same request authority and session MCP without a workspace gateway', async () => {
   const f = fixture(), store = new Store(':memory:'), commands: HubToRunner[] = [];
   let say!: (message: RunnerToHub) => void;

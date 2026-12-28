@@ -212,6 +212,26 @@ test('a context reset still waits for the card, so its answer reaches the sessio
   assert.notEqual(f.store.latestSession(f.asker.id)?.id, f.asker.sessionId);
 });
 
+for (const [end, why] of [['interrupt', '중단해서'], ['closeSession', '세션을 닫아서']] as const) test(`${end} on a closed session starts nothing that waited behind its card`, t => {
+  const f = fixture(t);
+  f.end(f.asker.sessionId);
+  f.say({ type: 'closed', sessionId: f.asker.sessionId, reason: 'idle', busy: false });
+  assert.deepEqual(f.hub.resetContext(f.asker.id, '새 문맥'), { queued: true });
+  f.hub.sendMessage(f.asker.id, '재구성 뒤에 보낼 글');
+  f.hub.scheduleReply(f.asker.id, '예약한 글', new Date(Date.now() + 60_000).toISOString());
+  const before = f.sent.length;
+  f.hub[end](f.asker.id);
+  assert.equal(f.store.getRequest(f.card.id)?.status, 'failed');
+  assert.deepEqual(f.sent.slice(before), []);
+  assert.equal(f.store.latestSession(f.asker.id)?.id, f.asker.sessionId);
+  assert.equal(f.store.queued({ sessionId: f.asker.sessionId }).length, 0);
+  assert.equal(f.store.scheduledReplies(f.asker.id).length, 0);
+  assert.equal(f.status(), 'done');
+  const dropped = f.store.listEvents(f.asker.id).filter(e => (e.payload as { state?: string }).state === 'queue_dropped');
+  assert.equal(dropped.length, 2);
+  for (const e of dropped) assert.ok(JSON.stringify(e.payload).includes(why));
+});
+
 test('a turn that went on past the card stays running over a reconnect and an answered command', t => {
   const f = fixture(t), live = (busy: boolean): LiveSession[] => [{ sessionId: f.asker.sessionId, busy, approvals: [] } as unknown as LiveSession];
   f.end(f.asker.sessionId);
