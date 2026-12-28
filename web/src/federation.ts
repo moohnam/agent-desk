@@ -8,7 +8,7 @@ import { EVENT_BLOCK, legacyIds, legacySourceId as resolveLegacySourceId, migrat
 export { EVENT_BLOCK } from './legacyMigration.ts';
 export const scopeId = (source: string, id: string) => source ? `w:${source}:${id}` : id;
 export function splitId(id: string): [string, string] {
-  const m = /^w:([a-zA-Z0-9-]+):(.+)$/.exec(id);
+  const m = /^w:([a-zA-Z0-9-]+):(.+)$/s.exec(id);
   return m ? [m[1], m[2]] : ['', id];
 }
 export const sourceBase = (source: string) => source ? `/api/workspaces/${encodeURIComponent(source)}` : '/api';

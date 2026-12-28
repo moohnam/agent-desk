@@ -206,7 +206,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   await page.waitForSelector('.queue-row');assert.equal(await page.$('.queue-row .permission-approval'),null);
   assert.match(await page.$eval('.queue-row',e=>e.textContent),/사용자 입력이 필요합니다/);
   pushApproval({...approval,id:'input-request',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
-  pushApproval({...approval,id:'desk-question',tool_name:'desk_request'});
+  pushApproval({...approval,id:'desk-question',tool_name:'desk_request',permission:undefined});
   await page.waitForSelector('.queue-row');assert.equal(await page.$('.queue-row .permission-approval'),null);
   assert.equal(await page.$('.queue-row button[aria-label="일정 기간 전송 허용"]'),null);
   // The queue ignores another decision for 450ms after one; a fast machine gets here sooner.
@@ -217,7 +217,7 @@ test('Whitelist panel preserves thread geometry/draft and guards dirty navigatio
   pushApproval({...approval,id:'desk-question',status:'cancelled'});await page.waitForSelector('.queue-row',{hidden:true});
   const from={workspace_id:'구현 작업공간',task_id:taskId,title:'구현',label:'프로젝트#8'};
   const to={workspace_id:'검토 작업공간',task_id:'target',title:'검토',label:'프로젝트#7'};
-  const inquiry={...approval,id:'desk-recurring',tool_name:'desk_request',input:{to:'@프로젝트#7',description:'검토 결과를 알려주세요.',request_pair:{from,to,can_grant:true}}};
+  const inquiry={...approval,id:'desk-recurring',tool_name:'desk_request',permission:undefined,input:{to:'@프로젝트#7',description:'검토 결과를 알려주세요.',request_pair:{from,to,can_grant:true}}};
   pushApproval(inquiry);const inquiryPost=pushCard(inquiry);
   await page.waitForSelector(`[data-post="${inquiryPost}"] button[aria-label="일정 기간 전송 허용"]`);
   await page.click('.queue-row button[aria-label="일정 기간 전송 허용"]');

@@ -154,6 +154,8 @@ export function App() {
   const queueGuards = useRef(new Map<string, { until: number; protectDeck: boolean }>());
   const [permissionContext,setPermissionContext]=useState<{taskId:string;approvalId?:string;opening:string}>();
   const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
+  /** The thread whose unsaved permission rules went with its panel while its deletion waited. */
+  const permissionUnsaved=useRef(false),lostRules=useRef<string>(undefined);
   /** Deleted, or its deletion waits for a runner: its permission panel is gone with it, and cannot be asked. */
   const removed=(taskId:string)=>hub.gone.has(taskId)||hub.removalsReady&&hub.hiddenTasks.has(taskId);
   const guardPermission=(action:()=>void,cancel?:()=>void)=>{if(!permissionContext||permissionBypass.current||removed(permissionContext.taskId))return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}},cancel);return true};
@@ -213,8 +215,9 @@ export function App() {
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [phoneChannel, setPhoneChannel] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  useEffect(() => { if (hub.removalError) setToast(hub.removalError.message); }, [hub.removalError]);
+  const [toast, showToast] = useState<{ text: string; at: number }>();
+  // Each notice has its own time, one that says the same as the last included.
+  const setToast = useCallback((text: string) => showToast(last => ({ text, at: (last?.at ?? 0) + 1 })), []);
   const composeRef = useRef<DeskInput>(null);
   const replyRef = useRef<DeskInput>(null);
   const focusDrawer = useRef(false);
@@ -318,7 +321,7 @@ export function App() {
   };
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2500);
+    const t = setTimeout(() => showToast(undefined), 2500);
     return () => clearTimeout(t);
   }, [toast]);
   useEffect(() => {
@@ -1171,7 +1174,13 @@ export function App() {
   };
   const closeThread = () => {if(guardPermission(closeThread))return;if(detached){void windows!.close().catch(fail);return;}history.state?.thread ? history.back() : dropThread()};
   // The thread's task was deleted (here or in another window).
-  useEffect(() => { if (permissionContext && removed(permissionContext.taskId)) setPermissionContext(undefined); }, [hub.gone, hub.hiddenTasks, hub.removalsReady, permissionContext]);
+  useEffect(() => {
+    if (!hub.removalError) return;
+    const lost = lostRules.current !== undefined && !removed(lostRules.current);
+    if (lost) lostRules.current = undefined;
+    setToast(hub.removalError.message + (lost ? ' 저장하지 않은 권한 규칙은 사라졌습니다.' : ''));
+  }, [hub.removalError]);
+  useEffect(() => { if (permissionContext && removed(permissionContext.taskId)) { if (permissionUnsaved.current) lostRules.current = permissionContext.taskId; setPermissionContext(undefined); } }, [hub.gone, hub.hiddenTasks, hub.removalsReady, permissionContext]);
   useEffect(() => { if (threadTask && removed(threadTask)) closeThread(); }, [hub.gone, hub.hiddenTasks, hub.removalsReady]);
   /** Deletes a task or a project for good (the menu asks twice first). */
   const remove = (what: 'task' | 'project', id: string) => {
@@ -2388,7 +2397,7 @@ export function App() {
         ))}
         {permissionContext?.taskId===threadTask&&threadTaskView&&<PermissionPanel key={permissionContext.opening} task={threadTaskView}
           approvalId={permissionContext.approvalId} approval={permissionContext.approvalId?hub.approvals.get(permissionContext.approvalId):undefined}
-          onClose={()=>setPermissionContext(undefined)} onAllowOnly={()=>{const a=permissionContext.approvalId&&hub.approvals.get(permissionContext.approvalId);return a?resolveApproval(a,true):Promise.reject(new Error('승인 요청이 이미 종료됐습니다'))}} register={leave=>{permissionLeave.current=leave}}/>}
+          onClose={()=>setPermissionContext(undefined)} onAllowOnly={()=>{const a=permissionContext.approvalId&&hub.approvals.get(permissionContext.approvalId);return a?resolveApproval(a,true):Promise.reject(new Error('승인 요청이 이미 종료됐습니다'))}} unsaved={permissionUnsaved} register={leave=>{permissionLeave.current=leave}}/>}
         <ResizeHandle width={widthOf(col.id)} onResize={(px) => setWidth(col.id, px)} />
       </ThreadFrame>
     );
@@ -2557,7 +2566,7 @@ export function App() {
 
       </div>
 
-      {toast && <div className="toast" role="status">{toast}</div>}
+      {toast && <div key={toast.at} className="toast" role="status">{toast.text}</div>}
       <FileAppPickerHost />
       {!detached && hub.local && !accessOpen && hub.access && <AccessRequests requests={hub.access.requests} onError={setToast} />}
 

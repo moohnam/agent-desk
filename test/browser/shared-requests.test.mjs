@@ -386,6 +386,21 @@ test('새 작업 창의 공개 범위는 닫거나 대상을 바꿔도 넓어지
   assert.deepEqual(d.errors,[]);
 });
 
+test('엔진 목록이 늦게 와도 새 작업 창의 자리가 바뀌지 않는다',{timeout:60_000},async t=>{
+  engine(t,`answer('끝났습니다');`); // Its models are what the places are kept for; CI has no engine installed.
+  const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));hello(d);
+  const page=await d.open({...column(d),'agent-desk.drafts.v1':{drawer:{value:'@공유 새 글',at:Date.now()}}}),held=[];
+  await page.setRequestInterception(true);
+  page.on('request',r=>r.postData()?.includes('"action":"engines"')?void held.push(r):void r.continue());
+  await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');await page.waitForSelector('.compose select[aria-label="공개 범위"]');
+  await until(()=>held.length);
+  const places=()=>page.$$eval('.compose .select-control, .compose .btn',list=>list.map(e=>{const {x,y,width,height}=e.getBoundingClientRect();return [x,y,width,height].map(Math.round).join();}));
+  const before=await places();
+  await Promise.all(held.splice(0).map(r=>r.continue()));
+  await page.waitForSelector('.compose select[aria-label="모델"]:not(:disabled)');
+  assert.deepEqual(await places(),before);
+});
+
 test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범위를 지키고, 글을 비울 때만 범위도 돌아간다',{timeout:90_000},async t=>{
   engine(t,`answer('새 답변');`);
   const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));hello(d);

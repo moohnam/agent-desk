@@ -1,20 +1,12 @@
 import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
-import {createServer} from 'node:net';
-import {once} from 'node:events';
 import {join} from 'node:path';
 import puppeteer from 'puppeteer-core';
 import {fixture} from '../hub/collaboration-fixture.ts';
+import {freePort} from '../hub/free-port.ts';
 
 // Shared threads in the desk's own columns, with a real hub and a disposable shared server.
 const shots=process.env.SHARED_SHOTS;
-async function freePort(){
-  const server=createServer().listen(0,'127.0.0.1');
-  await once(server,'listening');
-  const {port}=server.address();
-  await new Promise(resolve=>server.close(resolve));
-  return port;
-}
 export async function desk(t,seed,options){
   const f=await fixture(t,{port:await freePort(),...options});
   const local=f.hub.createProject('로컬',join(f.dir,'local')),task=f.hub.createTask(local.id,'로컬 작업','로컬 질문','default','claude');

@@ -699,7 +699,9 @@ for (const dirty of [false, true]) test(`코드뷰에서 ${dirty ? '변경이 �
   await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
   const metadataReads=()=>f.calls.filter(input=>input.metadataOnly).length;
   assert.equal(metadataReads(),1);
-  await page.click('[aria-label="코드 새로고침"]');
+  // The text is on the screen before the refresh too, so only the answer tells that it was read again.
+  const read=page.waitForResponse(r=>r.url().endsWith('/api/code-view')&&JSON.parse(r.request().postData()).metadataOnly);
+  await page.click('[aria-label="코드 새로고침"]');await read;
   await page.waitForFunction(()=>document.querySelector('[aria-label="파일 원문"] code')?.textContent==='{"enabled":true}');
   assert.equal(metadataReads(),2,'an explicit refresh reads the choices again');
   await page.locator('[aria-label="변경 기준"]').click();

@@ -12,8 +12,8 @@
     "build": "npm --workspace web run build",
     "start": "npm --workspace hub run start",
     "typecheck": "tsc -p shared && npm --workspace hub run typecheck && npm --workspace web run typecheck && tsc -p test",
-    "test": "node --test 'test/**/*.test.ts'",
-    "test:browser": "node --test test/browser/*.test.mjs",
+    "test": "node test/run.mjs 'test/**/*.test.ts'",
+    "test:browser": "node test/run.mjs test/browser/*.test.mjs",
     "runner": "node hub/src/runner/daemon.ts",
     "runner:remote": "node hub/src/runner/remote.ts",
     "runner:remote-migrate": "node hub/src/runner/remote-migration.ts",
@@ -22,7 +22,7 @@
     "runner:local": "node hub/src/runner/local.ts",
     "runner:stop": "kill $(cat data/runner.pid)",
     "perf:bench": "node perf-bench/run.mjs",
-    "test:mcp-engine": "node --test test/engine/*.test.mjs"
+    "test:mcp-engine": "node test/run.mjs --engines test/engine/*.test.mjs"
   },
   "engines": {
     "node": ">=26"

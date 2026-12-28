@@ -21,9 +21,11 @@ import type { StartOptions } from '../../hub/src/runner/engine.ts';
 import type { HttpError } from '../../hub/src/errors.ts';
 import { TemporaryFiles } from '../../hub/src/shared-files.ts';
 import type { LinkTarget } from '../../hub/src/open.ts';
+import { freePort } from './free-port.ts';
 
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const listen=(server:Server,port=0)=>new Promise<string>(r=>server.listen(port,'127.0.0.1',()=>r(`http://127.0.0.1:${(server.address() as {port:number}).port}`)));
+// Without a port it picks one that nothing else takes while a test has it closed.
+const listen=async(server:Server,port?:number)=>{port??=await freePort();return new Promise<string>(r=>server.listen(port,'127.0.0.1',()=>r(`http://127.0.0.1:${(server.address() as {port:number}).port}`)));};
 const stop=(server:Server)=>new Promise<void>(r=>{server.closeAllConnections();server.close(()=>r());});
 const wait=async(check:()=>boolean|Promise<boolean>)=>{const end=Date.now()+9000;while(!await check()){if(Date.now()>end)throw Error('wait timeout');await delay(30);}};
 
@@ -933,9 +935,9 @@ test('a shared workspace shows a reply being written to its own desk and to othe
 });
 
 test('the shipped shared CLI starts without a model turn and accepts independently granted hub credentials',async()=>{
- const {spawn,execFile}=await import('node:child_process');const {promisify}=await import('node:util');const {readFileSync}=await import('node:fs');const {createServer}=await import('node:net');
+ const {spawn,execFile}=await import('node:child_process');const {promisify}=await import('node:util');const {readFileSync}=await import('node:fs');
  const run=promisify(execFile);const dir=mkdtempSync(join(tmpdir(),'desk-shared-cli-'));
- const reservation=createServer();await new Promise<void>(r=>reservation.listen(0,'127.0.0.1',r));const port=(reservation.address() as {port:number}).port;await new Promise<void>(r=>reservation.close(()=>r()));
+ const port=await freePort();
  const script=new URL('../../hub/src/runner/shared.ts',import.meta.url).pathname;
  const env={...process.env,AGENT_DESK_UPDATE_SOCKET:'',AGENT_DESK_SHARED_DIR:dir,AGENT_DESK_SHARED_ADDRESS:'test@worker',AGENT_DESK_SHARED_PORT:String(port)};
  const processChild=spawn(process.execPath,[script],{env,stdio:['ignore','pipe','pipe']});let output='';processChild.stdout.on('data',b=>output+=b.toString());

@@ -232,6 +232,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .request-preview summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .request-preview details pre { white-space: pre-wrap; }
 .queue-row .tool b { font-weight: 600; }
+.queue-row .tool-note { grid-column: 2 / -1; min-width: 0; overflow-wrap: anywhere; }
 .queue-row .shared-change { grid-column: 2 / -1; min-width: 0; }
 .shared-change-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; overflow-wrap: anywhere; }
 .shared-change-head button { margin-left: auto; }
@@ -250,7 +251,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .queue-row.compact .where b { flex: 0 1 auto; max-width: 42%; }
 .queue-row.compact .queue-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .queue-row.compact .acts { grid-column: 3; grid-row: 1; gap: 3px; }
-.queue-row.compact > .shared-change { grid-column: 1 / -1; }
+.queue-row.compact > .shared-change, .queue-row.compact > .request-message { grid-column: 1 / -1; }
 .queue-row.compact .acts button { padding: 3px 5px; white-space: nowrap; }
 .queue-row.compact .acts .icon-btn { padding: 3px; }
 .queue-hint { flex: none; margin: 0; padding: 8px 12px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
@@ -1249,8 +1250,8 @@ textarea.input { resize: none; }
 }
 
 /* ── 공유 요청 ── */
-.shared-options { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-.shared-options .select-control { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.shared-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 130px), 1fr)); gap: 6px; margin-bottom: 6px; }
+.shared-options .select-control { min-width: 0; max-width: 100%; }
 .shared-options .select-trigger { min-height: 28px; padding-block: 2px; font-size: 12px; }
 .shared-audience { display: flex; align-items: center; gap: 5px; margin-bottom: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .shared-line { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; padding: 2px 4px 2px 8px; width: fit-content; max-width: 100%; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; }

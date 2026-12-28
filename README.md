@@ -209,7 +209,7 @@ npm run deploy   # 빌드 후 /Applications/Agent Desk.app 을 교체 (애드혹
 
 - `npm run hub`(파일 변경 시 허브 재시작)와 `npm run web`(Vite, http://127.0.0.1:5173)을 각각 띄웁니다.
 - 타입 검사: `npm run typecheck` (hub, web, test)
-- 테스트: `npm test` (`node --test`로 `test/**/*.test.ts` 실행. 러너·DB는 가짜 어댑터와 메모리 DB를 써서 서버를 띄우지 않음)
+- 테스트: `npm test`(`test/**/*.test.ts`), `npm run test:browser`(빌드와 Chrome 필요), 일부만 돌릴 때는 `node test/run.mjs <파일>`. 모두 [test/run.mjs](test/run.mjs)가 빈 홈·데이터 폴더와 새 환경 변수로 실행하므로 데스크 세션에서 돌려도 쓰고 있는 데스크의 자료와 설치된 엔진에 닿지 않습니다. `node --test`로 직접 돌리면 격리되지 않습니다.
 - 실행 데이터(DB, 접속 토큰, 로그, 업로드, 스킬)는 모두 `data/`에 생기며 저장소에는 올리지 않습니다. `data/access-token`과 `data/runner-token`은 다른 사람에게 보이지 않게 둡니다.
 
 ### 환경 변수
