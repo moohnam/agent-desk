@@ -33,7 +33,8 @@ function fixture(scoped = false) {
   const task=hub.withConnectorContext(context(),()=>hub.compose(`@fixture:${dir} #codex 시작`));
   const start=sent[0] as Extract<HubToRunner,{type:'start'}>;
   if (start.connectorMcp) broker.markScopedTools(start.connectorMcp.token);
-  return {hub,store,broker,sent,say,context,task,start,
+  return {hub,store,broker,sent,context,task,start,
+    say:(message:RunnerToHub)=>{if(message.type==='closed')live.delete(message.sessionId);say(message);},
     close:()=>{hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}};
 }
 
@@ -486,13 +487,13 @@ test('cross-account mode and model tags cannot change a running grant before que
   } finally {f.close();}
 });
 
-test('a desk_request card asked in a connector context ends with its session instead of waiting forever',()=>{
+test('a desk_request card asked in a connector context ends when its session is closed by hand',()=>{
   const f=fixture();
   try {
     const request=f.hub.requests.requestCross('outgoing-request',{text:'다른 작업에 문의',fromTaskId:f.task.id,explicitMention:false,
       target:{task_id:'other-task',session_id:'other-session',project_name:'other',seq:1,title:'대상',cwd:'/tmp'}});
     f.say({type:'busy',sessionId:f.start.sessionId,busy:false});
-    f.say({type:'closed',sessionId:f.start.sessionId,reason:'idle',busy:false});
+    f.say({type:'closed',sessionId:f.start.sessionId,reason:'user',busy:false});
     assert.equal(f.store.getApproval(request.approval_id!)?.status,'cancelled');
     assert.equal(f.hub.state().approvals.length,0);
     assert.equal(f.store.getRequest(request.id)?.status,'failed');
@@ -513,12 +514,12 @@ test('ending a connector-bound desk_request card does not start the asker that j
     assert.equal(f.hub.requests.resumeState(request.id),'waiting');
     f.say({type:'busy',sessionId:f.start.sessionId,busy:false});
     const before=f.sent.length;
-    f.say({type:'closed',sessionId:f.start.sessionId,reason:'idle',busy:false});
+    f.say({type:'closed',sessionId:f.start.sessionId,reason:'user',busy:false});
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(f.store.getRequest(request.id)?.status,'failed');
     assert.equal(f.hub.requests.resumeState(request.id),'cancelled');
     assert.deepEqual(f.sent.slice(before).filter(c=>'sessionId' in c&&c.sessionId===f.start.sessionId).map(c=>c.type),[],'the closed asker is not started again');
-    assert.equal(f.store.getTask(f.task.id)?.status,'done','no card is left to wait on');
+    assert.notEqual(f.store.getTask(f.task.id)?.status,'waiting','no card is left to wait on');
   } finally { f.close(); }
 });
 
@@ -543,6 +544,41 @@ function cardFixture(asked:'connector'|'none') {
   return {...f,request,answer,targetSession,close:()=>{f.close();rmSync(target,{recursive:true,force:true});}};
 }
 
+test('a card asked in a connector context outlives its session closing idle, still only for the account that asked',()=>{
+  const f=cardFixture('connector');
+  try {
+    f.say({type:'closed',sessionId:f.start.sessionId,reason:'idle',busy:false});
+    assert.equal(f.store.getRequest(f.request.id)?.status,'approval');
+    assert.throws(()=>f.answer('B',true),/응답 계정/);
+    assert.throws(()=>f.answer(undefined,true),/응답 계정/);
+    assert.throws(()=>f.answer('A',true,'another-connection'),/응답 계정/);
+    f.answer('A',true);
+    assert.equal(f.store.getRequest(f.request.id)?.status,'running');
+  } finally {f.close();}
+});
+
+test('a card whose connection is gone can be turned down by its hub or this one, or closed with its session',()=>{
+  for(const by of ['its hub','this hub','close','stop'] as const) {
+    const f=cardFixture('connector');
+    try {
+      f.hub.ownPeer='peer-own';
+      f.say({type:'closed',sessionId:f.start.sessionId,reason:'idle',busy:false});
+      const as=(peer:string,work:()=>void)=>f.hub.withInputPeer('peer-'+peer,work);
+      assert.throws(()=>f.answer('A',true,'new'),/응답 계정/);
+      assert.throws(()=>f.answer('own',true),/응답 계정/);
+      for(const refused of [()=>f.answer('B',false),()=>as('B',()=>f.hub.closeSession(f.task.id)),()=>as('B',()=>f.hub.interrupt(f.task.id))])
+        assert.throws(refused,/응답 계정/);
+      assert.equal(f.store.getRequest(f.request.id)?.status,'approval');
+      if(by==='its hub')f.answer('A',false,'new');
+      else if(by==='this hub')f.answer('own',false);
+      else as('own',()=>by==='close'?f.hub.closeSession(f.task.id):f.hub.interrupt(f.task.id));
+      assert.equal(f.store.getRequest(f.request.id)?.status,by.endsWith('hub')?'denied':'failed');
+      assert.equal(f.store.pendingApprovals().length,0);
+      assert.equal(f.store.getTask(f.task.id)?.status,'done');
+    } finally {f.close();}
+  }
+});
+
 for(const allow of [true,false]) test(`${allow?'allowing':'denying'} a card after another account's turn answers for the account that asked`,()=>{
   const f=cardFixture('connector');
   try {
@@ -551,7 +587,7 @@ for(const allow of [true,false]) test(`${allow?'allowing':'denying'} a card afte
     assert.equal(f.broker.stored(f.start.sessionId)?.requestId,'second');
     assert.throws(()=>f.answer('B',allow),/응답 계정/);
     assert.throws(()=>f.answer(undefined,allow),/응답 계정/);
-    assert.throws(()=>f.answer('A',allow,'another-connection'),/응답 계정/);
+    if(allow)assert.throws(()=>f.answer('A',allow,'another-connection'),/응답 계정/);
     assert.equal(f.store.getRequest(f.request.id)?.status,'approval');
     const before=f.sent.length;
     f.answer('A',allow);

@@ -130,7 +130,8 @@ export type RunnerToHub =
   | {type:'code_activity';sessionId:string;receipt:CodeReceipt}
   | {type:'code_activity_epoch_confirm';sessionId:string;previousEpoch:string;epoch:string;challenge:string;seq:number}
   /** `protocolVersion`: absent from runners before it. */
-  | { type: 'hello'; runnerId: string; host: string; capabilities: Capabilities; sessions: LiveSession[]; protocolVersion?: number; outputStream?: string }
+  | { type: 'hello'; runnerId: string; host: string; capabilities: Capabilities; sessions: LiveSession[]; protocolVersion?: number; outputStream?: string;
+    /** Sessions that closed idle, whose `closed` is still to come behind their last output. */ idleClosed?: string[] }
   | {type:'path_completion';sessionId:string;report:PathReport}
   | {type:'shared_model';sessionId:string;report:SharedModelReport}
   | { type:'account_profiles'; sessionId:string; report:ProfileReport }
@@ -256,6 +257,7 @@ export function checkRunnerToHub(m: unknown): RunnerToHub | string {
     return str(m.runnerId) && Array.isArray(m.sessions) && isObj(m.capabilities) && Array.isArray(m.capabilities.engines)
       && (m.capabilities.agyMcp === undefined || typeof m.capabilities.agyMcp === 'boolean')
       && (m.capabilities.modelCatalogs === undefined || checkModelCatalogs(m.capabilities.modelCatalogs))
+      && (m.idleClosed === undefined || Array.isArray(m.idleClosed) && m.idleClosed.every(str))
       ? m as RunnerToHub : 'hello: bad fields';
   }
   if (!str(m.sessionId)) return `${m.type}: no sessionId`;

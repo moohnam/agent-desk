@@ -674,6 +674,10 @@ export class Store {
     if (value == null) this.db.prepare('DELETE FROM setting WHERE key = ?').run(key);
     else this.db.prepare('INSERT INTO setting VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
   }
+  /** The hub's own card for sending a desk_request, told by its request: a tool name alone is the engine's word. */
+  sendCard(approval: Approval) {
+    return approval.tool_name === REQUEST_TOOL && this.openRequests().some((r) => r.status === 'approval' && r.approval_id === approval.id);
+  }
   /**
    * Brings stored state in line with what the runner reports as still running: other app sessions
    * marked running/waiting were lost (session and task become 'error'), and other pending approvals
@@ -688,7 +692,7 @@ export class Store {
       unknown as { id: string; runner_id: string }[]).filter((r) => owns(r.runner_id)).map((r) => r.id));
     // desk_request cards are the hub's own, not the runner's.
     const expired = this.pendingApprovals().filter((a) => appSessions.has(a.session_id) && !liveApprovals.has(a.id)
-      && a.tool_name !== REQUEST_TOOL);
+      && !this.sendCard(a));
     for (const r of lost) {
       this.db.prepare("UPDATE session SET status = 'error' WHERE id = ?").run(r.id);
       this.db.prepare("UPDATE task SET status = 'error', updated_at = ? WHERE id = ? AND status IN ('running', 'waiting')")

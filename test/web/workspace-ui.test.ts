@@ -514,7 +514,7 @@ test('different workspaces neither claim each other’s questions nor suppress b
   const window: any = { addEventListener() {} };
   const globals = { localStorage, window, document: { hasFocus: () => false }, Date,
     Notification: class { constructor(_title: string, options: { tag: string }) { tags.push(options.tag); } } };
-  const make = (id: string) => load('notify.ts', { react: {}, './notifyTasks.ts': notifyTasks, './workspace.ts': workspace(id), '../../shared/protocol.ts': {} }, globals,
+  const make = (id: string) => load('notify.ts', { react: {}, './notifyTasks.ts': notifyTasks, './workspace.ts': workspace(id), './RequestGrants.tsx': {}, '../../shared/protocol.ts': {} }, globals,
     '\nexport const review = { claim, deskInFront, deliver };').review;
   const local = make(''), shared = make('runner-a'), other = make('runner-b');
   assert.equal(local.claim('ask:42'), true);
@@ -1888,7 +1888,7 @@ test('completion notifications use the latest streamed snapshot and older cards 
   const stored=new Map([['agent-desk.notify','1']]);
   const window={addEventListener(){}, removeEventListener(){}, setInterval:()=>0, clearInterval(){},
     __TAURI__:{core:{invoke:async(command:string,args:any)=>{if(command==='desk_notify')notices.push(args);}}}};
-  const module=load('notify.ts', {react:h.react,'./notifyTasks.ts':notifyTasks,'./workspace.ts':workspace(''),'../../shared/protocol.ts':{},'./noteEvents.ts':noteEvents}, {
+  const module=load('notify.ts', {react:h.react,'./notifyTasks.ts':notifyTasks,'./workspace.ts':workspace(''),'../../shared/protocol.ts':{},'./noteEvents.ts':noteEvents,'./RequestGrants.tsx':{isSendCard:()=>false}}, {
     window, document:{hasFocus:()=>false}, localStorage:{getItem:(key:string)=>stored.get(key)??null,setItem:(key:string,value:string)=>stored.set(key,value)},
     location:{href:'http://localhost/'}, URL, Date,
   });

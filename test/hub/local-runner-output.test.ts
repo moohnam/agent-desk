@@ -63,6 +63,16 @@ test('the outbox keeps control messages ahead of evictable output when full', ()
   assert.equal(outbox.flush(true, () => assert.fail('oversized offline output should have been dropped')), 0);
 });
 
+test('idle closes the hub has not heard of are named until they are sent', () => {
+  const outbox = new LocalRunnerOutbox();
+  outbox.enqueue({ type: 'closed', sessionId: 'idle', reason: 'idle', busy: false });
+  outbox.enqueue({ type: 'closed', sessionId: 'crashed', busy: true });
+  outbox.enqueue({ type: 'closed', sessionId: 'failed', reason: 'idle', error: '실패' });
+  assert.deepEqual(outbox.idleClosed(), ['idle']);
+  outbox.flush(true, () => true);
+  assert.deepEqual(outbox.idleClosed(), []);
+});
+
 test('draining a slow connection sends the remaining outputs in order without resending earlier writes', () => {
   const outbox = new LocalRunnerOutbox();
   const first = outbox.enqueue(output('first')).entry;

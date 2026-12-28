@@ -63,6 +63,15 @@ export class LocalRunnerOutbox {
     return false;
   }
 
+  /** Sessions whose idle close the hub does not know of yet. */
+  idleClosed() {
+    return [...this.entries.values()].flatMap(entry => {
+      if (entry.output || entry.event) return [];
+      const message = JSON.parse(entry.line) as RunnerToHub;
+      return message.type === 'closed' && message.reason === 'idle' && !message.error ? [message.sessionId] : [];
+    });
+  }
+
   enqueue(message: RunnerToHub) {
     const line = JSON.stringify(message), reply = replyKey(message);
     const waiting = reply === undefined ? undefined : this.replies.get(reply);

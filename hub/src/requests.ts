@@ -17,6 +17,8 @@ export interface Delivery {
   dispatch(sessionId: string, body: string, skills: string[], steer?: boolean, inputEventId?: number): void;
   /** Sends the session's oldest waiting message if it has no turn running. */
   drain(sessionId: string): void;
+  /** Other cards are left: the turn may go on past them. */
+  settle?: (sessionId: string) => void;
   scheduleResume(sessionId:string): void;
   ready(sessionId: string): boolean;
   connected(sessionId: string): boolean;
@@ -660,7 +662,8 @@ export class AgentRequests {
     return this.core.store.getRequest(id)!;
   }
 
-  settleRequest(r: AgentRequest, status: 'answered' | 'denied' | 'failed', answer: string) {
+  /** `explained`: the answer says why the asker does not go on. */
+  settleRequest(r: AgentRequest, status: 'answered' | 'denied' | 'failed', answer: string, explained = false) {
     this.core.atomic(() => {
       this.core.store.updateRequest(r.id, { status, answer, answered_at: now() });
       if (this.crossRole(r.id) === 'target') return;
@@ -670,9 +673,16 @@ export class AgentRequests {
         text: `에이전트 문의 결과 · ${r.text}\n\n${answer}`, request_result: r.id,
       });
       if (changed) this.delivery.scheduleResume(r.from_session_id);
+      else if (!explained && this.resumeState(r.id) === 'cancelled' && !this.core.awaited(r.id)) this.notContinued(r);
     });
     this.dropCard(r);
     this.core.wake(r.id);
+  }
+
+  /** The asker was stopped, or took another hub's turn, since it asked: the result came but starts nothing. */
+  notContinued(r: AgentRequest) {
+    if (this.core.store.getSession(r.from_session_id)) this.core.addEvent(r.from_session_id, r.from_task_id, 'status', { kind: 'status', state: 'warning', detail: {
+      message: '문의 결과가 도착했지만 자동으로 이어 가지 않았습니다. 이어서 진행하려면 메시지를 보내 주세요.', request_id: r.id } });
   }
 
   /**
@@ -704,7 +714,7 @@ export class AgentRequests {
           }
         }
         const reason = !card ? '승인 카드 기록을 찾을 수 없어' : card.status === 'cancelled' ? '승인 카드가 취소되어' : '승인 대기가 종료되어';
-        this.settleRequest(r, 'failed', `${reason} 이 문의를 전달하지 못했습니다. 필요하면 다시 요청하세요.`);
+        this.settleRequest(r, 'failed', `${reason} 이 문의를 전달하지 못했습니다. 필요하면 다시 요청하세요.`, true);
       });
     }
   }
@@ -761,7 +771,7 @@ export class AgentRequests {
       if (r && !this.core.busy.has(approval.session_id)) this.core.setStatus(approval.task_id,approval.session_id,'done');
       else this.core.transition(approval.task_id, approval.session_id, 'approvals_cleared');
       this.delivery.drain(approval.session_id);
-    }
+    } else this.delivery.settle?.(approval.session_id);
   }
 
   /** Resolves with the request once it is settled, or as it is after `timeoutMs`. */

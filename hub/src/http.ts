@@ -189,6 +189,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       hub.store.database.prepare('INSERT INTO connector_local_source VALUES (1,?)').run(directPeer);
     }
   }
+  hub.ownPeer = directPeer;
   let directTimer: ReturnType<typeof setInterval> | undefined;
   let directPoll: Promise<void> | undefined;
   let closingConnectors = false;

@@ -18,10 +18,10 @@ function fixture(t: TestContext, engine: 'claude' | 'codex' | 'agy' = 'claude') 
   const dir = mkdtempSync(join(tmpdir(), 'desk-card-'));
   const store = new Store(':memory:'), skills = new SkillStore(join(dir, 'skills'));
   const sent: HubToRunner[] = [], live = new Set<string>();
-  let emit!: (m: RunnerToHub) => void;
+  let emit!: (m: RunnerToHub) => void, connected = true;
   const open = () => new Hub(store, { skills, runner: onMessage => {
     emit = onMessage;
-    return { connected: true, id: 'fake', engines: new Set(['claude', 'codex', 'agy']), agySteeringSupported: true, has: id => live.has(id),
+    return { get connected() { return connected; }, id: 'fake', engines: new Set(['claude', 'codex', 'agy']), agySteeringSupported: true, has: id => connected && live.has(id),
       handle: command => { sent.push(command); if (command.type === 'start') live.add(command.sessionId); } };
   } });
   let hub = open();
@@ -59,6 +59,7 @@ function fixture(t: TestContext, engine: 'claude' | 'codex' | 'agy' = 'claude') 
     inputs: (sessionId = asker.sessionId) => sent.filter(c => c.type === 'send' && c.sessionId === sessionId) as Extract<HubToRunner, { type: 'send' }>[],
     resumes: (id: string) => sent.filter(c => c.type === 'send' && c.requestInputId === id).length,
     delivered: () => store.listEvents(other.id).filter(e => e.kind === 'user' && (e.payload as { request?: { id: string } }).request?.id === card.id).length,
+    connect(on: boolean) { connected = on; },
     restart(sessions: LiveSession[]) { hub.dispose(); hub = open(); hello(sessions); } };
 }
 const engines = ['claude', 'codex', 'agy'] as const;
@@ -88,11 +89,12 @@ test('messages, the queue, plain later and due reservations reach an asker whose
   const f = fixture(t);
   f.hub.sendMessage(f.asker.id, '턴 도중에 쓴 글');
   f.hub.sendMessage(f.asker.id, '#now 바로 전할 글');
-  assert.equal(f.inputs().length, 0, 'a running turn with a pending card keeps its input as before');
+  f.hub.sendMessage(f.asker.id, '#high');
+  assert.equal(f.store.getSession(f.asker.sessionId)?.effort, 'high');
+  assert.equal(f.inputs().length, 1, 'only #now joins the running turn');
+  assert.match(f.inputs()[0].text, /바로 전할 글/);
   f.end(f.asker.sessionId);
   assert.match(f.inputs().at(-1)!.text, /턴 도중에 쓴 글/);
-  f.end(f.asker.sessionId);
-  assert.match(f.inputs().at(-1)!.text, /바로 전할 글/);
   f.end(f.asker.sessionId);
   f.hub.sendMessage(f.asker.id, '쉬는 동안 쓴 글');
   assert.match(f.inputs().at(-1)!.text, /쉬는 동안 쓴 글/);
@@ -209,6 +211,105 @@ test('a context reset still waits for the card, so its answer reaches the sessio
   assert.equal(f.store.latestSession(f.asker.id)?.id, f.asker.sessionId);
   f.hub.resolveApproval(f.card.approval_id!, false);
   assert.notEqual(f.store.latestSession(f.asker.id)?.id, f.asker.sessionId);
+});
+
+for (const [end, why] of [['interrupt', '중단해서'], ['closeSession', '세션을 닫아서']] as const) test(`${end} on a closed session starts nothing that waited behind its card`, t => {
+  const f = fixture(t);
+  f.end(f.asker.sessionId);
+  f.say({ type: 'closed', sessionId: f.asker.sessionId, reason: 'idle', busy: false });
+  assert.deepEqual(f.hub.resetContext(f.asker.id, '새 문맥'), { queued: true });
+  f.hub.sendMessage(f.asker.id, '재구성 뒤에 보낼 글');
+  f.hub.scheduleReply(f.asker.id, '예약한 글', new Date(Date.now() + 60_000).toISOString());
+  const before = f.sent.length;
+  f.hub[end](f.asker.id);
+  assert.equal(f.store.getRequest(f.card.id)?.status, 'failed');
+  assert.deepEqual(f.sent.slice(before), []);
+  assert.equal(f.store.latestSession(f.asker.id)?.id, f.asker.sessionId);
+  assert.equal(f.store.queued({ sessionId: f.asker.sessionId }).length, 0);
+  assert.equal(f.store.scheduledReplies(f.asker.id).length, 0);
+  assert.equal(f.status(), 'done');
+  const dropped = f.store.listEvents(f.asker.id).filter(e => (e.payload as { state?: string }).state === 'queue_dropped');
+  assert.equal(dropped.length, 2);
+  for (const e of dropped) assert.ok(JSON.stringify(e.payload).includes(why));
+});
+
+for (const [end, did] of [['interrupt', '중단하지'], ['closeSession', '닫지']] as const) test(`${end} out of the runner's reach is refused and cancels nothing`, async t => {
+  const f = fixture(t), state = () => f.hub.requests.resumeState(f.allowed.id);
+  f.hub.sendMessage(f.asker.id, '턴 뒤에 보낼 글');
+  f.hub.scheduleReply(f.asker.id, '예약한 글', new Date(Date.now() + 60_000).toISOString());
+  assert.equal(state(), 'waiting');
+  const before = f.sent.length;
+  f.connect(false);
+  assert.throws(() => f.hub[end](f.asker.id), { status: 409, message: `러너 연결이 끊겨 세션을 ${did} 못했습니다. 다시 연결된 뒤 시도해 주세요` });
+  assert.equal(f.store.queued({ sessionId: f.asker.sessionId }).length, 1);
+  assert.equal(f.store.scheduledReplies(f.asker.id).length, 1);
+  assert.equal(state(), 'waiting');
+  f.connect(true);
+  f.hello([{ sessionId: f.asker.sessionId, busy: true, approvals: [] } as unknown as LiveSession]);
+  assert.equal(f.status(), 'running');
+  f.hub[end](f.asker.id);
+  assert.deepEqual(f.sent.slice(before).filter(c => c.type === 'interrupt' || c.type === 'close').map(c => c.sessionId), [f.asker.sessionId]);
+  assert.equal(state(), 'cancelled');
+  f.say({ type: 'closed', sessionId: f.peer.sessionId, reason: 'idle', busy: false });
+  assert.throws(() => f.hub[end](f.peer.id), { status: 409, message: '열려 있는 세션이 없습니다' });
+});
+
+test('a turn that went on past the card stays running over a reconnect and an answered command', t => {
+  const f = fixture(t), live = (busy: boolean): LiveSession[] => [{ sessionId: f.asker.sessionId, busy, approvals: [] } as unknown as LiveSession];
+  f.end(f.asker.sessionId);
+  f.hub.sendMessage(f.asker.id, '다음 일을 하세요');
+  f.say({ type: 'busy', sessionId: f.asker.sessionId, busy: true });
+  f.hello(live(true));
+  assert.equal(f.status(), 'running');
+  f.say({ type: 'approval_request', sessionId: f.asker.sessionId, approvalId: 'engine-approval', toolName: 'Bash', input: {} });
+  assert.equal(f.status(), 'waiting');
+  f.hub.resolveApproval('engine-approval', true);
+  assert.equal(f.status(), 'running');
+  f.say({ type: 'approval_request', sessionId: f.asker.sessionId, approvalId: 'expiring', toolName: 'Bash', input: {} });
+  f.say({ type: 'approval_cancelled', sessionId: f.asker.sessionId, approvalId: 'expiring', reason: 'expired' });
+  assert.equal(f.status(), 'running');
+  const second = f.ask(f.peer, '둘째 문의');
+  assert.equal(f.status(), 'waiting');
+  f.hub.resolveApproval(second.approval_id!, true);
+  assert.equal(f.status(), 'running');
+  f.hello(live(false));
+  assert.equal(f.status(), 'waiting');
+});
+
+test('an engine approval named desk_request is answered to its engine, and goes with it', t => {
+  const f = fixture(t);
+  const ask = (approvalId: string) => f.say({ type: 'approval_request', sessionId: f.asker.sessionId, approvalId, toolName: 'desk_request', input: {} });
+  ask('named');
+  f.hub.resolveApproval('named', true);
+  assert.deepEqual(f.sent.filter(c => c.type === 'approval_result').map(c => [c.approvalId, c.allow]), [['named', true]]);
+  ask('left');
+  f.hello();
+  assert.equal(f.store.getApproval('left')?.status, 'lost');
+  assert.deepEqual(f.pending(), [f.card.approval_id], "the hub's own card stays");
+});
+
+test('an answer the engine is waiting for after a stop is not called left behind', async t => {
+  const f = fixture(t);
+  f.hub.interrupt(f.asker.id);
+  const answer = f.hub.requests.waitRequest(f.allowed.id, 5000);
+  f.reply(f.peer, f.allowed.id, '답');
+  assert.equal((await answer).answer, '답');
+  assert.doesNotMatch(JSON.stringify(f.store.listEvents(f.asker.id)), /자동으로 이어 가지 않았습니다/);
+});
+
+for (const cause of ['a stop', "another hub's turn"]) test(`a result that ${cause} keeps from going on says so`, async t => {
+  const f = fixture(t);
+  f.end(f.asker.sessionId);
+  if (cause === 'a stop') {
+    f.hub.sendMessage(f.asker.id, '다음 일을 하세요');
+    f.say({ type: 'busy', sessionId: f.asker.sessionId, busy: true });
+    await f.hub.interrupt(f.asker.id);
+  } else f.store.origins.with({ peerId: new SharedWorkspace(f.hub).grant('B').id, ownerId: 'B', ownerName: 'B', fingerprint: 'test' }, () => f.hub.sendMessage(f.asker.id, '다른 허브의 글'));
+  f.end(f.asker.sessionId);
+  f.reply(f.peer, f.allowed.id, '답');
+  await tick();
+  assert.equal(f.resumes(f.allowed.id), 0);
+  assert.equal(f.store.listEvents(f.asker.id).filter(e => /자동으로 이어 가지 않았습니다/.test(JSON.stringify(e.payload))).length, 1);
 });
 
 test('a card allowed after another hub used the session keeps its author, and that hub leaving spares the session', t => {

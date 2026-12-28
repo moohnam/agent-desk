@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { taskNotificationTransition, type TaskNotificationSnapshot } from '../../web/src/notifyTasks.ts';
+import { taskNotificationTransition, type TaskNotificationSnapshot, waitedCards } from '../../web/src/notifyTasks.ts';
 import type { TaskView } from '../../web/src/types.ts';
 
 const a = { event_id: 10, text: 'A', ts: '2026-12-03T00:00:00Z' };
@@ -102,4 +102,24 @@ test('authoritative turn boundary distinguishes immediate inputs from a reconnec
   assert.equal(taskNotificationTransition(snapshot('idle',[b],30,30),reloaded.snapshot).done,true);
   const joinedReload = taskNotificationTransition(snapshot('running',[b],30,5));
   assert.equal(taskNotificationTransition(snapshot('idle',[b],30,5),joinedReload.snapshot).done,false);
+});
+
+test('a turn that ends on a card from before is told once, and answering the card does not tell it again', () => {
+  const step = (status: TaskView['status'], before?: TaskNotificationSnapshot, oldCards = true, last_event: TaskView['last_event'] = null) =>
+    taskNotificationTransition({ status, pending_ask: null, pending_asks: [], last_event }, before, 0, oldCards);
+  const running = step('running', step('waiting').snapshot).snapshot;
+  const end = step('waiting', running);
+  assert.equal(end.done, true);
+  assert.equal(step('waiting', end.snapshot).done, false);
+  assert.equal(step('done', step('waiting', end.snapshot).snapshot, false).done, false, 'the card was answered');
+  assert.equal(step('done', step('running', end.snapshot).snapshot, false).done, true, 'the next turn is told');
+  assert.equal(step('waiting', running, false).done, false, 'a new approval is told as one');
+});
+
+test('a card is one from before only once its task has waited on it', () => {
+  const card = [{ id: 'card', task_id: 'task' }], look = (status: string, before?: Set<string>) => waitedCards(card, () => status, before);
+  const arrived = look('running', new Set());
+  assert.deepEqual([...arrived], [], 'its approval came before its task turned to waiting');
+  assert.deepEqual([...look('running', look('waiting', arrived))], ['card']);
+  assert.deepEqual([...look('running')], ['card'], 'there at the first look');
 });

@@ -145,7 +145,7 @@ function adopt(socket: Socket, confirmOutput: boolean) {
 
 function hello(link: HubLink): RunnerToHub & {processId:string} {
   return {
-    type: 'hello', runnerId: runner.id, host: hostname(), capabilities: { ...runner.capabilities, ipv6Mcp: true, sharedModel: true }, sessions: runner.snapshot(),
+    type: 'hello', runnerId: runner.id, host: hostname(), capabilities: { ...runner.capabilities, ipv6Mcp: true, sharedModel: true }, sessions: runner.snapshot(), idleClosed: outbox.idleClosed(),
     protocolVersion: PROTOCOL_VERSION, processId, ...(link.confirmOutput && { outputStream:journal.stream }),
   };
 }
