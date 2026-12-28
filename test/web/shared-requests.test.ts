@@ -114,6 +114,18 @@ test('선택을 300개까지만 기억해도 쓰던 글이 있는 스레드의 �
   changeSharedDraft('w:s:written',{text:''});
 });
 
+test('저장 공간이 가득 차도 다른 스레드에서 고르는 순간 앞의 선택이 풀리지 않는다',async t=>{
+  const had=globalThis.addEventListener,storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');let full=true,saved='{}';
+  globalThis.addEventListener??=()=>{};
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>saved,setItem:(_:string,value:string)=>{if(full)throw Error('quota');saved=value;}}});
+  t.after(()=>{globalThis.addEventListener=had;if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete (globalThis as {localStorage?:unknown}).localStorage;});
+  const {getSharedChoice,setSharedChoice}=await import('../../web/src/sharedChoice.ts');
+  setSharedChoice('w:s:full-a',{engine:'codex'});setSharedChoice('w:s:full-b',{engine:'pi'});
+  assert.equal(getSharedChoice('w:s:full-a').engine,'codex');
+  full=false;setSharedChoice('w:s:full-b',{engine:'claude'});
+  assert.deepEqual(['a','b'].map(id=>JSON.parse(saved)['w:s:full-'+id].engine),['codex','claude']);
+});
+
 test('보내는 동안에는 같은 입력란에서 다시 보내지 않고, 실패해도 풀린다',async()=>{
   const {isSending,sendOnce}=await import('../../web/src/sending.ts');
   let release=()=>{},runs=0;
@@ -129,7 +141,7 @@ test('보내는 동안에는 같은 입력란에서 다시 보내지 않고, 실
 
 test('응답이 오래 없으면 풀어 주되, 늦은 응답이 올 때까지 이미 보냈을 수 있음을 남긴다',async()=>{
   const {isSending,sendWithin,markUnanswered}=await import('../../web/src/sending.ts');
-  const late:Promise<void>[]=[],keep=(done:Promise<void>)=>{late.push(done);};
+  const late:Promise<unknown>[]=[],keep=(done:Promise<unknown>)=>{late.push(done);};
   await sendWithin('w',50,async()=>{},keep);assert.equal(late.length,0);assert.equal(isSending('w'),false);
   let answer=()=>{},ended=false;
   await sendWithin('w',5,()=>new Promise<void>(resolve=>{answer=resolve;}).then(()=>{ended=true;}),done=>{markUnanswered('w',done);keep(done);});

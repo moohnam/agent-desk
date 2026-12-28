@@ -6,6 +6,8 @@ const scheduleStart = /(?<!\S)(?:#later\s*\{|#repeat(?=\s|\{|[(:]\+|$))/i;
 export const hasScheduledReply = (text: string) => scheduleStart.test(text) && scheduleStart.test(codeMask(text));
 export const scheduledReplyHint = '#later {시각}과 #repeat {간격}은 스레드 입력창에서 전송을 예약할 때 사용하세요';
 export const scheduledReplyPlainText = '예약할 메시지는 본문으로 작성해 주세요. 스킬·외부 조회·실행 설정 태그는 일반 메시지에서 사용할 수 있습니다';
+/** What the hub answers (409) when the thread went on in another session. The page tells it from other conflicts by these words. */
+export const SCHEDULE_SESSION_CHANGED = '스레드의 세션이 바뀌었습니다. 현재 대화를 확인한 뒤 새로 예약해 주세요';
 
 export type Repeat = { every: string; count?: number; until?: string };
 export type ScheduleTime = string | { at:string; repeat:Repeat; catchUp?:true };

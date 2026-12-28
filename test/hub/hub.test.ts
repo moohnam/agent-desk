@@ -10,7 +10,7 @@ import { Hub } from '../../hub/src/hub.ts';
 import { workspaceApi } from '../../hub/src/workspace-api.ts';
 import type { RunnerPort } from '../../hub/src/runner/client.ts';
 import { SkillStore } from '../../hub/src/skills.ts';
-import { parseScheduledReply, scheduleTime, scheduledReplyDraft } from '../../shared/scheduled-reply.ts';
+import { parseScheduledReply, scheduleTime, scheduledReplyDraft, SCHEDULE_SESSION_CHANGED } from '../../shared/scheduled-reply.ts';
 import { HttpError } from '../../hub/src/errors.ts';
 import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
@@ -168,7 +168,7 @@ test('scheduled replies support cancel and send now without changing plain later
   assert.throws(() => hub.scheduleReply(taskId, '#now invalid', at), /예약할 메시지/);
   assert.throws(() => hub.scheduleReply(taskId, 'invalid', new Date(Date.now()).toISOString()), /지났습니다/);
   assert.throws(() => hub.scheduleReply(taskId, 'invalid', '+010000-01-01T00:00:00.000Z'), /형식/);
-  assert.throws(() => hub.scheduleReply(taskId, 'invalid', at, undefined, 'replaced'), /세션이 바뀌었습니다/);
+  assert.throws(() => hub.scheduleReply(taskId, 'invalid', at, undefined, 'replaced'), { status: 409, message: SCHEDULE_SESSION_CHANGED });
   for (const text of ['#later {+2m} continue', '진행 #later {+5m} 상황', '진행 상황 #later {+5}']) {
     assert.throws(() => hub.sendMessage(taskId, text), /스레드 입력창에서 전송을 예약/);
   }

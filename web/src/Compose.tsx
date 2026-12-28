@@ -12,8 +12,8 @@ import { useEnterSends } from './booleanSetting.ts';
 import { EditorInput, editorText, inputElement, type DeskInput } from './EditorInput.tsx';
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
-import { isSending, markUnanswered, sendWithin, useSending, useUnanswered } from './sending.ts';
-import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
+import { isSending, isUnanswered, markUnanswered, sendWithin, useSending, useUnanswered } from './sending.ts';
+import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer, answerPending } from './answerComposer.tsx';
 import { ArrowDown, ArrowUp, ArrowUpToLine, Paperclip, Square, X } from 'lucide-react';
 import { createPortal, flushSync } from 'react-dom';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
@@ -21,12 +21,12 @@ import {
   DEFAULT_ENGINE, DEFAULT_MODE, DELIVERY_LABEL, ENGINE_INFO, ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, TAG_HELP, effortNote, modelEngine,
   modelHelpOf, modelProblem, modelTagsOf, parseCompose, parseComposeTarget, parseNoteCompose, wantedEngine, type Delivery, type Effort, type EngineName, type ModelName,
 } from '../../shared/compose.ts';
-import { api, workspaceOperationId } from './api.ts';
+import { api, ApiError, workspaceOperationId } from './api.ts';
 import { composeSource, splitId } from './federation.ts';
 import { useAllSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
-import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, SCHEDULE_SESSION_CHANGED, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { getDraft, getDraftShared, setDraft, useDraftSync, setSharedDraft, type SharedStart } from './drafts.ts';
 import { REMOTE_FILES, SHARED_FILES, useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
@@ -938,6 +938,13 @@ export function subscribeEditorFocus(update: () => void) {
 }
 export const editorFocused = () => isEditingTarget(document.activeElement);
 
+/** A reservation that may have arrived, by draft key: the same one sent again, also from a box opened again, is the same request. */
+const reservations = new Map<string, { whole: string; at: ScheduleTime; operation: string; session?: string; /** An earlier try got no clear answer. */ unsure?: boolean }>();
+/** The hub looks for an accepted request with the same ID before it judges a new one: a 400, or another session, says there is none. */
+const surelyRefused = (error: unknown, unsure?: boolean) => error instanceof ApiError &&
+  (error.status === 400 || error.status === 409 && error.message === SCHEDULE_SESSION_CHANGED || !unsure && !error.retried && error.status > 400 && error.status < 500 && error.status !== 408);
+const sameDraft = (a: ReplyDraft, b: ReplyDraft) => a.text === b.text && (a.pick ?? null) === (b.pick ?? null);
+
 export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
   stopShortcutActive: boolean;
   task: TaskView; inputRef: RefObject<DeskInput | null>; onError: (msg: string) => void;
@@ -963,20 +970,23 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
   const images = useImageAttachments(draftKey);
   const [draft, updateDraft] = useState<ReplyDraft>(() => getDraft<ReplyDraft>(draftKey) ?? { text: '' });
   const text = answerTarget ? draft.text : replyDraftText(draft);
-  const setText = (value: string) => updateDraft({ text: value });
+  // What the box holds, also before it is drawn.
+  const written = useRef(draft);
+  const write = (next: ReplyDraft) => { written.current = next; updateDraft(next); };
+  const setText = (value: string) => write({ text: value });
   // Shared by every box of this thread in this window: one opened again knows that its text is still going out.
   const { busy } = useSending(draftKey), unanswered = useUnanswered(draftKey);
   const shortcut = useRef(new QueuedShortcut());
-  const revision = useRef(0);
   const mounted = useRef(true);
-  const scheduledAttempt = useRef<{ at: ScheduleTime; operation: string; session?: string }>(undefined);
-  const edited = () => { revision.current++; shortcut.current.reset(); scheduledAttempt.current = undefined; };
+  const edited = () => { shortcut.current.reset(); if (!isUnanswered(draftKey)) reservations.delete(draftKey); };
+  /** Another thread may be open by the time an answer comes. */
+  const tell = (message: string) => onError(mounted.current ? message : `‘${task.title.length > 40 ? task.title.slice(0, 40) + '…' : task.title}’ 스레드: ${message}`);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; shortcut.current.reset(); };
   }, []);
   useEffect(() => { setDraft(draftKey, draft, { taskId: task.id, empty: !draft.text.trim() }); }, [draftKey, draft, task.id]);
-  useDraftSync<ReplyDraft>(draftKey, (v) => { edited(); updateDraft(v ?? { text: '' }); });
+  useDraftSync<ReplyDraft>(draftKey, (v) => { edited(); write(v ?? { text: '' }); });
   const skills = useSkills(splitId(task.id)[0]);
   const inventory = useModelCatalogs(splitId(task.id)[0]);
   const modelTags = catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:task.runner_id && splitId(task.runner_id)[1]}),skillNames(skills));
@@ -1007,38 +1017,44 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     : sendKey;
   const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length || images.images.length) && !(branch && !content);
 
-  const send = async (body: string, attempt?: NonNullable<typeof scheduledAttempt.current>):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
+  const send = async (body: string, attempt?: { at: ScheduleTime; operation: string; session?: string; unsure?: boolean }):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
     try { return attempt ? await api.scheduleReply(task.id, body, attempt.at, attempt.operation, attempt.session) : await api.send(task.id, body); }
     catch (e) {
       if (e instanceof SharedPending) return {task_id:task.id,shared_pending:true};
-      onError(e instanceof Error ? e.message : String(e)); return null;
+      // Sent again after a sure refusal, it is another reservation, with its time counted anew.
+      if (attempt && !surelyRefused(e, attempt.unsure)) attempt.unsure = true;
+      else if (attempt && reservations.get(draftKey) === attempt) reservations.delete(draftKey);
+      tell(e instanceof Error ? e.message : String(e)); return null;
     }
   };
+  const elsewhere = () => { shortcut.current.reset(); tell('다른 창에서 이 스레드에 전송하는 중입니다. 잠시 뒤 다시 시도해 주세요.'); };
   /** One request of this thread at a time. Without an answer the box is freed, as the reply may never have arrived. */
-  const once = (work: () => Promise<void>) => sendWithin(draftKey, REPLY_WAIT_MS, work, done => {
+  const once = (work: () => Promise<boolean>) => sendWithin(draftKey, REPLY_WAIT_MS, work, done => {
     // The next press must send, not wait for this request.
     shortcut.current.reset();
     markUnanswered(draftKey, done);
-    onError('응답이 없습니다. 이미 전송됐을 수 있으니 스레드를 확인해 주세요.');
-  });
+    tell('응답이 없습니다. 이미 전송됐을 수 있으니 스레드를 확인해 주세요.');
+  }, elsewhere);
   const promote = async (target: QueuedTarget | null) => {
     if (!target) return;
     await sendWithin(draftKey, REPLY_WAIT_MS, async () => {
       try { await api.sendQueuedNow(target.taskId, target.queuedId); }
-      catch (e) { onError(e instanceof Error ? e.message : String(e)); }
-    }, () => onError('바로 보내기의 응답이 없습니다. 대기열을 확인해 주세요.'));
+      catch (e) { tell(e instanceof Error ? e.message : String(e)); }
+    }, () => tell('바로 보내기의 응답이 없습니다. 대기열을 확인해 주세요.'), elsewhere);
   };
-  /** Empties what was sent, unless it changed since. A box opened again meanwhile has to be told. */
-  const clearSent = (unchanged: number, submitted: unknown) => {
-    if (revision.current !== unchanged) return;
-    if (mounted.current) { setDraft(draftKey, null, { empty: true }); scheduledAttempt.current = undefined; setText(''); }
-    else if (getDraft(draftKey) === submitted) setSharedDraft(draftKey, null, { empty: true });
+  /** Empties what was sent, unless another text is there by now. A box opened again meanwhile has to be told. */
+  const clearSent = (submitted: ReplyDraft) => {
+    if (!sameDraft(mounted.current ? written.current : getDraft<ReplyDraft>(draftKey) ?? { text: '' }, submitted)) return;
+    // Emptied first: saving may bring back what another window wrote.
+    if (mounted.current) { setText(''); setDraft(draftKey, null, { empty: true, now: true }); }
+    else setSharedDraft(draftKey, null, { empty: true, now: true });
   };
-  const lastImageSet = useRef('');
+  const lastImageSet = useRef<string>(undefined);
   const submit = async (fromShortcut = false) => {
     const attached = draftImages(draftKey);
     const imageSet = attached.map(image => image.id).join(',');
-    if (imageSet !== lastImageSet.current) { edited(); lastImageSet.current = imageSet; }
+    if (imageSet !== (lastImageSet.current ?? imageSet)) edited();
+    lastImageSet.current = imageSet;
     if (attached.some(image => image.status !== 'ready')) return;
     if (attached.length && (answerTarget || splitId(task.id)[0] || task.runner_id?.startsWith('remote-'))) {
       onError('첨부 이미지는 이 허브의 에이전트 지시에만 보낼 수 있습니다'); return;
@@ -1046,10 +1062,9 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     if (answerTarget) {
       if (isSending(draftKey) || !text.trim() || schedule || c.problem) return;
       shortcut.current.reset();
-      const unchanged = revision.current, submitted = getDraft(draftKey);
       await once(async () => {
-        try { await submitAnswer(answerTarget, text); clearSent(unchanged, submitted); }
-        catch (e) { onError(e instanceof Error ? e.message : String(e)); }
+        try { await submitAnswer(answerTarget, text); clearSent(draft); return true; }
+        catch (e) { tell(e instanceof Error ? e.message : String(e)); return false; }
       });
       return;
     }
@@ -1059,7 +1074,8 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     shortcut.current.reset();
     const reservation = schedule && parseScheduledReply(text);
     if (reservation && "error" in reservation) { refreshSchedule(n => n + 1); onError(reservation.error); return; }
-    if (!scheduledAttempt.current && scheduled?.repeat && reservation?.repeat &&
+    const whole = withImages(text, attached), kept = reservations.get(draftKey), again = kept?.whole === whole ? kept : undefined;
+    if (!again && scheduled?.repeat && reservation?.repeat &&
         (repeatCount(scheduled.repeat, scheduled.at, scheduled.adjusted?schedule?.previewAt:undefined) !== repeatCount(reservation.repeat, reservation.at, reservation.adjusted?Date.now():undefined)
           || (scheduled.clockStart && scheduled.at!==reservation.at) || scheduled.adjusted!==reservation.adjusted)) {
       refreshSchedule(n => n + 1);
@@ -1067,22 +1083,24 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
       return;
     }
     const request = !reservation && fromShortcut && content && !branch && delivery !== 'now' ? shortcut.current.begin(task.id) : null;
-    const unchanged = revision.current;
-    const submittedDraft = getDraft(draftKey);
     if (!reservation) onSend?.();
-    const attempt = reservation ? scheduledAttempt.current ??= { at: scheduleTime(reservation), operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
+    const attempt = reservation ? again ?? { whole, at: scheduleTime(reservation), operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
     let next: QueuedTarget | null = null;
     await once(async () => {
+      if (attempt) { attempt.unsure ||= !!again && isUnanswered(draftKey); reservations.set(draftKey, attempt); }
       const r = await send(withImages(reservation ? reservation.text : text, attached), attempt);
-      if (!r) { if (request !== null) shortcut.current.finish(request); return; }
+      if (!r) { if (request !== null) shortcut.current.finish(request); return false; }
+      if (attempt && reservations.get(draftKey) === attempt) reservations.delete(draftKey);
       removeImages(draftKey,attached.map(image => image.id));
       // A second window may add an image without blurring this editor. Only a
       // genuinely empty remainder can repeat the previous queue shortcut.
       const remaining = draftImages(draftKey);
       if (remaining.length) edited();
       lastImageSet.current = remaining.map(image => image.id).join(',');
-      if (!remaining.length) clearSent(unchanged, submittedDraft);
+      // An image added meanwhile is for the next message.
+      clearSent(draft);
       if (request !== null) next = shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined);
+      return true;
     });
     await promote(next);
   };
@@ -1111,6 +1129,7 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
       : problem ? `${problem}.`
       : branch && !content ? `#${delivery}로 맡길 지시를 함께 쓰세요.` : null);
   const resend = unanswered && !busy && (text.trim() || images.images.length) && !warning;
+  const answering = !!answerTarget && answerPending(task.id);
   const waitingCount = task.queued?.filter(q => !q.scheduled_at).length ?? 0;
 
   return (
@@ -1144,15 +1163,15 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
         </ol>
       )}
       <AnswerDestination taskId={task.id} />
-      <ReplyComposer inlineReply attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); updateDraft(previous => answerTarget ? { ...previous, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
+      <ReplyComposer inlineReply attachments={<ImageAttachments key={draftKey} draft={draftKey} images={images.images} disabled={busy} onEdit={edited} />} imageDraft={draftKey} onImageEdit={edited} imageDisabled={busy || !!answerTarget || task.source === 'external'} value={text} onChange={(value) => { edited(); write(answerTarget ? { ...written.current, text: value } : { text: value }); }} onSubmit={queuedShortcut => void submit(queuedShortcut ?? true)} onEscape={onEscape} onBlur={() => shortcut.current.reset()} inputRef={inputRef} onBeforeResize={onBeforeResize}
         projects={projects} tasks={tasks} source={splitId(task.id)[0]} runnerId={task.runner_id} completionTask={task}
         placeholder={answerTarget ? '선택한 질문에 답하세요…' : task.source === 'external' ? '위 질문에서 ‘입력창에서 답하기’를 선택하세요…' : ''}
         submitHint={!answerTarget && task.source !== 'external' ? sendHint : undefined}
         submitLabel={answerTarget ? '답변 반영' : schedule ? '예약' : branch ? DELIVERY_LABEL[delivery] : running && delivery !== 'now' && content ? '대기' : '전송'}
-        submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
+        submitDisabled={busy || answering || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
         {scheduled && !warning && <div className="reply-note" role="status">{scheduled.adjusted && '예정 시각이 지나 지금 한 번 전송하고 원래 주기로 이어갑니다. '}{scheduled.repeat ? '↻ '+repeatLabel(scheduled.repeat,scheduled.at,scheduled.adjusted?schedule?.previewAt:undefined)+' · 첫 전송 ' : '예약 '}{scheduled.immediate||scheduled.adjusted?'지금':scheduledTime.format(new Date(scheduled.at))}</div>}
-        {resend && <div className="reply-note warn" role="status">앞서 보낸 글의 응답이 없습니다. 이미 전송됐을 수 있으니 스레드를 확인한 뒤 다시 보내 주세요.</div>}
+        {resend && <div className="reply-note warn" role="status">앞서 보낸 글의 응답이 없습니다. 이미 전송됐을 수 있으니 {answering ? '스레드를 확인해 주세요. 응답이 오기 전에는 이 질문에 다시 답할 수 없습니다.' : '스레드를 확인한 뒤 다시 보내 주세요.'}</div>}
         {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>

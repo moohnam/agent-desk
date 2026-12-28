@@ -216,7 +216,11 @@ test('고른 줄은 글과 한 초안으로 남고, 응답을 잃거나 파일�
   await shows(page,'.toast','줄을 다시 고른 뒤 보내세요');
   await shows(page,panel,'새 첫 줄');await page.waitForSelector(line,{hidden:true});
   assert.equal(await value(),'이 줄은 왜 있나요');assert.equal(asked().length,0);
-  await pick(page,3);await shows(page,line,'note.txt · 3행');
+  await pick(page,3);await shows(page,line,'note.txt · 3행');await shows(page,reply,'빠졌습니다',false);
+  // The code view alone finds out that the file changed: the first press must not send the text without its line.
+  write(d,'note.txt','새 첫 줄\n하나\n비밀 둘째 줄\n넷');await page.click(panel+' [aria-label="코드 새로고침"]');
+  await shows(page,reply,'고른 줄(note.txt · 3행)이 빠졌습니다');assert.equal(await page.$eval(reply+' .btn.primary',e=>e.disabled),true);
+  await shows(page,panel,'넷');await pick(page,3);await shows(page,reply,'빠졌습니다',false);
   // Written on while it goes out: the line stays with what is left.
   await toReply(page);held=null;await press(page,reply,'전송');await until(()=>held);
   await page.focus(box);await page.keyboard.press('End');await page.keyboard.type(' 더');held();held=undefined;
@@ -277,6 +281,17 @@ test('코드뷰가 파일을 읽지 못해도 쓰던 글의 줄은 남고, 보�
   await press(page,'.thread .shared-reply','전송');
   await shows(page,'.toast','줄을 다시 고른 뒤 보내세요');
   assert.equal(await page.$eval(box,e=>e.value),'이 줄은 왜 있나요');assert.equal(turns(),before);
+  // Nor by the next press, also after a reload, until the user says so.
+  const reply='.thread .shared-reply',again=async()=>{await page.focus(box);await page.keyboard.down('Control');await page.keyboard.press('Enter');await page.keyboard.up('Control');};
+  const blocked=()=>page.$eval(reply+' .btn.primary',e=>e.disabled);
+  await shows(page,reply,'고른 줄(src/note.txt · 2행)이 빠졌습니다');assert.equal(await blocked(),true);await again();
+  await page.waitForFunction(()=>localStorage.getItem('agent-desk.drafts.v1')?.includes('dropped'),{polling:100});
+  await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
+  await shows(page,reply,'고른 줄(src/note.txt · 2행)이 빠졌습니다');await again();
+  assert.equal(await blocked(),true);assert.equal(turns(),before);
+  await press(page,reply,'줄 없이 보내기');await until(()=>turns()===before+1);
+  assert.deepEqual([d.s.state(d.me,d.project,d.thread).turns.at(-1).text,d.s.state(d.me,d.project,d.thread).turns.at(-1).reference??null],['이 줄은 왜 있나요',null]);
+  await shows(page,reply,'빠졌습니다',false);
   assert.deepEqual(d.errors,[]);
 });
 

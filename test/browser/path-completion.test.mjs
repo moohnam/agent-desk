@@ -239,6 +239,8 @@ test('composer completes project folders and body paths using the runner filesys
    try {
     for(const width of [1280,800,390]){
      await page.setViewport({width,height:800});
+     // The styles change with the width at once, the phone's shorter top bar a moment later.
+     await page.waitForFunction(()=>!!document.querySelector('.deck.phone')===matchMedia('(max-width: 760px)').matches);
      for(const [draft,label] of [['#lat','#later'],['@측정 수정 ./only','only-here.ts']]){
       await fill('');
       const top=await page.$eval('.compose textarea',el=>el.getBoundingClientRect().top);

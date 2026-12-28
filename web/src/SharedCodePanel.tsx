@@ -10,7 +10,7 @@ import { splitId } from './federation.ts';
 import { imeKey, latinKey, paneToggle } from './keys.ts';
 import { PaneSizeButton } from './PaneSizeButton.tsx';
 import type { SharedCodeRequest } from './sharedCode.ts';
-import { getSharedDraft, getSharedLine, setSharedLine, useSharedDraft } from './sharedDraft.ts';
+import { dropSharedLine, getSharedDraft, getSharedLine, setSharedLine, useSharedDraft } from './sharedDraft.ts';
 import type { TaskView } from './types.ts';
 
 interface Source { path: string; text: string; revision: string }
@@ -74,7 +74,7 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
       setFile({ path, text, revision });
       const picked = getSharedLine(task.id);
       if (picked?.path !== path || picked.revision === revision) return;
-      setSharedLine(task.id, undefined);
+      dropSharedLine(task.id, picked);
       setNotice('파일이 바뀌어 고른 줄을 해제했습니다. 줄을 다시 골라 주세요.');
     }, error => {
       if (!live) return;
