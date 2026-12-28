@@ -33,7 +33,7 @@ async function desk(t,{mode='emacs',phone=false,remote=false,detached=false,ques
     if(req.method==='POST'&&/\/(messages|scheduled-replies|async-answers|send)$/.test(path)){
       let raw='';for await(const chunk of req)raw+=chunk;
       const queued_id='q'+sent.length;
-      sent.push({path,far,operation:req.headers['x-desk-operation-id'],text:raw&&JSON.parse(raw).text,answer:(status=200)=>json(res,status===200?{ok:true,task_id:path.split('/')[3],queued_id}:{error:'지금은 보낼 수 없습니다'},status)});
+      sent.push({path,far,operation:req.headers['x-desk-operation-id'],text:raw&&JSON.parse(raw).text,at:raw&&JSON.parse(raw).scheduled_at,answer:(status=200)=>json(res,status===200?{ok:true,task_id:path.split('/')[3],queued_id}:{error:'지금은 보낼 수 없습니다'},status)});
       return;
     }
     if(path.startsWith('/api/')){
@@ -102,6 +102,8 @@ async function desk(t,{mode='emacs',phone=false,remote=false,detached=false,ques
   if(detached)await page.waitForSelector(field);else{await page.waitForSelector('[data-post]');await d.show();}
   return d;
 }
+/** Times are counted in whole seconds. */
+const nextSecond=()=>new Promise(r=>setTimeout(r,1100));
 /** Sends and waits for the request. */
 const send=async(d,text)=>{
   const {length}=d.sent;
@@ -284,4 +286,51 @@ test('한 창에서 보내는 동안 다른 창에서 고친 글은 남고, 눌�
     await d.until(()=>d.sent.length===count);d.sent[count-1].answer();await d.reads('',child);
   }
   assert.deepEqual(d.errors,[]);
+});
+test('확실히 거절된 예약은 다시 보내면 새 요청이고, 결과를 모르는 동안에는 같은 요청이다',{timeout:30_000},async t=>{
+  const d=await desk(t),free=()=>d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');
+  const refused=await send(d,tag+'확인해 주세요');refused.answer(409);await free();await away(d);await nextSecond();
+  const again=await send(d);assert.notEqual(again.operation,refused.operation);assert.notDeepEqual(again.at,refused.at);
+  // No clear answer: it stays the same one, also when a later try of it is refused before the hub looked for it.
+  again.answer(503);await free();
+  await nextSecond();
+  const third=await send(d);assert.equal(third.operation,again.operation);assert.deepEqual(third.at,again.at);
+  third.answer(403);await free();
+  const fourth=await send(d);assert.equal(fourth.operation,again.operation);
+  // The hub looked and had none.
+  fourth.answer(400);await free();
+  const last=await send(d);assert.notEqual(last.operation,again.operation);last.answer();await d.reads('');assert.deepEqual(d.errors,[]);
+});
+test('다른 창이 전송 중이라 보내지 못한 예약은 나중에 누른 시각으로 보낸다',{timeout:30_000},async t=>{
+  const d=await desk(t),child=await d.window({detached:true});await child.waitForSelector(field);
+  await d.page.bringToFront();const first=await send(d,'먼저 보낸 글');await d.reads('먼저 보낸 글',child);
+  await child.bringToFront();await child.focus(field);await child.keyboard.down('Control');await child.keyboard.press('a');await child.keyboard.up('Control');
+  await child.keyboard.type(tag);await d.until(async()=>!await d.off(child));await child.click(button);
+  await child.waitForFunction(()=>document.body.innerText.includes('다른 창에서 이 스레드에 전송하는 중입니다'),{polling:50});
+  await nextSecond();
+  const pressed=Date.now();first.answer();await d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');
+  await child.click(button);await d.until(()=>d.sent.length===2);
+  const at=d.sent[1].at,time=Date.parse(typeof at==='string'?at:at.at??at.scheduled_at);assert.ok(time>=pressed+5*60_000,JSON.stringify(at));
+  d.sent[1].answer();await d.reads('',child);assert.deepEqual(d.errors,[]);
+});
+test('다른 창이 이미 저장한 글을 이 창이 아직 모를 때 응답이 와도, 되살린 글이 입력란에 남는다',{timeout:30_000},async t=>{
+  for(const back of [false,true]){
+    const d=await desk(t),first=await send(d,'보낸 글');
+    await d.until(()=>d.page.evaluate(()=>JSON.parse(localStorage[Object.keys(localStorage).find(k=>k.endsWith('drafts.v1'))]??'{}')['reply:t0']?.value.text==='보낸 글'),'쓴 글이 저장돼야 합니다');
+    if(back)await away(d);
+    // A window hears nothing of what it stores itself, as if the event was still on its way.
+    await d.page.evaluate(()=>{const key=Object.keys(localStorage).find(k=>k.endsWith('drafts.v1')),all=JSON.parse(localStorage[key]);
+      all['reply:t0']={...all['reply:t0'],value:{text:'보낸 글 더'},at:Date.now()};localStorage[key]=JSON.stringify(all);});
+    first.answer();await d.reads('보낸 글 더');await d.settled();await d.settled();await d.reads('보낸 글 더');
+    assert.equal(await d.page.evaluate(()=>JSON.parse(localStorage[Object.keys(localStorage).find(k=>k.endsWith('drafts.v1'))])['reply:t0']?.value.text),'보낸 글 더');
+    assert.deepEqual(d.errors,[]);
+  }
+});
+test('코드뷰 등에서 넣은 글을 보낸 뒤 고쳤다 되돌려도, 응답이 오면 비운다',{timeout:30_000},async t=>{
+  const d=await desk(t);
+  await d.page.evaluate(()=>{const key=(Object.keys(localStorage).find(k=>k.endsWith('editor-mode'))).replace('editor-mode','drafts.v1');
+    localStorage[key]=JSON.stringify({'reply:t0':{taskId:'t0',value:{text:'넣은 글',pick:null},at:Date.now()}});});
+  await d.page.reload({waitUntil:'domcontentloaded'});await d.page.waitForSelector('[data-post]');await d.show();await d.reads('넣은 글');
+  const first=await send(d);await d.page.focus(field);await d.page.keyboard.press('End');await d.write('!');await d.page.keyboard.press('Backspace');await d.reads('넣은 글');
+  first.answer();await d.reads('');assert.deepEqual(d.errors,[]);
 });

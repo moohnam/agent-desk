@@ -30,8 +30,11 @@ export function subscribeDraftChanges(listener: () => void) {
 }
 /** Per key, the boxes showing it, told when another window changes or drops it. */
 const keyListeners = new Map<string, Set<(value: unknown, shared?: SharedStart) => void>>();
-/** Keys this window changed since it last saved, with the draft each had then; only these are written. */
-const dirty = new Map<string, number | undefined>();
+/** Keys this window changed since it last saved, with when each was written then, and the text dropped since; only these are written. */
+const dirty = new Map<string, { at?: number; dropped?: string }>();
+/** Boxes one writes in. Anything else kept here is dropped for good. */
+const written = (key: string) => key === 'drawer' || /^(?:reply|channel-chat|note-edit):/.test(key);
+const textOf = (d?: Draft) => typeof d?.value === 'string' ? d.value : (d?.value as { text?: string } | null | undefined)?.text;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 function parse(raw: string | null): [string, Draft][] {
@@ -53,7 +56,7 @@ export function flushDrafts(): boolean {
     const d = drafts.get(k), theirs = stored.get(k);
     if (d) stored.set(k, d);
     // Dropped here (sent), but written on in another window since: only what was known here is gone.
-    else if (theirs && theirs.at !== was) { drafts.set(k, theirs); kept.push(k); }
+    else if (written(k) && theirs && theirs.at !== was.at && textOf(theirs) !== was.dropped) { drafts.set(k, theirs); kept.push(k); }
     else stored.delete(k);
   }
   try {
@@ -76,8 +79,10 @@ addEventListener('storage', (e) => {
   for (const k of keys) {
     if (dirty.has(k)) continue;
     const was = drafts.get(k), now = next.get(k);
+    // Unchanged: what is compared with it later stays the same value.
+    if (was && now && same(was, now)) { drafts.set(k, { ...now, value: was.value, shared: was.shared }); continue; }
     if (now) drafts.set(k, now); else drafts.delete(k);
-    if (!same(was, now)) tell(k);
+    tell(k);
   }
   notify();
 });
@@ -90,8 +95,7 @@ const same = (a?: Draft, b?: Draft) => JSON.stringify([a?.value, a?.shared]) ===
 
 let snapshot = taskSet();
 function taskSet(): Set<string> {
-  const written = (d: Draft) => (d.value as { text?: unknown } | null)?.text !== '';
-  return new Set([...drafts].filter(([k, d]) => (k.startsWith('reply:') && written(d) || k.startsWith('images:reply:')) && d.taskId).map(([, d]) => d.taskId!));
+  return new Set([...drafts].filter(([k, d]) => (k.startsWith('reply:') && textOf(d) !== '' || k.startsWith('images:reply:')) && d.taskId).map(([, d]) => d.taskId!));
 }
 /** Draft subscribers see every change; task subscribers only see changes to the task set. */
 function notify() {
@@ -103,7 +107,8 @@ function notify() {
   }
 }
 /** Before the change itself. */
-const touch = (key: string) => { if (!dirty.has(key)) dirty.set(key, drafts.get(key)?.at); };
+const touch = (key: string) => { if (!dirty.has(key)) dirty.set(key, { at: drafts.get(key)?.at }); };
+const drop = (key: string) => { touch(key); dirty.get(key)!.dropped = textOf(drafts.get(key)); drafts.delete(key); };
 function changed() {
   notify();
   if (!timer) timer = setTimeout(flushDrafts, SAVE_MS);
@@ -125,7 +130,7 @@ export function draftsWithPrefix<T>(prefix: string): {key: string; value: T; at:
 export function setDraft<T>(key: string, value: T, opts: { taskId?: string; empty: boolean; shared?: SharedStart; now?: boolean }) {
   if (opts.empty) {
     if (!drafts.has(key)) return;
-    touch(key); drafts.delete(key);
+    drop(key);
   } else {
     const was = drafts.get(key), next: Draft = { taskId: opts.taskId, value, at: Date.now(), ...(opts.shared && { shared: opts.shared }) };
     // Unchanged (e.g. a box taking another window's value): nothing to write back.
@@ -139,13 +144,14 @@ export function setDraft<T>(key: string, value: T, opts: { taskId?: string; empt
 /** Shares a question's partial answers between its feed and thread cards in the same window. */
 export function setSharedDraft<T>(key: string, value: T, opts: { taskId?: string; empty: boolean; now?: boolean }) {
   setDraft(key, value, opts);
-  keyListeners.get(key)?.forEach(fn => fn(opts.empty ? undefined : value));
+  // As it is now: saving may have brought back what another window wrote.
+  tell(key);
 }
 
 /** Drops drafts `keep` rejects: their task was deleted, or their question was answered elsewhere. */
 export function pruneDrafts(keep: (key: string, d: Draft) => boolean) {
   const gone = [...drafts].filter(([k, d]) => !keep(k, d)).map(([k]) => k);
-  gone.forEach((k) => { touch(k); drafts.delete(k); });
+  gone.forEach(drop);
   if (gone.length) changed();
 }
 

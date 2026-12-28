@@ -21,7 +21,7 @@ import {
   DEFAULT_ENGINE, DEFAULT_MODE, DELIVERY_LABEL, ENGINE_INFO, ENGINE_LABEL, ENGINES, MODE_LABEL, modelLabel, TAG_HELP, effortNote, modelEngine,
   modelHelpOf, modelProblem, modelTagsOf, parseCompose, parseComposeTarget, parseNoteCompose, wantedEngine, type Delivery, type Effort, type EngineName, type ModelName,
 } from '../../shared/compose.ts';
-import { api, workspaceOperationId } from './api.ts';
+import { api, ApiError, workspaceOperationId } from './api.ts';
 import { composeSource, splitId } from './federation.ts';
 import { useAllSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
@@ -939,8 +939,11 @@ export function subscribeEditorFocus(update: () => void) {
 export const editorFocused = () => isEditingTarget(document.activeElement);
 
 /** A reservation that may have arrived, by draft key: the same one sent again, also from a box opened again, is the same request. */
-const reservations = new Map<string, { whole: string; at: ScheduleTime; operation: string; session?: string }>();
-const sameDraft = (a: ReplyDraft, b: ReplyDraft) => a.text === b.text && a.pick === b.pick;
+const reservations = new Map<string, { whole: string; at: ScheduleTime; operation: string; session?: string; /** An earlier try got no clear answer. */ unsure?: boolean }>();
+/** The hub looks for an accepted request with the same ID before it judges a new one: a 400 says there is none. */
+const surelyRefused = (error: unknown, unsure?: boolean) => error instanceof ApiError &&
+  (error.status === 400 || !unsure && !error.retried && error.status > 400 && error.status < 500 && error.status !== 408);
+const sameDraft = (a: ReplyDraft, b: ReplyDraft) => a.text === b.text && (a.pick ?? null) === (b.pick ?? null);
 
 export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
   stopShortcutActive: boolean;
@@ -1014,10 +1017,13 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     : sendKey;
   const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length || images.images.length) && !(branch && !content);
 
-  const send = async (body: string, attempt?: { at: ScheduleTime; operation: string; session?: string }):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
+  const send = async (body: string, attempt?: { at: ScheduleTime; operation: string; session?: string; unsure?: boolean }):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
     try { return attempt ? await api.scheduleReply(task.id, body, attempt.at, attempt.operation, attempt.session) : await api.send(task.id, body); }
     catch (e) {
       if (e instanceof SharedPending) return {task_id:task.id,shared_pending:true};
+      // Sent again after a sure refusal, it is another reservation, with its time counted anew.
+      if (attempt && !surelyRefused(e, attempt.unsure)) attempt.unsure = true;
+      else if (attempt && reservations.get(draftKey) === attempt) reservations.delete(draftKey);
       tell(e instanceof Error ? e.message : String(e)); return null;
     }
   };
@@ -1039,7 +1045,8 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
   /** Empties what was sent, unless another text is there by now. A box opened again meanwhile has to be told. */
   const clearSent = (submitted: ReplyDraft) => {
     if (!sameDraft(mounted.current ? written.current : getDraft<ReplyDraft>(draftKey) ?? { text: '' }, submitted)) return;
-    if (mounted.current) { setDraft(draftKey, null, { empty: true, now: true }); setText(''); }
+    // Emptied first: saving may bring back what another window wrote.
+    if (mounted.current) { setText(''); setDraft(draftKey, null, { empty: true, now: true }); }
     else setSharedDraft(draftKey, null, { empty: true, now: true });
   };
   const lastImageSet = useRef<string>(undefined);
@@ -1078,9 +1085,9 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     const request = !reservation && fromShortcut && content && !branch && delivery !== 'now' ? shortcut.current.begin(task.id) : null;
     if (!reservation) onSend?.();
     const attempt = reservation ? again ?? { whole, at: scheduleTime(reservation), operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
-    if (attempt) reservations.set(draftKey, attempt);
     let next: QueuedTarget | null = null;
     await once(async () => {
+      if (attempt) { attempt.unsure ||= !!again && isUnanswered(draftKey); reservations.set(draftKey, attempt); }
       const r = await send(withImages(reservation ? reservation.text : text, attached), attempt);
       if (!r) { if (request !== null) shortcut.current.finish(request); return false; }
       if (attempt && reservations.get(draftKey) === attempt) reservations.delete(draftKey);

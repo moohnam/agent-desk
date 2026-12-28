@@ -62,14 +62,14 @@ function windows() {
   const open = () => {
     const exports: Record<string, any> = {}, on: Record<string, (event: any) => void> = {}, missed: (string | null)[] = [];
     const window = { hear: () => { for (const newValue of missed.splice(0)) on.storage({ key: 'agent-desk.drafts.v1', newValue }); }, missed };
-    runInNewContext(code, { exports, require: (name: string) => name === 'react' ? {} : { workspaceKey: (key: string) => key }, setTimeout: () => 1, clearTimeout() {}, Date,
+    runInNewContext(code, { exports, require: (name: string) => name === 'react' ? { useRef: (current: unknown) => ({ current }), useEffect: (run: () => void) => run() } : { workspaceKey: (key: string) => key }, setTimeout: () => 1, clearTimeout() {}, Date,
       addEventListener: (name: string, fn: (event: any) => void) => { on[name] = fn; },
       localStorage: { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value); all.forEach(w => w !== window && (w as typeof window).missed.push(value)); } } });
     all.push(window);
-    return { hear: window.hear, save: exports.flushDrafts, read: () => exports.getDraft('reply:t')?.text,
+    return { ...exports as typeof import('../../web/src/drafts.ts'), hear: window.hear, save: exports.flushDrafts, read: () => exports.getDraft('reply:t')?.text,
       write: (text: string) => exports.setDraft('reply:t', { text }, { taskId: 't', empty: !text }) };
   };
-  return { open, stored: () => JSON.parse(items.get('agent-desk.drafts.v1') ?? '{}')['reply:t']?.value.text };
+  return { open, stored: () => JSON.parse(items.get('agent-desk.drafts.v1') ?? '{}')['reply:t']?.value.text, items };
 }
 test('한 창에서 보낸 글을 비워도 다른 창에서 막 고친 글은 두 창과 저장소에 남는다', t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -86,4 +86,46 @@ test('한 창에서 보낸 글을 비워도 다른 창에서 막 고친 글은 �
   const { w, sent, other } = start();
   sent.write(''); sent.save(); other.hear();
   assert.deepEqual([w.stored(), sent.read(), other.read()], [undefined, undefined, undefined]);
+});
+test('다른 창이 저장해도 내용이 같은 초안은 같은 객체로 남고, 그 뒤 고친 글은 여전히 가려낸다', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const w = windows(), one = w.open(), other = w.open(), told: unknown[] = [];
+  one.setDraft('reply:t', { text: '글', line: { path: 'a.ts', line: 3 } }, { taskId: 't', empty: false }); one.save(); other.hear();
+  const kept = one.getDraft('reply:t');
+  one.useDraftSync('reply:t', value => told.push(value));
+  t.mock.timers.tick(1000);
+  other.setDraft('reply:u', { text: '다른 스레드' }, { taskId: 'u', empty: false }); other.save(); one.hear();
+  assert.equal(one.getDraft('reply:t'), kept);
+  // Written and put back there: only its time is new, and with it nothing counts as written elsewhere.
+  const same = { text: '글', line: { path: 'a.ts', line: 3 } };
+  other.write('글!'); other.setDraft('reply:t', same, { taskId: 't', empty: false }); other.save(); one.hear();
+  assert.equal(one.getDraft('reply:t'), kept); assert.deepEqual(told, []);
+  assert.equal(one.draftsWithPrefix('reply:t')[0].at, Date.now());
+});
+test('보낸 글을 비우다 다른 창의 글을 되살리면 입력란에는 되살린 글을 알린다', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const w = windows(), sent = w.open(), other = w.open(); let shown: any = { text: '보낸 글' };
+  sent.write('보낸 글'); sent.save(); other.hear(); t.mock.timers.tick(1000);
+  sent.useDraftSync('reply:t', value => { shown = value; });
+  other.write('보낸 글 더'); other.save();
+  sent.setSharedDraft('reply:t', null, { empty: true, now: true });
+  assert.deepEqual([shown?.text, sent.read(), w.stored()], ['보낸 글 더', '보낸 글 더', '보낸 글 더']);
+});
+test('되살리는 것은 입력란에 새로 쓴 글뿐이고, 요청 기록과 같은 글은 되살리지 않는다', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const after = (key: string, value: unknown, theirs: unknown) => {
+    const w = windows(), sent = w.open(), other = w.open(), set = (at: typeof sent, value: unknown, shared?: object) => at.setDraft(key, value, { empty: false, shared });
+    set(sent, value); sent.save(); other.hear(); t.mock.timers.tick(1000);
+    set(other, theirs, { audience: { visibility: 'project', users: [] } }); other.save();
+    sent.setDraft(key, null, { empty: true }); sent.save(); other.hear();
+    // Copied: the windows' objects are of another realm.
+    return [sent.getDraft(key), JSON.parse(w.items.get('agent-desk.drafts.v1')!)[key]?.value, other.getDraft(key)].map(value => value && JSON.parse(JSON.stringify(value)));
+  };
+  const gone = [undefined, undefined, undefined], all = (value: unknown) => [value, value, value];
+  assert.deepEqual(after('shared-send:t', { text: '글', id: '1', unsure: true }, { text: '다른 글', id: '1', unsure: true, edited: true }), gone);
+  assert.deepEqual(after('images:reply:t', [{ id: '1' }], [{ id: '1' }, { id: '2' }]), gone);
+  assert.deepEqual(after('drawer', '보낸 글', '보낸 글'), gone, '함께 고른 것만 다른 경우');
+  assert.deepEqual(after('drawer', '보낸 글', '보낸 글 더'), all('보낸 글 더'));
+  for (const key of ['reply:t', 'channel-chat:c']) assert.deepEqual(after(key, { text: '보낸 글' }, { text: '보낸 글 더' }), all({ text: '보낸 글 더' }), key);
+  assert.deepEqual(after('note-edit:t:1', '보낸 글', '보낸 글 더'), all('보낸 글 더'));
 });
