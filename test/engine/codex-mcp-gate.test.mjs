@@ -22,7 +22,7 @@ test('Codex applies session-only prompting to a manifest-only plugin with saved 
 });
 
 for(const plugin of [false,true])for(const deny of [false,true]){
- test(`Desk Codex adapter verifies ${plugin?'plugin':'user'} MCP before ${deny?'denying':'allowing'} auto-mode request`,{timeout:40000},async()=>{
+ test(`Desk Codex adapter ${plugin?'keeps a stdio plugin MCP manual':'verifies user MCP'} before ${deny?'denying':'allowing'} auto-mode request`,{timeout:40000},async()=>{
   const {stdout}=await run(process.execPath,[new URL('./fixtures/codex-mcp-probe.mjs',import.meta.url).pathname,'--adapter',...(plugin?['--plugin']:[]),...(deny?['--deny']:[])],{timeout:35000});process.stdout.write(stdout);
  });
 }
