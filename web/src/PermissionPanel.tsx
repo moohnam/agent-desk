@@ -6,8 +6,9 @@ import { Select } from './Select.tsx';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {X,Plus,ShieldCheck,ShieldPlus} from 'lucide-react';
 import {Modal} from './Modal.tsx';
-import {mergePermissionDraft} from './permissionDraft.ts';
-import {api,workspaceOperationId} from './api.ts';
+import {mergePermissionDraft,savedAlready} from './permissionDraft.ts';
+import {splitId} from './federation.ts';
+import {api,ApiError,workspaceOperationId} from './api.ts';
 import {SharedPending} from './workspace.ts';
 import type {Approval,TaskView} from './types.ts';
 import {type PermissionRule,type PermissionView,validateRule,permissionRulesContainInput} from '../../shared/permissions.ts';
@@ -19,7 +20,7 @@ const cache=new Map<string,PermissionView>();
 /** `cancel`: the user stays, or it cannot be left now. */
 export type PermissionLeave=(action:()=>void,cancel?:()=>void)=>void;
 export function openPermissionPanel(taskId:string,approvalId?:string){window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId,approvalId}}));}
-export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,register}:{task:TaskView;approval?:Approval;approvalId?:string;onClose:()=>void;onAllowOnly:()=>Promise<void>;register:(leave:PermissionLeave)=>void}){
+export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,register,unsaved}:{task:TaskView;approval?:Approval;approvalId?:string;onClose:()=>void;onAllowOnly:()=>Promise<void>;register:(leave:PermissionLeave)=>void;unsaved:{current:boolean}}){
  const [mcpReview,setMcpReview]=useState<import('../../shared/mcp-consent.ts').McpConnectionReview>(),[mcpConfirmed,setMcpConfirmed]=useState(false);
  const needsMcpConsent=!!approval?.permission?.mcp&&mcpReview?.state!=='approved';
  useEffect(()=>{const c=new AbortController();setMcpConfirmed(false);setMcpReview(undefined);if(approval?.permission?.mcp)void api.mcpConnectionReview(approval.id,c.signal).then(v=>{if(!c.signal.aborted)setMcpReview(v)},()=>{});return()=>c.abort()},[approval?.id]);
@@ -35,8 +36,10 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  useEffect(()=>()=>waiting.current?.cancel?.(),[]);
  const [pending,setPending]=useState<string>();
  const submission=useRef<{rules:import('../../shared/permissions.ts').PermissionRules;approvalId?:string;mcpReview?:import('../../shared/mcp-consent.ts').McpConsentConfirmation}|undefined>(undefined);
+ // This hub keeps no receipt of a save, so one that was not answered may have been made.
+ const unanswered=useRef(false);
  const [volatilePending,setVolatilePending]=useState(false);
- const [conflict,setConflict]=useState<{latest:PermissionView;local:PermissionRule[]}>();
+ const [conflict,setConflict]=useState<{latest:PermissionView;local:PermissionRule[];unsure?:boolean}>();
  const [inputText,setInputText]=useState('{}'),[inputError,setInputError]=useState('');
  useEffect(()=>{setInputText(draft?.inputDigest?'':JSON.stringify(draft?.input??{},null,2));setInputError('')},[draft?.id]);
  const [connections,setConnections]=useState<{read?:string;items:McpConnection[]}>({items:[]}),[connectionsError,setConnectionsError]=useState('');
@@ -70,7 +73,7 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  const leave:PermissionLeave=(action,cancel)=>{if(lock.current){cancel?.();return}if(dirty||pending)setLeaving(waiting.current={action,cancel});else{onClose();action()}};
  // What is being saved goes on to `action`, as the disabled buttons say.
  const stay=()=>{if(lock.current)return;settle()?.cancel?.()};
- register(leave);
+ register(leave);unsaved.current=dirty;
  useEffect(()=>{const before=(e:BeforeUnloadEvent)=>{if(current.current.dirty){e.preventDefault();e.returnValue=''}};window.addEventListener('beforeunload',before);return()=>window.removeEventListener('beforeunload',before)},[]);
  const close=()=>leave(()=>{});
  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('[aria-modal="true"]')){e.preventDefault();e.stopPropagation();close()}};document.addEventListener('keydown',key);return()=>document.removeEventListener('keydown',key)});
@@ -84,8 +87,9 @@ if(approvalId&&!approval&&!pending){setError('승인 요청이 이미 처리되�
   if(!pending||!submission.current)submission.current=structuredClone({rules:{revision:saved.revision,items:next},approvalId,mcpReview:needsMcpConsent&&mcpReview?{registration:mcpReview.registration,rulesRevision:mcpReview.rulesRevision}:undefined});
   const submitted=submission.current;
   const direct=permissionRulesContainInput(submitted.rules);
-  try{const result=await api.permissionRules(task.id,submitted.rules,submitted.approvalId,undefined,op,submitted.mcpReview);if(!alive.current)return;submission.current=undefined;accept(result);setDraft(undefined);setPending(undefined);setVolatilePending(false);setConflict(undefined);if(approvalId&&!after)onClose();if(after){settle();onClose();after()}}
-  catch(e){if(!alive.current)return;if(e instanceof SharedPending)setPending(e.operationId??op);setError(e instanceof Error?e.message:String(e));const status=(e as {status?:number}).status;const rejected=!!status&&status>=400&&status<500&&![408,425,429].includes(status);if(rejected){submission.current=undefined;setPending(undefined);setVolatilePending(false)}else {setPending(op);setVolatilePending(direct)}if(status===409){if(approval?.permission?.mcp){setMcpConfirmed(false);void api.mcpConnectionReview(approval.id).then(v=>{if(alive.current)setMcpReview(v)},()=>{if(alive.current)setMcpReview(undefined)});}try{const latest=await api.permissionRules(task.id);if(alive.current)setConflict({latest,local:next})}catch{/* Keep the existing draft and original error. */}}}
+  const done=(result:PermissionView)=>{unanswered.current=false;submission.current=undefined;accept(result);setError('');setDraft(undefined);setPending(undefined);setVolatilePending(false);setConflict(undefined);if(approvalId&&!after)onClose();if(after){settle();onClose();after()}};
+  try{const result=await api.permissionRules(task.id,submitted.rules,submitted.approvalId,undefined,op,submitted.mcpReview);if(alive.current)done(result)}
+  catch(e){if(!alive.current)return;if(e instanceof SharedPending)setPending(e.operationId??op);setError(e instanceof Error?e.message:String(e));const status=(e as {status?:number}).status;const rejected=!!status&&status>=400&&status<500&&![408,425,429].includes(status);const unsure=!splitId(task.id)[0]&&(unanswered.current||e instanceof ApiError&&e.retried);unanswered.current=!rejected&&!(e instanceof SharedPending);if(rejected){submission.current=undefined;setPending(undefined);setVolatilePending(false)}else {setPending(op);setVolatilePending(direct)}if(status===409){if(approval?.permission?.mcp){setMcpConfirmed(false);void api.mcpConnectionReview(approval.id).then(v=>{if(alive.current)setMcpReview(v)},()=>{if(alive.current)setMcpReview(undefined)});}try{const latest=await api.permissionRules(task.id);if(!alive.current)return;if(unsure&&savedAlready(saved.items,submitted.rules.items,latest.items,!!submitted.approvalId)){done(latest);return}if(unsure)setError('앞서 저장한 결과를 확인하지 못했습니다. 이미 저장됐을 수도 있으니 최신 규칙을 확인해 주세요.');setConflict({latest,local:next,unsure})}catch{/* Keep the existing draft and original error. */}}}
   finally{lock.current=false;if(alive.current)setBusy(false)}
  };
  const ruleRows=useMemo(()=>{
@@ -111,7 +115,7 @@ if(approvalId&&!approval&&!pending){setError('승인 요청이 이미 처리되�
   {error&&<p className="error" role="alert">{error}</p>}
   {volatilePending&&<p className="permission-transient-note">입력 원문은 전송 대기열에 저장하지 않았습니다. 이 화면의 초안을 유지한 채 연결 복구 후 접수 결과를 확인해 주세요. 자동 재전송하지 않습니다.</p>}
   {approvalId&&!approval&&<p role="alert">{pending?'요청이 종료되었습니다. 이전 저장의 접수 결과를 확인해 주세요.':'요청이 종료되었습니다. 규칙 저장과 허가를 중단했습니다.'}</p>}
-  {conflict&&<div className="permission-conflict"><p>최신 규칙을 가져왔습니다. 내 초안은 유지했습니다.</p>{mergePermissionDraft(saved.items,conflict.local,conflict.latest.items).conflicts.length>0&&<p>같은 규칙을 양쪽에서 수정했습니다. 충돌하는 규칙에 적용할 내용을 선택하세요.</p>}{(['remote','local'] as const).map(prefer=><button className="btn" disabled={busy} key={prefer} onClick={()=>{const merged=mergePermissionDraft(saved.items,conflict.local,conflict.latest.items,prefer);setSaved(conflict.latest);setItems(merged.items);setDraft(undefined);setConflict(undefined);setError('최신 목록에 합쳤습니다. 내용을 확인하고 저장해 주세요')}}>{prefer==='remote'?'충돌은 최신 값 유지':'충돌은 내 변경 유지'}</button>)}</div>}
+  {conflict&&<div className="permission-conflict"><p>최신 규칙을 가져왔습니다. 내 초안은 유지했습니다.</p>{mergePermissionDraft(saved.items,conflict.local,conflict.latest.items).conflicts.length>0&&<p>같은 규칙을 양쪽에서 수정했습니다. 충돌하는 규칙에 적용할 내용을 선택하세요.</p>}{(['remote','local'] as const).map(prefer=><button className="btn" disabled={busy} key={prefer} onClick={()=>{const latest=conflict.unsure&&prefer==='remote',items=latest?conflict.latest.items:mergePermissionDraft(saved.items,conflict.local,conflict.latest.items,prefer).items;setSaved(conflict.latest);setItems(items);setDraft(undefined);setConflict(undefined);setError(latest?'':'최신 목록에 합쳤습니다. 내용을 확인하고 저장해 주세요')}}>{prefer==='local'?'충돌은 내 변경 유지':conflict.unsure?'최신 목록만 쓰기':'충돌은 최신 값 유지'}</button>)}</div>}
 
   {!saved&&<p>규칙을 불러오는 중…</p>}
   <fieldset className="permission-list" disabled={busy||!!conflict||!!draft||!!pending}>{ruleRows}</fieldset>

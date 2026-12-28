@@ -53,16 +53,34 @@ export function relTime(iso: string, nowMs = Date.now()): string {
   return `${Math.floor(s / 86400)}일 전`;
 }
 
+const SUMMARY_KEYS = ['command', 'file_path', 'pattern', 'url', 'description'];
+const summaryKey = (input: Record<string, any>) => SUMMARY_KEYS.find(k => typeof input[k] === 'string');
+
 /** One-line summary of a tool call's input, e.g. the Bash command or the edited file. */
 export function toolSummary(name: string, input: Record<string, any> | undefined): string {
   if (!input) return '';
-  if (typeof input.command === 'string') return input.command;
-  if (typeof input.file_path === 'string') return input.file_path;
-  if (typeof input.pattern === 'string') return input.pattern;
-  if (typeof input.url === 'string') return input.url;
-  if (typeof input.description === 'string') return input.description;
+  const key = summaryKey(input);
+  if (key) return input[key];
   const json = JSON.stringify(input);
   return json.length > 160 ? json.slice(0, 160) + '…' : json;
+}
+
+/** Columns the text takes: Korean and the like take two. */
+const columns = (text: string) => text.replace(/[^\x00-\xff]/g, 'xx').length;
+/** A command's own description for the line under its summary, if it fits in `room`. */
+export const commandNote = (input: Record<string, any> | undefined, room = Infinity): string | undefined =>
+  typeof input?.command === 'string' && typeof input.description === 'string' && columns(input.description) <= room ? input.description : undefined;
+
+/**
+ * What an approval's summary does not show, in words, or nothing when all of it is there: whoever allows it must
+ * know. `note`: the `commandNote` shown under it. `room`: how much of the summary itself is shown; without it, all.
+ */
+export function unseenInput(name: string, input: Record<string, any> | undefined, note?: string, room?: number): string | undefined {
+  if (!input) return;
+  const key = summaryKey(input), text = toolSummary(name, input);
+  const rest = key ? Object.keys(input).filter(k => k !== key && input[k] !== undefined && !(note !== undefined && k === 'description')).length : 0;
+  if (rest) return `요약에 없는 입력 ${rest}개`;
+  if (!key && text.endsWith('…') || room !== undefined && (text.includes('\n') || columns(`${name} ${text}`) > room)) return '요약보다 긴 입력';
 }
 
 const STATE_LABEL: Record<string, string> = {

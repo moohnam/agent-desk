@@ -19,6 +19,7 @@ import {Store} from '../../hub/src/db.ts';
 import {AccountProfiles} from '../../hub/src/runner/account-profiles.ts';
 import {runnerToken} from '../../hub/src/runner/wire.ts';
 import {SharedWorkspace} from '../../hub/src/shared-workspace.ts';
+import {freePort} from './free-port.ts';
 
 const SECRET='공유-고유문자열-41c8e7';
 const src=(path:string)=>resolve(import.meta.dirname,'../../hub/src',path);
@@ -33,13 +34,6 @@ async function until<T>(read:()=>T|Promise<T>,what:string):Promise<NonNullable<T
     if(Date.now()>end)throw Error('시간 초과: '+what);
     await delay(40);
   }
-}
-async function freePort(){
-  const server=createServer().listen(0,'127.0.0.1');
-  await once(server,'listening');
-  const {port}=server.address() as {port:number};
-  await new Promise(done=>server.close(done));
-  return port;
 }
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
 

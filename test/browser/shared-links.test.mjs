@@ -403,6 +403,38 @@ test('응답이 없는 저장은 저장 중이라고 알리다가 결과를 확�
   assert.deepEqual(d.errors,[]);
 });
 
+test('응답을 받지 못한 저장의 결과를 확인하면, 저장된 것은 그대로 끝나고 그 뒤에 바뀐 것은 되살리지 않는다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
+  await d.text(page,'공유 답변');
+  const rules=async items=>{
+    const path=`/api/tasks/${d.task.id}/permission-rules`,now=JSON.parse((await d.http(path)).text);
+    if(items)assert.equal((await d.http(path,{method:'PUT',body:{rules:{revision:now.revision,items}}})).status,200);
+    return now.items.map(r=>r.target);
+  };
+  // The first is saved and its answer lost; the desk sends once more by itself.
+  let lose=0,saved;
+  await page.setRequestInterception(true);
+  page.on('request',async r=>{
+    if(r.method()!=='PUT'||!r.url().includes('permission-rules')||!lose)return void r.continue();
+    lose--;if(!saved){saved=true;assert.equal((await d.http(new URL(r.url()).pathname,{method:'PUT',body:JSON.parse(r.postData())})).status,200);}
+    await r.abort();
+  });
+  const save=async times=>{lose=times;saved=false;await press(page,'.permission-panel','변경 저장');};
+  const unanswered=()=>shows(page,'.permission-panel','접수 결과 확인'),done=async list=>{
+    await page.waitForSelector('.permission-editor',{hidden:true});assert.equal(await page.$('.permission-conflict, .permission-panel [role="alert"]'),null);
+    await shows(page,'.permission-panel .permission-list',list[0]);assert.deepEqual(await rules(),list);
+  };
+  await editRule(page,d.task.id);await save(2);await unanswered();
+  await press(page,'.permission-panel','접수 결과 확인');await done(['git status']);
+  await press(page,'.permission-panel','수정');await page.type('.permission-editor label input',' -s');await save(1);await done(['git status -s']);
+  // Saved, and then deleted on another screen.
+  await press(page,'.permission-panel','수정');await page.type('.permission-editor label input',' -b');await save(2);await unanswered();
+  await rules([]);
+  await press(page,'.permission-panel','접수 결과 확인');await shows(page,'.permission-panel','앞서 저장한 결과를 확인하지 못했습니다');
+  await press(page,'.permission-conflict','최신 목록만 쓰기');await page.waitForSelector('.permission-panel .form-actions .primary:disabled');
+  assert.equal(await page.$('.permission-rule'),null);assert.deepEqual(await rules(),[]);
+});
+
 test('권한 규칙을 고치던 스레드가 삭제되거나 삭제를 기다리면 화면이 막히지 않고, 묻던 이동은 취소된다',{timeout:90_000},async t=>{
   const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
   const server=d.collaboration.list()[0].id,project=d.hub.createProject('다른 로컬',d.dir),make=n=>d.hub.createTask(project.id,'작업'+n,'할 일 '+n,'default','claude').id;
@@ -427,7 +459,7 @@ test('권한 규칙을 고치던 스레드가 삭제되거나 삭제를 기다�
   await page.click('.menu button[aria-label="Whitelist"]');
   await page.waitForSelector('.permission-panel');
   // The runner refused it: the thread is back and can be worked with.
-  removals=[{id:'removal-1',status:409,taskId:waiting,error:'거절'}];await d.text(page,'할 일 2');
+  removals=[{id:'removal-1',status:409,taskId:waiting,error:'거절'}];await toast(page,'저장하지 않은 권한 규칙은 사라졌습니다');await d.text(page,'할 일 2');
   await editRule(page,waiting);await page.waitForSelector('.permission-editor');
   await openShared(page,server,d.project);await press(page,dialog,'버리고 이동');
   await page.waitForSelector('.thread .shared-reply');await page.waitForSelector('.permission-panel',{hidden:true});

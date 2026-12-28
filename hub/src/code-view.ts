@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {previewFormat} from '../../shared/file-preview.ts';
 import {codeActivities} from './code-activities.ts';
-import { registeredWorktrees, resolveRegisteredWorktree, storedCodeContext, taskCodeRoot } from './code-context.ts';
+import { beneath, nestedCodeRoot, registeredWorktrees, resolveRegisteredWorktree, storedCodeContext, taskCodeRoot } from './code-context.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants } from 'node:fs';
@@ -84,6 +84,11 @@ function folderReadError(error: unknown): never {
   if (code === 'EACCES' || code === 'EPERM') throw new HttpError(403, '이 파일 또는 폴더를 읽을 권한이 없습니다');
   throw error;
 }
+async function nestedRoot(root: string, worktree: string) {
+  const nested = await nestedCodeRoot(root, worktree);
+  if (!nested) throw new HttpError(403, '이 저장소에 등록된 worktree만 선택할 수 있습니다');
+  return nested;
+}
 async function browseWorkspace(root: string, directory?: string, path?: string, renderFile=false): Promise<CodeViewResult> {
   if (path === undefined) return listSourceFolder(root, directory ?? '', true);
   if (!path || directory !== undefined) throw new HttpError(400, '조회할 폴더나 파일 하나를 선택해 주세요');
@@ -102,12 +107,15 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
       throw new HttpError(400, '파일 탐색은 현재 작업 폴더에서만 사용할 수 있습니다');
     if (options.worktree !== undefined) {
       const available = await registeredWorktrees(root).catch(() => []);
-      if (!available.some(item => item.path === options.worktree))
-        throw new HttpError(403, '이 저장소에 등록된 worktree만 선택할 수 있습니다');
-      root = await resolveRegisteredWorktree(root, options.worktree);
+      root = available.some(item => item.path === options.worktree)
+        ? await resolveRegisteredWorktree(root, options.worktree) : await nestedRoot(root, options.worktree);
     }
     return browseWorkspace(root, options.directory, path, options.renderFile).catch(folderReadError);
   }
+  // A repository inside the task's folder is shown as itself, also when the folder has no repository of its own.
+  const workspace=root,registered=options.worktree===undefined?[]:await registeredWorktrees(root).catch(()=>[]);
+  const nested=options.worktree===undefined||registered.some(item=>item.path===options.worktree)?undefined:await nestedCodeRoot(root,options.worktree);
+  if(nested){root=nested;options={...options,worktree:undefined};}
   let target=resolve(root,path??'.'),rel=relative(root,target);
   if(path!==undefined&&(!rel||rel==='..'||rel.startsWith(`..${sep}`)||path.includes('\0')))
     throw new HttpError(400,'작업 폴더 밖의 파일은 볼 수 없습니다');
@@ -148,7 +156,8 @@ export async function readCodeView(cwd: string, path?: string, kind?: 'tracked' 
     throw new HttpError(409,'이 작업 폴더는 Git 저장소가 아닙니다');
   }
   if (options.directory!==undefined && options.directory!=='') throw new HttpError(409,'작업 폴더가 Git 저장소로 바뀌었습니다. 코드 뷰를 다시 열어 주세요');
-  const worktrees=path===undefined || options.worktree!==undefined ? await registeredWorktrees(root) : [];
+  const worktrees=nested ? (await registeredWorktrees(root)).filter(item=>beneath(workspace,item.path))
+    : registered.length ? registered : path===undefined || options.worktree!==undefined ? await registeredWorktrees(root) : [];
   if(options.worktree!==undefined){
     if(typeof options.worktree!=='string'||!worktrees.some(item=>item.path===options.worktree))throw new HttpError(403,'이 저장소에 등록된 worktree만 선택할 수 있습니다');
     root=await resolveRegisteredWorktree(root,options.worktree);target=resolve(root,path??'.');rel=relative(root,target);
@@ -318,9 +327,9 @@ async function resolveCodeLinkPath(path: string): Promise<string> {
 /** Read a linked source file within the runner's existing task/temporary-file boundary. */
 export async function readCodeLink(cwd: string, href: string, options: {worktree?:string;source?:boolean;literalPath?:boolean} = {}): Promise<CodeViewResult> {
   const originalRoot = await realpath(cwd);
-  if(options.worktree!==undefined&&!(await registeredWorktrees(originalRoot)).some(item=>item.path===options.worktree))
-    throw new HttpError(403,'이 저장소에 등록된 worktree만 선택할 수 있습니다');
-  const root = options.worktree === undefined ? originalRoot : await resolveRegisteredWorktree(originalRoot, options.worktree);
+  const root = options.worktree === undefined ? originalRoot
+    : (await registeredWorktrees(originalRoot).catch(() => [])).some(item=>item.path===options.worktree)
+      ? await resolveRegisteredWorktree(originalRoot, options.worktree) : await nestedRoot(originalRoot, options.worktree);
   const lexical = options.literalPath ? resolve(root, href) : filePath(href, root);
   if(lexical.includes('\0'))throw new HttpError(400,'올바른 파일 경로가 필요합니다');
   const path = await resolveCodeLinkPath(lexical);

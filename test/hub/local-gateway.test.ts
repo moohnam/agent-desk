@@ -15,14 +15,19 @@ import { SkillStore } from '../../hub/src/skills.ts';
 import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
 import type { LinkTarget } from '../../hub/src/open.ts';
 import type { HubToRunner, RunnerToHub } from '../../shared/protocol.ts';
+import { freePort } from './free-port.ts';
 
-const listen = (server: Server, port = 0) => new Promise<string>((resolve, reject) => {
-  server.once('error', reject);
-  server.listen(port, '127.0.0.1', () => {
-    server.off('error', reject);
-    resolve(`http://127.0.0.1:${(server.address() as {port:number}).port}`);
+// Without a port it picks one that nothing else takes while a test has it closed.
+const listen = async (server: Server, port?: number) => {
+  port ??= await freePort();
+  return new Promise<string>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve(`http://127.0.0.1:${port}`);
+    });
   });
-});
+};
 const stop = (server: Server) => new Promise<void>(resolve => {
   server.closeAllConnections();
   server.close(() => resolve());

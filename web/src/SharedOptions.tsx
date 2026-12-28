@@ -16,6 +16,8 @@ export function SharedOptions({ choice, project, plan, engines, disabled, onChan
   const models = option?.models ?? [], normal = models.find(m => m.isDefault);
   const model = choice.model === undefined ? normal : models.find(m => m.id === choice.model);
   const efforts = model?.efforts ?? [], choosable = !!engines?.engineChoice && !!models.length;
+  // Their places are kept until the lists come, so nothing moves from under the pointer.
+  const awaited = !engines || engines.engineChoice && option?.available && !models.length;
   return <div className="shared-options" role="group" aria-label="공유 요청 설정">
     <Select aria-label="쓰기 권한" className="input" disabled={disabled} value={choosesWrite(choice, project) ? 'write' : 'read'}
       onChange={e => onChange({ write_epoch: e.target.value === 'write' ? project.write_epoch : undefined })}>
@@ -37,9 +39,11 @@ export function SharedOptions({ choice, project, plan, engines, disabled, onChan
       {models.map(m => <option key={m.id} value={m.id} data-description={m.id === m.label ? undefined : m.id}>{m.label}</option>)}
       {choice.model !== undefined && !model && <option value={choice.model} disabled>{choice.model} · 현재 목록에 없음</option>}
     </Select>}
-    {choosable && (!!efforts.length || choice.effort !== undefined) && <Select aria-label="추론 강도" className="input" disabled={disabled} value={choice.effort ?? ''}
+    {awaited && <><Select aria-label="모델" className="input" disabled value={choice.model ?? ''}><option value={choice.model ?? ''}>{choice.model ?? (engines ? '모델 목록 없음' : '모델 확인 중')}</option></Select>
+      <Select aria-label="추론 강도" className="input" disabled value={choice.effort ?? ''}><option value={choice.effort ?? ''}>{choice.effort ?? '추론 강도 기본'}</option></Select></>}
+    {choosable && <Select aria-label="추론 강도" className="input" disabled={disabled || !efforts.length && choice.effort === undefined} value={choice.effort ?? ''}
       onChange={e => onChange({ effort: pick(e.target.value) })}>
-      <option value="">추론 강도 기본{model?.defaultEffort ? ` · ${model.defaultEffort}` : ''}</option>
+      <option value="">{efforts.length || choice.effort !== undefined ? '추론 강도 기본' : '추론 강도 없음'}{model?.defaultEffort ? ` · ${model.defaultEffort}` : ''}</option>
       {efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
       {choice.effort !== undefined && !efforts.includes(choice.effort) && <option value={choice.effort} disabled>{choice.effort} · 이 모델에서 쓸 수 없음</option>}
     </Select>}
