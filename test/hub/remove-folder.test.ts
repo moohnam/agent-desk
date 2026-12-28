@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
-import {chmodSync,existsSync,linkSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import fs,{chmodSync,existsSync,linkSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {config} from '../../hub/src/config.ts';
@@ -47,6 +48,25 @@ for(const how of REMOVALS)test(`지우지 못하는 항목이 있어도 나머�
   unlock();
   removeFolder(home);removeFolder(home);
   assert.equal(existsSync(home),false);
+});
+
+test('다른 프로세스가 먼저 지운 항목 때문에 통째로 지우기가 오류 없이 멈춰도 나머지를 지운다',t=>{
+  const {dir}=folder(t),home=join(dir,'home');
+  mkdirSync(join(home,'deep'),{recursive:true});writeFileSync(join(home,'deep','auth.json'),'x');writeFileSync(join(home,'gone'),'');
+  // As on Linux: the first entry is gone and the rest is left, without an error.
+  let stopped=0;const real=fs.rmSync;
+  const mocked=t.mock.method(fs,'rmSync',(path:fs.PathLike,options?:fs.RmOptions)=>path===home&&!stopped++?real(join(home,'gone')):real(path,options));
+  syncBuiltinESMExports();
+  t.after(()=>{mocked.mock.restore();syncBuiltinESMExports();});
+  removeFolder(home);
+  assert.deepEqual([stopped,existsSync(home)],[1,false]);
+});
+
+test('끝에 /가 붙은 링크도 링크만 지운다',t=>{
+  const {dir}=folder(t),mine=join(dir,'mine'),link=join(dir,'link');
+  mkdirSync(mine);writeFileSync(join(mine,'auth.json'),'개인 파일');symlinkSync(mine,link);
+  removeFolder(link+'//');
+  assert.deepEqual(list(dir),['mine','mine/auth.json']);
 });
 
 for(const how of REMOVALS)test(`Pi가 끝난 뒤 임시 폴더를 지우지 못해도 로그인 값을 남기지 않고 러너를 끝내지 않는다 (${how})`,{timeout:20_000},async t=>{
