@@ -43,6 +43,8 @@ export function multiplexStream(res: ServerResponse, options: {
   if (closed) { leaveAccess(); leaveLocal(); return close; }
   const reconcile=()=>{
     if(closed)return;
+    // A stopping hub ends the connection and may close its database before `res` reports it.
+    if(res.socket?.destroyed){close();return;}
     if(!options.allowed()){disconnect();return;}
     const sources=options.sources();
     for(const [id,peer] of peers)if(!sources.some(s=>s.id===id)){
