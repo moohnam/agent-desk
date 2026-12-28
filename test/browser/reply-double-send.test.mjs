@@ -305,8 +305,9 @@ test('확실히 거절된 예약은 다시 보내면 새 요청이고, 결과를
 test('다른 창이 전송 중이라 보내지 못한 예약은 나중에 누른 시각으로 보낸다',{timeout:30_000},async t=>{
   const d=await desk(t),child=await d.window({detached:true});await child.waitForSelector(field);
   await d.page.bringToFront();const first=await send(d,'먼저 보낸 글');await d.reads('먼저 보낸 글',child);
-  await child.bringToFront();await child.focus(field);await child.keyboard.down('Control');await child.keyboard.press('a');await child.keyboard.up('Control');
-  await child.keyboard.type(tag);await d.until(async()=>!await d.off(child));await child.click(button);
+  await child.bringToFront();await child.focus(field);
+  // Not by a key: Control+A goes to the start of the line on macOS, and selects all of the text elsewhere.
+  await child.$eval(field,e=>e.setSelectionRange(0,0));await child.keyboard.type(tag);await d.reads(tag+'먼저 보낸 글',child);await d.until(async()=>!await d.off(child),'예약할 수 있어야 합니다');await child.click(button);
   await child.waitForFunction(()=>document.body.innerText.includes('다른 창에서 이 스레드에 전송하는 중입니다'),{polling:50});
   await nextSecond();
   const pressed=Date.now();first.answer();await d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');
