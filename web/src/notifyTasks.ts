@@ -6,12 +6,16 @@ export function sharedOutcome(event: Pick<HubEvent, 'kind' | 'payload'> | null |
   return shared?.mine && (failed || event?.kind === 'assistant') ? { seq: shared.seq, failed } : undefined;
 }
 
-export type TaskNotificationSnapshot = { status: string; highestAsk: number; latestInput: number; turnAsks: Set<number> };
+export type TaskNotificationSnapshot = { status: string; highestAsk: number; latestInput: number; turnAsks: Set<number>;
+  /** Its end was told while a card for sending a desk_request still waited; answering that card ends nothing more. */ told: boolean };
 type Task = Pick<TaskView, 'status' | 'pending_ask' | 'pending_asks' | 'last_event' | 'last_user_message_id' | 'last_turn_input_id'>;
 const busy = (status: string) => status === 'running' || status === 'waiting';
 
-/** Keep unanswered questions across turns, but only this turn's questions suppress its completion. */
-export function taskNotificationTransition(task: Task, before?: TaskNotificationSnapshot, latestInput = 0) {
+/**
+ * Keep unanswered questions across turns, but only this turn's questions suppress its completion.
+ * `oldCards`: all the task waits on is cards for sending a desk_request that were there before.
+ */
+export function taskNotificationTransition(task: Task, before?: TaskNotificationSnapshot, latestInput = 0, oldCards = false) {
   const pending = task.pending_asks ?? (task.pending_ask ? [task.pending_ask] : []);
   // Event IDs increase within a task. Falling back from answered B to older A is not a new question,
   // including on older servers that only expose pending_ask.
@@ -29,10 +33,14 @@ export function taskNotificationTransition(task: Task, before?: TaskNotification
   }
   const event = task.last_event as { kind?: string; payload?: { state?: string } | null } | null;
   const interrupted = event?.kind === 'status' && (event.payload?.state === 'interrupted' || event.payload?.state === 'closed');
-  const done = !asked.length && !!before && busy(before.status) && (task.status === 'idle' || task.status === 'done')
+  // A turn that went on past such a card goes back to waiting when it ends.
+  const rests = oldCards && before?.status === 'running' && task.status === 'waiting';
+  const ended = !!before && busy(before.status) && !before.told && (task.status === 'idle' || task.status === 'done');
+  const done = !asked.length && (rests || ended)
     && !pending.some(ask => turnAsks.has(ask.event_id)) && !interrupted;
   return {
-    snapshot: { status: task.status, latestInput, highestAsk: Math.max(before?.highestAsk ?? 0, ...pending.map(ask => ask.event_id)), turnAsks },
+    snapshot: { status: task.status, latestInput, highestAsk: Math.max(before?.highestAsk ?? 0, ...pending.map(ask => ask.event_id)), turnAsks,
+      told: task.status === 'waiting' && (rests && done || !!before?.told) },
     asked, done,
   };
 }

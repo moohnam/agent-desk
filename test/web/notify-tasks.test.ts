@@ -103,3 +103,15 @@ test('authoritative turn boundary distinguishes immediate inputs from a reconnec
   const joinedReload = taskNotificationTransition(snapshot('running',[b],30,5));
   assert.equal(taskNotificationTransition(snapshot('idle',[b],30,5),joinedReload.snapshot).done,false);
 });
+
+test('a turn that ends on a card from before is told once, and answering the card does not tell it again', () => {
+  const step = (status: TaskView['status'], before?: TaskNotificationSnapshot, oldCards = true, last_event: TaskView['last_event'] = null) =>
+    taskNotificationTransition({ status, pending_ask: null, pending_asks: [], last_event }, before, 0, oldCards);
+  const running = step('running', step('waiting').snapshot).snapshot;
+  const end = step('waiting', running);
+  assert.equal(end.done, true);
+  assert.equal(step('waiting', end.snapshot).done, false);
+  assert.equal(step('done', step('waiting', end.snapshot).snapshot, false).done, false, 'the card was answered');
+  assert.equal(step('done', step('running', end.snapshot).snapshot, false).done, true, 'the next turn is told');
+  assert.equal(step('waiting', running, false).done, false, 'a new approval is told as one');
+});

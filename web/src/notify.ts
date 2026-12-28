@@ -15,6 +15,7 @@ import { legacySourceId, legacyTaskId, requestOrigin, scopeId, sharedSource, spl
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { legacyWorkspaceId, workspaceKey } from './workspace.ts';
 import { ASK_USER } from '../../shared/protocol.ts';
+import { REQUEST_TOOL } from '../../shared/compose.ts';
 import type { AccessView } from '../../shared/api.ts';
 import type { Approval, HubEvent, Question, TaskView } from './types.ts';
 
@@ -217,7 +218,11 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
   useEffect(() => {
     if (!enabled || !hub.synced) return;
     const before = prev.current;
-    const transitions = new Map([...hub.tasks].map(([id, t]) => [id, taskNotificationTransition(t, before?.tasks.get(id), latestInput.current.get(id))]));
+    const cards = new Set<string>(), others = new Set<string>();
+    for (const a of hub.approvals.values()) (a.tool_name === REQUEST_TOOL && before?.approvals.has(a.id) ? cards : others).add(a.task_id);
+    for (const q of hub.questions.values()) if (!before?.questions.has(q.id)) others.add(q.task_id);
+    const transitions = new Map([...hub.tasks].map(([id, t]) => [id,
+      taskNotificationTransition(t, before?.tasks.get(id), latestInput.current.get(id), cards.has(id) && !others.has(id))]));
     const now = {
       access: new Set(hub.access?.requests.map((r) => r.id)),
       workspace: new Set(workspaceRequests.map(r=>`${r.linkId}:${r.id}`)),
