@@ -271,7 +271,7 @@ test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사
     await page.waitForFunction(at=>document.querySelector(at)?.innerText.includes('중단하고 인수')&&!document.querySelector(at).disabled,{polling:100},reply+' .btn.primary');
   };
   await shows(twin,'.shared-takeover','동료의 비밀 작업');await shows(twin,right,'읽기 전용');
-  assert.equal(await twin.$eval(box,e=>e.value),'마저 해 주세요');
+  await twin.waitForFunction((box,wanted)=>document.querySelector(box)?.value===wanted,{polling:100},box,'마저 해 주세요');
   await twin.close();
   await openThread(page,'둘째 답변');
   assert.equal(await page.$('.shared-takeover'),null);
