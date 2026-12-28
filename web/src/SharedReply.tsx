@@ -6,8 +6,8 @@ import { api } from './api.ts';
 import { editorFocused, ReplyComposer, subscribeEditorFocus } from './Compose.tsx';
 import { linkRequest } from './collaborationLinks.ts';
 import type { DeskInput } from './EditorInput.tsx';
-import { setDraft, useDraftSync } from './drafts.ts';
-import { changeSharedDraft, getSharedDraft, getSharedLine, setSharedLine, sharedDraftKey, useSharedDraft, type SharedDraft, type Takeover } from './sharedDraft.ts';
+import { useDraftSync } from './drafts.ts';
+import { changeSharedDraft, dropSharedLine, getSharedDraft, getSharedLine, keepSharedText, setSharedLine, sharedDraftKey, useSharedDraft, type SharedDraft, type Takeover } from './sharedDraft.ts';
 import { useEnterSends } from './booleanSetting.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
 import { getSharedChoice, setSharedChoice, useSharedChoice } from './sharedChoice.ts';
@@ -33,7 +33,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const choice = useSharedChoice(task.id);
   const draftKey = sharedDraftKey(task.id), preparing = useRef(0);
   // Every box of this thread shows the same text, so each of them has to know what it is for.
-  const { line, takeover } = useSharedDraft(task.id);
+  const { line, takeover, dropped } = useSharedDraft(task.id);
   const setTakeover = (takeover?: Takeover) => changeSharedDraft(task.id, { takeover });
   const [inherited, setInherited] = useState<{ seq: number; requests?: InheritedRequest[]; error?: string }>();
   const readInherited = async (seq: number) => {
@@ -55,7 +55,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const lineKey = line && JSON.stringify(line), lastLine = useRef(lineKey);
   useEffect(() => { if (lastLine.current === lineKey) return; lastLine.current = lineKey; if (lineKey) sender.edited(); }, [lineKey]);
   const edit = (value: string) => { sender.edited(); setText(value); };
-  useEffect(() => { const kept = getSharedDraft(task.id); setDraft(draftKey, { ...kept, text }, { taskId: task.id, empty: !text.trim() && !kept.line && !kept.takeover }); }, [draftKey, text, task.id]);
+  useEffect(() => keepSharedText(task.id, text), [text, task.id]);
   // Another window edits or sends its own request; this one only shows the text.
   useDraftSync<SharedDraft>(draftKey, value => setText(value?.text ?? ''));
   const editing = useSyncExternalStore(subscribeEditorFocus, editorFocused, () => false);
@@ -72,9 +72,11 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const mine = myRunning(shared, project.me);
   const listed = shared.requests.filter(r => isWaiting(r) || r.author !== project.me);
   const waitingText = new Map((task.queued ?? []).map(q => [splitId(q.id)[1], q.text]));
-  const ready = !offline && !lost && (!takeover || !!requests) && !plan.problem && content;
-  const submit = async () => {
-    if (!ready || sender.busy) return;
+  const sendable = !offline && !lost && (!takeover || !!requests) && !plan.problem && content, ready = sendable && !dropped;
+  /** `lineless`: the user looked, and sends the text without the line that was dropped. */
+  const submit = async (lineless = false) => {
+    if (!(lineless ? sendable : ready) || sender.busy) return;
+    if (lineless) { sender.edited(); changeSharedDraft(task.id, { dropped: undefined }); }
     onSend?.();
     if (takeover && !takeover.sent) setTakeover({ ...takeover, sent: true });
     let moved = false;
@@ -89,7 +91,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     if (left.text === text || !left.text.trim()) {
       // A line picked meanwhile is for the next request.
       const picked = JSON.stringify(left.line) !== lineKey ? left.line : undefined;
-      changeSharedDraft(task.id, { text: '', line: picked, takeover: undefined });
+      changeSharedDraft(task.id, { text: '', line: picked, takeover: undefined, dropped: undefined });
     } else if (takeover && left.takeover?.seq === takeover.seq) {
       // The thread may remember writing, which was never chosen for this text.
       setSharedChoice(task.id, { write_epoch: undefined });
@@ -117,7 +119,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       void api.interruptShared(task.id, r.seq, r.author).then(({ stopped }) => onNotice(stopped ? '중단을 요청했습니다.' : '이미 끝난 요청입니다.'), fail);
   };
   /** The file is not as it was when the line was picked: show it as it is now. */
-  const pickAgain = (was: LineReference) => { if (getSharedLine(task.id) === was) setSharedLine(task.id, undefined); openSharedCode(task.id, was); };
+  const pickAgain = (was: LineReference) => { dropSharedLine(task.id, was); openSharedCode(task.id, was); };
   const confirmLine = (seq: number) => {
     void linkRequest(splitId(task.id)[0], { action: 'confirm', seq, reference: line }).then(() => {
       if (getSharedLine(task.id) === line) setSharedLine(task.id, undefined);
@@ -170,6 +172,9 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       stopTitle="내 요청 중단 (s)" onStop={mine ? () => void stopMine(task).then(onNotice, fail) : undefined}>
       {offline && <div className="reply-note warn" role="status">{offline}. 연결되면 보낼 수 있습니다.</div>}
       {content && plan.problem && <div className="reply-note warn" role="alert">{plan.problem}</div>}
+      {dropped && content && <div className="reply-note warn" role="alert">파일이 바뀌어 고른 줄({dropped.path} · {dropped.line}행)이 빠졌습니다.{' '}
+        <button type="button" className="link" onClick={() => openSharedCode(task.id, dropped)}>줄 다시 고르기</button>{' '}
+        <button type="button" className="link" disabled={!sendable || sender.busy} onClick={() => void submit(true)}>줄 없이 보내기</button></div>}
       <SharedRefusal sender={sender} disabled={!ready} onRenew={() => void submit()} />
       {content && <SharedPlanNotes plan={plan} />}
       {shared.failed && <div className="reply-note" role="status">글을 불러오지 못했습니다. 자동으로 다시 시도합니다.</div>}
