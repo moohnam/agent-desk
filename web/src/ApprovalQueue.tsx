@@ -5,7 +5,7 @@ import { ArrowUpRight, ChevronDown, KeyRound, MessageCircleQuestion } from 'luci
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { ENGINE_SHORT, REQUEST_TOOL, engineOf } from '../../shared/compose.ts';
 import { askSummary, isAsk } from './AskCard.tsx';
-import { relTime, toolSummary } from './format.ts';
+import { commandNote, relTime, toolSummary, unseenInput } from './format.ts';
 import {RequestDirection} from './RequestGrants.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
 import { SharedChange } from './SharedChange.tsx';
@@ -40,6 +40,8 @@ export function queueItems(approvals: Iterable<Approval>, questions: Iterable<Qu
   });
 }
 
+/** Columns of text the summary of the first request shows at its narrowest. */
+const ROOM = 60;
 /** The oldest request stays detailed; later requests keep their direct mouse actions. */
 export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locationLabel, decisionStates, onAllow, onDeny, onOpen, onFocus, onError }: {
   onError?: (message: string) => void;
@@ -53,7 +55,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
   const firstRow = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLElement>(null);
   const [folded, setFolded] = useState(false);
-  /** A later shared change opened to be read; it can be allowed once it is first. */
+  /** The request whose whole input is open. A later shared change can be read so, and allowed once it is first. */
   const [viewed, setViewed] = useState<string>();
   const seen = useRef(new Set(items.map(item => item.id)));
   useEffect(() => {
@@ -107,6 +109,10 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
         : unknown ? UNKNOWN_ORIGIN : `${item.approval.tool_name} ${item.approval.tool_name === REQUEST_TOOL ? `${String(item.approval.input?.to ?? '')}에게 · ` : ''}${shared ? visibleText(toolSummary(item.approval.tool_name, item.approval.input)) : toolSummary(item.approval.tool_name, item.approval.input)}`.trim()
       : item.kind === 'ask' ? item.text : item.question.text;
     const summaryId = `${panelId}-summary-${i}`;
+    const note = detailed && item.kind === 'approval' ? commandNote(item.approval.input, ROOM) : undefined;
+    const unseen = item.kind === 'approval' && !question && origin === 'own' && item.approval.tool_name !== REQUEST_TOOL
+      ? unseenInput(item.approval.tool_name, item.approval.input, note, ROOM) : undefined;
+    const opened = viewed === item.id, view = () => setViewed(opened ? undefined : item.id);
     return (
       <div key={item.id} ref={detailed ? firstRow : undefined} data-queue-index={i} tabIndex={detailed ? 0 : undefined}
         className={`queue-row ${detailed ? 'detail' : 'compact'} ${item.kind}${detailed && queueActive ? ' selected' : ''}`}
@@ -128,7 +134,8 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
             : item.kind === 'approval' && isAsk(item.approval.tool_name) ? <span className="tool" title={askSummary(item.approval.input)}>{askSummary(item.approval.input)}</span>
             : item.kind === 'approval' ? unknown ? <span className="tool">{UNKNOWN_ORIGIN}</span> : shared ? <SharedChange input={item.approval.input as SharedApprovalInput}/> : item.approval.tool_name === REQUEST_TOOL
               ? <div className="request-message">{item.approval.input?.request_pair ? <RequestDirection taskId={item.task_id} pair={item.approval.input.request_pair}/> : <span className="qtag">{String(item.approval.input?.to ?? '')}에게</span>}<RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
-              : <span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
+              : <><span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
+                {note && <span className="tool-note muted small">{note}</span>}</>
             : <span className="tool" title={item.kind === 'ask' ? item.text : item.question.text}>{(item.kind === 'ask' ? item.text : item.question.text).split('\n')[0]}</span>}
           <time dateTime={item.created_at}>{relTime(item.created_at)}</time>
         </>}
@@ -142,13 +149,15 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
               {decisionPending && <span role="status" className="muted small">{decision === 'sending' ? '전송 중…' : '처리 결과 대기 중…'}</span>}
               {decision === 'failed' && <span role="status" className="error small">전송 실패 · 다시 시도하세요</span>}
               {origin === 'own' && <PermissionApproval approval={item.approval} task={task} disabled={decisionPending} tabIndex={detailed ? undefined : -1} onAllow={() => onAllow(item.approval)}/>}
-              {!detailed && shared ? <button aria-describedby={summaryId} tabIndex={-1} aria-expanded={viewed === item.id} title="공유 변경은 첫 요청이 되면 승인할 수 있습니다" onClick={() => setViewed(viewed === item.id ? undefined : item.id)}>{viewed === item.id ? '내용 접기' : '내용 보기'}</button>
+              {unseen && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} aria-expanded={opened} title={`${unseen}. 전체 입력을 여기서 펼칩니다`} onClick={view}>{opened ? '입력 접기' : detailed ? `${unseen} 보기` : '입력 보기'}</button>}
+              {!detailed && shared ? <button aria-describedby={summaryId} tabIndex={-1} aria-expanded={opened} title="공유 변경은 첫 요청이 되면 승인할 수 있습니다" onClick={view}>{opened ? '내용 접기' : '내용 보기'}</button>
               : <button disabled={decisionPending || unknown} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval)}>{permissionAllowLabel(item.approval, '승인')}</button>}
               <button disabled={decisionPending || unknown} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval)}>거절</button>
             </> : <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '스레드에서 답하기 (Enter)' : '스레드에서 답하기'} onClick={() => onOpen(item)}>답하기</button>}
           {item.kind !== 'workspace' && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="icon-btn" title={detailed ? '스레드 (Enter)' : '스레드'} onClick={() => onOpen(item)} aria-label="스레드 열기"><ArrowUpRight /></button>}
         </span>
-        {!detailed && viewed === item.id && item.kind === 'approval' && shared && <SharedChange input={item.approval.input as SharedApprovalInput}/>}
+        {!detailed && opened && item.kind === 'approval' && shared && <SharedChange input={item.approval.input as SharedApprovalInput}/>}
+        {unseen && opened && item.kind === 'approval' && <div className="shared-change"><pre className="mono" tabIndex={detailed ? 0 : undefined} aria-label="도구 입력 전체">{JSON.stringify(item.approval.input, null, 2)}</pre></div>}
       </div>
     );
   };

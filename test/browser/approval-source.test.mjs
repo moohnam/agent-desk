@@ -84,6 +84,24 @@ for(const [name,input,summary] of [
   });
 }
 
+test('what the summary of an own approval leaves out is told and opens in place, in the list and in the thread',{timeout:30000},async t=>{
+  const input={command:'select 1',description:'조회',database:'운영',confirm:true};
+  const own=[approval('ap1','t2',TOOL,input),approval('ap2','t2',TOOL,input,2),approval('ap3','t2','Bash',{command:'ls',description:'목록'},3)];
+  const {page,text,settled}=await open(t,{own});
+  const button=(row,name)=>page.waitForSelector(`${row} ::-p-text(${name})`),list='.queue-row.detail',later='.queue-row[data-queue-index="1"]';
+  assert.equal(await text(list+' .tool'),`${TOOL} select 1`);assert.equal(await text(list+' .tool-note'),'조회');
+  await (await button(list+' .acts','요약에 없는 입력 2개 보기')).click();
+  assert.deepEqual(JSON.parse(await page.$eval(list+' pre',e=>e.textContent)),input);
+  await (await button(later+' .acts','입력 보기')).click();
+  assert.deepEqual(JSON.parse(await page.$eval(later+' pre',e=>e.textContent)),input);
+  assert.equal(await page.$(list+' pre'),null,'one is open at a time');
+  await (await button('[data-post] .approve-card','요약에 없는 입력 2개 보기')).click();
+  assert.deepEqual(JSON.parse(await page.$eval('[data-post] .approve-card pre',e=>e.textContent)),input);
+  await settled([]);
+  await page.keyboard.press('a');await page.waitForSelector('.queue.focused');await page.keyboard.press('y');
+  await settled(ALLOWED);
+});
+
 test('a change of a shared server is one even before its thread is here',{timeout:30000},async t=>{
   const change={command:'rm 임시.txt',shared:{seq:3,server:'user@host'}};
   const {page,text,settled}=await open(t,{remote:{shared:true,approvals:[approval('x1','far','Bash',change),approval('x2','far','Bash',change,2)]}});

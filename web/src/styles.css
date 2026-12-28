@@ -232,6 +232,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .request-preview summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .request-preview details pre { white-space: pre-wrap; }
 .queue-row .tool b { font-weight: 600; }
+.queue-row .tool-note { grid-column: 2 / -1; min-width: 0; overflow-wrap: anywhere; }
 .queue-row .shared-change { grid-column: 2 / -1; min-width: 0; }
 .shared-change-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; overflow-wrap: anywhere; }
 .shared-change-head button { margin-left: auto; }
