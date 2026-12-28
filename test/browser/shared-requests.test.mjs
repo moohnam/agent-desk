@@ -10,7 +10,9 @@ import {chooseSelect} from './select-control.mjs';
 // Requests to shared threads from the desk's own reply box and new work drawer.
 const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
 const hello=(d,more=[])=>d.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex','pi'],close:true,modelCatalogs:{
-  claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true},{id:'claude-haiku-9',label:'Haiku 9',efforts:['low']},...more]}}}});
+  claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true},{id:'claude-haiku-9',label:'Haiku 9',efforts:['low']},...more]},
+  // Read, too: until then a tag nobody knows is held, as it may be one of its models.
+  codex:{engine:'codex',...read,models:[]}}}});
 const column=d=>columns([{id:'shared',title:'공유',filter:{projectIds:[d.id(d.project)]}},all]);
 /** Every request the page sends to the shared workspace. */
 function requests(page){
