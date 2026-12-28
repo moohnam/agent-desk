@@ -6,12 +6,15 @@ import {publicKey,signWithAgent} from '../ssh-signature.ts';
 import {HttpError} from '../errors.ts';
 import {login} from './auth.ts';
 import {PersonalRunner,type Prepare,type RunModel} from './runner.ts';
-import {choiceProblem,sharedEngines} from './engines.ts';
-import type {SharedEngines,Submitted,TurnInput} from '../../../shared/collaboration.ts';
+import {choiceProblem,installed,isSharedEngine,sharedEngines} from './engines.ts';
+import type {CollaborationEngine,SharedEngines,Submitted,TurnInput} from '../../../shared/collaboration.ts';
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
+import {MODEL_TAG} from '../../../shared/compose.ts';
 
 type Transport={port:number}|{socketPath:string};
 type Body=Record<string,unknown>;
+/** Whether the text still starts with what may be a model's tag; those that were understood are already gone. */
+const unreadTag=(text:unknown)=>MODEL_TAG.test((/^(?:#write\s+)?#(?!write\s)(\S+)/.exec(String(text))?.[1]??'').toLowerCase());
 /** The server does not know this key, or no longer accepts it. An expired session or a failed signature is not this. */
 export class LoginRefused extends HttpError {}
 
@@ -86,9 +89,16 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
    * Refuses an engine, model or effort that cannot be used, before anything is sent or made for it.
    * A retry was checked when it was first sent, and the server may have it. keepChoice refuses another choice for its `key`.
    */
-  const check=async({key,engine,model,effort}:Pick<TurnInput,'engine'|'model'|'effort'>&{key?:string})=>{
+  const check=async({key,engine,text,model,effort}:Pick<TurnInput,'engine'|'text'|'model'|'effort'>&{key?:string})=>{
     await part?.fresh();
-    const problem=choiceProblem(engine,{model,effort},catalogs(),!key||!runner.localChoice(key));
+    const saved=key?runner.localChoice(key):undefined,lists=catalogs();
+    // An engine that is not on this computer never gets a list, so nothing waits for it.
+    const unread=(name:CollaborationEngine)=>!lists[name]?.updatedAt&&installed(name);
+    // Without a list, a short name or a model's tag cannot be read as it was the first time, so this may be the same request.
+    if(saved&&(saved.model!==model||saved.effort!==effort)&&(unreadTag(text)?unread('claude')||unread('codex')
+      :model!==undefined&&saved.effort===effort&&isSharedEngine(engine)&&unread(engine)))
+      throw new HttpError(503,'모델 목록을 아직 확인하지 못해 처음 보낸 요청과 같은지 알 수 없습니다. 잠시 뒤 그대로 다시 시도하세요');
+    const problem=choiceProblem(engine,{model,effort},lists,!saved);
     if(problem)throw new HttpError(400,problem);
     if((engine==='pi'||model!==undefined||effort!==undefined)&&!await canChoose())
       throw new HttpError(409,'공유 서버를 업데이트해야 이 엔진과 모델을 고를 수 있습니다');
