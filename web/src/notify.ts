@@ -2,7 +2,7 @@ import { sharedOutcome, taskNotificationTransition, type TaskNotificationSnapsho
 import { onNoteChange } from './noteEvents.ts';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { getSharedProject } from './sharedProjects.ts';
-import { legacySourceId, legacyTaskId, scopeId, sharedSource, splitId } from './federation.ts';
+import { legacySourceId, legacyTaskId, requestOrigin, scopeId, sharedSource, splitId } from './federation.ts';
 // OS notifications for what needs the user while the desk is not in front: approval requests, agent
 // questions, and tasks that finished or failed. The desktop app shows them through its own commands
 // (macOS UserNotifications, granted to the hub page only; a click opens the thread); a browser through
@@ -246,7 +246,7 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
     for (const a of hub.approvals.values()) {
       const t = hub.tasks.get(a.task_id);
       if (before.approvals.has(a.id)) continue;
-      if (t?.shared || sharedSource(a.task_id)) {
+      if (requestOrigin(a.task_id) !== 'own') {
         notes.push({ kind: 'ask', id: `approval:${a.id}`, title: sharedName(t), body: '승인이 필요합니다', taskId: a.task_id });
         continue;
       }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { api } from '../../web/src/api.ts';
 import { reportNoteChange, visibleNoteEvents } from '../../web/src/noteEvents.ts';
-import { compareEvents, composeSource, discoverSources, endedSources, eventId, getPeers, sharedSource, sourceConnected, legacyTaskId, mapEvent, mapMessage, mapState, scopeId, sourceFilter, splitId } from '../../web/src/federation.ts';
+import { compareEvents, composeSource, discoverSources, endedSources, eventId, getPeers, requestOrigin, sharedSource, sourceConnected, legacyTaskId, mapEvent, mapMessage, mapState, scopeId, sourceFilter, splitId } from '../../web/src/federation.ts';
 import type { DeskState, HubEvent } from '../../web/src/types.ts';
 
 const event=(id:number,ts='2026-11-10T00:00:00.000Z'):HubEvent=>({id,ts,task_id:'task',session_id:'session',kind:'assistant',payload:{text:'hello'}});
@@ -543,4 +543,23 @@ test('a shared server taken away or refused is remembered as ended across a relo
    await discoverSources(true);
    assert.deepEqual(ended(),['refused'],'다시 연결하면 끝난 서버가 아니다');
  }finally{globalThis.fetch=original;delete (globalThis as {localStorage?:unknown}).localStorage;}
+});
+
+test('whose request it is follows from its workspace, and is unknown while that is not listed',async()=>{
+ const original=globalThis.fetch;let listed:unknown[]=[];
+ globalThis.fetch=async()=>Response.json(listed);
+ const row=(id:string,view_index:number,shared?:string)=>({id,view_index,name:id,url:'',workspace_id:id,pending:0,...(shared&&{shared:{state:shared,connected:false,checked_at:null}})});
+ const kinds=()=>['task',scopeId('peer','task'),scopeId('server','task')].map(requestOrigin);
+ try{
+   await discoverSources(true);
+   assert.deepEqual(kinds(),['own','unknown','unknown']);
+   for(const state of ['loading','ready','outdated']){
+     listed=[row('peer',1),row('server',2,state)];await discoverSources(true);
+     assert.deepEqual(kinds(),['own','own','shared']);
+   }
+   listed=[row('peer',1),row('server',2,'denied')];await discoverSources(true);
+   assert.deepEqual(kinds(),['own','own','unknown']);
+   listed=[];await discoverSources(true);
+   assert.deepEqual(kinds(),['own','unknown','unknown']);
+ }finally{globalThis.fetch=original;}
 });

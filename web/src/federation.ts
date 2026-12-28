@@ -98,6 +98,17 @@ export const getSources=()=>sources;
 export const getPeers=()=>peers;
 export const endedSources=()=>ended;
 export const sharedSource=(id:string)=>{const [source]=splitId(id);return source?sources.find(s=>s.id===source&&s.shared):undefined;};
+/**
+ * Whose request this is, by where its thread lives and never by what it says: an agent writes its own input.
+ * `unknown`: that workspace is not listed, or no longer; until it is, neither kind can be decided.
+ */
+export function requestOrigin(taskId:string):'own'|'shared'|'unknown' {
+  const [source]=splitId(taskId);
+  if(!source)return 'own';
+  const found=ended.has(source)?undefined:sources.find(s=>s.id===source);
+  return !found?'unknown':found.shared?'shared':'own';
+}
+export const UNKNOWN_ORIGIN='어느 작업공간의 요청인지 확인하지 못했습니다. 연결 상태를 확인해 주세요.';
 /** What stands for a thread that is not here. Access to a shared one may come back, so it is not called deleted. */
 export function missingTaskName(id:string,shared=false) {
   const [source]=splitId(id),server=sharedSource(id);
