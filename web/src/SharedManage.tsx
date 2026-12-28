@@ -67,7 +67,7 @@ export function Members({state,act,close,error,link,busy}:{
   const [name,setName]=useState(''),[key,setKey]=useState(''),[role,setRole]=useState('Viewer');
   return <Modal title={state.name+' · 멤버 및 권한'} onClose={close} wide>
     <div className="ws-members">{error&&<div role="alert">{error}</div>}
-      <p>요청은 기본으로 읽기 전용입니다. 소유자와 편집자만 쓰기를 고르거나 글 맨 앞에 <code>#write</code>를 붙여 편집과 명령을 요청할 수 있습니다.</p>
+      <p>요청은 기본으로 읽기 전용입니다. 소유자와 편집자만 글 맨 앞에 <code>#write</code>를 붙여 편집과 명령을 요청할 수 있습니다.</p>
       {state.members.map(m=><div className="ws-row" key={m.id}><b>{m.name}{m.id===state.me?' (나)':''}</b><small>{ROLE_LABEL[m.role]}</small>
         {owner&&m.id!==state.me&&([m.role==='Editor'?'Viewer':'Editor','Owner',null] as const).map(r=>
           <button className="btn" key={r??'remove'} disabled={busy} onClick={()=>{

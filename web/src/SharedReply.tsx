@@ -5,14 +5,14 @@ import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
 import { editorFocused, ReplyComposer, subscribeEditorFocus } from './Compose.tsx';
 import { linkRequest } from './collaborationLinks.ts';
-import type { DeskInput } from './EditorInput.tsx';
+import { editorText, type DeskInput } from './EditorInput.tsx';
 import { useDraftSync } from './drafts.ts';
 import { changeSharedDraft, dropSharedLine, getSharedDraft, getSharedLine, keepSharedText, setSharedLine, sharedDraftKey, useSharedDraft, type SharedDraft, type Takeover } from './sharedDraft.ts';
 import { useEnterSends } from './booleanSetting.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
-import { getSharedChoice, setSharedChoice, useSharedChoice } from './sharedChoice.ts';
+import { keepSharedPlan, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
-import { SharedOptions, SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
+import { SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
 import { isWaiting, myRunning, sharedPlan } from './sharedPlan.ts';
 import { memberName, sharedProblem, stopMine, useSharedProject, visibilityLabel } from './sharedProjects.ts';
 import { openSharedCode } from './sharedCode.ts';
@@ -68,7 +68,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
   const maybe = !!takeover?.sent && sender.unsure;
   const lost = takeover && (project.role === 'Viewer' ? '뷰어는 작업을 인수할 수 없습니다. 인수를 취소하세요.'
     : !target && !sender.refused && !maybe ? '인수할 실행이 이미 끝났습니다. 인수를 취소하면 아래 글은 일반 답장이 됩니다.' : undefined);
-  const plan = sharedPlan(text, takeover?.choice ?? choice, project, known), content = !!text.trim();
+  const plan = sharedPlan(text, choice, project, known), content = !!text.trim();
   const mine = myRunning(shared, project.me);
   const listed = shared.requests.filter(r => isWaiting(r) || r.author !== project.me);
   const waitingText = new Map((task.queued ?? []).map(q => [splitId(q.id)[1], q.text]));
@@ -85,7 +85,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
         .catch(error => { moved = error?.status === 409 && error.message === LINE_CHANGED; throw error; }));
     if (moved && line) { pickAgain(line); onNotice('가리킨 파일이 바뀌어 고른 줄을 뺐습니다. 줄을 다시 고른 뒤 보내세요.'); }
     if (!receipt) return;
-    const last = { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) }, notices = [receipt.notice];
+    const notices = [receipt.notice];
     // What was typed while it went out stays, with the line it is about. The same thread may be open again in another box, which hears this.
     const left = getSharedDraft(task.id);
     if (left.text === text || !left.text.trim()) {
@@ -93,12 +93,10 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       const picked = JSON.stringify(left.line) !== lineKey ? left.line : undefined;
       changeSharedDraft(task.id, { text: '', line: picked, takeover: undefined, dropped: undefined });
     } else if (takeover && left.takeover?.seq === takeover.seq) {
-      // The thread may remember writing, which was never chosen for this text.
-      setSharedChoice(task.id, { write_epoch: undefined });
       setTakeover(undefined);
       notices.unshift('인수를 보냈습니다. 남은 글은 일반 답장입니다.');
     }
-    setSharedChoice(task.id, { last });
+    keepSharedPlan(task.id, plan);
     const notice = notices.filter(Boolean).join(' ');
     if (notice) onNotice(notice);
   };
@@ -108,8 +106,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     const asked = ++preparing.current;
     void readInherited(seq).then(requests => {
       if (asked !== preparing.current || !sender.mounted.current) return;
-      // Always starts without writing, and what is chosen for it is not remembered.
-      sender.edited(); setInherited({ seq, requests }); setTakeover({ seq, choice: { ...getSharedChoice(task.id), write_epoch: undefined } });
+      sender.edited(); setInherited({ seq, requests }); setTakeover({ seq });
       inputRef.current?.focus();
     }).catch(e => { if (asked === preparing.current && sender.mounted.current) fail(e); });
   };
@@ -155,18 +152,18 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
         : inherited?.error && inherited.seq === takeover.seq ? <p role="alert">이어받을 요청을 불러오지 못했습니다. {inherited.error}{' '}
           <button type="button" className="link" disabled={!!offline} onClick={() => setInherited(undefined)}>다시 확인</button></p>
         : <p role="status">이어받을 요청을 확인하고 있습니다…</p>}
-      <p>위의 남은 작업과 아래에 쓰는 새 요청을 내 계정과 권한으로 함께 처리합니다. 읽기 전용으로 시작하며, 여기서 고른 설정은 이 요청에만 적용합니다.</p>
+      <p>위의 남은 작업과 아래에 쓰는 새 요청을 내 계정과 권한으로 함께 처리합니다. 파일 수정이나 명령까지 맡기려면 전송 버튼 옆에서 쓰기로 바꾸세요.</p>
       <p>인수 요청은 대기열 끝에 들어갑니다. 다른 멤버의 대기 요청이 있으면 그 요청이 먼저 실행될 수 있습니다.</p>
       {maybe && !sender.refused && <p role="alert">앞서 보낸 인수 요청이 이미 접수됐을 수 있습니다. 스레드에서 확인하세요.</p>}
       {lost && <p role="alert">{lost}</p>}
     </section>}
     {line && <div className="shared-line"><button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={() => openSharedCode(task.id, line)}>{line.path} · {line.line}행</button>
       <button type="button" className="icon-btn" aria-label="고른 줄 빼기" title="고른 줄 빼기" disabled={sender.busy} onClick={() => { sender.edited(); setSharedLine(task.id, undefined); }}><X size={13} /></button></div>}
-    <div className="shared-audience"><Users aria-hidden="true" /><span title="보내는 글과 결과를 볼 수 있는 사람">{source?.name} · {task.project_name} · {visibilityLabel(shared.access)}에 공개</span></div>
-    <SharedOptions choice={takeover?.choice ?? choice} project={project} plan={plan} engines={known.engines} disabled={sender.busy}
-      onChange={change => takeover ? setTakeover({ ...takeover, choice: { ...takeover.choice, ...change } }) : setSharedChoice(task.id, change)} />
+    <div className="shared-audience"><Users aria-hidden="true" /><span title="보내는 글과 결과를 볼 수 있는 사람">{source?.name} · {task.project_name} · {visibilityLabel(shared.access)}에 공개</span>
+      <span title="이 요청을 실행할 엔진과 모델입니다. #codex, #opus, #high 같은 태그로 바꾸면 이 스레드에 유지됩니다">· {plan.runs}</span></div>
     <ReplyComposer inlineReply shared value={text} onChange={edit} onSubmit={() => void submit()} onEscape={onEscape} inputRef={inputRef} onBeforeResize={onBeforeResize}
-      projects={[]} tasks={[]} placeholder="" attachments={<SharedRight plan={plan} />}
+      projects={[]} tasks={[]} placeholder="" beforeSend={<SharedRight plan={plan} viewer={project.role === 'Viewer'} text={editorText(text)} body={editorText(text)}
+        writes={body => sharedPlan(body, choice, project, known).write} inputRef={inputRef} onNotice={onNotice} />}
       submitHint={mine && stopShortcutActive && !editing ? `${sendKey} · 중단 s` : sendKey}
       submitLabel={takeover ? '중단하고 인수' : shared.requests.length && content ? '대기' : '전송'} submitDisabled={!ready || sender.busy} onSendClick={() => void submit()}
       stopTitle="내 요청 중단 (s)" onStop={mine ? () => void stopMine(task).then(onNotice, fail) : undefined}>

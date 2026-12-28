@@ -1,61 +1,33 @@
-import type { ReactNode } from 'react';
-import { ENGINE_LABEL } from '../../shared/compose.ts';
-import type { CollaborationEngine, SharedEngines, SharedProjectInfo } from '../../shared/collaboration.ts';
-import { Select } from './Select.tsx';
-import { AGY_REASON, choosesWrite, type SharedChoice, type SharedPlan } from './sharedPlan.ts';
+import type { RefObject } from 'react';
+import { editInput, type DeskInput } from './EditorInput.tsx';
+import type { SharedPlan } from './sharedPlan.ts';
+import { writeTagEdit } from './writeTag.ts';
 
-const pick = <T extends string>(value: string) => value ? value as T : undefined;
+export const VIEWER_READS = '뷰어는 쓰기를 요청할 수 없습니다';
 
-/** What one shared request may do and runs with, chosen where it is written. */
-export function SharedOptions({ choice, project, plan, engines, disabled, onChange, children }: {
-  choice: SharedChoice; project: SharedProjectInfo; plan: SharedPlan; engines?: SharedEngines; disabled?: boolean;
-  onChange: (change: Partial<SharedChoice>) => void; children?: ReactNode;
+/**
+ * What the request will really be allowed, beside the button that sends it. Pressing it writes `#write` at the
+ * start of the text or takes it out: the text alone says what is asked for, so nothing else is kept or sent.
+ */
+export function SharedRight({ plan, viewer, text, body, writes, inputRef, onNotice }: {
+  plan: SharedPlan; viewer: boolean; text: string; /** The text without where it goes. */ body: string;
+  writes: (body: string) => boolean; inputRef: RefObject<DeskInput | null>; onNotice: (message: string) => void;
 }) {
-  const viewer = project.role === 'Viewer', engine = plan.body.engine;
-  const option = engines?.engines.find(e => e.engine === engine);
-  const models = option?.models ?? [], normal = models.find(m => m.isDefault);
-  const model = choice.model === undefined ? normal : models.find(m => m.id === choice.model);
-  const efforts = model?.efforts ?? [], choosable = !!engines?.engineChoice && !!models.length;
-  // Their places are kept until the lists come, so nothing moves from under the pointer.
-  const awaited = !engines || engines.engineChoice && option?.available && !models.length;
-  return <div className="shared-options" role="group" aria-label="공유 요청 설정">
-    <Select aria-label="쓰기 권한" className="input" disabled={disabled} value={choosesWrite(choice, project) ? 'write' : 'read'}
-      onChange={e => onChange({ write_epoch: e.target.value === 'write' ? project.write_epoch : undefined })}>
-      <option value="read" data-description="프로젝트 파일을 읽고 답합니다">읽기 전용</option>
-      <option value="write" disabled={viewer} data-description={viewer ? '뷰어는 쓰기를 요청할 수 없습니다' : '파일 편집과 명령을 하나씩 승인합니다'}>쓰기</option>
-    </Select>
-    <Select aria-label="엔진" className="input" disabled={disabled || !engines} value={engine}
-      onChange={e => onChange({ engine: e.target.value as CollaborationEngine, model: undefined, effort: undefined })}>
-      {!engines && <option value={engine}>{ENGINE_LABEL[engine]}</option>}
-      {engines?.engines.map(e => <option key={e.engine} value={e.engine} disabled={!e.available} data-description={e.reason}>{e.label}</option>)}
-      <option value="agy" disabled data-description={AGY_REASON}>{ENGINE_LABEL.agy}</option>
-    </Select>
-    {choosable && <Select aria-label="모델" className="input" disabled={disabled} value={choice.model ?? ''}
-      onChange={e => {
-        const next = pick<string>(e.target.value), row = models.find(m => next === undefined ? m.isDefault : m.id === next);
-        onChange({ model: next, ...(choice.effort && row && !row.efforts.includes(choice.effort) && { effort: undefined }) });
-      }}>
-      <option value="">{engine === 'pi' && !normal ? '모델을 고르세요' : `기본 모델${normal ? ` · ${normal.label}` : ''}`}</option>
-      {models.map(m => <option key={m.id} value={m.id} data-description={m.id === m.label ? undefined : m.id}>{m.label}</option>)}
-      {choice.model !== undefined && !model && <option value={choice.model} disabled>{choice.model} · 현재 목록에 없음</option>}
-    </Select>}
-    {awaited && <><Select aria-label="모델" className="input" disabled value={choice.model ?? ''}><option value={choice.model ?? ''}>{choice.model ?? (engines ? '모델 목록 없음' : '모델 확인 중')}</option></Select>
-      <Select aria-label="추론 강도" className="input" disabled value={choice.effort ?? ''}><option value={choice.effort ?? ''}>{choice.effort ?? '추론 강도 기본'}</option></Select></>}
-    {choosable && <Select aria-label="추론 강도" className="input" disabled={disabled || !efforts.length && choice.effort === undefined} value={choice.effort ?? ''}
-      onChange={e => onChange({ effort: pick(e.target.value) })}>
-      <option value="">{efforts.length || choice.effort !== undefined ? '추론 강도 기본' : '추론 강도 없음'}{model?.defaultEffort ? ` · ${model.defaultEffort}` : ''}</option>
-      {efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
-      {choice.effort !== undefined && !efforts.includes(choice.effort) && <option value={choice.effort} disabled>{choice.effort} · 이 모델에서 쓸 수 없음</option>}
-    </Select>}
-    {children}
-  </div>;
-}
-
-/** What the request will really be allowed, beside the button that sends it. */
-export function SharedRight({ plan }: { plan: SharedPlan }) {
-  return <span className={`shared-right${plan.write ? ' write' : ''}`} role="status" aria-label={`이 요청의 권한: ${plan.write ? '쓰기' : '읽기 전용'}`}
-    title={plan.write ? '파일 편집과 명령을 하나씩 승인한 뒤 실행합니다' : '프로젝트 파일을 읽고 답하기만 합니다'}>
-    {plan.write ? plan.typedWrite ? '쓰기 · #write' : '쓰기' : '읽기 전용'}</span>;
+  const denied = viewer && !plan.write;
+  return <button type="button" className="toggle shared-right" aria-label={`이 요청의 권한: ${plan.write ? '쓰기' : '읽기 전용'}`}
+    aria-pressed={plan.write} aria-disabled={denied || undefined}
+    title={plan.write ? '이 요청에서만 파일 편집과 명령을 하나씩 승인한 뒤 실행합니다. 누르면 맨 앞의 #write를 뺍니다'
+      : denied ? VIEWER_READS : '프로젝트 파일을 읽고 답하기만 합니다. 누르거나 맨 앞에 #write를 쓰면 이 요청에만 쓰기를 허용합니다'}
+    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+    onClick={e => {
+      const input = inputRef.current, button = e.currentTarget;
+      if (denied) { onNotice(VIEWER_READS); return; }
+      const edit = input && writeTagEdit(text, body, writes);
+      if (!edit) return;
+      editInput(input, edit);
+      // From the keyboard it stays on the button, which says what it is now.
+      if (!e.detail) button.focus();
+    }}>{plan.write ? '쓰기' : '읽기 전용'}</button>;
 }
 
 /** Why a request was not taken. When an earlier one may have been, only the user can say that the next is new. */
@@ -72,8 +44,7 @@ export function SharedRefusal({ sender, disabled, onRenew }: {
 /** What is easy to miss about how this request will run. */
 export function SharedPlanNotes({ plan }: { plan: SharedPlan }) {
   return <>
-    {plan.tagged && <div className="reply-note" role="status">이 요청에만 적용: {ENGINE_LABEL[plan.engine]} · {plan.modelName}{plan.effort ? ` · ${plan.effort}` : ''}</div>}
-    {plan.engine === 'pi' && <div className="reply-note">고른 Pi 모델과 추론 강도는 이 기기에만 저장하고 멤버에게 보이지 않습니다.</div>}
+    {plan.engine === 'pi' && <div className="reply-note">Pi의 모델과 추론 강도는 설정의 값을 쓰며 멤버에게 보이지 않습니다.</div>}
     {plan.changed && <div className="reply-note">모델이 바뀌어, 이전 모델이 읽은 파일 내용은 이어지지 않습니다.</div>}
   </>;
 }

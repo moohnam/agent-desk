@@ -5,12 +5,12 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {other,until} from '../hub/collaboration-fixture.ts';
 import {all,columns,desk,engine,shot} from './shared-desk.mjs';
-import {chooseSelect,settled} from './select-control.mjs';
+import {chooseSelect} from './select-control.mjs';
 
 // Requests to shared threads from the desk's own reply box and new work drawer.
 const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
 const hello=(d,more=[])=>d.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex','pi'],close:true,modelCatalogs:{
-  claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true},{id:'claude-haiku-9',label:'Haiku 9',efforts:['low']},...more]},
+  claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true},{id:'claude-haiku-9',label:'Haiku 9',aliases:['haiku'],efforts:['low']},...more]},
   // Read, too: until then a tag nobody knows is held, as it may be one of its models.
   codex:{engine:'codex',...read,models:[]}}}});
 const column=d=>columns([{id:'shared',title:'공유',filter:{projectIds:[d.id(d.project)]}},all]);
@@ -37,71 +37,118 @@ const write=async(page,text,at=box)=>{
 const shows=(page,at,wanted)=>page.waitForFunction((at,wanted)=>document.querySelector(at)?.innerText.includes(wanted),{polling:100},at,wanted)
   .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.innerText,at)}, 기대 ${wanted}`));
 const enabled=(page,at)=>page.waitForFunction(at=>document.querySelector(at)&&!document.querySelector(at).disabled,{polling:100},at);
-const writes=(page,on)=>shows(page,right,on?'쓰기':'읽기 전용');
+const writes=(page,on,at=right)=>page.waitForFunction((at,on)=>{const e=document.querySelector(at);return e?.getAttribute('aria-pressed')===String(on)&&e.innerText===(on?'쓰기':'읽기 전용');},{polling:100},at,on)
+  .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.outerHTML,at)}, 기대 ${on?'쓰기':'읽기 전용'}`));
+const value=(page,at=box)=>page.$eval(at,e=>e.value);
 const turns=d=>d.farDb.prepare('SELECT thread,author,writing,state,text FROM turns ORDER BY seq').all();
 const role=(d,value)=>{
   if(d.s.state(d.me,d.project).members.find(m=>m.id===d.me.id).role==='Owner')d.s.change(d.me,d.project,other.id,'준호','Owner');
   d.s.change(other,d.project,d.me.id,'민지',value);
 };
-const optionState=async(page,label,value,at='.thread')=>{
-  const picker=await page.$(`${at} button[aria-label^="${label}"], ${at} [aria-label^="${label}"] button`);
-  await settled(page,picker);await picker.click();
-  await page.waitForSelector('[role=option]',{visible:true});
-  const found=await page.$$eval('[role=option]',(list,value)=>{const e=list.find(e=>e.innerText.includes(value));return e&&{text:e.innerText,disabled:e.disabled||e.getAttribute('aria-disabled')==='true'};},value);
-  await page.keyboard.press('Escape');
-  return found;
-};
 
-test('답장은 읽기 전용에서 시작하고, 쓰기 선택은 그 스레드에만 남는다',{timeout:90_000},async t=>{
+test('답장은 언제나 읽기 전용에서 시작하고, 권한 버튼은 글 맨 앞의 #write를 넣고 뺀다',{timeout:90_000},async t=>{
   engine(t,`answer('네, 확인했습니다');`);
   let second;
   const d=await desk(t,f=>{f.run(f.me,'첫 질문','첫 답변');second=f.s.fork(other,f.project,'둘째 스레드');f.run(other,'둘째 질문','둘째 답변',second);});
   hello(d);
-  const page=await d.open(column(d)),sent=requests(page);
+  // What an earlier version kept here cannot make a request write.
+  const page=await d.open({...column(d),'agent-desk.sharedChoices.v1':{[d.id(d.thread)]:{write_epoch:0,at:Date.now()}}}),sent=requests(page);
   await openThread(page,'첫 답변');
   await writes(page,false);
+  assert.equal(await page.$('.thread .shared-reply select'),null);
   await shows(page,'.thread .shared-audience','shared-host · 공유 · 프로젝트 전체에 공개');
   await write(page,'그냥 봐 주세요');await enabled(page,send);
   await shot(page,'reply-read');
   await page.click(send);
   await d.text(page,'네, 확인했습니다');
   assert.equal(await page.$eval(box,e=>e.value),'');
-  assert.deepEqual([sent[0].body.shown_write,sent[0].body.write,sent[0].body.write_epoch],[false,false,undefined]);
+  assert.deepEqual([sent[0].body.shown_write,sent[0].body.write,sent[0].body.write_epoch],[false,undefined,undefined]);
   // `#write` is for this request only.
   await write(page,'#write 고쳐 주세요');
-  await shows(page,right,'쓰기 · #write');await enabled(page,send);
+  await writes(page,true);await enabled(page,send);
   await page.click(send);
   await until(()=>turns(d).at(-1).text.includes('고쳐 주세요')&&turns(d).at(-1).state==='done');
-  assert.deepEqual([sent[1].body.shown_write,sent[1].body.write],[true,false]);
+  assert.deepEqual([sent[1].body.shown_write,sent[1].body.write],[true,undefined]);
   assert.equal(turns(d).at(-1).writing,1);
   await writes(page,false);
-  // A choice stays with its thread, also after a reload.
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');
-  await writes(page,true);
-  await write(page,'#haiku 이 모델로 봐 주세요');
-  await shows(page,'.thread .shared-reply','이전 모델이 읽은 파일 내용은 이어지지 않습니다');
-  await shot(page,'reply-write');
-  await write(page,'');
+  // The button writes the tag and takes it out, and leaves the caret by the same letter.
+  await write(page,'가나 #write 는 글');
+  await page.$eval(box,e=>e.setSelectionRange(1,1));
+  const caret=()=>page.$eval(box,e=>[e.selectionStart,e.selectionEnd,e===document.activeElement]);
+  await page.click(right);await writes(page,true);
+  assert.equal(await value(page),'#write 가나 #write 는 글');assert.deepEqual(await caret(),[8,8,true]);
+  await page.waitForSelector('.toast',{hidden:true});await shot(page,'reply-write');
+  await page.click(right);await writes(page,false);
+  assert.equal(await value(page),'가나 #write 는 글');assert.deepEqual(await caret(),[1,1,true]);
+  // It is undone as typing is, and works from the keyboard, where it stays on the button.
+  await page.click(right);await writes(page,true);
+  await page.evaluate(()=>document.execCommand('undo'));await writes(page,false);assert.equal(await value(page),'가나 #write 는 글');
+  await page.focus(right);await page.keyboard.press('Space');await writes(page,true);
+  assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('shared-right')),true);
+  await page.keyboard.press('Enter');await writes(page,false);
+  // Letters still being composed are kept.
+  const cdp=await page.createCDPSession();
+  await write(page,'');await cdp.send('Input.imeSetComposition',{text:'한',selectionStart:1,selectionEnd:1});
+  await page.click(right);await writes(page,true);assert.equal(await value(page),'#write 한');
+  // Empty, it can be asked for first, but is not sent alone.
+  await write(page,'');await writes(page,false);await page.click(right);await writes(page,true);
+  assert.equal(await value(page),'#write ');assert.equal(await page.$eval(send,e=>e.disabled),true);
+  // It is only in the text: another thread has its own, and a reload keeps it with the text.
+  await page.keyboard.type('남은 글');
   await openThread(page,'둘째 답변');await writes(page,false);
   await page.reload({waitUntil:'domcontentloaded'});
-  await openThread(page,'첫 답변');await writes(page,true);
-  // Losing the right to write ends the choice, and getting it back does not bring it again.
+  await openThread(page,'첫 답변');await writes(page,true);assert.equal(await value(page),'#write 남은 글');
+  // A viewer cannot turn it on, and hears why; what was typed can be taken out.
   role(d,'Viewer');
-  await writes(page,false);
-  const viewer=await optionState(page,'쓰기 권한','파일');
-  assert.ok(viewer);
-  const denied=await optionState(page,'쓰기 권한','뷰어는');
-  assert.equal(denied.disabled,true);
-  await write(page,'#write 고쳐 주세요');
   await shows(page,'.thread .shared-reply','Viewer는 쓰기를 요청할 수 없습니다');
   assert.equal(await page.$eval(send,e=>e.disabled),true);
+  await page.click(right);await writes(page,false);assert.equal(await value(page),'남은 글');
+  assert.equal(await page.$eval(right,e=>e.getAttribute('aria-disabled')),'true');
+  await page.click(right);await shows(page,'.toast','뷰어는 쓰기를 요청할 수 없습니다');await writes(page,false);
   await shot(page,'reply-viewer');
   d.s.change(other,d.project,d.me.id,'민지','Editor');
-  await enabled(page,send);
-  await write(page,'다시 편집자');await writes(page,false);
-  const agy=await optionState(page,'엔진','개인 MCP');
-  assert.equal(agy.disabled,true);
+  await page.waitForFunction(at=>!document.querySelector(at).hasAttribute('aria-disabled'),{polling:100},right);await writes(page,false);
+  // On a phone the new work drawer covers the thread until it is closed.
+  await page.setViewport({width:390,height:844});await page.click('button[aria-label="새 작업"]');
+  await page.waitForFunction(at=>{const e=document.querySelector(at),r=e?.getBoundingClientRect();return r&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;},{polling:100},right);
+  await page.click(right);await writes(page,true);await page.waitForSelector('.toast',{hidden:true});await shot(page,'reply-write-phone');
   assert.deepEqual(d.errors,[]);
+});
+
+test('Vim 입력에서도 권한 버튼이 글과 커서를 지킨다',{timeout:60_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','답변'));hello(d);
+  const page=await d.open(column(d)),vim='.thread .shared-reply .cm-content';
+  await page.evaluate(()=>localStorage.setItem('agent-desk.editor-mode','vim'));await page.reload({waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>[...document.querySelectorAll('section[data-col="shared"] article')].some(e=>e.innerText.includes('답변')),{polling:100});
+  await page.evaluate(()=>[...document.querySelectorAll('section[data-col="shared"] article')].find(e=>e.innerText.includes('답변')).click());
+  await page.keyboard.press('Enter');await page.waitForSelector(vim,{visible:true});
+  const line=()=>page.$eval(vim,e=>e.innerText.trimEnd());
+  await page.click(vim);await page.keyboard.type('abc');
+  await page.click(right);await writes(page,true);assert.equal(await line(),'#write abc');
+  await page.keyboard.type('d');assert.equal(await line(),'#write abcd');
+  await page.keyboard.press('Escape');await page.click(right);await writes(page,false);assert.equal(await line(),'abcd');
+  await page.keyboard.press('u');await writes(page,true);assert.equal(await line(),'#write abcd');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('태그로 고른 엔진과 강도는 그 스레드의 다음 요청에 이어진다',{timeout:90_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  let second;
+  const d=await desk(t,f=>{f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);});hello(d);
+  const page=await d.open(column(d)),sent=requests(page),audience='.thread .shared-audience';
+  await openThread(page,'첫 답변');
+  await shows(page,audience,'Claude · Opus 9');
+  const last=()=>({...d.farDb.prepare('SELECT engine,model,effort,writing FROM turns ORDER BY seq DESC').get()});
+  const say=async text=>{const before=turns(d).length;await write(page,text);await enabled(page,send);await page.click(send);await until(()=>turns(d).length===before+1&&turns(d).at(-1).state==='done');};
+  await say('#low 봐 주세요');assert.deepEqual(last(),{engine:'claude',model:null,effort:'low',writing:0});
+  await say('#haiku 봐 주세요');assert.deepEqual(last(),{engine:'claude',model:'claude-haiku-9',effort:'low',writing:0},'모델만 바꾸면 강도는 남는다');
+  await shows(page,audience,'Haiku · low');
+  await say('#write 고쳐 주세요');assert.deepEqual(last(),{engine:'claude',model:'claude-haiku-9',effort:'low',writing:1});
+  await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
+  await shows(page,audience,'Haiku · low');await writes(page,false);
+  await openThread(page,'둘째 답변');await shows(page,audience,'Claude · Opus 9');
+  assert.equal(sent.length,3);assert.deepEqual(d.errors,[]);
 });
 
 test('보내지 못한 요청은 같은 ID로 다시 보내고, 권한이 바뀐 요청은 저절로 다시 보내지 않는다',{timeout:90_000},async t=>{
@@ -125,19 +172,18 @@ test('보내지 못한 요청은 같은 ID로 다시 보내고, 권한이 바뀐
   await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
   assert.equal(sent.length,3);assert.equal(new Set(sent.map(r=>r.operation)).size,1);
   assert.equal(turns(d).filter(r=>r.text.includes('한 번만 실행')).length,1);
-  // The page sends another epoch than the hub knows.
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');
-  await write(page,'쓰기로 보낼 글');await enabled(page,send);
+  // The hub reads another right than the page showed.
+  await write(page,'#write 쓰기로 보낼 글');await enabled(page,send);
   await page.evaluate(()=>{const real=window.fetch;window.fetch=(url,init)=>{
-    if(String(url).endsWith('/messages')&&!window.changed){window.changed=1;const body=JSON.parse(init.body);body.write_epoch++;return real(url,{...init,body:JSON.stringify(body)});}
+    if(String(url).endsWith('/messages')&&!window.changed){window.changed=1;const body=JSON.parse(init.body);body.shown_write=false;return real(url,{...init,body:JSON.stringify(body)});}
     return real(url,init);};});
   const before=turns(d).length;
   await page.click(send);
-  await shows(page,'.thread .shared-reply','쓰기 권한이 바뀌었습니다');
+  await shows(page,'.thread .shared-reply','화면에 표시한 권한과 실제 권한이 다릅니다');
   await shot(page,'reply-refused');
   await new Promise(resolve=>setTimeout(resolve,1500));
   assert.equal(turns(d).length,before);
-  assert.equal(await page.$eval(box,e=>e.value),'쓰기로 보낼 글');
+  assert.equal(await page.$eval(box,e=>e.value),'#write 쓰기로 보낼 글');await writes(page,true);
   // Sent again by the user, it is still the same request.
   await page.click(send);
   await until(()=>turns(d).length===before+1);
@@ -153,7 +199,6 @@ test('다시 보낸 요청이 그사이 취소됐으면 보냈다고 하지 않�
   // A colleague's request holds the thread, so mine waits.
   const {seq}=d.s.submit(other,d.project,{thread:d.thread,key:randomUUID(),engine:'claude',text:'동료의 긴 작업'});
   d.s.claim(other,d.project,d.thread,0,seq);
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');
   await page.setRequestInterception(true);
   let lose=2;
   page.on('request',r=>{
@@ -161,22 +206,20 @@ test('다시 보낸 요청이 그사이 취소됐으면 보냈다고 하지 않�
     lose--;
     void d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())}).then(()=>r.abort());
   });
-  await write(page,'기다리는 쓰기');await enabled(page,send);
+  await write(page,'#write 기다리는 쓰기');await enabled(page,send);
   await page.click(send);
   await shows(page,'.thread .shared-reply','한 번만 실행합니다');
   assert.equal(turns(d).at(-1).state,'queued');
   role(d,'Viewer');
   await until(()=>turns(d).at(-1).state==='cancelled');
-  await writes(page,false);
+  await shows(page,'.thread .shared-reply','Viewer는 쓰기를 요청할 수 없습니다');
   d.s.change(other,d.project,d.me.id,'민지','Editor');
-  await page.waitForFunction(()=>!document.querySelector('.thread select[aria-label="쓰기 권한"] option[value=write]')?.disabled,{polling:100});
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');
   await writes(page,true);await enabled(page,send);
   const before=turns(d).length;
   await page.click(send);
   await shows(page,'.thread .shared-reply','취소됐습니다');
   await shot(page,'reply-cancelled');
-  assert.equal(await page.$eval(box,e=>e.value),'기다리는 쓰기');
+  assert.equal(await page.$eval(box,e=>e.value),'#write 기다리는 쓰기');
   assert.equal(new Set(sent.map(r=>r.operation)).size,1);
   await new Promise(resolve=>setTimeout(resolve,1000));
   assert.equal(turns(d).length,before);
@@ -356,10 +399,8 @@ test('새 작업 창의 공개 범위는 닫거나 대상을 바꿔도 넓어지
   await write(page,'@공유 나만 볼 글',input);
   await page.waitForSelector('.compose select[aria-label="공개 범위"]');
   await chooseSelect(page,'.compose select[aria-label="공개 범위"]','private');
-  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');
   await reopen();
   assert.equal(await scope(),'private');
-  await shows(page,'.compose .shared-right','읽기 전용');
   await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');
   await page.waitForSelector('.compose select[aria-label="공개 범위"]');assert.equal(await scope(),'private');
   await write(page,'@둘째 나만 볼 글',input);
@@ -386,21 +427,6 @@ test('새 작업 창의 공개 범위는 닫거나 대상을 바꿔도 넓어지
   assert.deepEqual(d.errors,[]);
 });
 
-test('엔진 목록이 늦게 와도 새 작업 창의 자리가 바뀌지 않는다',{timeout:60_000},async t=>{
-  engine(t,`answer('끝났습니다');`); // Its models are what the places are kept for; CI has no engine installed.
-  const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));hello(d);
-  const page=await d.open({...column(d),'agent-desk.drafts.v1':{drawer:{value:'@공유 새 글',at:Date.now()}}}),held=[];
-  await page.setRequestInterception(true);
-  page.on('request',r=>r.postData()?.includes('"action":"engines"')?void held.push(r):void r.continue());
-  await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');await page.waitForSelector('.compose select[aria-label="공개 범위"]');
-  await until(()=>held.length);
-  const places=()=>page.$$eval('.compose .select-control, .compose .btn',list=>list.map(e=>{const {x,y,width,height}=e.getBoundingClientRect();return [x,y,width,height].map(Math.round).join();}));
-  const before=await places();
-  await Promise.all(held.splice(0).map(r=>r.continue()));
-  await page.waitForSelector('.compose select[aria-label="모델"]:not(:disabled)');
-  assert.deepEqual(await places(),before);
-});
-
 test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범위를 지키고, 글을 비울 때만 범위도 돌아간다',{timeout:90_000},async t=>{
   engine(t,`answer('새 답변');`);
   const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));hello(d);
@@ -411,15 +437,10 @@ test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범�
   const scope=()=>page.$eval(select,e=>e.value),saved=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'{}').drawer,key);
   assert.equal(await page.$eval(input,e=>e.value),'@공유 오래된 글');assert.equal(await scope(),'project');
   await chooseSelect(page,select,'private');
-  await chooseSelect(page,'.compose select[aria-label="추론 강도"]','low');
-  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');await shows(page,'.compose .shared-right','쓰기');
-  await until(async()=>{const x=(await saved())?.shared;return x?.audience?.visibility==='private'&&x.chosen?.choice.effort==='low';});
-  assert.equal(JSON.stringify(await saved()).includes('write_epoch'),false,'쓰기는 저장하지 않는다');
+  await until(async()=>(await saved())?.shared?.audience?.visibility==='private');
   // Writing on keeps both as one.
   await page.evaluate(key=>{const all=JSON.parse(localStorage.getItem(key));all.drawer.at-=29*24*60*60_000;localStorage.setItem(key,JSON.stringify(all));},key);
   await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');await page.waitForSelector(select);assert.equal(await scope(),'private');
-  const effort=async()=>(await page.waitForSelector('.compose select[aria-label="추론 강도"]')).evaluate(e=>e.value);
-  assert.equal(await effort(),'low');await shows(page,'.compose .shared-right','읽기 전용');
   await write(page,'@공유 고쳐 쓴 글',input);
   await until(async()=>{const x=await saved();return x?.value==='@공유 고쳐 쓴 글'&&x.shared.audience.visibility==='private'&&x.at>Date.now()-60_000;});
   let held;
@@ -436,17 +457,15 @@ test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범�
     await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});
   };
   // Written on in the same box.
-  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');
   await write(page,'@공유 첫 비밀',input);await press();
   await write(page,'@공유 둘째 비밀',input);
   held();await shows(page,'.compose','현재 작성 중인 내용은 보관했습니다');await enabled(page,post);
   assert.equal(await page.$eval(input,e=>e.value),'@공유 둘째 비밀');assert.equal(await scope(),'private');
-  assert.equal(await effort(),'low');await shows(page,'.compose .shared-right','쓰기');
   // Closed and opened again meanwhile.
   await press();await reopen();
   await write(page,'@공유 셋째 비밀',input);await page.waitForSelector(select);
   held();await enabled(page,post);
-  assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');assert.equal(await scope(),'private');assert.equal(await effort(),'low');
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');assert.equal(await scope(),'private');
   // Opened again and left as it was sent: it is emptied there too, and the next text starts anew.
   await press();await reopen();await page.waitForSelector(select);
   assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');
@@ -486,7 +505,7 @@ test('응답이 끝내 오지 않으면 전송 버튼을 돌려주고, 다시 �
   assert.deepEqual(d.errors,[]);
 });
 
-test('새 스레드의 첫 글이 거절된 뒤 권한을 바꿔 보내도 스레드는 하나만 생긴다',{timeout:90_000},async t=>{
+test('새 스레드의 첫 글이 서버에서 거절된 뒤 권한을 바꿔 보내도 스레드는 하나만 생긴다',{timeout:90_000},async t=>{
   engine(t,`answer('새 답변');`);
   const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));
   hello(d);
@@ -495,22 +514,21 @@ test('새 스레드의 첫 글이 거절된 뒤 권한을 바꿔 보내도 스�
   await d.text(page,'기존 답변');
   await page.keyboard.press('i');
   await page.waitForSelector(input,{visible:true});
-  await write(page,'@공유 새로 고쳐 주세요',input);
-  await shows(page,'.compose','새 공유 스레드');
-  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');
-  await shows(page,'.compose .shared-right','쓰기');await enabled(page,post);
+  await write(page,'@공유 #write 새로 고쳐 주세요',input);
+  await shows(page,'.compose','새 공유 스레드');await writes(page,true,'.compose .shared-right');await enabled(page,post);
   await page.setRequestInterception(true);
   let once=true;
   page.on('request',r=>{
-    // The right ends and comes back on the server just before the hub asks it.
-    if(once&&r.method()==='POST'&&r.url().endsWith('/tasks')){once=false;d.s.change(other,d.project,d.me.id,'민지','Viewer');d.s.change(other,d.project,d.me.id,'민지','Editor');}
+    // The right ends on the server just before the hub asks it.
+    if(once&&r.method()==='POST'&&r.url().endsWith('/tasks')){once=false;d.s.change(other,d.project,d.me.id,'민지','Viewer');}
     void r.continue();
   });
   const threads=()=>d.farDb.prepare('SELECT count(*) AS n FROM threads').get().n,before=threads();
   await page.click(post);
-  await shows(page,'.compose','쓰기 권한이 바뀌었습니다');
-  await shows(page,'.compose .shared-right','읽기 전용');
+  await shows(page,'.compose','Viewer는 쓰기를 요청할 수 없습니다');
   assert.equal(threads(),before+1,'서버가 거절하기 전에 스레드는 만들어졌다');
+  await page.click('.compose .shared-right');await writes(page,false,'.compose .shared-right');
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 새로 고쳐 주세요');
   await enabled(page,post);await page.click(post);
   await d.text(page,'새 답변');
   assert.equal(threads(),before+1);
@@ -567,7 +585,7 @@ test('s는 내 요청만 멈추고, 동료의 요청은 소유자가 확인한 �
   assert.deepEqual(d.errors,[]);
 });
 
-test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내고, 고른 권한은 새 스레드에 남는다',{timeout:120_000},async t=>{
+test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내고, 쓰기는 그 요청에만 허용한다',{timeout:120_000},async t=>{
   engine(t,`answer('새 스레드의 답변');`);
   const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));
   hello(d);
@@ -583,34 +601,33 @@ test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내
   await chooseSelect(page,'.compose select[aria-label="공개 범위"]','selected');
   await shows(page,'.compose','볼 멤버를 고르세요');
   await page.click('.compose .shared-members input');
-  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');
-  await shows(page,'.compose .shared-right','쓰기');await enabled(page,post);
+  await page.click('.compose .shared-right');await writes(page,true,'.compose .shared-right');await enabled(page,post);
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 #write 새로 정리해 주세요');
   await shot(page,'new-work-write');
   await page.click(post);
   await page.waitForFunction(()=>document.querySelector('.thread')?.innerText.includes('새로 정리해 주세요'),{polling:100});
   assert.equal(sent.length,1);
   assert.deepEqual([sent[0].path,sent[0].body.visibility,sent[0].body.users,sent[0].body.write,sent[0].body.shown_write,sent[0].body.text.trim()],
-    ['/tasks','selected',[other.id],true,true,'새로 정리해 주세요']);
+    ['/tasks','selected',[other.id],undefined,true,'#write 새로 정리해 주세요']);
   await d.text(page,'새 스레드의 답변');
-  await writes(page,true);
-  // The next one starts read-only again. A numbered thread keeps what was chosen in it.
+  assert.equal(turns(d).at(-1).writing,1);
+  await writes(page,false);
   await page.evaluate(()=>document.activeElement?.blur());
   await page.keyboard.press('i');
   await page.waitForSelector(input,{visible:true});
-  await write(page,'@공유#1 이어서 봐 주세요',input);
+  await write(page,'@공유#1 #low 이어서 봐 주세요',input);
   await shows(page,'.compose','이어가기');
-  await shows(page,'.compose .shared-right','읽기 전용');
-  await chooseSelect(page,'.compose select[aria-label="쓰기 권한"]','write');
+  await writes(page,false,'.compose .shared-right');
   await enabled(page,post);await page.click(post);
   await until(()=>sent.length===2);
-  assert.match(sent[1].path,/\/tasks\/.+\/messages$/);assert.equal(sent[1].body.write,true);
+  assert.match(sent[1].path,/\/tasks\/.+\/messages$/);assert.equal(sent[1].body.shown_write,false);
   await page.waitForFunction(()=>document.querySelector('.thread')?.innerText.includes('이어서 봐 주세요'),{polling:100});
   await writes(page,false);
-  // What was chosen in a thread is not carried into the drawer that continues it.
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await writes(page,true);
+  // What a tag chose from the drawer stays with the thread, and the drawer that continues it goes by it.
+  await shows(page,'.thread .shared-audience','Opus 9 · low');
   if(!await page.$(input)){await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});}
   await write(page,'@공유#1 다시 이어서',input);
-  await shows(page,'.compose','이어가기');await shows(page,'.compose .shared-right','읽기 전용');
+  await shows(page,'.compose','이어가기');await shows(page,'.compose','Opus 9 · low · 이 컴퓨터에서 실행');
   await write(page,'',input);
   // The desk's own project of that name: the user says which.
   mkdirSync(join(d.dir,'같은 이름'));d.hub.createProject('공유',join(d.dir,'같은 이름'));

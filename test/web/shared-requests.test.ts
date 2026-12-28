@@ -1,40 +1,85 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AGY_REASON,choosesWrite,myRunning,sharedPlan} from '../../web/src/sharedPlan.ts';
+import {myRunning,sharedPlan} from '../../web/src/sharedPlan.ts';
+import {writeTagEdit} from '../../web/src/writeTag.ts';
+import {readSharedRequest} from '../../shared/shared-request.ts';
+import {parseComposeTarget} from '../../shared/compose.ts';
 import {sharedTarget} from '../../web/src/sharedTarget.ts';
 import {sharedOutcome} from '../../web/src/notifyTasks.ts';
 import type {SharedEngines} from '../../shared/collaboration.ts';
 
-const editor={role:'Editor' as const,write_epoch:3},viewer={role:'Viewer' as const,write_epoch:3};
+const editor={role:'Editor' as const},viewer={role:'Viewer' as const};
 const engines:SharedEngines={engineChoice:true,engines:[
   {engine:'codex',label:'Codex',available:false,reason:'없음',modelShared:true,models:[]},
   {engine:'claude',label:'Claude',available:true,modelShared:true,models:[{id:'opus-1',label:'Opus',efforts:['low'],isDefault:true}]},
   {engine:'pi',label:'Pi',available:true,modelShared:false,models:[{id:'local',label:'로컬',efforts:[]}]}]};
 const plan=(text:string,choice={},project:typeof editor|typeof viewer=editor)=>sharedPlan(text,choice,project,{engines});
 
-test('쓰기 선택은 고른 때의 권한에서만 살아 있고, #write는 그 요청에만 적용된다',()=>{
-  assert.equal(choosesWrite({},editor),false);
-  assert.equal(choosesWrite({write_epoch:3},editor),true);
-  assert.equal(choosesWrite({write_epoch:2},editor),false);
-  assert.equal(choosesWrite({write_epoch:3},viewer),false);
-  const read=plan('봐 주세요'),write=plan('고쳐 주세요',{write_epoch:3}),typed=plan('#write 고쳐 주세요');
-  assert.deepEqual([read.write,read.body.shown_write,read.body.write_epoch],[false,false,undefined]);
-  assert.deepEqual([write.write,write.body.write,write.body.write_epoch,write.body.shown_write],[true,true,3,true]);
-  assert.deepEqual([typed.write,typed.typedWrite,typed.body.write,typed.body.shown_write],[true,true,false,true]);
+test('쓰기는 글 맨 앞의 #write로만 되고, 이 기기에 남은 예전 쓰기 선택은 읽지 않는다',()=>{
+  const old={write_epoch:3} as object,read=plan('고쳐 주세요',old),typed=plan('#write 고쳐 주세요');
+  assert.deepEqual([read.write,read.body.shown_write],[false,false]);
+  assert.deepEqual([typed.write,typed.body.shown_write],[true,true]);
+  for(const {body} of [read,typed])assert.ok(!('write' in body)&&!('write_epoch' in body));
   assert.match(plan('#write 고쳐 주세요',{},viewer).problem!,/Viewer/);
-  assert.equal(plan('본문 속 #write 는 글이다').write,false);
+  for(const text of ['본문 속 #write 는 글이다','    #write 코드','`#write` 고쳐','> #write 고쳐'])assert.equal(plan(text).write,false,text);
 });
 
-test('태그가 다른 엔진을 고르면 옆에서 고른 모델은 쓰지 않는다',()=>{
-  const tagged=plan('#pi 봐 주세요',{engine:'claude',model:'opus-1',effort:'low',last:{engine:'claude',model:'opus-1'}});
-  assert.deepEqual([tagged.engine,tagged.model,tagged.effort,tagged.tagged,tagged.changed],['pi',undefined,undefined,true,true]);
-  assert.match(tagged.problem!,/Pi에서 사용할 모델/);
+/** The hub's rules for what the page sends, from `adapter.ts`. */
+const asHub=({body}:ReturnType<typeof plan>)=>{
+  const read=readSharedRequest(body.text,{write:false,role:'Editor',engines:['codex','claude','pi']});
+  const engine=read.engine??body.engine,same=engine===body.engine&&read.model===undefined;
+  return [engine,read.model??(same?body.model:undefined),read.effort??(same?body.effort:undefined),read.write];
+};
+test('태그로 고른 엔진·모델·강도는 이어지고, 허브도 화면이 보인 것과 같게 읽는다',()=>{
+  const kept={engine:'claude' as const,model:'opus-1',effort:'low'};
+  const at=(text:string,choice={})=>{const x=plan(text,choice);assert.deepEqual(asHub(x),[x.engine,x.model,x.effort,x.write],text);return [x.engine,x.model,x.effort];};
+  assert.deepEqual(at('봐 주세요',kept),['claude','opus-1','low']);
+  assert.deepEqual(at('#write 고쳐 주세요',kept),['claude','opus-1','low']);
+  assert.deepEqual(at('#high 봐 주세요',kept),['claude','opus-1','high']);
+  assert.deepEqual(at('#haiku 봐 주세요',kept),['claude','haiku','low'],'모델만 바꾸면 강도는 남는다');
+  assert.deepEqual(at('#write #haiku\n\n    코드',kept),['claude','haiku','low']);
+  assert.deepEqual(at('#codex 봐 주세요',kept),['codex',undefined,undefined],'다른 엔진에는 앞의 모델과 강도를 쓰지 않는다');
+  assert.deepEqual(at('#sol #ultra 봐 주세요',kept),['codex','sol','ultra']);
+  assert.equal(plan('봐 주세요',kept).tagged,false);assert.equal(plan('#high 봐 주세요',kept).tagged,true);
+  assert.equal(plan('#pi 봐 주세요',{last:{engine:'claude',model:'opus-1'}}).changed,true);
   assert.equal(plan('봐 주세요').engine,'claude','쓸 수 있는 첫 엔진');
   assert.equal(plan('봐 주세요',{engine:'codex'}).problem,'없음');
   assert.match(plan('#agy 봐 주세요').problem!,/사용할 수 없습니다/);
-  assert.match(AGY_REASON,/개인 MCP/);
   assert.ok(sharedPlan('글',{},editor,{}).problem,'엔진을 알기 전에는 보내지 않는다');
   assert.equal(sharedPlan('글',{model:'opus-1'},editor,{engines:{...engines,engineChoice:false}}).body.model,undefined);
+});
+
+test('Pi는 설정의 모델과 강도만 쓰고, 예전에 고른 값은 보내지 않는다',()=>{
+  const old={engine:'pi' as const,model:'local',effort:'high'},unset=plan('봐 주세요',old);
+  assert.deepEqual([unset.body.model,unset.body.effort,unset.model],[undefined,undefined,undefined]);
+  assert.match(unset.problem!,/설정 → 에이전트 실행/);
+  const [codex,claude,pi]=engines.engines,ready={...engines,engines:[codex,claude,{...pi,models:[{...pi.models[0],isDefault:true}]}]};
+  assert.equal(sharedPlan('봐 주세요',old,editor,{engines:ready}).problem,undefined);
+  assert.match(sharedPlan('#high 봐 주세요',old,editor,{engines:ready}).problem!,/설정 → 에이전트 실행에서만/);
+});
+
+test('권한 버튼은 맨 앞의 #write만 넣고 빼며, 켰다 끄면 원래 글이 된다',()=>{
+  const writes=(body:string)=>plan(body).write;
+  const press=(text:string,body=text)=>{const e=writeTagEdit(text,body,writes);return e?text.slice(0,e.from)+e.insert+text.slice(e.to):text;};
+  for(const text of ['','고쳐 주세요','  들여 쓴 글','\n\n글','#opus #high 고쳐','#없는태그 고쳐','본문 속 #write 는 글','`#write` 고쳐','    #write 코드','```\n#write\n```\n고쳐','> #write 인용']){
+    const on=press(text);
+    assert.equal(writes(on),true,text);assert.equal(press(on),text);
+    // What the server gets is the same request, now with the right to write.
+    const sent=(t:string)=>readSharedRequest(t,{write:true,role:'Editor',engines:['claude']}).text.replace(/^#write\s+/,'');
+    assert.equal(sent(on),sent(text),text);
+  }
+  const off:[string,string][]=[['#write',''],['#opus #write 고쳐','#opus 고쳐'],['#write #write 고쳐','고쳐'],['#opus #write\n고쳐 #write 는','#opus\n고쳐 #write 는'],
+    ['#WRITE `#write` 고쳐','`#write` 고쳐'],['#write\n\n    코드','    코드']];
+  for(const [text,wanted] of off)assert.equal(press(text),wanted);
+  // In the new work drawer it goes after the project or folder, wherever that is.
+  const drawer:[string,string,string][]=[['@공유 할 일',' 할 일','@공유 #write 할 일'],['#opus @공유 할 일','#opus  할 일','#opus @공유 #write 할 일'],
+    ['@공유#3\n할 일','\n할 일','@공유#3 #write\n할 일'],['host:~/quick 할 일','할 일','host:~/quick #write 할 일']];
+  for(const [text,body,wanted] of drawer){
+    assert.equal(press(text,body),wanted);
+    const now=wanted.startsWith('host')?'#write 할 일':parseComposeTarget(wanted).text;
+    assert.equal(writes(now),true,wanted);assert.equal(press(wanted,now),text);
+  }
+  assert.equal(press('@공유',''),'@공유 #write ');assert.equal(press('#write @공유 고쳐','#write  고쳐'),'@공유 고쳐');
 });
 
 test('중단할 수 있는 것은 실행 중인 내 요청뿐이다',()=>{
