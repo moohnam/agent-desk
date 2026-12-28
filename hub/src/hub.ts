@@ -1530,12 +1530,17 @@ export class Hub extends DeskCore {
   interrupt(taskId: string) {
     const session = this.store.latestSession(taskId);
     if (session && !this.runner.has(session.id) && this.endWaits(session, '중단해서')) return;
-    if (!session || !this.runner.has(session.id)) throw new HttpError(409, 'no live session');
+    if (!session || !this.runner.has(session.id)) throw this.noLiveSession(session, '중단하지');
     // Stopping means stopping: what was waiting to run next does not start either.
     this.requests.cancelResumes(session.id);
     this.cancelScheduledReplies(session, '중단해서');
     this.dropQueue(session.id, taskId, '중단해서');
     this.runner.handle({ type: 'interrupt', sessionId: session.id });
+  }
+
+  private noLiveSession(session: Session | undefined, did: string) {
+    return new HttpError(409, session?.source === 'app' && !this.remotes.ready(session.id)
+      ? `러너 연결이 끊겨 세션을 ${did} 못했습니다. 다시 연결된 뒤 시도해 주세요` : '열려 있는 세션이 없습니다');
   }
 
   /** Stopping or closing what no longer runs ends what is left of it: results to go on with, and cards still to answer. */
@@ -1561,7 +1566,7 @@ export class Hub extends DeskCore {
   closeSession(taskId: string) {
     const session = this.store.latestSession(taskId);
     if (session?.source === 'app' && !this.runner.has(session.id) && this.endWaits(session, '세션을 닫아서')) return;
-    if (!session || session.source !== 'app' || !this.runner.has(session.id)) throw new HttpError(409, '열려 있는 세션이 없습니다');
+    if (!session || session.source !== 'app' || !this.runner.has(session.id)) throw this.noLiveSession(session, '닫지');
     if (!this.runnerCloses && !this.remotes.canQueue(session.id)) throw new HttpError(409, '지금 러너는 세션 닫기를 지원하지 않습니다. 러너를 재시작하면 쓸 수 있습니다');
     this.runner.handle({ type: 'close', sessionId: session.id });
     this.requests.cancelResumes(session.id);

@@ -233,14 +233,14 @@ for (const [end, why] of [['interrupt', '중단해서'], ['closeSession', '세�
   for (const e of dropped) assert.ok(JSON.stringify(e.payload).includes(why));
 });
 
-for (const end of ['interrupt', 'closeSession'] as const) test(`${end} out of the runner's reach is refused and cancels nothing`, async t => {
+for (const [end, did] of [['interrupt', '중단하지'], ['closeSession', '닫지']] as const) test(`${end} out of the runner's reach is refused and cancels nothing`, async t => {
   const f = fixture(t), state = () => f.hub.requests.resumeState(f.allowed.id);
   f.hub.sendMessage(f.asker.id, '턴 뒤에 보낼 글');
   f.hub.scheduleReply(f.asker.id, '예약한 글', new Date(Date.now() + 60_000).toISOString());
   assert.equal(state(), 'waiting');
   const before = f.sent.length;
   f.connect(false);
-  assert.throws(() => f.hub[end](f.asker.id), { status: 409 });
+  assert.throws(() => f.hub[end](f.asker.id), { status: 409, message: `러너 연결이 끊겨 세션을 ${did} 못했습니다. 다시 연결된 뒤 시도해 주세요` });
   assert.equal(f.store.queued({ sessionId: f.asker.sessionId }).length, 1);
   assert.equal(f.store.scheduledReplies(f.asker.id).length, 1);
   assert.equal(state(), 'waiting');
@@ -250,6 +250,8 @@ for (const end of ['interrupt', 'closeSession'] as const) test(`${end} out of th
   f.hub[end](f.asker.id);
   assert.deepEqual(f.sent.slice(before).filter(c => c.type === 'interrupt' || c.type === 'close').map(c => c.sessionId), [f.asker.sessionId]);
   assert.equal(state(), 'cancelled');
+  f.say({ type: 'closed', sessionId: f.peer.sessionId, reason: 'idle', busy: false });
+  assert.throws(() => f.hub[end](f.peer.id), { status: 409, message: '열려 있는 세션이 없습니다' });
 });
 
 test('a turn that went on past the card stays running over a reconnect and an answered command', t => {
