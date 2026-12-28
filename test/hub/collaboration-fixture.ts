@@ -15,6 +15,7 @@ import {workspaceServer} from '../../hub/src/collaboration/server.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {Store} from '../../hub/src/db.ts';
 import {createHttpServer} from '../../hub/src/http.ts';
+import {UpdateService} from '../../hub/src/update-service.ts';
 import {Hub} from '../../hub/src/hub.ts';
 import {SkillStore} from '../../hub/src/skills.ts';
 import type {RunnerToHub} from '../../shared/protocol.ts';
@@ -71,7 +72,9 @@ export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0,admin=fa
     make().close();
     if(linked)store.database.prepare('INSERT OR IGNORE INTO collaboration_links VALUES(?,?,?,?,?,1)').run(id,'shared-host',auth.ssh.workspaceId,4400,publicKey);
     const collaboration=make(),access=new Access(join(data,'token'),fixed||4317);
-    const server=createHttpServer(hub,access,join(data,'uploads'),{collaboration,libraryPath:join(data,'hub.db')});
+    // Without its own it reads this computer's installed desk, and looks for a newer version of that one.
+    const updates=new UpdateService({configPath:join(data,'update.json')});
+    const server=createHttpServer(hub,access,join(data,'uploads'),{collaboration,updates,libraryPath:join(data,'hub.db')});
     await new Promise<void>(resolve=>server.listen(fixed,'127.0.0.1',()=>resolve()));
     return {store,hub,collaboration,access,server,end:async()=>{await stop(server);hub.dispose();store.database.close();}};
   };
