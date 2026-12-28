@@ -1,6 +1,6 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {connect} from 'node:net';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -571,7 +571,7 @@ test('화면 순번은 연결마다 하나이고 다시 연결해도 바뀌지 �
   assert.equal(await index(),first);
 });
 
-test('합침: 인수도 목록이 늦게 들어오면 접수하지 않고 앞 요청을 그대로 둔다',{timeout:60_000},async t=>{
+test('인수도 목록이 늦게 들어오면 접수하지 않고 앞 요청을 그대로 둔다',{timeout:60_000},async t=>{
   bins(t,'claude','codex');
   const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
   const claude={engine:'claude',...read,models:[{id:'claude-nova-1',label:'Nova',efforts:['low']}]},codex={engine:'codex',...read,models:[]};
@@ -591,4 +591,27 @@ test('합침: 인수도 목록이 늦게 들어오면 접수하지 않고 앞 �
   assert.equal(f.farDb.prepare('SELECT engine FROM turns WHERE seq=?').get(sent.json.seq)!.engine,'claude');
   assert.equal(state(),'stopping');
   assert.deepEqual((await take()).json.seq,sent.json.seq);
+});
+
+test('서버 폴더로 시작할 때도 목록이 늦게 들어오면 프로젝트를 만들지 않고, 다시 보내면 태그의 엔진으로 접수한다',{timeout:60_000},async t=>{
+  bins(t,'claude','codex');
+  const f=await fixture(t,{admin:true}),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const claude={engine:'claude',...read,models:[{id:'claude-nova-1',label:'Nova',efforts:['low']}]},codex={engine:'codex',...read,models:[]};
+  mkdirSync(join(f.far,'quick'));
+  let n=0;
+  f.collaboration.models=new RunnerModels({info:async()=>(n++?{supported:true,engines:['claude','codex'],defaults:{},catalogs:{claude,codex}}:{catalogs:{},defaults:{},engines:[]}) as unknown as SharedModelInfo,call:async()=>({notStarted:true})},()=>true);
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const count=(table:string)=>f.farDb.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n;
+  const start=()=>f.http(f.base+'/tasks',{method:'POST',headers:{'x-desk-operation-id':'folder-late-1'},body:{path:'~/quick',engine:'codex',shown_write:false,text:'#nova 정리'}});
+  const held=await start();
+  assert.equal(held.status,503,held.text);
+  assert.match(held.json.error,/#nova의 #을 빼고/);
+  assert.deepEqual([count('projects'),count('turns'),n],[1,0,1]);
+  const sent=await start();
+  assert.equal(sent.status,200,sent.text);
+  const turn=()=>({...f.farDb.prepare('SELECT engine,model,text FROM turns').get()!});
+  assert.deepEqual(turn(),{engine:'claude',model:'claude-nova-1',text:'정리'});
+  assert.equal((await start()).json.seq,sent.json.seq);
+  assert.deepEqual([count('projects'),count('turns')],[2,1]);
 });

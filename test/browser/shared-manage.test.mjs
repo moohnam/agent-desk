@@ -416,3 +416,34 @@ test('초대 목록을 읽지 못해도 참여 요청은 보이고, 목록이 �
   status=0;await open();
   assert.deepEqual(d.errors,[]);
 });
+
+test('다른 기기의 묶어 보기에는 공유 항목이 없고, 좁은 PC 창에는 공유 글과 공유 메뉴가 있다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
+  const more='[data-col="phone"] [aria-label="전체 더보기"]',menu='[role=menu][aria-label="전체 더보기"]';
+  const group=async page=>{
+    await page.waitForSelector(more);await page.$eval(more,e=>e.click());await page.waitForSelector(menu);
+    const items=await page.$$eval(menu+' button',list=>list.map(e=>e.innerText));
+    await page.$eval(menu+' [role=menuitemcheckbox]',e=>e.click());await page.waitForSelector(menu,{hidden:true});
+    return items;
+  };
+  await d.text(page,'공유 답변');await page.setViewport({width:390,height:800});
+  await page.waitForSelector('[data-col="phone"] .post');
+  assert.deepEqual(await group(page),['작업별로 묶어 보기']);
+  await page.waitForFunction(()=>{const text=document.querySelector('[data-col="phone"]').innerText;return text.includes('공유 답변')&&text.includes('로컬 작업');},{polling:100});
+  await page.evaluate(()=>[...document.querySelectorAll('[data-col="phone"] .post')].find(e=>e.innerText.includes('공유 답변')).closest('.group').querySelector('.ctx')?.click());
+  await page.waitForSelector('.thread .shared-reply');
+  await page.$eval('.thread [aria-label="스레드 더보기"]',e=>e.click());
+  await page.waitForFunction(()=>document.querySelector('[role=menu][aria-label="스레드 더보기"]')?.innerText.includes('멤버 및 권한'),{polling:100});
+  // The phone itself: another device, which gets nothing shared.
+  const other=await page.browser().createBrowserContext(),away=await other.newPage(),[name,value]=d.phone.cookie.split('=');
+  away.on('pageerror',error=>d.errors.push(error.message));
+  await other.setCookie({name,value,domain:d.phone.host.split(':')[0],path:'/'});
+  await away.setViewport({width:390,height:800,hasTouch:true,isMobile:true});
+  await away.goto('http://'+d.phone.host,{waitUntil:'domcontentloaded'});
+  await away.waitForSelector('[data-col="phone"] .post');
+  assert.deepEqual(await group(away),['작업별로 묶어 보기']);
+  await new Promise(done=>setTimeout(done,1000));
+  assert.match(await away.$eval('[data-col="phone"]',e=>e.innerText),/로컬 작업/);
+  assert.equal(await away.evaluate(()=>document.body.innerText.includes('공유 답변')),false);
+  assert.deepEqual(d.errors,[]);
+});

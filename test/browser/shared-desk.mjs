@@ -19,7 +19,7 @@ export async function desk(t,seed,options){
   const f=await fixture(t,{port:await freePort(),...options});
   const local=f.hub.createProject('로컬',join(f.dir,'local')),task=f.hub.createTask(local.id,'로컬 작업','로컬 질문','default','claude');
   await seed?.(f);
-  const browser=await puppeteer.launch({headless:true,pipe:true,executablePath:process.env.CHROME_BIN??
+  const browser=await puppeteer.launch({headless:true,pipe:true,args:['--host-resolver-rules=MAP *.local 127.0.0.1'],executablePath:process.env.CHROME_BIN??
     (process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome')});
   t.after(()=>browser.close());
   const id=x=>`w:${f.id}:${x}`,errors=[];

@@ -109,7 +109,7 @@ export async function fixture(t:Pick<TestContext,'after'>,{port:fixed=0,admin=fa
     t.after(close);
     return {packets,close};
   };
-  const phone={host:hostname().replace(/\.local$/,'')+'.local:4317',cookie:access.addDevice('phone','10.0.0.2')[0].split(';')[0]};
+  const phone={host:hostname().replace(/\.local$/,'')+`.local:${fixed||4317}`,cookie:access.addDevice('phone','10.0.0.2')[0].split(';')[0]};
   const run=(who:{id:string;device:string},text:string,result:string,on=thread)=>{
     const {seq}=s.submit(who,project,{thread:on,key:randomUUID(),engine:'claude',text});
     s.finish(who,seq,s.claim(who,project,on,0,seq)!.lease,result);

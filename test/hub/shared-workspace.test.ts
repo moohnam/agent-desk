@@ -431,6 +431,18 @@ test('removing a device ends the download that still waits for its source',async
  await Promise.all([ended,released]);
 });
 
+test('removing a device ends both its long download and its stream of shared state',async t=>{
+ const f=await fileRunner(t,res=>{fileHead(res,1000);const timer=setInterval(()=>res.write('x'),20);res.on('close',()=>clearInterval(timer));}),device=phone(f);
+ const [state,download]=await Promise.all(['/api/streams?shared=1',f.download.slice(f.url.length)].map(async path=>{
+  const response=await fetch(f.url+path,{headers:device.headers}),reader=response.body!.getReader();
+  assert.equal(response.status,200);await reader.read();return reader;
+ }));
+ const ended=[state,download].map(reader=>assert.rejects(async()=>{while(!(await reader.read()).done);}));
+ await delay(200);device.remove();
+ await Promise.all(ended);
+ assert.equal((await fetch(f.url+'/api/streams?shared=1',{headers:device.headers})).ok,false);
+});
+
 test('removing a device ends the preview file it is receiving',async t=>{
  const size=30_000_000,f=await fileRunner(t,res=>{fileHead(res,size);res.end(Buffer.alloc(size,1));}),device=phone(f);
  const {url}=await (await device.preview('big.pdf')).json() as {url:string};

@@ -132,8 +132,8 @@ async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
     if(!child||child.exitCode!==null||child.signalCode)return;
     const exit=once(child,'exit');child.kill('SIGKILL');await exit;
   };
-  const api=async(path:string,body?:object)=>{
-    const reply=await fetch(`http://127.0.0.1:${hubPort}/api${path}`,{method:body?'POST':'GET',headers:{'content-type':'application/json'},...(body&&{body:JSON.stringify(body)})});
+  const api=async(path:string,body?:object,headers:Record<string,string>={})=>{
+    const reply=await fetch(`http://127.0.0.1:${hubPort}/api${path}`,{method:body?'POST':'GET',headers:{'content-type':'application/json',...headers},...(body&&{body:JSON.stringify(body)})});
     return {status:reply.status,body:await reply.json() as any};
   };
   const ui=async(body:object)=>{
@@ -168,7 +168,7 @@ async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
   if(start){await launch('daemon');await launch('local');await launch('gateway');await connected();}
   const pause=(name:Name)=>running.get(name)!.kill('SIGSTOP');
   const stop=async(name:Name)=>{const child=running.get(name)!,exit=once(child,'exit');child.kill('SIGTERM');await exit;};
-  return {dir,env,pause,stop,model,token,account,project,first,me,service,commands,calls,send,settled,row,problem,history,launch,kill,connected,api,ui,blockers,runnerPort,
+  return {link,url:`http://127.0.0.1:${hubPort}`,dir,env,pause,stop,model,token,account,project,first,me,service,commands,calls,send,settled,row,problem,history,launch,kill,connected,api,ui,blockers,runnerPort,
     data:()=>files(dir).filter(path=>!path.startsWith(far)&&!path.startsWith(join(dir,'bin'))&&!path.endsWith('calls.jsonl'))};
 }
 
@@ -195,6 +195,35 @@ test('데스크의 기본 계정으로 실행하고, 계정이 바뀌면 전체 
   // The model's own session holds the text, as before. Nothing else on this computer does.
   const kept=f.data().filter(path=>gone(()=>readFileSync(path).includes(SECRET),false));
   assert.ok(kept.length>0&&kept.every(path=>path.includes('/collaboration/')&&path.includes('/projects/')),kept.join('\n'));
+});
+
+test('데스크의 스레드에서 보낸 공유 요청도 로컬 기본 러너로 실행하고, 쓰는 중에는 알리지 않고 완성된 답만 한 번 보인다',{timeout:90_000},async t=>{
+  const f=await fixture(t),end=new AbortController(),desk=`/workspaces/${f.link}`,packets:any[]=[];
+  t.after(()=>end.abort());
+  const stream=await fetch(f.url+'/api/streams?shared=1',{signal:end.signal});
+  void (async()=>{
+    const decoder=new TextDecoder();let rest='';
+    for await(const part of stream.body as unknown as AsyncIterable<Uint8Array>){
+      const frames=(rest+decoder.decode(part,{stream:true})).split('\n\n');rest=frames.pop()!;
+      for(const frame of frames)if(frame.startsWith('data: '))packets.push(JSON.parse(frame.slice(6)));
+    }
+  })().catch(()=>{});
+  await until(()=>packets.some(p=>p.source===f.link&&p.connected),'공유 연결');
+  const sent=await f.api(`${desk}/tasks/${f.first}/messages`,{text:'SLOW 일',engine:'claude',shown_write:false},{'x-desk-operation-id':'desk-send-1'});
+  assert.equal(sent.status,200,JSON.stringify(sent.body));
+  await until(()=>f.calls().length,'모델 시작');
+  assert.equal(f.calls()[0].account,f.account.A,'데스크의 기본 계정');
+  const own=()=>packets.filter(p=>p.source===f.link&&p.message?.type==='event').map(p=>p.message.event);
+  const texts=async()=>(await f.api(`${desk}/tasks/${f.first}/events`)).body.events.map((e:any)=>e.payload.text);
+  await until(()=>own().length,'질문');await delay(1500);
+  assert.ok(own().every((e:any)=>e.kind==='user'),JSON.stringify(own()));
+  assert.deepEqual((await texts()).length,1);
+  writeFileSync(join(f.dir,'release'),'');
+  assert.equal(await f.settled(sent.body.seq),'done');
+  await until(()=>own().some((e:any)=>e.payload.text==='늦은 답'),'답');
+  const answers=own().filter((e:any)=>e.payload.text==='늦은 답');
+  assert.equal(new Set(answers.map((e:any)=>e.id)).size,1);
+  assert.equal((await texts()).filter((x:string)=>x==='늦은 답').length,1);
 });
 
 test('명령을 실행한 뒤 한도에 걸리면 계정을 바꾸거나 명령을 반복하지 않고 끝내고, 다음 요청은 다른 계정으로 시작한다',{timeout:90_000},async t=>{
