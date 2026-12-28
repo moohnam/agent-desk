@@ -16,6 +16,7 @@ import { SharedWorkspace } from '../../hub/src/shared-workspace.ts';
 import { LocalRuntime } from '../../hub/src/runner/local-runtime.ts';
 import { ensureGatewayLocalAuthority, ensureLocalAuthority, readLocalLaunchSettings } from '../../hub/src/runner/local-launch.ts';
 import { WorkspaceLinks } from '../../hub/src/workspace-links.ts';
+import { freePort } from './free-port.ts';
 
 const inheritedEnv = process.env;
 before(() => { process.env = { ...inheritedEnv, AGENT_DESK_MANAGED_RUNNERS: '0', AGENT_DESK_UPDATE_SOCKET: '' }; });
@@ -25,7 +26,9 @@ const fakeRunner = () => ({
   connected: true, id: 'fixture', engines: new Set<string>(), has: () => false,
   handle: () => { throw new Error('unexpected runner command'); },
 });
-const listen = async (server: ReturnType<typeof createServer>, port = 0) => {
+const listen = async (server: ReturnType<typeof createServer>, port?: number) => {
+  // Most of these come back to the same port after a stop.
+  port ??= await freePort();
   await new Promise<void>((resolve,reject) => {server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   return (server.address() as { port: number }).port;
 };
@@ -34,9 +37,7 @@ const stop = async (server: ReturnType<typeof createServer>) =>
 
 test('SIGTERM drains the local runner control socket before closing its database', { timeout: 12_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-exit-')), socketPath = join(dir, 'ctl.sock');
-  const ports = [createServer(), createServer(), createServer()];
-  const [hubPort, workspacePort, daemonPort] = await Promise.all(ports.map(server => listen(server)));
-  await Promise.all(ports.map(stop));
+  const [hubPort, workspacePort, daemonPort] = [await freePort(), await freePort(), await freePort()];
   const dbPath = join(dir, 'authority.db');
   const child = spawn(process.execPath, [fileURLToPath(new URL('../../hub/src/runner/local.ts', import.meta.url))], {
     env: { ...process.env, PORT: String(hubPort), HOST: '127.0.0.1', RUNNER_PORT: String(daemonPort),
@@ -143,9 +144,7 @@ test('automatic recovery starts only an activated, absent local authority', asyn
   const grant = workspace.grant('gateway');
   writeFileSync(tokenFile, `${grant.token}\n`, {mode:0o600});
   store.database.close();
-  const portProbe = createServer();
-  const port = await listen(portProbe);
-  await stop(portProbe);
+  const port = await freePort();
   const input = {dbPath,tokenFile,port,url:`http://127.0.0.1:${port}/`,timeoutMs:1500};
   let runtime:LocalRuntime|undefined;
   let server:ReturnType<LocalRuntime['server']>|undefined;
