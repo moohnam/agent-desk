@@ -231,7 +231,6 @@ test('이전 서버에는 무시될 선택을 보내지 않고, 고르지 않은
 });
 
 test('응답을 잃은 요청은 모델 목록이 없어도 다시 보낼 수 있고, 새 요청은 여전히 목록을 확인한다',async t=>{
-  env(t,{PATH:join(folder(t,'codex','pi'),'bin'),PI_BIN:undefined});
   const x=await connect(t);
   for(const [i,input] of [{engine:'codex',model:'sol',effort:'high'},{engine:'pi',model:'omlx/plain'}].entries()){
     const again={...input,key:'lost'+i,text:'요청'};
