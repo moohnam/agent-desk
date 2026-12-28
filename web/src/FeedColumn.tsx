@@ -44,7 +44,7 @@ export interface ColumnActions {
   openThread(taskId: string, from: string, post?: number): void;
   renaming(colId: string, on: boolean): void;
   rename(colId: string, title: string): void;
-  menu(colId: string, r: DOMRect): void;
+  menu(colId: string, button: HTMLButtonElement): void;
   scroll(colId: string, feed: HTMLElement): void;
   showNewest(colId: string): void;
   older(colId: string): void;
@@ -56,10 +56,10 @@ export interface ColumnActions {
  * on every hub update or move to another column. `selected`: the selected post, given only while
  * the column is active. `head`: a header in place of the column's own (the search column's).
  */
-export const FeedColumn = memo(function FeedColumn({ col, active, selected, width, ctx, projects, flash, expanded, tick, unseen, more,
+export const FeedColumn = memo(function FeedColumn({ col, active, selected, width, ctx, projects, flash, expanded, tick, unseen, phone, menuOpen, more,
   loading, total, pageCursor, pageGeneration, olderPage, renaming, empty, head, onError, act }: {
   col: DeckColumn; active: boolean; selected?: number; width: number; ctx: ColumnCtx; projects: Map<string, Project>;
-  flash: number | null; expanded: Set<number>; tick: number; unseen: number; more: boolean; loading: boolean; total?: number;
+  flash: number | null; expanded: Set<number>; tick: number; unseen: number; phone: boolean; menuOpen: boolean; more: boolean; loading: boolean; total?: number;
   pageCursor?: string; pageGeneration?: object; olderPage?: ReadonlySet<string>;
   renaming: boolean; empty: ReactNode; head?: ReactNode; onError: (msg: string) => void; act: RefObject<ColumnActions>;
 }) {
@@ -168,7 +168,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
       {head ?? (
         <ColumnHead single={single} onOpen={taskId => act.current.openThread(taskId, id)} def={col.def!} loaded={placed.length} selectedAt={selectedAt} total={total} projects={projects} tasks={ctx.tasks}
           renaming={renaming} onRenaming={(on) => act.current.renaming(id, on)}
-          onRename={(title) => act.current.rename(id, title)} onMenu={(r) => act.current.menu(id, r)} />
+          onRename={(title) => act.current.rename(id, title)} phone={phone} menuOpen={menuOpen} onMenu={(button) => act.current.menu(id, button)} />
       )}
       <div className="feed" ref={feedRef} onScroll={(e) => onScroll(e.currentTarget)}>
         {unseen ? (
@@ -281,10 +281,10 @@ function ProjectFolder({ path }: { path: string }) {
 }
 
 /** `loaded`: the posts the column has loaded; `total`: all it has in the hub, when counted. */
-export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, projects, tasks, renaming, onRenaming, onRename, onMenu }: {
+export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, projects, tasks, renaming, onRenaming, onRename, phone, menuOpen, onMenu }: {
   single?: TaskView; onOpen:(id:string)=>void;
   def: ColumnDef; loaded: number; selectedAt: number; total?: number; projects: Map<string, Project>; tasks: Map<string, TaskView>;
-  renaming: boolean; onRenaming: (on: boolean) => void; onRename: (title: string) => void; onMenu: (r: DOMRect) => void;
+  renaming: boolean; onRenaming: (on: boolean) => void; onRename: (title: string) => void; phone: boolean; menuOpen: boolean; onMenu: (button: HTMLButtonElement) => void;
 }) {
   const label = filterLabel(def, projects, tasks);
   const f = def.filter;
@@ -322,7 +322,8 @@ export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, pro
         </span>
         {project && <ProjectFolder key={project.id} path={project.root_path} />}
         {!single && label && <span className="filter" title={label}>{label}</span>}
-        <button className="icon-btn" title="컬럼 메뉴" aria-label="컬럼 메뉴" onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}><Ellipsis /></button>
+        <button className="icon-btn phone-feed-action" title={phone ? `${def.title} 더보기` : '컬럼 메뉴'} aria-label={phone ? `${def.title} 더보기` : '컬럼 메뉴'}
+          aria-haspopup="menu" aria-expanded={menuOpen} onClick={(e) => onMenu(e.currentTarget)}><Ellipsis /></button>
     </ColumnHeader>
   );
 }
