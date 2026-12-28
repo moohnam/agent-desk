@@ -1,12 +1,13 @@
 import { LmStudio, lmModels } from './lmstudio.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunnerEvent } from '../../../shared/protocol.ts';
 import type { Effort } from '../../../shared/compose.ts';
 import { config } from '../config.ts';
+import { removeFolder } from '../remove-folder.ts';
 import { StderrTail, clipResult, type StartEngine } from './engine.ts';
 import { ReplyStream } from './reply-stream.ts';
 import { deskInstructions } from './instructions.ts';
@@ -64,7 +65,7 @@ export const startPi:StartEngine=(opts)=>{
     waiting.length=0;submitted.length=0;
     const proc=child;child=undefined;
     const home=dir;dir=undefined;
-    const cleanup=()=>{release();if(home)rmSync(home,{recursive:true,force:true});};
+    const cleanup=()=>{release();if(home)removeFolder(home);};
     if(proc?.pid && proc.exitCode===null && proc.signalCode===null){
       const kill=setTimeout(()=>{try{process.kill(-proc.pid!,'SIGKILL');}catch{proc.kill('SIGKILL');}},5000);
       proc.once('exit',()=>{clearTimeout(kill);cleanup();});

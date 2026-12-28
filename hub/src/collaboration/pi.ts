@@ -1,9 +1,10 @@
 import {createHash} from 'node:crypto';
-import {lstatSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {lstatSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {catalogModelName,type Effort} from '../../../shared/compose.ts';
 import type {ModelChoice} from '../../../shared/collaboration.ts';
+import {removeFolder} from '../remove-folder.ts';
 import {LmStudio} from '../runner/lmstudio.ts';
 import {availablePiProvider,piProviderForModel,piProviderName,piRegistry,piThinking,selectPiModel} from '../runner/pi-models.ts';
 
@@ -56,7 +57,7 @@ export async function piRun(cwd:string,native:string|undefined,{model,effort}:Mo
     for(const name of [value,...[...value.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)].map(m=>m[1])])
       if(process.env[name])isolated[name]=process.env[name];
   }
-  return {env:isolated,cwd:folder,cleanup:()=>rmSync(home,{recursive:true,force:true}),
+  return {env:isolated,cwd:folder,cleanup:()=>removeFolder(home),
     args:['-p','--mode','json',...ISOLATION,'--agent-dir',home,'--session-dir',sessions,'--provider',piProviderName(found),'--model',row.id,
       '--thinking',piThinking(row.reasoning,effort as Effort|undefined),...(native?['--session',native]:[])]};
 }

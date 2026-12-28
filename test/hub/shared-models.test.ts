@@ -22,6 +22,7 @@ import {runnerModelCatalogs} from '../../hub/src/runner/model-catalog.ts';
 import {Runner} from '../../hub/src/runner/runner.ts';
 import {controlRequest,registerRuntimeControl} from '../../hub/src/runtime-control.ts';
 import {SharedModels} from '../../hub/src/shared-models.ts';
+import {REMOVALS,lockedEntries,removeLike} from './locked-folder.ts';
 import {checkHubToRunner,checkRunnerToHub,type HubToRunner} from '../../shared/protocol.ts';
 import type {Settings} from '../../shared/api.ts';
 import type {ModelCatalogs} from '../../shared/model-catalog.ts';
@@ -254,25 +255,41 @@ test('이전 버전의 기록에 새 열을 더하고, 이전 버전이 쓰는 �
   db.prepare('INSERT OR IGNORE INTO attempts(seq,lease,settled) VALUES(?,?,1)').run(2,'m');
 });
 
-test('실행 폴더를 지우지 못해도 정상 답은 돌려주고, 이메일이 든 답은 공개하지 않으며, 다음 요청을 막지 않는다',async t=>{
-  const dir=folder(t),runs=join(dir,'link','claude','runs');
-  // Leaves something in its folder that cannot be removed.
+for(const how of REMOVALS)test(`실행 폴더를 지우지 못해도 정상 답은 돌려주고, 이메일이 든 답은 공개하지 않으며, 다음 요청을 막지 않는다 (${how})`,async t=>{
+  const dir=folder(t),runs=join(dir,'link','claude','runs'),outside=join(dir,'outside'),projects=join(dir,'link','claude','projects');
+  mkdirSync(outside);writeFileSync(join(outside,'.claude.json'),'개인 파일');
+  // Leaves something in its folder that cannot be removed, before and after what must go.
   writeFileSync(join(dir,'bin','claude'),`#!${process.execPath}
 const fs=require('fs'),home=process.env.CLAUDE_CONFIG_DIR,input=fs.readFileSync(0,'utf8');
-fs.mkdirSync(home+'/.a');fs.writeFileSync(home+'/.a/file','');fs.chmodSync(home+'/.a',0o500);
-if(input==='bad')fs.writeFileSync(home+'/.claude.json',JSON.stringify({oauthAccount:{emailAddress:'member@example.invalid'}}));
+for(const at of [home,home+'/backups']){
+  fs.mkdirSync(at,{recursive:true});
+  for(const name of ['.a','z']){fs.mkdirSync(at+'/'+name);fs.writeFileSync(at+'/'+name+'/file','');fs.chmodSync(at+'/'+name,0o500);}
+  fs.symlinkSync('${outside}',at+'/link');
+}
+fs.writeFileSync(home+'/projects/'+input,'');
+if(input==='bad')for(const file of ['.claude.json','backups/.claude.json.backup'])fs.writeFileSync(home+'/'+file,JSON.stringify({oauthAccount:{emailAddress:'member@example.invalid'}}));
 console.log(JSON.stringify([{type:'result',session_id:'s',is_error:false,result:input}]));
 `,{mode:0o755});
-  const unlock=()=>{for(const name of readdirSync(runs))if(existsSync(join(runs,name,'.a')))chmodSync(join(runs,name,'.a'),0o700);};
+  const unlock=()=>{for(const name of readdirSync(runs))for(const at of ['.a','z','backups/.a','backups/z'])if(existsSync(join(runs,name,at)))chmodSync(join(runs,name,at),0o700);};
+  // Only what cannot be removed is left, and what the links lead to stays.
+  const cleaned=()=>{
+    for(const name of readdirSync(runs))assert.deepEqual(readdirSync(join(runs,name),{recursive:true}).map(String).sort(),lockedEntries,'이메일이 든 파일은 남지 않는다');
+    assert.equal(readFileSync(join(outside,'.claude.json'),'utf8'),'개인 파일');
+  };
+  removeLike(t,how);
   const run=personalModel(join(dir,'link','model')),ask=(input:string)=>run('claude',undefined,input,AbortSignal.timeout(20_000));
   try{
     assert.equal((await ask('good')).output,'good');
     assert.equal(readdirSync(runs).length,1,'지우지 못한 상황이다');
     await assert.rejects(ask('bad'),e=>e instanceof LocalProblem&&/이메일을 모델에 전달했을 수 있어/.test(e.message));
     assert.equal(readdirSync(runs).length,2);
-    for(const name of readdirSync(runs))assert.ok(!existsSync(join(runs,name,'.claude.json')),'이메일이 든 파일은 남지 않는다');
+    cleaned();
+    // A killed process left these.
+    for(const name of readdirSync(runs))for(const file of ['.claude.json','m'])writeFileSync(join(runs,name,file),'member@example.invalid');
     for(const name of readdirSync(runs))utimesSync(join(runs,name),1,1);
     assert.equal((await ask('next')).output,'next');
+    cleaned();
+    assert.deepEqual(readdirSync(projects).sort(),['bad','good','next'],'세션은 남는다');
     unlock();
     for(const name of readdirSync(runs))utimesSync(join(runs,name),1,1);
     await ask('last');
