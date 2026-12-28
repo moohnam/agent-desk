@@ -11,23 +11,23 @@ import {personalClient,requestMembership} from '../../hub/src/collaboration/clie
 import {workspaceServer} from '../../hub/src/collaboration/server.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {publicKey} from '../../hub/src/ssh-signature.ts';
+import {sshAgent} from './ssh-agent.ts';
 
 test('a new SSH key signs a project application and authenticates only after owner approval',async t=>{
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-join-')));
   const previous=process.env.SSH_AUTH_SOCK;
   const db=new DatabaseSync(':memory:'),ownerDb=new DatabaseSync(':memory:'),guestDb=new DatabaseSync(':memory:');
   const service=new Collaboration(db),auth=new WorkspaceAuth(db),server=workspaceServer(service,auth);
-  let pid:number|undefined;
+  let agent:Awaited<ReturnType<typeof sshAgent>>|undefined;
   t.after(()=>{
     server.closeAllConnections();server.close();
     for(const store of [db,ownerDb,guestDb])store.close();
     if(previous===undefined)delete process.env.SSH_AUTH_SOCK;else process.env.SSH_AUTH_SOCK=previous;
-    if(pid)process.kill(pid,'SIGTERM');
+    agent?.stop();
     rmSync(dir,{recursive:true,force:true});
   });
   const socket=join(dir,'agent');
-  const out=execFileSync('/usr/bin/ssh-agent',['-s','-a',socket],{encoding:'utf8'});
-  pid=Number(out.match(/SSH_AGENT_PID=(\d+)/)![1]);
+  agent=await sshAgent(socket);
   process.env.SSH_AUTH_SOCK=socket;
   const [owner,guest]=['owner','guest'].map(name=>{
     const file=join(dir,name);

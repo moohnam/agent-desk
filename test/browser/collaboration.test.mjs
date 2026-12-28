@@ -11,6 +11,7 @@ import puppeteer from 'puppeteer-core';
 import {WorkspaceAuth} from '../../hub/src/collaboration/auth.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {workspaceServer} from '../../hub/src/collaboration/server.ts';
+import {sshAgent} from '../hub/ssh-agent.ts';
 
 async function listen(server){
   server.listen(0,'127.0.0.1');
@@ -26,13 +27,13 @@ test('SSH agent → personal runner → its own page → approved workspace edit
   const db=new DatabaseSync(':memory:');
   const env={HOME:root,PATH:root+':/usr/bin:/bin',SSH_AUTH_SOCK:join(root,'agent')};
   execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',key],{env});
-  const agent=execFileSync('ssh-agent',['-a',env.SSH_AUTH_SOCK,'-s'],{env,encoding:'utf8'});
+  const agent=await sshAgent(env.SSH_AUTH_SOCK);
   let child,browser,server;
   t.after(async()=>{
     child?.kill();
     await browser?.close();
     server?.close();server?.closeAllConnections();
-    process.kill(Number(agent.match(/SSH_AGENT_PID=(\d+)/)[1]));
+    agent.stop();
     db.close();rmSync(root,{recursive:true,force:true});
   });
   execFileSync('ssh-add',['-q',key],{env});

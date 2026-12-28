@@ -16,6 +16,7 @@ import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {publicKey} from '../../hub/src/ssh-signature.ts';
 import type {ModelCatalogs} from '../../shared/model-catalog.ts';
 import type {ModelChoice} from '../../shared/collaboration.ts';
+import {sshAgent} from './ssh-agent.ts';
 
 const read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
 const catalogs:ModelCatalogs={
@@ -110,13 +111,13 @@ async function connect(t:TestContext){
     }) as typeof res.end;
     server.emit('request',req,res);
   });
-  let pid=0;
+  let agent:Awaited<ReturnType<typeof sshAgent>>|undefined;
   t.after(()=>{
     front.closeAllConnections();front.close();db.close();local.close();
-    if(pid)process.kill(pid,'SIGTERM');
+    agent?.stop();
   });
   const socket=join(dir,'agent'),file=join(dir,'key');
-  pid=Number(execFileSync('/usr/bin/ssh-agent',['-s','-a',socket],{encoding:'utf8'}).match(/SSH_AGENT_PID=(\d+)/)![1]);
+  agent=await sshAgent(socket);
   env(t,{SSH_AUTH_SOCK:socket});
   execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-f',file]);
   execFileSync('/usr/bin/ssh-add',[file],{stdio:'ignore'});
