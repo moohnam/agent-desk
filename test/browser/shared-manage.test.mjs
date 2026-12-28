@@ -318,6 +318,8 @@ test('인수를 보내는 동안 이어 쓴 글은 읽기 전용으로 남고, �
     // Also in a box opened again meanwhile.
     if(away){await openThread(page,'둘째 답변');await openThread(page,'첫 답변');}
     await page.focus(box);await page.keyboard.press('End');await page.keyboard.type(' 그리고 더');
+    // The same notice again is not shown for longer, and could go before it is seen.
+    await page.waitForSelector('.toast',{hidden:true});
     held();
     await page.waitForSelector('.shared-takeover',{hidden:true});
     await shows(page,'.toast','남은 글은 일반 답장입니다');await shows(page,right,'읽기 전용');
