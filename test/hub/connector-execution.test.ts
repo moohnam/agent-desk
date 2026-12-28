@@ -521,3 +521,71 @@ test('ending a connector-bound desk_request card does not start the asker that j
     assert.equal(f.store.getTask(f.task.id)?.status,'done','no card is left to wait on');
   } finally { f.close(); }
 });
+
+/** A task asked in `asked`, whose card outlives the turn; the peer's own identity answers it. */
+function cardFixture(asked:'connector'|'none') {
+  const f=fixture(true),target=mkdtempSync(join(tmpdir(),'desk-other-'));
+  const other=f.hub.withConnectorContext(null,()=>f.hub.compose(`@other:${target} #codex 대상`));
+  const targetSession=f.store.latestSession(other.id)!.id;
+  f.say({type:'busy',sessionId:targetSession,busy:false});
+  if(asked==='none') {
+    f.say({type:'busy',sessionId:f.start.sessionId,busy:false});
+    f.hub.withConnectorContext(null,()=>f.hub.sendMessage(f.task.id,'일반 입력'));
+  }
+  const request=f.hub.requests.request({fromTaskId:f.task.id,to:other.id,text:'처음 문의'});
+  assert.equal(request.status,'approval');
+  f.say({type:'busy',sessionId:f.start.sessionId,busy:false});
+  const answer=(peer:string|undefined,allow:boolean,generation=peer)=>{
+    const work=()=>f.hub.withConnectorContext(null,()=>f.hub.resolveApproval(request.approval_id!,allow));
+    return peer===undefined?work():f.hub.withInputPeer('peer-'+peer,()=>f.hub.withConnectorIdentity(
+      {hubId:'hub-'+peer,connections:[{service:'jira',generation:generation!}]},work));
+  };
+  return {...f,request,answer,targetSession,close:()=>{f.close();rmSync(target,{recursive:true,force:true});}};
+}
+
+for(const allow of [true,false]) test(`${allow?'allowing':'denying'} a card after another account's turn answers for the account that asked`,()=>{
+  const f=cardFixture('connector');
+  try {
+    assert.equal(f.broker.stored(f.start.sessionId),undefined,'the ended input keeps no grant while its card waits');
+    f.hub.withConnectorContext(f.context('B','second'),()=>f.hub.sendMessage(f.task.id,'#jira 새 조회'));
+    assert.equal(f.broker.stored(f.start.sessionId)?.requestId,'second');
+    assert.throws(()=>f.answer('B',allow),/응답 계정/);
+    assert.throws(()=>f.answer(undefined,allow),/응답 계정/);
+    assert.throws(()=>f.answer('A',allow,'another-connection'),/응답 계정/);
+    assert.equal(f.store.getRequest(f.request.id)?.status,'approval');
+    const before=f.sent.length;
+    f.answer('A',allow);
+    assert.equal(f.store.getRequest(f.request.id)?.status,allow?'running':'denied');
+    const out=f.sent.slice(before).filter(c=>c.type==='send');
+    assert.deepEqual(out.map(c=>c.sessionId),allow?[f.targetSession]:[]);
+    if(allow) assert.match(out[0].text,/처음 문의/);
+    assert.equal(f.broker.stored(f.start.sessionId)?.requestId,'second','answering changes no grant');
+    assert.equal(f.broker.stored(f.targetSession),undefined,'the target gets no connector grant');
+  } finally {f.close();}
+});
+
+test('a card asked without an account stays answerable while a later input holds a grant',()=>{
+  const f=cardFixture('none');
+  try {
+    f.hub.withConnectorContext(f.context('B','second'),()=>f.hub.sendMessage(f.task.id,'#jira 새 조회'));
+    assert.equal(f.broker.stored(f.start.sessionId)?.requestId,'second');
+    f.answer(undefined,true);
+    assert.equal(f.store.getRequest(f.request.id)?.status,'running');
+    assert.equal(f.broker.stored(f.targetSession),undefined);
+  } finally {f.close();}
+});
+
+test('a revoked account cannot answer its card, and an engine approval still needs its own input',()=>{
+  const f=cardFixture('connector');
+  try {
+    const refused=new ConnectorBroker(f.store.database,'workspace',{shouldAuthorizePeer:()=>false});
+    f.hub.connectorBroker=refused;
+    assert.throws(()=>f.answer('A',true),/권한이 취소/);
+    refused.close();f.hub.connectorBroker=f.broker;
+    f.hub.withConnectorContext(f.context('A','second'),()=>f.hub.sendMessage(f.task.id,'#jira 새 조회'));
+    f.say({type:'approval_request',sessionId:f.start.sessionId,approvalId:'engine',toolName:'Bash',input:{}});
+    f.broker.activateInput(f.start.sessionId,f.task.id,f.context('A','third'));
+    assert.throws(()=>f.hub.withInputPeer('peer-A',()=>f.hub.withConnectorIdentity({hubId:'hub-A',connections:[{service:'jira',generation:'A'}]},
+      ()=>f.hub.withConnectorContext(null,()=>f.hub.resolveApproval('engine',true)))),/응답 계정/);
+  } finally {f.close();}
+});

@@ -797,13 +797,14 @@ test('a kept desk_request card ends with its request and releases the closed ask
   const request = t.hub.requests.request({ to: target.taskId, text: '보완해 주세요', fromTaskId: asker.taskId });
   t.runner.say({ type: 'closed', sessionId: asker.sessionId, reason: 'idle', busy: false });
   t.hub.sendMessage(asker.taskId, '그동안 보낸 말');
-  assert.equal(t.hub.taskView(t.hub.store.getTask(asker.taskId)!).queued.length, 1, 'the card holds the message');
+  assert.equal(t.hub.taskView(t.hub.store.getTask(asker.taskId)!).queued.length, 0, 'the card does not hold the message');
+  assert.equal(t.runner.last('start')?.sessionId, asker.sessionId);
+  t.runner.say({ type: 'busy', sessionId: asker.sessionId, busy: false });
+  assert.equal(status(t.hub, asker.taskId), 'waiting');
   t.hub.deleteTask(target.taskId);
   assert.equal(t.hub.store.getRequest(request.id)?.status, 'failed');
   assert.equal(t.hub.store.getApproval(request.approval_id!)?.status, 'cancelled', 'the ended request takes its card along');
   assert.equal(t.hub.state().approvals.length, 0);
-  assert.equal(t.hub.taskView(t.hub.store.getTask(asker.taskId)!).queued.length, 0, 'the held message goes out');
-  assert.equal(t.runner.last('start')?.sessionId, asker.sessionId);
   assert.notEqual(status(t.hub, asker.taskId), 'waiting', 'no card is left to wait on');
 });
 
@@ -853,17 +854,17 @@ test('bulk deletion delivers only the user input left behind a card, in either d
       const b = started(t, 'B');
       const c = started(t, 'C');
       const d = started(t, 'D');
-      t.runner.say({ type: 'busy', sessionId: a.sessionId, busy: false });
       t.hub.requests.request({ to: b.taskId, text: 'A asks B', fromTaskId: a.taskId });
       for (const from of [c, d]) {
         const r = t.hub.requests.request({ to: a.taskId, text: `${from === c ? 'C' : 'D'} asks A`, fromTaskId: from.taskId });
         t.hub.resolveApproval(r.approval_id!, true);
-        assert.equal(t.hub.store.getRequest(r.id)?.status, 'queued', "A's card holds the question");
+        assert.equal(t.hub.store.getRequest(r.id)?.status, 'queued', "A's turn with a card holds the question");
       }
       t.hub.sendMessage(a.taskId, '사용자 입력');
       const before = t.runner.sent.length;
       const deleted = [b.taskId, c.taskId, d.taskId];
       t.hub.deleteTasks(order === 'forward' ? deleted : deleted.reverse());
+      t.runner.say({ type: 'busy', sessionId: a.sessionId, busy: false });
       const work = t.runner.sent.slice(before).filter((m) => m.type === 'send' || m.type === 'start');
       assert.deepEqual(work.map((m) => m.sessionId), [a.sessionId], `${order}: only A runs, once`);
       assert.match(JSON.stringify(work[0]), /사용자 입력/);
