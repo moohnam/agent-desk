@@ -2,7 +2,7 @@ import {CodeCollector} from './code-collector.ts';
 import {McpRegistrationStore} from './mcp-registration.ts';
 import {PathCompletion} from './path-completion.ts';
 import {homedir} from 'node:os';
-import {AccountProfiles} from './account-profiles.ts';
+import {AccountProfiles,profileEnvironment} from './account-profiles.ts';
 import {usageIdentities,type ProfileAction} from '../../../shared/account-profiles.ts';
 import { signRequest } from '../request-proof.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,7 +12,7 @@ import { runnerModelCatalogs } from './model-catalog.ts';
 import type { Capabilities, Engine, EngineAdapter, HubToRunner, LiveSession, RunnerToHub } from '../../../shared/protocol.ts';
 import { config } from '../config.ts';
 import { maintenanceActive, requireAdmission } from '../runtime-control.ts';
-import { personalModel, UsageLimit, LocalProblem } from '../collaboration/runner.ts';
+import { checkLogin, claudeLogin, personalModel, UsageLimit, LocalProblem } from '../collaboration/runner.ts';
 import type { SharedModelReport, SharedModelRequest } from '../../../shared/shared-model.ts';
 import type { ClaudeHandoff } from './claude-handoff.ts';
 import { startClaude } from './claude.ts';
@@ -205,9 +205,14 @@ export class Runner {
     const {engine}=request,managed=engine==='claude'&&this.profilesEnabled;
     try{
       // The same choice as a new thread. Codex and Pi have no desk accounts.
-      if(request.action==='plan')return {account:managed?this.profiles.forStart('shared-request'):null};
+      const login=(account:string|null)=>engine==='claude'?claudeLogin(account?profileEnvironment(this.profiles.directory(account)):process.env):undefined;
+      if(request.action==='plan'){
+        const account=managed?this.profiles.forStart('shared-request'):null;
+        return {account,login:login(account)};
+      }
       const {account,folder,native,input,model,effort}=request;
-      if(account&&!managed)throw new LocalProblem('이 러너에 등록되지 않은 계정입니다');
+      if(account&&!(managed&&this.profiles.has(account)))throw new LocalProblem('요청을 처리하던 계정이 데스크에서 삭제되어 중단했습니다. 이미 반영된 변경을 확인한 뒤 다시 보내세요.');
+      checkLogin(request.login,login(account));
       const controller=new AbortController();
       this.sharedModels.set(id,controller);
       try{

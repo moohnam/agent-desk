@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import {execFileSync,spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
-import {createServer,type Server} from 'node:net';
+import {connect,createServer,type Server} from 'node:net';
+import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
@@ -16,11 +17,14 @@ import {workspaceServer} from '../../hub/src/collaboration/server.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
 import {Store} from '../../hub/src/db.ts';
 import {AccountProfiles} from '../../hub/src/runner/account-profiles.ts';
+import {runnerToken} from '../../hub/src/runner/wire.ts';
 import {SharedWorkspace} from '../../hub/src/shared-workspace.ts';
 
 const SECRET='공유-고유문자열-41c8e7';
 const src=(path:string)=>resolve(import.meta.dirname,'../../hub/src',path);
-const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):e.isFile()?[join(dir,e.name)]:[]);
+// The processes keep working meanwhile: a file, such as a database's journal, can go away while this looks.
+const gone=<T>(read:()=>T,none:T)=>{try{return read();}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return none;throw e;}};
+const files=(dir:string):string[]=>gone(()=>readdirSync(dir,{withFileTypes:true}),[]).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):e.isFile()?[join(dir,e.name)]:[]);
 async function until<T>(read:()=>T|Promise<T>,what:string):Promise<NonNullable<T>>{
   const end=Date.now()+20_000;
   for(;;){
@@ -52,7 +56,7 @@ const input=fs.readFileSync(0,'utf8'),at=args.indexOf('--resume'),old=at<0?undef
 const session=old||require('crypto').randomUUID(),file=path.join(home,'projects','x',session+'.jsonl');
 if(old&&!fs.existsSync(file))process.exit(1);
 const model=args.includes('--model')?args[args.indexOf('--model')+1]:null;
-fs.appendFileSync(path.join(root,'calls.jsonl'),JSON.stringify({pid:process.pid,account:path.basename(login||''),home,old,model,input})+'\\n');
+fs.appendFileSync(path.join(root,'calls.jsonl'),JSON.stringify({pid:process.pid,account:path.basename(login||''),home,folder:path.dirname(fs.realpathSync(path.join(home,'projects'))),old,model,input})+'\\n');
 fs.mkdirSync(path.dirname(file),{recursive:true});
 fs.appendFileSync(file,input+'\\n');
 const done=(result,more=[])=>console.log(JSON.stringify([...more,{type:'result',session_id:session,is_error:false,result}]));
@@ -69,7 +73,7 @@ if(/LIMIT/.test(fs.readFileSync(file,'utf8'))&&(old||/LIMIT/.test(request))){
 `;
 
 async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
-  const dir=realpathSync(mkdtempSync('/tmp/desk-se-')),far=join(dir,'far'),root=join(far,'project');
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-se-'))),far=join(dir,'far'),root=join(far,'project');
   for(const path of [root,join(dir,'bin'),join(dir,'home'),join(dir,'original')])mkdirSync(path,{recursive:true});
   writeFileSync(join(dir,'bin','claude'),CLAUDE,{mode:0o755});
   // Neither the login keychain nor the network of this computer.
@@ -137,9 +141,10 @@ async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
     assert.equal(reply.status,200,JSON.stringify(reply.body));
     return reply.body;
   };
+  const model=(credential:string,body:object)=>fetch(`http://127.0.0.1:${localPort}/v1/shared-model`,{method:'POST',
+    headers:{authorization:'Bearer '+credential,'content-type':'application/json','x-workspace-id':workspaceId()},body:JSON.stringify(body)});
   const connected=()=>until(async()=>(await ui({action:'engines'})).engines.find((e:any)=>e.engine==='claude')?.available
-    &&(await fetch(`http://127.0.0.1:${localPort}/v1/shared-model`,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',
-      'x-workspace-id':workspaceId()},body:'{"action":"info"}'}).then(r=>r.json()) as any).supported!==undefined,'러너 연결');
+    &&(await model(token,{action:'info'}).then(r=>r.json()) as any).supported!==undefined,'러너 연결');
   const workspaceId=()=>{
     const db=new DatabaseSync(join(dir,'gateway.db'),{readOnly:true});
     try{return String(db.prepare('SELECT workspace_id FROM workspace_link').get()!.workspace_id);}finally{db.close();}
@@ -152,7 +157,7 @@ async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
     farDb.close();process.kill(agentPid);
     rmSync(dir,{recursive:true,force:true,maxRetries:3});
   });
-  const calls=():{pid:number;account:string;home:string;old?:string;model:string|null;input:string}[]=>
+  const calls=():{pid:number;account:string;home:string;folder:string;old?:string;model:string|null;input:string}[]=>
     existsSync(join(dir,'calls.jsonl'))?readFileSync(join(dir,'calls.jsonl'),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)):[];
   const send=(text:string,thread=first)=>ui({action:'submit',project,input:{thread,key:randomUUID(),engine:'claude',text}});
   const row=(seq:number)=>farDb.prepare('SELECT * FROM turns WHERE seq=?').get(seq) as {state:string};
@@ -161,7 +166,9 @@ async function fixture(t:TestContext,{accounts=['A','B'],start=true}={}){
   const history=(call:{input:string})=>JSON.parse(call.input.split('\n').at(-1)!).publicHistory.map((e:any)=>e.text);
   const blockers=async(name:'gateway')=>{const child=running.get(name)!,reply=once(child,'message');child.send('blockers');return (await reply)[0] as string[];};
   if(start){await launch('daemon');await launch('local');await launch('gateway');await connected();}
-  return {dir,env,account,project,first,me,service,commands,calls,send,settled,row,problem,history,launch,kill,connected,api,ui,blockers,runnerPort,
+  const pause=(name:Name)=>running.get(name)!.kill('SIGSTOP');
+  const stop=async(name:Name)=>{const child=running.get(name)!,exit=once(child,'exit');child.kill('SIGTERM');await exit;};
+  return {dir,env,pause,stop,model,token,account,project,first,me,service,commands,calls,send,settled,row,problem,history,launch,kill,connected,api,ui,blockers,runnerPort,
     data:()=>files(dir).filter(path=>!path.startsWith(far)&&!path.startsWith(join(dir,'bin'))&&!path.endsWith('calls.jsonl'))};
 }
 
@@ -183,10 +190,10 @@ test('데스크의 기본 계정으로 실행하고, 계정이 바뀌면 전체 
   const third=f.calls()[2];
   assert.deepEqual([third.account,third.old],[f.account.B,undefined]);
   assert.equal(f.history(third).length,4,'다른 계정은 전체 공개 기록으로 시작한다');
-  assert.notEqual(third.home,a.home);
+  assert.notEqual(third.folder,a.folder);
 
   // The model's own session holds the text, as before. Nothing else on this computer does.
-  const kept=f.data().filter(path=>readFileSync(path).includes(SECRET));
+  const kept=f.data().filter(path=>gone(()=>readFileSync(path).includes(SECRET),false));
   assert.ok(kept.length>0&&kept.every(path=>path.includes('/collaboration/')&&path.includes('/projects/')),kept.join('\n'));
 });
 
@@ -225,7 +232,7 @@ test('두 요청을 동시에 실행하고, 그동안 업데이트와 실행 방
   await f.kill('gateway');await f.launch('gateway');
   assert.deepEqual((await f.api('/collaboration/execution')).body,{execution:'gateway'});
   assert.equal(await f.settled((await f.send('이전 방식')).seq),'done');
-  assert.deepEqual([f.calls()[2].account,f.calls()[2].home.endsWith('/claude')],['original',true]);
+  assert.deepEqual([f.calls()[2].account,f.calls()[2].folder.endsWith('/claude')],['original',true]);
 });
 
 for(const [name,label] of [['gateway','게이트웨이'],['local','로컬 작업공간'],['daemon','러너 데몬']] as const)
@@ -270,4 +277,103 @@ test('새 명령을 모르는 러너에서는 이전 방식으로 실행하고 �
   assert.equal(f.calls()[0].account,'original');
   assert.ok(!received.includes('shared_model'));
   assert.doesNotMatch(JSON.stringify(f.service.state({id:f.me,device:''},f.project)),/데스크에서 고른/);
+});
+
+const signIn=(f:{dir:string;account:Record<string,string>},accountUuid:string)=>
+  writeFileSync(join(f.dir,'request-receipts.db.profiles',f.account.A,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid,organizationUuid:'o',emailAddress:'a@example.invalid'}}));
+
+test('세션 파일이 없어졌거나 같은 프로필에 다른 계정으로 로그인하면 전체 기록으로 새로 시작한다',{timeout:90_000},async t=>{
+  const f=await fixture(t);
+  signIn(f,'one');
+  const next=async(text:string)=>{
+    const {seq}=await f.send(text);
+    assert.equal(await f.settled(seq),'done',await f.problem(seq));
+    const call=f.calls().at(-1)!;
+    return [!!call.old,f.history(call).length];
+  };
+  assert.deepEqual([await next('하나'),await next('둘')],[[false,0],[true,0]]);
+  // CLIs delete old sessions by themselves.
+  rmSync(join(f.calls()[0].folder,'projects','x'),{recursive:true});
+  assert.deepEqual(await next('셋'),[false,4]);
+  signIn(f,'two');
+  assert.deepEqual([await next('넷'),await next('다섯')],[[false,6],[true,0]]);
+  assert.equal(new Set(f.calls().map(c=>c.account)).size,1);
+});
+
+test('승인을 기다리는 동안 계정에 다시 로그인하거나 계정을 지우면 보내지 않고 이유를 알린다',{timeout:90_000},async t=>{
+  const f=await fixture(t);
+  const interrupted=async(change:()=>unknown)=>{
+    signIn(f,'one');
+    const {seq}=await f.send('#write LIMIT 점검'),before=f.calls().length;
+    const approval=await until(async()=>(await f.ui({action:'state',project:f.project})).approvals[0],'승인 요청');
+    await change();
+    await f.ui({action:'approve',id:approval.id,allow:true});
+    assert.equal(await f.settled(seq),'failed');
+    assert.equal(f.calls().length,before+1);
+    return f.problem(seq);
+  };
+  assert.match(await interrupted(()=>signIn(f,'two')),/로그인한 계정이 바뀌어 중단/);
+  assert.match(await interrupted(async()=>{
+    await f.kill('daemon');
+    new AccountProfiles(join(f.dir,'request-receipts.db.profiles'),join(f.dir,'original')).remove(f.account.A);
+    await f.launch('daemon');await f.connected();
+  }),/계정이 데스크에서 삭제되어 중단/);
+});
+
+test('러너가 응답하지 않으면 이전 방식으로 되돌릴 수 있고, 기다리던 요청은 그 방식으로 한 번 실행한다',{timeout:90_000},async t=>{
+  const f=await fixture(t);
+  f.pause('daemon');
+  const {seq}=await f.send('멈춘 러너');
+  // Longer than the gateway takes to look for new requests, so it is asking for the account by now.
+  await delay(3000);
+  assert.deepEqual([f.row(seq).state,f.calls().length],['queued',0]);
+  assert.equal((await f.api('/collaboration/execution',{execution:'gateway'})).status,200);
+  assert.equal(await f.settled(seq),'done',await f.problem(seq));
+  assert.deepEqual(f.calls().map(c=>c.account),['original']);
+});
+
+test('실행 엔진에 준 토큰으로는 모델을 부를 수 없다',{timeout:90_000},async t=>{
+  const f=await fixture(t),store=new Store(join(f.dir,'desk.db'));
+  const {token}=new SharedWorkspace(undefined,store).grant('engine',true);
+  store.database.close();
+  for(const body of [{action:'info'},{action:'plan',engine:'claude'},{action:'run',engine:'claude',folder:join(f.dir,'x/model'),account:null,input:'x'}])
+    assert.equal((await f.model(token,body)).status,403);
+  assert.equal((await f.model(f.token,{action:'info'})).status,200);
+  assert.equal(f.calls().length,0);
+});
+
+test('러너는 연결이 바뀌거나 끊기거나 종료될 때 모델을 멈추고, 끊긴 동안의 결과를 다음 연결에 보내지 않는다',{timeout:90_000},async t=>{
+  const f=await fixture(t,{start:false});
+  await f.launch('daemon');
+  const open=async()=>{
+    const received:string[]=[],socket=connect(f.runnerPort,'127.0.0.1');
+    let rest='';
+    socket.on('error',()=>{}).setEncoding('utf8').on('data',(chunk:string)=>{
+      const lines=(rest+chunk).split('\n');rest=lines.pop()!;
+      received.push(...lines.map(line=>JSON.parse(line).type));
+    });
+    t.after(()=>socket.destroy());
+    socket.write(JSON.stringify({type:'auth',token:runnerToken(join(f.dir,'runner-token')),protocolVersion:1,confirmOutput:true})+'\n');
+    await until(()=>received.includes('hello'),'러너 연결');
+    const run=async()=>{
+      const count=f.calls().length;
+      socket.write(JSON.stringify({type:'shared_model',sessionId:'shared-'+count,request:{action:'run',engine:'claude',folder:join(f.dir,'link','model'),account:null,
+        input:JSON.stringify({currentRequest:{text:'SLOW'}})}})+'\n');
+      return (await until(()=>f.calls()[count],'모델 시작')).pid;
+    };
+    return {socket,received,run};
+  };
+  mkdirSync(join(f.dir,'link','model'),{recursive:true});
+  const first=await open(),one=await first.run();
+  const second=await open();
+  await until(()=>!alive(one),'연결이 바뀐 뒤 모델 중단');
+  const two=await second.run();
+  second.socket.destroy();
+  await until(()=>!alive(two),'연결이 끊긴 뒤 모델 중단');
+  // Time to pass on what the stopped call returned.
+  await delay(300);
+  const third=await open(),three=await third.run();
+  assert.ok(!third.received.includes('shared_model'));
+  await f.stop('daemon');
+  await until(()=>!alive(three),'종료한 뒤 모델 중단');
 });

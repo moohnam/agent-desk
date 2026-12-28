@@ -237,7 +237,7 @@ test('unconfirmed cleanup never blocks unrelated polls or settles another proces
     if(r.action==='claim')return null;
     throw new HttpError(409,'cleanup');
   },async()=>{throw Error('unexpected');});
-  db.exec("INSERT INTO attempts VALUES(1,'x',1),(2,'y',1),(3,'z',0)");
+  db.exec("INSERT INTO attempts(seq,lease,settled) VALUES(1,'x',1),(2,'y',1),(3,'z',0)");
   await runner.poll();await setImmediate();
   assert.deepEqual(actions,['stopped1','finish2','claim4']);
   assert.equal(db.prepare('SELECT settled FROM attempts WHERE seq=3').get()?.settled,0);
@@ -595,7 +595,7 @@ test('restart before claim dispatch can retry a queued turn with the same proof'
   await first.poll();
   assert.ok(proof);
   // Simulate a vanished process without signalling a live PID.
-  db.exec('UPDATE local_runs SET pid=2147483647');
+  db.exec("UPDATE local_runs SET pid=2147483647;UPDATE attempts SET owner='vanished'");
   let calls=0;
   const restarted=new PersonalRunner(db,async r=>{
     if(r.action==='pending')return pending();

@@ -4,7 +4,7 @@ import type {CollaborationEngine,ModelChoice} from '../../../shared/collaboratio
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 import type {SharedModelCall,SharedModelInfo,SharedModelReply} from '../../../shared/shared-model.ts';
 import {defaultModel} from './engines.ts';
-import {hasSession,LocalProblem,type Execution,type RunModel} from './runner.ts';
+import {checkLogin,claudeLogin,hasSession,LocalProblem,type Execution,type RunModel} from './runner.ts';
 
 /** The local workspace, in this process or behind HTTP. */
 export interface ModelService {
@@ -61,23 +61,29 @@ export class RunnerModels {
    */
   async prepare(folder:string,direct:RunModel,engine:CollaborationEngine,choice:ModelChoice):Promise<Execution>{
     const resumable=(account:string|null)=>(native:string)=>hasSession(folder,engine,account,native);
-    const here={choice,run:direct,resumable:resumable(null)};
-    if(!this.enabled())return here;
-    const plan=await this.service.call({action:'plan',engine,model:choice.model??defaultModel(engine),effort:choice.effort},AbortSignal.timeout(PLAN_MS));
-    if(plan.unsupported)return here;
+    const here=():Execution=>{
+      if(engine!=='claude')return {choice,run:direct,resumable:resumable(null)};
+      const login=claudeLogin();
+      return {choice,login,resumable:resumable(null),run:async(...args)=>{checkLogin(login,claudeLogin());return direct(...args);}};
+    };
+    if(!this.enabled())return here();
+    const plan=await this.service.call({action:'plan',engine,model:choice.model??defaultModel(engine),effort:choice.effort},AbortSignal.timeout(PLAN_MS))
+      .catch(e=>{if(this.enabled())throw e;});
+    // The owner may have gone back to the earlier way meanwhile, most likely because the runner did not answer.
+    if(!plan||!this.enabled()||plan.unsupported)return here();
     if(plan.problem!==undefined){
       const {problem}=plan;
       return {choice,run:async()=>{throw new LocalProblem(problem);}};
     }
     if(plan.account===undefined)throw Error('러너가 준비되지 않았습니다');
-    const {account}=plan;
-    return {account,choice:{model:plan.model,effort:plan.effort},resumable:resumable(account),run:this.run(folder,account)};
+    const {account,login}=plan;
+    return {account,login,choice:{model:plan.model,effort:plan.effort},resumable:resumable(account),run:this.run(folder,account,login)};
   }
-  private run(folder:string,account:string|null):RunModel{
+  private run(folder:string,account:string|null,login?:string):RunModel{
     return async(engine,native,input,signal,choice)=>{
       const deadline=Date.now()+START_MS;
       for(;;){
-        const reply:SharedModelReply=await this.service.call({action:'run',engine,folder,account,native,input,...choice},signal)
+        const reply:SharedModelReply=await this.service.call({action:'run',engine,folder,account,login,native,input,...choice},signal)
           .catch(e=>e?.cause?.code==='ECONNREFUSED'?{notStarted:true}:{lost:true});
         if(signal.aborted)throw Error('개인 모델 실행 실패');
         if(typeof reply.native==='string'&&typeof reply.output==='string')return {native:reply.native,output:reply.output};

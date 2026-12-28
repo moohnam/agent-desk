@@ -1,6 +1,6 @@
 import {execFile,spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkSync,renameSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {isDeepStrictEqual,promisify} from 'node:util';
@@ -19,6 +19,10 @@ import {claudeQuotaReset} from '../runner/claude-quota.ts';
 const OFFLINE_MS=120_000;
 /** Longer than an awake computer leaves between two failed tries. Anything beyond it was sleep and is not counted. */
 const RETRY_MS=30_000;
+/** Longer than any model call. What one left behind is then nobody's. */
+const LEFT_MS=24*3600_000;
+/** Names this process in the database, where its PID may later belong to another. */
+const OWNER=randomUUID();
 
 type Rpc=(body:Record<string,unknown>)=>Promise<any>;
 type Session={native:string;cursor:number};
@@ -33,6 +37,8 @@ export type RunModel=(engine:CollaborationEngine,native:string|undefined,input:s
 export interface Execution {
   /** The desk account it uses. Absent or null: the CLI's own login. */
   account?:string|null;
+  /** Who that account was signed in as, where it is known. */
+  login?:string;
   /** With what the requester left out filled in. */
   choice:ModelChoice;
   run:RunModel;
@@ -142,22 +148,43 @@ async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal,mod
   return {env:isolated,login,args:['-c','model_catalog_json='+JSON.stringify(file)]};
 }
 
+/** Tells apart who a Claude folder is signed in as, without its credentials. Undefined when that is not known. */
+export function claudeLogin(env:NodeJS.ProcessEnv=process.env){
+  // These come before a signed-in account, and stay the same as long as this process lives.
+  if(env.ANTHROPIC_API_KEY||env.CLAUDE_CODE_OAUTH_TOKEN)return 'environment';
+  try{
+    const {accountUuid,organizationUuid}=JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR||env.HOME||homedir(),'.claude.json'),'utf8')).oauthAccount;
+    if(typeof accountUuid==='string'&&accountUuid)
+      return createHash('sha256').update(JSON.stringify([accountUuid,organizationUuid])).digest('hex').slice(0,16);
+  }catch{/* not signed in, or by a version that keeps it elsewhere */}
+}
+export function checkLogin(before:string|undefined,now:string|undefined){
+  if(before!==now)throw new LocalProblem('요청을 처리하는 동안 Claude에 로그인한 계정이 바뀌어 중단했습니다. 이전 계정의 대화를 새 계정으로 보내지 않았습니다. 이미 반영된 변경을 확인한 뒤 다시 보내세요.');
+}
+
 /**
  * A Claude home that shares only the login with the personal one, so sessions and settings stay apart.
  * Claude tells the model the email address of a signed-in account, and no option stops that. It takes the
  * address from the profile in this folder, and reads a new one only when this one looks old or incomplete.
+ * Each run has a folder of its own, or a run starting now would hide that an earlier one read the address.
  */
 function claudeHome(cwd:string,env:NodeJS.ProcessEnv,account?:string){
-  const home=claudeFolder(cwd,account),file=join(home,'.claude.json');
+  const shared=claudeFolder(cwd,account),runs=join(shared,'runs'),home=join(runs,randomUUID());
+  const file=join(home,'.claude.json'),kept=join(shared,'.claude.json');
   const empty={billingType:null,accountCreatedAt:null,subscriptionCreatedAt:null,ccOnboardingFlags:{}};
-  const read=()=>{try{return JSON.parse(readFileSync(file,'utf8'));}catch{/* missing or broken */}};
+  const read=(path:string)=>{try{return JSON.parse(readFileSync(path,'utf8'));}catch{/* missing or broken */}};
   try{
-    mkdirSync(home,{recursive:true,mode:0o700});
-    const temp=file+'.'+randomUUID();
-    writeFileSync(temp,JSON.stringify({...read(),oauthAccount:{...empty,profileFetchedAt:Date.now()}}),{mode:0o600});
-    renameSync(temp,file);
+    for(const dir of [home,join(shared,'projects')])mkdirSync(dir,{recursive:true,mode:0o700});
+    // A killed process leaves its folder. Removing it leaves the sessions, which are only linked.
+    for(const name of readdirSync(runs)){
+      const old=join(runs,name);
+      if((statSync(old,{throwIfNoEntry:false})?.mtimeMs??Infinity)<Date.now()-LEFT_MS)rmSync(old,{recursive:true,force:true});
+    }
+    symlinkSync(join(shared,'projects'),join(home,'projects'));
+    writeFileSync(file,JSON.stringify({...read(kept),oauthAccount:{...empty,profileFetchedAt:Date.now()}}),{mode:0o600});
   }catch{
-    throw new LocalProblem(`공유 요청용 Claude 전용 폴더를 준비하지 못했습니다. 폴더의 권한과 저장 공간을 확인하세요: ${home}`);
+    rmSync(home,{recursive:true,force:true});
+    throw new LocalProblem(`공유 요청용 Claude 전용 폴더를 준비하지 못했습니다. 폴더의 권한과 저장 공간을 확인하세요: ${shared}`);
   }
   return {
     // Empty names the login of a Claude started without a folder of its own.
@@ -167,10 +194,13 @@ function claudeHome(cwd:string,env:NodeJS.ProcessEnv,account?:string){
      * then, so its answer is not used. Only the profile exactly as written above counts as not read.
      */
     check(){
-      const {profileFetchedAt,...profile}=read()?.oauthAccount??{};
+      const {profileFetchedAt,...profile}=read(file)?.oauthAccount??{};
       if(typeof profileFetchedAt!=='number'||!isDeepStrictEqual(profile,empty))
         throw new LocalProblem('Claude가 계정 이메일을 모델에 전달했을 수 있어 답을 공개하지 않았습니다. Agent Desk가 이 Claude 버전을 지원하는지 확인하세요.');
+      // What Claude keeps for itself goes on to the next run. Losing it only costs that run some time.
+      try{renameSync(file,kept);}catch{/* the next run starts without it */}
     },
+    cleanup:()=>rmSync(home,{recursive:true,force:true}),
   };
 }
 
@@ -199,7 +229,7 @@ export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({}),acc
       const isolated=await piRun(cwd,native,choice,env).catch(e=>{throw new LocalProblem(`Pi를 실행하지 못했습니다. ${(e as Error).message}`);});
       ({env,args,cwd:folder,cleanup}=isolated);
     }else{
-      ({env,check}=claudeHome(cwd,account?profileEnvironment(account.directory,env):env,account?.id));
+      ({env,check,cleanup}=claudeHome(cwd,account?profileEnvironment(account.directory,env):env,account?.id));
       // Claude adds context from this computer even with no tools.
       for(const name of ['ATTACHMENTS','GIT_INSTRUCTIONS','AUTO_MEMORY','ENVIRONMENT_INFO'])env['CLAUDE_CODE_DISABLE_'+name]='1';
       // Verbose lists every message, which is how claudeCut finds an answer in pieces.
@@ -305,6 +335,18 @@ function requestedAction(output:string){
   }catch{/* prose is final */}
 }
 
+/** Whether the other process that took a request at `at` is gone. Its PID may be in use again, even by this one. */
+async function ended(pid:number,at:number|undefined){
+  if(pid===process.pid)return true;
+  try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return true;}
+  if(at===undefined)return false;
+  const age=await promisify(execFile)('/bin/ps',['-o','etime=','-p',String(pid)],{timeout:5000}).then(({stdout})=>stdout.trim(),()=>'');
+  const [,days,hours,minutes,seconds]=/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(age)??[];
+  if(seconds===undefined)return false;
+  // The age has whole seconds only.
+  return Date.now()-(((Number(days??0)*24+Number(hours??0))*60+Number(minutes))*60+Number(seconds))*1000>at+5000;
+}
+
 export class PersonalRunner {
   private db:DatabaseSync;
   private call:Rpc;
@@ -323,9 +365,14 @@ export class PersonalRunner {
       CREATE TABLE IF NOT EXISTS local_runs(thread TEXT PRIMARY KEY,seq INTEGER UNIQUE,pid INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS attempts(seq INTEGER PRIMARY KEY,lease TEXT NOT NULL,settled INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS local_choices(key TEXT PRIMARY KEY,model TEXT,effort TEXT);`);
+    // Not in local_runs, where an earlier version could then no longer add a row.
+    const known=db.prepare('PRAGMA table_info(attempts)').all().map(c=>c.name);
+    for(const column of ['owner TEXT','at INTEGER'])
+      if(!known.includes(column.split(' ')[0]))db.exec('ALTER TABLE attempts ADD COLUMN '+column);
   }
   get busy(){return this.active.size>0||this.polling;}
-  get running(){return this.active.size>0;}
+  /** A request that still waits for its account counts as not started. */
+  get running(){return this.claimed.size>0;}
   /**
    * Keeps a checked choice before its request is sent. False when the same request already has one.
    * A row outlives its request for a while, so a retry is compared even after that ran. The server is not told Pi's.
@@ -415,6 +462,7 @@ export class PersonalRunner {
       const lock=this.db.prepare('INSERT OR IGNORE INTO local_runs VALUES(?,?,?)').run(thread,seq,process.pid);
       if(!lock.changes)return;
       this.db.prepare('INSERT OR IGNORE INTO attempts(seq,lease,settled) VALUES(?,?,1)').run(seq,randomUUID());
+      this.db.prepare('UPDATE attempts SET owner=?,at=? WHERE seq=?').run(OWNER,Date.now(),seq);
       return this.db.prepare('SELECT lease FROM attempts WHERE seq=?').get(seq)!;
     });
     if(!saved)return;
@@ -431,7 +479,7 @@ export class PersonalRunner {
       // the next request names none. So each choice has its own session, which
       // reads what it missed from the public history.
       const own=how?.choice.model?{model:how.choice.model}:engine==='codex'&&how?.choice.effort?{effort:how.choice.effort}:undefined;
-      const key=JSON.stringify([project,thread,engine,engine==='claude'?3:2,...(own?[own]:[]),...(how?.account?[{account:how.account}]:[])]);
+      const key=JSON.stringify([project,thread,engine,engine==='claude'?3:2,...(own?[own]:[]),...(how?.account||how?.login?[{account:how.account??undefined,login:how.login}]:[])]);
       const kept=this.db.prepare('SELECT * FROM sessions WHERE key=?').get(key) as Session|undefined;
       const old=kept&&how?.resumable?.(kept.native)===false?undefined:kept;
       this.claimed.add(seq);
@@ -463,15 +511,11 @@ export class PersonalRunner {
     try{
       // A dead runner cannot be waiting for a response, and only it could act on what its model
       // answered: the model itself has no tools. So its requests are free to be reported as failed below.
-      for(const r of this.db.prepare('SELECT seq,pid FROM local_runs WHERE pid<>?').all(process.pid)){
-        try{process.kill(Number(r.pid),0);}
-        catch(e){
-          if((e as NodeJS.ErrnoException).code==='ESRCH')atomic(this.db,()=>{
-            if(this.db.prepare('DELETE FROM local_runs WHERE seq=? AND pid=?').run(r.seq,r.pid).changes)
-              this.db.prepare('UPDATE attempts SET settled=1 WHERE seq=?').run(r.seq);
-          });
-        }
-      }
+      for(const r of this.db.prepare('SELECT seq,pid,owner,at FROM local_runs LEFT JOIN attempts USING(seq) WHERE owner IS NOT ?').all(OWNER))
+        if(await ended(Number(r.pid),r.at===null?undefined:Number(r.at)))atomic(this.db,()=>{
+          if(this.db.prepare('DELETE FROM local_runs WHERE seq=? AND pid=?').run(r.seq,r.pid).changes)
+            this.db.prepare('UPDATE attempts SET settled=1 WHERE seq=?').run(r.seq);
+        });
       // Only retire attempts already known when the snapshot was requested.
       // A concurrent runner may claim a new request before the reply arrives.
       const prior=this.db.prepare('SELECT seq,lease FROM attempts WHERE seq NOT IN (SELECT seq FROM local_runs)').all();

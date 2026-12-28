@@ -11,6 +11,8 @@ export interface SharedModelRun extends ModelChoice {
   folder:string;
   /** The desk account chosen before the request started. null: the CLI's own login. */
   account:string|null;
+  /** Who the plan said the account was signed in as. The call is refused if that changed. */
+  login?:string;
   native?:string; input:string;
 }
 export type SharedModelRequest =
@@ -24,6 +26,8 @@ export type SharedModelCall = ({action:'plan'; engine:CollaborationEngine} & Mod
 
 export interface SharedModelReport {
   account?:string|null;
+  /** Tells apart who the account is signed in as, without naming anyone. Absent when not known. */
+  login?:string;
   native?:string; output?:string;
   /** Why this computer could not run it. Only its owner may see this. */
   problem?:string;
@@ -49,7 +53,7 @@ export function validSharedModelRequest(value:unknown):value is SharedModelReque
   if(!value||typeof value!=='object')return false;
   const v=value as Record<string,unknown>;
   if(v.action==='cancel')return true;
-  if(typeof v.engine!=='string'||![v.native,v.model,v.effort].every(text))return false;
+  if(typeof v.engine!=='string'||![v.native,v.model,v.effort,v.login].every(text))return false;
   return v.action==='plan'||v.action==='run'&&typeof v.folder==='string'&&/^\/[^\0]+$/.test(v.folder)&&!v.folder.split('/').includes('..')
     &&(v.account===null||typeof v.account==='string'&&/^[a-f0-9-]{36}$/.test(v.account))
     &&typeof v.input==='string';
@@ -57,6 +61,6 @@ export function validSharedModelRequest(value:unknown):value is SharedModelReque
 export function validSharedModelReport(value:unknown):value is SharedModelReport{
   if(!value||typeof value!=='object')return false;
   const v=value as Record<string,unknown>;
-  return [v.native,v.output,v.problem].every(text)&&(v.account==null||typeof v.account==='string')
+  return [v.native,v.output,v.problem,v.login].every(text)&&(v.account==null||typeof v.account==='string')
     &&[v.notStarted,v.lost].every(flag=>flag===undefined||flag===true);
 }

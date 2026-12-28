@@ -91,6 +91,7 @@ export class AccountProfiles {
   }catch(error){this.data=JSON.parse(this.committed);throw error;}
  }
  private profile(id:string){const p=this.data.profiles.find(p=>p.id===id);if(!p)throw new Error('등록되지 않은 계정 프로필입니다');return p;}
+ has(id:string){return this.data.profiles.some(p=>p.id===id);}
  directory(id:string){this.profile(id);return join(this.root,id);}
  selected(session:string,existingSession=false){return Object.hasOwn(this.data.bindings,session)?this.data.bindings[session]:existingSession?null:this.nextProfile(null)??null;}
  forStart(session:string,existingSession=false){
