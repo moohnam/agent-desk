@@ -4,6 +4,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {extname,resolve,sep} from 'node:path';
 import puppeteer from 'puppeteer-core';
+import {SCHEDULE_SESSION_CHANGED} from '../../shared/scheduled-reply.ts';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
 // A reply whose answer is slow, while its thread is left and opened again.
@@ -33,7 +34,7 @@ async function desk(t,{mode='emacs',phone=false,remote=false,detached=false,ques
     if(req.method==='POST'&&/\/(messages|scheduled-replies|async-answers|send)$/.test(path)){
       let raw='';for await(const chunk of req)raw+=chunk;
       const queued_id='q'+sent.length;
-      sent.push({path,far,operation:req.headers['x-desk-operation-id'],text:raw&&JSON.parse(raw).text,at:raw&&JSON.parse(raw).scheduled_at,answer:(status=200)=>json(res,status===200?{ok:true,task_id:path.split('/')[3],queued_id}:{error:'지금은 보낼 수 없습니다'},status)});
+      sent.push({path,far,operation:req.headers['x-desk-operation-id'],text:raw&&JSON.parse(raw).text,at:raw&&JSON.parse(raw).scheduled_at,answer:(status=200,error='지금은 보낼 수 없습니다')=>json(res,status===200?{ok:true,task_id:path.split('/')[3],queued_id}:{error},status)});
       return;
     }
     if(path.startsWith('/api/')){
@@ -92,7 +93,7 @@ async function desk(t,{mode='emacs',phone=false,remote=false,detached=false,ques
     warned:()=>page.$$eval('.reply-box .reply-note',list=>list.some(e=>e.textContent.includes('이미 전송됐을 수 있으니'))),
     toast:wanted=>page.waitForFunction(wanted=>document.querySelector('.toast')?.textContent.includes(wanted),{polling:50},wanted),
     expire:()=>page.evaluate(()=>{window.waits.splice(0).forEach(f=>f());}),
-    paste:(text='')=>page.$eval(field,(e,text)=>{
+    paste:(text='',on=page)=>on.$eval(field,(e,text)=>{
       const clipboardData=new DataTransfer();if(text)clipboardData.setData('text/plain',text);
       clipboardData.items.add(new File([new Uint8Array([137,80,78,71])],'shot.png',{type:'image/png'}));
       e.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}));
@@ -333,4 +334,38 @@ test('코드뷰 등에서 넣은 글을 보낸 뒤 고쳤다 되돌려도, 응�
   await d.page.reload({waitUntil:'domcontentloaded'});await d.page.waitForSelector('[data-post]');await d.show();await d.reads('넣은 글');
   const first=await send(d);await d.page.focus(field);await d.page.keyboard.press('End');await d.write('!');await d.page.keyboard.press('Backspace');await d.reads('넣은 글');
   first.answer();await d.reads('');assert.deepEqual(d.errors,[]);
+});
+test('결과를 모르던 예약도 세션이 바뀌었다는 거절을 받으면 새 요청으로 보내고, 다른 409는 같은 요청으로 남긴다',{timeout:30_000},async t=>{
+  const d=await desk(t),free=()=>d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');
+  const first=await send(d,tag+'확인해 주세요');first.answer(503);await free();
+  const second=await send(d);assert.equal(second.operation,first.operation);second.answer(409,'같은 명령 ID의 내용이 바뀌었습니다');await free();
+  const third=await send(d);assert.equal(third.operation,first.operation);third.answer(409,SCHEDULE_SESSION_CHANGED);await free();
+  await nextSecond();
+  const last=await send(d);assert.notEqual(last.operation,first.operation);assert.notDeepEqual(last.at,first.at);
+  last.answer();await d.reads('');assert.deepEqual(d.errors,[]);
+});
+test('한 창의 전송이 끝나기 직전에 다른 창에서 붙인 이미지는 두 창에 남고, 보낸 이미지는 되살아나지 않는다',{timeout:30_000},async t=>{
+  const d=await desk(t),child=await d.window({detached:true});await child.waitForSelector(field);
+  // The list itself opens only in the window in front.
+  const listed=on=>d.until(()=>on.evaluate(()=>document.querySelector('.reply-box [title="첨부 이미지 목록"]')?.ariaLabel==='첨부 이미지 1개'),'이미지가 하나여야 합니다');
+  const saved=()=>d.page.evaluate(()=>JSON.parse(localStorage[Object.keys(localStorage).find(k=>k.endsWith('drafts.v1'))]??'{}')['images:reply:t0']?.value.map(image=>image.path)??[]);
+  await d.page.bringToFront();await d.page.focus(field);await d.paste('첫 글');await listed(d.page);await listed(child);
+  await d.until(async()=>(await saved())[0]);const [sent]=await saved(),first=await send(d);assert.ok(first.text.includes(sent));
+  // The answer comes sooner than a draft is saved by itself.
+  await d.paste('',child);await d.settled();first.answer();
+  await d.reads('',child);await d.reads('');await d.settled();await d.settled();await d.settled();
+  await listed(d.page);await listed(child);
+  await d.until(async()=>(await saved())[0]);const left=await saved();assert.equal(left.length,1);assert.notEqual(left[0],sent);
+  await child.bringToFront();await child.focus(field);await child.keyboard.type('다음 글');await child.click(button);await d.until(()=>d.sent.length===2);
+  assert.ok(d.sent[1].text.includes(left[0]));assert.equal(d.sent[1].text.includes(sent),false);
+  d.sent[1].answer();await d.reads('',child);await d.until(async()=>!(await saved()).length);assert.deepEqual(d.errors,[]);
+});
+test('다른 창이 업로드가 끝나기 전의 이미지 목록을 저장해도, 올린 창이 끝난 상태로 되돌린다',{timeout:30_000},async t=>{
+  const d=await desk(t),child=await d.window({detached:true});await child.waitForSelector(field);
+  const stored=on=>on.evaluate(()=>JSON.parse(localStorage[Object.keys(localStorage).find(k=>k.endsWith('drafts.v1'))]??'{}')['images:reply:t0']?.value[0]);
+  await d.page.bringToFront();await d.page.focus(field);await d.paste('첫 글');await d.until(async()=>(await stored(child))?.path);const {path}=await stored(child);
+  await child.evaluate(()=>{const key=Object.keys(localStorage).find(k=>k.endsWith('drafts.v1')),all=JSON.parse(localStorage[key]),images=all['images:reply:t0'];
+    delete images.value[0].path;images.value[0].status='uploading';images.at=Date.now();localStorage[key]=JSON.stringify(all);});
+  await d.until(async()=>(await stored(child)).path===path,'올린 결과가 남아야 합니다');
+  const sent=await send(d);assert.ok(sent.text.includes(path));sent.answer();await d.reads('');assert.deepEqual(d.errors,[]);
 });

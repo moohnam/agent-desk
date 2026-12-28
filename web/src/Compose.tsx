@@ -26,7 +26,7 @@ import { composeSource, splitId } from './federation.ts';
 import { useAllSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
-import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, SCHEDULE_SESSION_CHANGED, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
 import { getDraft, getDraftShared, setDraft, useDraftSync, setSharedDraft, type SharedStart } from './drafts.ts';
 import { REMOTE_FILES, SHARED_FILES, useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
@@ -940,9 +940,9 @@ export const editorFocused = () => isEditingTarget(document.activeElement);
 
 /** A reservation that may have arrived, by draft key: the same one sent again, also from a box opened again, is the same request. */
 const reservations = new Map<string, { whole: string; at: ScheduleTime; operation: string; session?: string; /** An earlier try got no clear answer. */ unsure?: boolean }>();
-/** The hub looks for an accepted request with the same ID before it judges a new one: a 400 says there is none. */
+/** The hub looks for an accepted request with the same ID before it judges a new one: a 400, or another session, says there is none. */
 const surelyRefused = (error: unknown, unsure?: boolean) => error instanceof ApiError &&
-  (error.status === 400 || !unsure && !error.retried && error.status > 400 && error.status < 500 && error.status !== 408);
+  (error.status === 400 || error.status === 409 && error.message === SCHEDULE_SESSION_CHANGED || !unsure && !error.retried && error.status > 400 && error.status < 500 && error.status !== 408);
 const sameDraft = (a: ReplyDraft, b: ReplyDraft) => a.text === b.text && (a.pick ?? null) === (b.pick ?? null);
 
 export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {

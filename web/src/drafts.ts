@@ -144,8 +144,9 @@ export function setDraft<T>(key: string, value: T, opts: { taskId?: string; empt
 /** Shares a question's partial answers between its feed and thread cards in the same window. */
 export function setSharedDraft<T>(key: string, value: T, opts: { taskId?: string; empty: boolean; now?: boolean }) {
   setDraft(key, value, opts);
-  // As it is now: saving may have brought back what another window wrote.
-  tell(key);
+  // Dropped: as it is now, since saving may have brought back what another window wrote. Otherwise the value itself,
+  // also when it says the same as before: a box draws again what is kept beside it.
+  if (opts.empty) tell(key); else keyListeners.get(key)?.forEach(fn => fn(value));
 }
 
 /** Drops drafts `keep` rejects: their task was deleted, or their question was answered elsewhere. */

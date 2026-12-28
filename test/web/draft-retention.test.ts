@@ -110,6 +110,8 @@ test('보낸 글을 비우다 다른 창의 글을 되살리면 입력란에는 
   other.write('보낸 글 더'); other.save();
   sent.setSharedDraft('reply:t', null, { empty: true, now: true });
   assert.deepEqual([shown?.text, sent.read(), w.stored()], ['보낸 글 더', '보낸 글 더', '보낸 글 더']);
+  // The same content given again is heard as the value given: a thumbnail is drawn when its bytes come.
+  const again = { text: '보낸 글 더' }; sent.setSharedDraft('reply:t', again, { taskId: 't', empty: false }); assert.equal(shown, again);
 });
 test('되살리는 것은 입력란에 새로 쓴 글뿐이고, 요청 기록과 같은 글은 되살리지 않는다', t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });

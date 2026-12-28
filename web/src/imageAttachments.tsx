@@ -23,13 +23,18 @@ export interface ImageAttachment { id: string; name: string; status: 'uploading'
 const files = new Map<string, File>();
 /** This tab's pasted bytes, shown before the upload finishes and kept after it. */
 const previews = new Map<string, {draft:string;url:string}>();
+/** How this tab's uploads ended. */
+const finished = new Map<string, Partial<ImageAttachment>>();
 subscribeDraftChanges(() => {
   if (!previews.size) return;
-  const live = new Map<string, Set<string>>();
+  const live = new Map<string, Map<string, ImageAttachment>>();
   for (const [id,preview] of previews) {
-    if (!live.has(preview.draft)) live.set(preview.draft,new Set(draftImages(preview.draft).map(image => image.id)));
-    if (live.get(preview.draft)!.has(id)) continue;
-    files.delete(id);
+    if (!live.has(preview.draft)) live.set(preview.draft,new Map(draftImages(preview.draft).map(image => [image.id,image])));
+    const image = live.get(preview.draft)!.get(id), ended = finished.get(id);
+    // Another window saved the list as it was before the upload ended.
+    if (image?.status === 'uploading' && ended) { update(preview.draft,id,ended); return; }
+    if (image) continue;
+    files.delete(id); finished.delete(id);
     URL.revokeObjectURL(preview.url);
     previews.delete(id);
   }
@@ -39,10 +44,12 @@ const keyOf = (draft: string) => `images:${draft}`;
 export function draftImages(draft: string): ImageAttachment[] {
   return getDraft<ImageAttachment[]>(keyOf(draft)) ?? [];
 }
+/** Saved at once: a list another window has not heard of would be written over by its own. */
 function write(draft: string, images: ImageAttachment[]) {
-  setSharedDraft(keyOf(draft), images, {empty: !images.length, taskId: draft.startsWith('reply:') ? draft.slice(6) : undefined});
+  setSharedDraft(keyOf(draft), images, {now: true, empty: !images.length, taskId: draft.startsWith('reply:') ? draft.slice(6) : undefined});
 }
 function update(draft: string, id: string, change: Partial<ImageAttachment>) {
+  if (change.status === 'uploading') finished.delete(id); else finished.set(id,change);
   write(draft, draftImages(draft).map(item => item.id === id ? {...item, ...change} : item));
 }
 async function upload(draft: string, id: string) {
