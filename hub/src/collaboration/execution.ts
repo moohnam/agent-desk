@@ -11,6 +11,14 @@ export interface ModelService {
   info():SharedModelInfo|Promise<SharedModelInfo>;
   call(call:Exclude<SharedModelCall,{action:'info'}>,signal:AbortSignal):Promise<SharedModelReply>;
 }
+/** This computer's model lists and what is known about them, from one reading. */
+export interface ModelLists {
+  catalogs:ModelCatalogs;
+  /** No runner is connected, or the local workspace that knows has not answered yet. */
+  away:boolean;
+  /** Whether the runner can still give this engine's list. It looks for every engine, and says when one is not there. */
+  expects(engine:string):boolean;
+}
 /** How long a request waits for a runner that is restarting or preparing an update. */
 const START_MS=120_000;
 const FRESH_MS=15_000;
@@ -35,11 +43,21 @@ export class RunnerModels {
     return this.reading=info.then(last=>{this.last=last;this.readAt=Date.now();},()=>{/* The local workspace is away. */})
       .finally(()=>{this.reading=undefined;});
   }
-  /** This computer's model lists, with the desk's default models marked as the ones a request without a choice uses. */
-  catalogs():ModelCatalogs{
-    void this.fresh();
-    if(!this.last)return {};
-    const {catalogs,defaults,supported}=this.last;
+  /** The lists after reading them again if they are old. */
+  async read(){await this.fresh();return this.lists();}
+  /** The lists as last read. A later reading does not change them. */
+  lists():ModelLists{
+    const {last}=this,away=last?.supported===undefined;
+    return {catalogs:this.marked(last),away,expects:engine=>{
+      const catalog=last?.catalogs[engine as CollaborationEngine];
+      return catalog?!/\bENOENT\b/.test(catalog.error??''):away||last?.engines?.includes(engine)===true;
+    }};
+  }
+  catalogs(){void this.fresh();return this.lists().catalogs;}
+  /** The desk's default models are marked as the ones a request without a choice uses. */
+  private marked(info?:SharedModelInfo):ModelCatalogs{
+    if(!info)return {};
+    const {catalogs,defaults,supported}=info;
     if(!supported||!this.enabled())return catalogs;
     return Object.fromEntries(Object.entries(catalogs).map(([engine,catalog])=>{
       const {model,effort}=defaults[engine as CollaborationEngine]??{};
@@ -49,13 +67,6 @@ export class RunnerModels {
       return [engine,{...catalog,models:catalog.models.map(({isDefault:_,...m})=>
         m.id===picked.id?{...m,isDefault:true,...(known&&{defaultEffort:effort as typeof m.defaultEffort})}:m)}];
     }));
-  }
-  /** No runner is connected, or the local workspace that knows has not answered yet. */
-  get away(){return this.last?.supported===undefined;}
-  /** Whether the runner can still give this engine's list. It looks for every engine, and says when one is not there. */
-  expects(engine:string){
-    const catalog=this.last?.catalogs[engine as CollaborationEngine];
-    return catalog?!/\bENOENT\b/.test(catalog.error??''):this.away||this.last?.engines?.includes(engine)===true;
   }
   /** What to tell the requester when the desk's account cannot be used. */
   notice(engine:string){

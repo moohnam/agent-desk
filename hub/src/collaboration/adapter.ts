@@ -7,27 +7,30 @@ import {workspaceApi,type WorkspaceResult} from '../workspace-api.ts';
 import type {Approval,HubMessage,Project,Task,TaskStatus,TaskView} from '../../../shared/api.ts';
 import {modelReference} from '../../../shared/compose.ts';
 import {checkInputSize} from '../../../shared/input-limits.ts';
-import {catalogModelTags,type ModelCatalogs} from '../../../shared/model-catalog.ts';
+import {catalogModelTags} from '../../../shared/model-catalog.ts';
 import {readSharedRequest} from '../../../shared/shared-request.ts';
 import {requestText,writeRequested,type CollaborationEngine,type SharedAction,type SharedApprovalInput,type SharedConnection,type SharedEventInfo,type SharedProjectInfo,
   type SyncProject,type SyncResult,type SyncThread,type ThreadPage,type TimedEntry,type TurnInput} from '../../../shared/collaboration.ts';
-import {LoginRefused} from './client.ts';
+import {LoginRefused,unreadTag,type TagsRead} from './client.ts';
 import {ENGINES,modelId} from './engines.ts';
+import type {ModelLists} from './execution.ts';
 import type {PersonalRunner} from './runner.ts';
 import {changedLines} from './source.ts';
 
 type Body=Record<string,unknown>;
 type Request=Pick<TurnInput,'engine'|'text'|'model'|'effort'|'writeEpoch'>;
+/** A request, and how its tags were read. */
+type Asked={request:Request;read:TagsRead};
 type PendingApproval=ReturnType<PersonalRunner['approvals']>[number];
 interface Options {
   /** Calls the shared server; project names already carry this hub's aliases. */
   call:(body:Body)=>Promise<any>;
   /** Changes the shared server. Unlike `call`, it keeps the name of a local model on this computer. */
-  send:(body:Body)=>Promise<any>;
+  send:(body:Body,read?:TagsRead)=>Promise<any>;
   /** Refuses an engine or model that cannot be used. A retry with the same `key` keeps what it was first sent with. */
-  check:(input:Request&{key:string})=>Promise<void>;
-  /** This computer's model lists, once they are read. A tag cannot be told from text without them. */
-  catalogs:()=>Promise<ModelCatalogs>;
+  check:(input:Request&{key:string},read:TagsRead)=>Promise<void>;
+  /** This computer's model lists. `wait`: once they are read; a model's tag cannot be told from text without them. */
+  models:(wait:boolean)=>Promise<ModelLists>;
   /** Why requests of mine failed on this computer. */
   problems:()=>{seq:number;text:string}[];
   /** Requests of mine whose edit or command waits for my approval on this computer. */
@@ -226,15 +229,21 @@ export class SharedView {
   }
 
   /** What a message asks for, by the rules the page showed it with. */
-  private async request(project:string,body:Body,key:string,fresh=false):Promise<Request>{
-    const {role,writeEpoch}=this.projects.get(project)!,catalogs=await this.options.catalogs(),skills=this.options.skills.names();
-    if(typeof body.text!=='string')throw new HttpError(400,'요청할 내용을 입력하세요');
-    const read=readSharedRequest(body.text,{write:body.write===true,role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
+  private async request(member:()=>Pick<SyncProject,'role'|'writeEpoch'>,body:Body,key:string,fresh=false):Promise<Asked>{
+    const {text}=body,skills=this.options.skills.names();
+    if(typeof text!=='string')throw new HttpError(400,'요청할 내용을 입력하세요');
+    const parse=(catalogs:ModelLists['catalogs'])=>
+      readSharedRequest(text,{write:body.write===true,role:member().role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
+    // Text that names no model or effort, and has nothing left that may, means the same with any list.
+    const plain=parse({}),wait=[plain.model,plain.effort,body.model,body.effort,unreadTag(plain.text)].some(x=>x!==undefined);
+    // Read once: what is judged below and when it is sent must not know more than the tags were read with.
+    const models=await this.options.models(wait),{catalogs}=models;
+    const read=parse(catalogs),tags:TagsRead={models,engine:read.engine};
     if(read.problem)throw new HttpError(400,read.problem);
     // The page may know other tags, and then showed another right than this request would have.
     if(body.shown_write!==read.write){
       // A `#write` after a model's tag goes unread with it.
-      await this.options.check({key,engine:body.engine as CollaborationEngine,text:read.text});
+      await this.options.check({key,engine:body.engine as CollaborationEngine,text:read.text},tags);
       throw new HttpError(409,'화면에 표시한 권한과 실제 권한이 다릅니다. 표시를 다시 확인하고 보내세요');
     }
     const chosen=read.write&&!read.typedWrite?body.write_epoch:undefined;
@@ -243,7 +252,7 @@ export class SharedView {
       if(!Number.isSafeInteger(chosen)||Number(chosen)<0)throw new HttpError(400,'쓰기 권한 확인값을 확인하세요');
       // The right to write ended since it was chosen, even if it is back by now. A server that compares it too
       // also knows a request it already has, but refuses a first one only after its thread was made.
-      if(chosen!==writeEpoch&&(fresh||!await this.guarded()))throw new HttpError(409,'쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
+      if(chosen!==member().writeEpoch&&(fresh||!await this.guarded()))throw new HttpError(409,'쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
     }
     checkInputSize(read.text);
     // A tag for another engine or model leaves what was chosen for the first one behind.
@@ -253,15 +262,22 @@ export class SharedView {
     const effort=(read.effort??(same?body.effort:undefined)) as string|undefined;
     const request={engine,text:read.text,...(model!==undefined&&{model}),...(effort!==undefined&&{effort}),
       ...(chosen!==undefined&&{writeEpoch:chosen as number})};
-    await this.options.check({key,...request});
-    return request;
+    await this.options.check({key,...request},tags);
+    return {request,read:tags};
+  }
+
+  /** What I may do in a project now. It may be gone since the request came in. */
+  private member(project:string){
+    const found=this.projects.get(project);
+    if(!found)throw new HttpError(404,'볼 수 있는 프로젝트가 아닙니다');
+    return found;
   }
 
   /** Whether the server compares `writeEpoch` itself. Asked each time, as it may have gone back to an earlier version. */
   private async guarded(){return (await this.call({action:'catalog'},this.options.send))?.requestGuards===true;}
 
-  private async submit(project:string,thread:string,key:string,request:Request){
-    const {seq,notice}=await this.call({action:'submit',project,input:{key,thread,...request}},this.options.send);
+  private async submit(project:string,thread:string,key:string,{request,read}:Asked){
+    const {seq,notice}=await this.call({action:'submit',project,input:{key,thread,...request}},body=>this.options.send(body,read));
     return {task_id:thread,seq:Number(seq),...(notice!==undefined&&{notice:String(notice)})};
   }
 
@@ -269,7 +285,7 @@ export class SharedView {
     this.requireOnline();
     const key=this.key(operation),thread=this.threads.get(id);
     if(!thread)throw new HttpError(404,'볼 수 있는 스레드가 아닙니다');
-    const sent=await this.submit(thread.project,id,key,await this.request(thread.project,body,key));
+    const sent=await this.submit(thread.project,id,key,await this.request(()=>this.member(thread.project),body,key));
     // It is sent, whether or not it can be read back at once.
     if(this.threads.get(id)===thread)await this.read(id,thread).catch(()=>this.wake());
     return sent;
@@ -279,9 +295,9 @@ export class SharedView {
   private async start(body:Body,operation:unknown){
     this.requireOnline();
     const key=this.key(operation),project=String(body.project_id);
-    if(!this.projects.has(project))throw new HttpError(404,'볼 수 있는 프로젝트가 아닙니다');
-    const {visibility='project',users=[]}=body,request=await this.request(project,body,key,!this.created.has(key));
-    const title=requestText(request.text).replace(/[\0-\x1f]+/g,' ').trim().slice(0,60);
+    this.member(project);
+    const {visibility='project',users=[]}=body,asked=await this.request(()=>this.member(project),body,key,!this.created.has(key));
+    const title=requestText(asked.request.text).replace(/[\0-\x1f]+/g,' ').trim().slice(0,60);
     const input=JSON.stringify([project,title,visibility,users]);
     let made=this.created.get(key);
     if(!made){
@@ -291,7 +307,7 @@ export class SharedView {
       if(this.created.size>100)this.created.delete(this.created.keys().next().value!);
     }
     if(made.input!==input)throw new HttpError(409,'같은 요청 ID로 다른 내용을 보낼 수 없습니다');
-    try{return await this.submit(project,await made.thread,key,request);}
+    try{return await this.submit(project,await made.thread,key,asked);}
     finally{this.wake();}
   }
 

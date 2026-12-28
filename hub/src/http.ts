@@ -129,8 +129,9 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   const localAuthorityId = options.localAuthorityId;
   // 'gateway' brings back the earlier way: this process runs the CLIs itself, with their own logins.
   const sharedOnRunner = () => hub.store.setting('shared_execution') !== 'gateway';
+  // Requests wait for the lists, so the whole answer has a time limit.
   collaboration.models=new RunnerModels(localAuthorityId
-    ?{info:()=>workspaces.sharedModel(localAuthorityId,{action:'info'}),call:(call,signal)=>workspaces.sharedModel(localAuthorityId,call,signal)}
+    ?{info:()=>workspaces.sharedModel(localAuthorityId,{action:'info'},AbortSignal.timeout(10_000)),call:(call,signal)=>workspaces.sharedModel(localAuthorityId,call,signal)}
     :{info:()=>hub.sharedModels.info(),call:(call,signal)=>hub.sharedModels.call(call,signal)},sharedOnRunner);
   void collaboration.models.fresh();
   const addingServers = new Set<string>();
