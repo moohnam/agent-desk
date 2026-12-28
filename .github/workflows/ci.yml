@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify
+  unit:
+    name: Unit
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -26,9 +26,46 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Type check
         run: npm run typecheck
+      - name: Test
+        run: npm test
+
+  browser:
+    name: Browser (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # One failing part does not stop the other, so one run shows every failure.
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build
         run: npm run build
       - name: Browser regression tests
-        run: npm run test:browser
-      - name: Test
-        run: npm test
+        run: npm run test:browser -- --test-shard=${{ matrix.shard }}
+
+  # The one result to look at: it succeeds only when every job above did.
+  verify:
+    name: Verify
+    needs: [unit, browser]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every job to succeed
+        env:
+          UNIT: ${{ needs.unit.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: |
+          echo "Unit: $UNIT, Browser: $BROWSER"
+          [ "$UNIT" = success ] && [ "$BROWSER" = success ]
