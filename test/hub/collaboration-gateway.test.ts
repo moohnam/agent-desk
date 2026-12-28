@@ -468,6 +468,61 @@ test('러너가 연결되기 전이나 목록을 읽는 중에 다시 보낸 요
   assert.equal(named.status,200,named.text);
 });
 
+test('처음 보내는 요청도 태그일 수 있는 글로 시작하면 목록을 기다리고, 다른 글은 막지 않는다',{timeout:60_000},async t=>{
+  bins(t,'claude','codex');
+  const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const claude={engine:'claude',...read,models:[{id:'claude-nova-1',label:'Nova',efforts:['low']}]},codex={engine:'codex',...read,models:[{id:'gpt-1',label:'GPT',efforts:['low']}]};
+  const failed=(error:string)=>({...codex,models:[],updatedAt:null,error}),away={catalogs:{},defaults:{},engines:[]};
+  const knows=(catalogs:object)=>{
+    const info={supported:true,engines:['claude','codex'],defaults:{},catalogs} as unknown as SharedModelInfo;
+    f.collaboration.models=new RunnerModels({info:()=>info,call:async()=>({notStarted:true})},()=>true);
+  };
+  const leaves=()=>{f.collaboration.models=new RunnerModels({info:()=>away,call:async()=>({notStarted:true})},()=>true);};
+  leaves();
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  let n=0;
+  const post=(body:{text:string}&Record<string,unknown>,operation='operation-'+ ++n,path=`/tasks/${f.thread}/messages`)=>
+    f.http(f.base+path,{method:'POST',headers:{'x-desk-operation-id':operation},body:{engine:'codex',shown_write:/#write /.test(body.text),...body}});
+  const count=()=>['turns','threads'].map(table=>Number(f.farDb.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n));
+  const engine=(seq:number)=>f.farDb.prepare('SELECT engine,text FROM turns WHERE seq=?').get(seq);
+
+  const held:[string,object,string][]=[['held-reply',{text:'#nova 일'},`/tasks/${f.thread}/messages`],['held-write',{text:'#write #nova 일'},`/tasks/${f.thread}/messages`],
+    ['held-low',{text:'#low #nova 일'},`/tasks/${f.thread}/messages`],['held-task',{text:'#nova 새 일',project_id:f.project},'/tasks']];
+  const none=count();
+  for(const [operation,body,path] of held){
+    const reply=await post(body as {text:string},operation,path);
+    assert.equal(reply.status,503,reply.text);
+    assert.match(reply.json.error,/#nova이\(가\) 모델 태그인지.*러너가 연결된 뒤 그대로 다시 시도.*러너가 실행 중인지 확인.*맨 앞의 #을 빼고/);
+  }
+  assert.deepEqual(count(),none,'서버에는 아무것도 만들지 않는다');
+  // Text that cannot be a tag is taken without a runner, as before.
+  for(const text of ['일','#write 일','# 제목\n본문','## 소제목','#123 이슈','#write #123 이슈','#한글 태그','본문 #nova','`#nova` 설명','    #nova'])
+    assert.equal((await post({text})).status,200,text);
+
+  // Read, and still not a model's tag: it is text.
+  knows({claude,codex});
+  const text=await post({text:'#todo 정리'});
+  assert.deepEqual([text.status,{...engine(text.json.seq)}],[200,{engine:'codex',text:'#todo 정리'}]);
+  // The same requests go on with what they named.
+  for(const [operation,body,path] of held){
+    const reply=await post(body as {text:string},operation,path);
+    assert.equal(reply.status,200,reply.text);
+    assert.equal(engine(reply.json.seq)!.engine,'claude',operation);
+  }
+  // The list that is there may not have it.
+  knows({claude});
+  assert.match((await post({text:'#gpt-1 일'})).json.error,/잠시 뒤 그대로/);
+  assert.equal((await post({text:'#nova 일'})).status,200);
+  knows({claude,codex:failed('로그인하세요')});
+  assert.match((await post({text:'#gpt-1 일'})).json.error,/Codex의 설치와 로그인을 확인/);
+  // Nothing more can come from an engine that is not there, or from a runner that gives no lists.
+  knows({claude,codex:failed('spawn codex ENOENT')});
+  assert.equal((await post({text:'#todo 정리'})).status,200);
+  f.collaboration.models=new RunnerModels({info:()=>({...away,supported:false}),call:async()=>({unsupported:true})},()=>true);
+  assert.equal((await post({text:'#todo 정리'})).status,200);
+});
+
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{
   const f=await fixture(t);
   const hidden=f.s.fork(other,f.project,'준호의 스레드');

@@ -13,8 +13,12 @@ import {MODEL_TAG} from '../../../shared/compose.ts';
 
 type Transport={port:number}|{socketPath:string};
 type Body=Record<string,unknown>;
-/** Whether the text still starts with what may be a model's tag; those that were understood are already gone. */
-const unreadTag=(text:unknown)=>MODEL_TAG.test((/^(?:#write\s+)?#(?!write\s)(\S+)/.exec(String(text))?.[1]??'').toLowerCase());
+/** What may be a model's tag at the start of the text; those that were understood are already gone. A number names an issue. */
+const unreadTag=(text:unknown)=>{
+  // What follows `#write` on another line is code.
+  const tag=/^(?:#write[^\S\n]+)?#(?!write\s)(\S+)/.exec(String(text))?.[1];
+  return tag&&!/^\d+$/.test(tag)&&MODEL_TAG.test(tag.toLowerCase())?tag:undefined;
+};
 /** The server does not know this key, or no longer accepts it. An expired session or a failed signature is not this. */
 export class LoginRefused extends HttpError {}
 
@@ -88,21 +92,24 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
   /**
    * Refuses an engine, model or effort that cannot be used, before anything is sent or made for it.
    * A retry was checked when it was first sent, and the server may have it. keepChoice refuses another choice for its `key`.
+   * `tags`: tags were read from the text, so one that is left may name a model whose list is not there yet.
    */
-  const check=async({key,engine,text,model,effort}:Pick<TurnInput,'engine'|'text'|'model'|'effort'>&{key?:string})=>{
+  const check=async({key,engine,text,model,effort}:Pick<TurnInput,'engine'|'text'|'model'|'effort'>&{key?:string},tags=false)=>{
     await part?.fresh();
     const saved=key?runner.localChoice(key):undefined,lists=catalogs();
     // An engine that is not on this computer never gets a list, so nothing waits for it. The runner may find one that this process does not.
     const unread=(name:CollaborationEngine)=>!lists[name]?.updatedAt&&(installed(name)||part?.expects(name)===true);
     // Without a list, a short name or a model's tag cannot be read as it was the first time, so this may be the same request.
-    if(saved&&(saved.model!==model||saved.effort!==effort)){
-      const needed:CollaborationEngine[]=unreadTag(text)?['claude','codex']
-        :model!==undefined&&saved.effort===effort&&isSharedEngine(engine)?[engine]:[];
-      const missing=needed.filter(unread),failed=missing.filter(name=>lists[name]?.error).map(engineName).join('와 ');
-      if(missing.length)throw new HttpError(503,'모델 목록을 아직 확인하지 못해 처음 보낸 요청과 같은지 알 수 없습니다. '+(
+    const tag=unreadTag(text),first=!saved&&tags&&tag;
+    if(first||saved&&(saved.model!==model||saved.effort!==effort)){
+      const needed:CollaborationEngine[]=tag?['claude','codex']
+        :model!==undefined&&saved?.effort===effort&&isSharedEngine(engine)?[engine]:[];
+      // A first request waits only for a list the runner can give, or a text that starts like a tag could never be sent.
+      const missing=needed.filter(name=>first?!lists[name]?.updatedAt&&part?.expects(name):unread(name)),failed=missing.filter(name=>lists[name]?.error).map(engineName).join('와 ');
+      if(missing.length)throw new HttpError(503,`모델 목록을 아직 확인하지 못해 ${first?`#${tag}이(가) 모델 태그인지`:'처음 보낸 요청과 같은지'} 알 수 없습니다. `+(
         part?.away()?'로컬 러너가 연결된 뒤 그대로 다시 시도하세요. 계속되면 러너가 실행 중인지 확인하세요'
         :failed?`이 컴퓨터에서 ${failed}의 설치와 로그인을 확인한 뒤 그대로 다시 시도하세요`
-        :'잠시 뒤 그대로 다시 시도하세요'));
+        :'잠시 뒤 그대로 다시 시도하세요')+(first?'. 태그가 아니면 맨 앞의 #을 빼고 보내세요':''));
     }
     const problem=choiceProblem(engine,{model,effort},lists,!saved);
     if(problem)throw new HttpError(400,problem);

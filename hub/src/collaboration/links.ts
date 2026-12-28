@@ -138,7 +138,7 @@ class Link {
   workspace({skills,order}:{skills:SkillStore;order:(link:string,id:string)=>number}){
     return this.shared??=new SharedView({skills,server:this.view.address,order:id=>order(this.view.id,id),online:()=>this.view.connected,
       call:aliasClient(this.db,input=>this.client.call(input)),send:input=>this.client.ui(input),
-      check:input=>this.client.check(input),catalogs:async()=>{await this.models()?.fresh();return this.catalogs();},
+      check:input=>this.client.check(input,true),catalogs:async()=>{await this.models()?.fresh();return this.catalogs();},
       approvals:()=>this.client.runner.approvals(),problems:()=>this.client.runner.problems(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
   }
   rest(){this.shared?.rest();}
