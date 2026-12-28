@@ -681,6 +681,8 @@ export function App() {
     queueReturnTask.current = document.activeElement === threadFeedRef.current ? threadTask : null;
     setQueueActive(true);
   };
+  /** The key that opened it, here or in a thread's own window, pressed twice must not decide its first request. */
+  const guardOpenedQueue = () => queueGuards.current.set('opened', { until: performance.now() + 450, protectDeck: false });
   const openResponseQueue = () => {
     if (detached) { void windows!.openMain({ queue: true }).catch(fail); return; }
     if (queueActive) setQueueActive(false);
@@ -1016,7 +1018,7 @@ export function App() {
     if (detached && target.postId == null) return;
     if (target.queue) {
       if (!queueReady) pendingQueueOpen.current = true;
-      else if (queue.length) enterResponseQueue();
+      else if (queue.length) { enterResponseQueue(); guardOpenedQueue(); }
       else if (workspaceRequests.failed || !hub.availableSources.has('')) setToast('응답 대기 목록을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.');
       else setToast('응답 대기가 없습니다.');
     } else if (target.taskId) {
@@ -1566,8 +1568,7 @@ export function App() {
     if (allowed && (a.input?.shared || sharedSource(a.task_id)) && (detached || !fromQueue || queue[0]?.id !== a.id)) {
       if (!queueActive) {
         openResponseQueue();
-        // The key that opened it, pressed twice, must not decide its first request.
-        queueGuards.current.set('opened', { until: performance.now() + 450, protectDeck: false });
+        guardOpenedQueue();
       }
       return Promise.reject(new Error('공유 변경은 응답 대기의 첫 요청에서 전체 내용을 확인한 뒤 승인할 수 있습니다.'));
     }

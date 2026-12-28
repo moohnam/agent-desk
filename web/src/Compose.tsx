@@ -26,7 +26,7 @@ import { useAllSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
 import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
-import { getDraft, setDraft, useDraftSync, setSharedDraft } from './drafts.ts';
+import { getDraft, getDraftAudience, setDraft, useDraftSync, setSharedDraft, type Audience } from './drafts.ts';
 import { REMOTE_FILES, SHARED_FILES, useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
 import { useSettings } from './settings.ts';
@@ -700,14 +700,17 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   useDraftSync<string>('drawer-target',v=>{revision.current++;setTarget(v??'auto');});
   // Unsent text stays while the drawer is closed and across reloads (drafts.ts).
   const [text, setText] = useState(() => getDraft<string>('drawer') ?? '');
+  // Kept and dropped with the text, so what is still unsent is never open to more people than chosen for it.
+  const [audience, setAudience] = useState(() => getDraftAudience('drawer'));
   const revision = useRef(0);
   const mounted = useRef(true);
   const latestAttachment = useRef(noteAttachment);
   latestAttachment.current = noteAttachment;
   const editText = (value: string) => { revision.current++; sharedStart.edited(); setText(value); };
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setDraft('drawer', text, { empty: !text.trim() }); }, [text]);
-  useDraftSync<string>('drawer', (v) => editText(v ?? ''));
+  useEffect(() => { setDraft('drawer', text, { empty: !text.trim() && (audience?.visibility ?? 'project') === 'project', audience }); }, [text, audience]);
+  // A window of an earlier version saves the text alone: that chose nothing.
+  useDraftSync<string>('drawer', (v, next) => { editText(v ?? ''); setAudience(was => next ?? (v ? was : undefined)); });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sending = useRef(false);
@@ -726,7 +729,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   const toShared = sharing && 'project' in sharing ? sharing : undefined;
   // A folder of a shared server, whether or not its project is here.
   const folder = link && location && { link, path: location.path, alias: location.explicitName, body: location.message };
-  const sharedStart = useSharedStart(toShared, sources, folder);
+  const sharedStart = useSharedStart(toShared, sources, folder, audience, (next: Audience) => { revision.current++; setAudience(next); });
   let selectedSource='';
   try{selectedSource=composeSource(composeText,allProjects,source);}catch{/* submit explains ambiguity */}
   const skills = useSkills(selectedSource);
@@ -763,7 +766,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
       // A shared request can take long: the drawer may have been opened again since.
       if (tell && !mounted.current) setSharedDraft('drawer', '', { empty: true });
       else setDraft('drawer', '', { empty: true });
-      setText('');
+      setText(''); setAudience(undefined);
       return true;
     };
     sending.current = true;

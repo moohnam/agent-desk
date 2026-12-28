@@ -86,7 +86,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     onSend?.();
     if (takeover && !takeover.sent) setTakeover({ ...takeover, sent: true });
     const receipt = await sender.send(takeover || line ? { text, takeover: takeover?.seq, line } : text,
-      id => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }), ...(line && { reference: line }) }, id));
+      (id, signal) => api.sendShared(task.id, { ...plan.body, ...(takeover && { takeover: takeover.seq }), ...(line && { reference: line }) }, id, signal));
     if (!receipt) return;
     if (line && getSharedLine(task.id) === line) setSharedLine(task.id, undefined);
     if (takeover && getDraft<Takeover>(takeoverKey)?.seq === takeover.seq) setTakeover(undefined);

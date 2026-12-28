@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { CollaborationLink, SharedProjectInfo, ThreadVisibility } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
-import { getDraft, setDraft, setSharedDraft, useDraftSync } from './drafts.ts';
+import type { Audience } from './drafts.ts';
 import { splitId, type Source } from './federation.ts';
 import { Select } from './Select.tsx';
 import { getSharedChoice, setSharedChoice } from './sharedChoice.ts';
@@ -19,20 +19,19 @@ export interface SharedFolder { link: CollaborationLink; path: string; alias?: s
 /** The server judges the role; a project found there may have another. */
 const NEW_PROJECT: SharedProjectInfo = { role: 'Owner', write_epoch: 0, me: '', members: [] };
 interface Chosen { for: string; choice: SharedChoice }
-interface Audience { visibility: ThreadVisibility; users: string[] }
-const AUDIENCE = 'shared-audience', EVERYONE: Audience = { visibility: 'project', users: [] };
+const EVERYONE: Audience = { visibility: 'project', users: [] };
 
-/** The part of the new work drawer that sends to a shared project. Writing is chosen anew each time it opens. */
-export function useSharedStart(target: SharedTarget | undefined, sources: Source[], folder?: SharedFolder) {
+/**
+ * The part of the new work drawer that sends to a shared project. Writing is chosen anew each time it opens.
+ * Who may read it is the drawer's: it stays with the unsent text, whatever project that names by then, and goes with it.
+ */
+export function useSharedStart(target: SharedTarget | undefined, sources: Source[], folder: SharedFolder | undefined, audienceOf: Audience = EVERYONE, setAudience: (next: Audience) => void) {
   const [chosen, setChosen] = useState<Chosen>();
   const source = folder?.link.id ?? (target && splitId(target.project.id)[0]), server = sources.find(s => s.id === source);
   const known = useSharedEngines(source);
   const targetId = folder ? `${folder.link.id}:${folder.path}` : target?.task?.id ?? target?.project.id;
   // One per target: a request that may have arrived at one says nothing about another.
   const sender = useSharedSend(targetId ? `shared-send:drawer:${targetId}` : 'shared-send:drawer', known.refresh, folder ? undefined : targetId);
-  // Who may read it stays with the unsent text, whatever project it names by then, so it never widens by itself.
-  const [audienceOf, setAudience] = useState(() => getDraft<Audience>(AUDIENCE) ?? EVERYONE);
-  useDraftSync<Audience>(AUDIENCE, value => setAudience(value ?? EVERYONE));
   if (!targetId || !folder && !target?.project.shared) return { busy: sender.busy, edited: sender.edited };
 
   const { project, task } = target ?? {}, body = folder?.body ?? target!.body, info = folder ? NEW_PROJECT : project!.shared!, id = targetId;
@@ -43,10 +42,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
   };
   const { choice } = chosen?.for === id ? chosen : start(), { visibility, users: picked } = audienceOf;
   const change = (part: Partial<SharedChoice>) => setChosen({ for: id, choice: { ...choice, ...part } });
-  const limit = (part: Partial<Audience>) => {
-    const next = { ...audienceOf, ...part };
-    setDraft(AUDIENCE, next, { empty: false }); setAudience(next);
-  };
+  const limit = (part: Partial<Audience>) => setAudience({ ...audienceOf, ...part });
   const others = info.members.filter(m => m.id !== info.me);
   const users = visibility === 'selected' ? others.filter(m => picked.includes(m.id)).map(m => m.id) : [];
   const plan = sharedPlan(body, choice, info, known), offline = server && sharedProblem(server);
@@ -82,16 +78,15 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     {!plan.problem && <SharedPlanNotes plan={plan} />}
   </div>;
   const send = async () => {
-    const receipt = await sender.send([id, visibility, users, body], operation => folder
-      ? api.startSharedFolder(folder.link.id, { ...plan.body, path: folder.path, alias: folder.alias }, operation) : task
-      ? api.sendShared(task.id, plan.body, operation)
-      : api.startShared({ ...plan.body, project_id: project!.id, visibility, users }, operation));
+    const receipt = await sender.send([id, visibility, users, body], (operation, signal) => folder
+      ? api.startSharedFolder(folder.link.id, { ...plan.body, path: folder.path, alias: folder.alias }, operation, signal) : task
+      ? api.sendShared(task.id, plan.body, operation, signal)
+      : api.startShared({ ...plan.body, project_id: project!.id, visibility, users }, operation, signal));
     if (!receipt) return;
     const last = { engine: plan.engine, ...(plan.model !== undefined && { model: plan.model }) };
     // A thread that exists keeps what was chosen in it.
     setSharedChoice(receipt.task_id, task ? { last } : { ...choice, last });
     setChosen(undefined);
-    if (!task) setSharedDraft(AUDIENCE, null, { empty: true });
     return receipt;
   };
   return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: <SharedRight plan={plan} />, sender, busy: sender.busy, send, edited: sender.edited };

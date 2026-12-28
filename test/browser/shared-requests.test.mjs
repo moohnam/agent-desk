@@ -383,6 +383,84 @@ test('새 작업 창의 공개 범위는 닫거나 대상을 바꿔도 넓어지
   assert.deepEqual(d.errors,[]);
 });
 
+test('새 작업 창에서 보내는 동안 쓴 다음 글은 고른 공개 범위를 지키고, 글을 비울 때만 범위도 돌아간다',{timeout:90_000},async t=>{
+  engine(t,`answer('새 답변');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));hello(d);
+  const key='agent-desk.drafts.v1',input='.compose textarea',post='.compose .cmp-actions .btn.primary',select='.compose select[aria-label="공개 범위"]';
+  // An unsent text of an earlier version, and one nearly too old to keep.
+  const page=await d.open({...column(d),[key]:{drawer:{value:'@공유 오래된 글',at:Date.now()-29*24*60*60_000}}});
+  await d.text(page,'기존 답변');await page.waitForSelector(select);
+  const scope=()=>page.$eval(select,e=>e.value),saved=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'{}').drawer,key);
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 오래된 글');assert.equal(await scope(),'project');
+  await chooseSelect(page,select,'private');
+  await until(async()=>(await saved())?.audience?.visibility==='private');
+  // Writing on keeps both as one.
+  await page.evaluate(key=>{const all=JSON.parse(localStorage.getItem(key));all.drawer.at-=29*24*60*60_000;localStorage.setItem(key,JSON.stringify(all));},key);
+  await page.reload({waitUntil:'domcontentloaded'});await d.text(page,'기존 답변');await page.waitForSelector(select);assert.equal(await scope(),'private');
+  await write(page,'@공유 고쳐 쓴 글',input);
+  await until(async()=>{const x=await saved();return x?.value==='@공유 고쳐 쓴 글'&&x.audience.visibility==='private'&&x.at>Date.now()-60_000;});
+  let held;
+  await page.setRequestInterception(true);
+  page.on('request',async r=>{
+    if(r.method()!=='POST'||!r.url().endsWith('/tasks'))return void r.continue();
+    const answer=await d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())});
+    held=()=>r.respond({status:answer.status,contentType:'application/json',body:answer.text});
+  });
+  const press=async()=>{held=undefined;await enabled(page,post);await page.click(post);await until(()=>held);};
+  const reopen=async()=>{
+    await page.click('.compose [aria-label="닫기"]');await page.waitForSelector(input,{hidden:true});
+    await page.evaluate(()=>document.activeElement?.blur());
+    await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});
+  };
+  // Written on in the same box.
+  await write(page,'@공유 첫 비밀',input);await press();
+  await write(page,'@공유 둘째 비밀',input);
+  held();await shows(page,'.compose','현재 작성 중인 내용은 보관했습니다');await enabled(page,post);
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 둘째 비밀');assert.equal(await scope(),'private');
+  // Closed and opened again meanwhile.
+  await press();await reopen();
+  await write(page,'@공유 셋째 비밀',input);await page.waitForSelector(select);
+  held();await enabled(page,post);
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');assert.equal(await scope(),'private');
+  // Opened again and left as it was sent: it is emptied there too, and the next text starts anew.
+  await press();await reopen();await page.waitForSelector(select);
+  assert.equal(await page.$eval(input,e=>e.value),'@공유 셋째 비밀');
+  held();
+  await page.waitForFunction(input=>document.querySelector(input).value==='',{polling:100},input);
+  await until(async()=>!await saved());
+  await write(page,'@공유 모두 볼 글',input);await page.waitForSelector(select);assert.equal(await scope(),'project');
+  await reopen();await page.waitForSelector(select);assert.equal(await scope(),'project');
+  for(const text of ['첫 비밀','둘째 비밀','셋째 비밀'])assert.equal(saying(d,text),1);
+  assert.deepEqual(d.farDb.prepare("SELECT visibility FROM thread_access a JOIN threads t ON t.id=a.thread WHERE t.title LIKE '%비밀'").all().map(r=>r.visibility),['private','private','private']);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('응답이 끝내 오지 않으면 전송 버튼을 돌려주고, 다시 보내도 한 번만 실행한다',{timeout:90_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));hello(d);
+  const page=await d.open(column(d)),sent=requests(page);
+  await page.evaluateOnNewDocument(()=>{const real=window.setTimeout;window.setTimeout=(fn,ms,...rest)=>real(fn,ms===100_000?1500:ms,...rest);});
+  await page.reload({waitUntil:'domcontentloaded'});
+  await openThread(page,'기존 답변');
+  await page.setRequestInterception(true);
+  let silent=true;
+  page.on('request',r=>{
+    if(!silent||r.method()!=='POST'||!/\/(messages|tasks)$/.test(r.url()))return void r.continue();
+    // It arrives, but nothing ever comes back.
+    void d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())});
+  });
+  await write(page,'답이 없는 글');await enabled(page,send);await page.click(send);
+  await page.waitForFunction(send=>document.querySelector(send).disabled,{polling:50},send);
+  await shows(page,note,'결과를 확인하지 못했습니다');await enabled(page,send);
+  assert.equal(await page.$eval(box,e=>e.value),'답이 없는 글');
+  await until(()=>saying(d,'답이 없는 글')===1);
+  silent=false;await page.click(send);
+  await page.waitForFunction(box=>document.querySelector(box).value==='',{polling:100},box);
+  assert.equal(saying(d,'답이 없는 글'),1);
+  assert.deepEqual([sent.length,new Set(sent.map(r=>r.operation)).size],[2,1],'시간이 지난 요청은 저절로 다시 보내지 않는다');
+  assert.deepEqual(d.errors,[]);
+});
+
 test('새 스레드의 첫 글이 거절된 뒤 권한을 바꿔 보내도 스레드는 하나만 생긴다',{timeout:90_000},async t=>{
   engine(t,`answer('새 답변');`);
   const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));

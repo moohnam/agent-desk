@@ -2,8 +2,11 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { EARLIER_ACCEPTED } from '../../shared/collaboration.ts';
 import { ApiError, workspaceOperationId, type SharedReceipt } from './api.ts';
 import { getDraft, setDraft, useDraftSync } from './drafts.ts';
+import { RequestTimeout, requestWithTimeout } from './requestTimeout.ts';
 import { isSending, useSending } from './sending.ts';
 
+/** Longer than the hub ever works on one request: it asks the server up to six times in turn, 15 seconds each. */
+const WAIT_MS = 100_000;
 const UNCONFIRMED = '전송 결과를 확인하지 못했습니다. 그대로 다시 보내면 한 번만 실행합니다';
 const CANCELLED = '이 요청은 실행되기 전에 취소됐습니다. 실행하려면 다시 보내세요';
 const SAME_ACCEPTED = '앞서 보낸 같은 글이 이미 접수돼 있습니다. 한 번 더 실행하려면 새 요청으로 보내세요.';
@@ -59,11 +62,11 @@ export function useSharedSend(key: string, refresh: () => void, taskId?: string)
   /** The user looked and wants another one: the next request is new. */
   const renew = () => { if (isSending(key)) return; forgetOperation(key); refuse(key); };
   /** `text`: what a new thread is made from. */
-  const send = (text: unknown, request: (id: string) => Promise<SharedReceipt>) => once(async () => {
+  const send = (text: unknown, request: (id: string, signal: AbortSignal) => Promise<SharedReceipt>) => once(async () => {
     refuse(key);
     const operation = beginOperation(key, JSON.stringify(text), taskId);
     try {
-      const receipt = await request(operation.id);
+      const receipt = await requestWithTimeout(signal => request(operation.id, signal), undefined, 'POST', WAIT_MS);
       if (typeof receipt.task_id !== 'string') throw new Error(UNCONFIRMED);
       if (receipt.state === 'cancelled') { forgetOperation(key); refuse(key, { text: CANCELLED }); return; }
       if (receipt.existing && operation.unsure) {
@@ -74,7 +77,7 @@ export function useSharedSend(key: string, refresh: () => void, taskId?: string)
       forgetOperation(key);
       return receipt;
     } catch (error) {
-      const message = error instanceof TypeError ? UNCONFIRMED : error instanceof Error ? error.message : String(error);
+      const message = error instanceof TypeError || error instanceof RequestTimeout ? UNCONFIRMED : error instanceof Error ? error.message : String(error);
       if (!(error instanceof ApiError && error.status >= 400 && error.status < 500)) { refuse(key, { text: message }); return; }
       const accepted = message === EARLIER_ACCEPTED, unsure = accepted || operation.unsure || error.retried;
       refuseOperation(key, unsure, taskId);

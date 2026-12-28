@@ -760,7 +760,7 @@ for (const pending of [false, true]) {
       const module = load('Compose.tsx', {
         react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react': {},
         '../../shared/compose.ts': compose, './api.ts': { api: { compose: () => response } }, './workspace.ts': { SharedPending },
-        './drafts.ts': { getDraft: (key:string) => key==='drawer'?draft:undefined, setDraft: (key: string, value: string, options: { empty: boolean }) => { if(key==='drawer')draft = options.empty ? undefined : value; }, useDraftSync() {} },
+        './drafts.ts': { getDraftAudience(){},getDraft: (key:string) => key==='drawer'?draft:undefined, setDraft: (key: string, value: string, options: { empty: boolean }) => { if(key==='drawer')draft = options.empty ? undefined : value; }, useDraftSync() {} },
         './files.ts': {}, './projects.ts': { rankProjects: () => [] }, './skills.ts': { useSkills: () => [] },
         './settings.ts': { useSettings: () => ({ claude: {}, codex: {}, agy: {} }) }, './Modal.tsx': {}, './queuedShortcut.ts': {},
       });
@@ -787,7 +787,7 @@ test('a new shared project draft keeps its execution target after closing and re
      react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
      './Workspaces.tsx':{useAllSources:()=>sources},
      './api.ts':{api:{compose:async(text:string,source:string)=>{sent.push({text,source});return{id:'new'};}}},'./workspace.ts':{},
-     './drafts.ts':{getDraft:(key:string)=>saved.get(key),setDraft:(key:string,value:string,opts:{empty:boolean})=>{if(opts.empty)saved.delete(key);else saved.set(key,value);},useDraftSync(){}},
+     './drafts.ts':{getDraftAudience(){},getDraft:(key:string)=>saved.get(key),setDraft:(key:string,value:string,opts:{empty:boolean})=>{if(opts.empty)saved.delete(key);else saved.set(key,value);},useDraftSync(){}},
      './files.ts':{},'./projects.ts':{rankProjects:()=>[]},'./skills.ts':{useSkills:()=>[]},'./settings.ts':{useSettings:()=>({claude:{},codex:{},agy:{}})},'./Modal.tsx':{},'./queuedShortcut.ts':{},
    });
    return {h,render:()=>h.render(()=>module.ComposeDrawer({projects:[],tasks:[],inputRef:{current:null},onClose(){},onSent(){}}))};
@@ -2093,7 +2093,7 @@ test('new-work drawer previews and submits fresh work while preserving explicit 
  const module=load('Compose.tsx',{
   react:h.react,'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{},'../../shared/compose.ts':compose,
   './api.ts':{api:{compose:async(...args:any[])=>{sent.push(args);return{id:'new'};}}},'./workspace.ts':{},
-  './drafts.ts':{getDraft:(key:string)=>key==='drawer'?draft:undefined,setDraft:(key:string,value:string)=>{if(key==='drawer')draft=value;},useDraftSync(){}},
+  './drafts.ts':{getDraftAudience(){},getDraft:(key:string)=>key==='drawer'?draft:undefined,setDraft:(key:string,value:string)=>{if(key==='drawer')draft=value;},useDraftSync(){}},
   './files.ts':{},'./projects.ts':{rankProjects:()=>[]},'./skills.ts':{useSkills:()=>[]},'./settings.ts':{useSettings:()=>settings},'./Modal.tsx':{},'./queuedShortcut.ts':{},
  },{},'\nexport {interpretNew};');
  const preview=(text:string)=>module.interpretNew(text,projects,tasks,[],settings,[]);

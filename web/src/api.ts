@@ -477,12 +477,12 @@ export const api = {
   forkContext: (taskId: string, text: string, operationId: string) => call<{ task_id: string }>('POST', `/tasks/${taskId}/context-fork`, { text }, undefined, undefined, operationId),
   interrupt: (taskId: string) => call('POST', `/tasks/${taskId}/interrupt`),
   /** Sends to a shared thread. The same `operationId` never makes a second request. */
-  sendShared: (taskId: string, input: SharedMessageInput & { shown_write: boolean }, operationId: string) =>
-    call<SharedReceipt>('POST', `/tasks/${taskId}/messages`, { ...input }, undefined, undefined, operationId),
-  startShared: (input: SharedThreadInput & { shown_write: boolean }, operationId: string) =>
-    call<SharedReceipt>('POST', '/tasks', { ...input }, undefined, undefined, operationId),
-  startSharedFolder: (source: string, input: SharedFolderInput & { shown_write: boolean }, operationId: string) =>
-    call<SharedReceipt>('POST', '/tasks', { ...input }, undefined, source, operationId),
+  sendShared: (taskId: string, input: SharedMessageInput & { shown_write: boolean }, operationId: string, signal?: AbortSignal) =>
+    call<SharedReceipt>('POST', `/tasks/${taskId}/messages`, { ...input }, signal, undefined, operationId),
+  startShared: (input: SharedThreadInput & { shown_write: boolean }, operationId: string, signal?: AbortSignal) =>
+    call<SharedReceipt>('POST', '/tasks', { ...input }, signal, undefined, operationId),
+  startSharedFolder: (source: string, input: SharedFolderInput & { shown_write: boolean }, operationId: string, signal?: AbortSignal) =>
+    call<SharedReceipt>('POST', '/tasks', { ...input }, signal, source, operationId),
   /** Stops exactly this request of a shared thread; naming its `author` lets an owner stop another's. */
   interruptShared: (taskId: string, seq: number, author?: string) =>
     call<{ ok: true; stopped: boolean }>('POST', `/tasks/${taskId}/interrupt`, { seq, author }),
