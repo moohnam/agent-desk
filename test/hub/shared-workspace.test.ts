@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, truncateSync, symlinkSync, existsSync, statSync, utimesSync, realpathSync } from 'node:fs';
+import type { Socket } from 'node:net';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -1186,6 +1187,78 @@ test('delivery drains requests accepted during an in-flight operation without th
  } finally {release();await links.close();store.database.close();f.close();}
 });
 
+
+test('a read that cannot reach its workspace answers 503 and logs one short line until it recovers',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-read-errors-')),store=new Store(':memory:'),links=new WorkspaceLinks(store);
+  const hub=new Hub(store,{skills:new SkillStore(join(dir,'skills')),runner:()=>({connected:false,id:null,engines:new Set(),has:()=>false,handle:()=>{throw Error('unexpected');}})});
+  let mode:'drop'|'files'|'cut'|'ok'|'invalid'|'hold'='drop';
+  const operations:string[]=[];
+  let held=0;
+  const far=createServer(async(req,res)=>{
+    if(req.url==='/v1/operation'){let raw='';for await(const part of req)raw+=part;operations.push(JSON.parse(raw).id);}
+    if(mode==='drop'||mode==='files'&&req.url!=='/v1/identity')return void(req.socket as Socket).resetAndDestroy();
+    if(mode==='hold')return void held++;
+    res.writeHead(200,{'content-type':'application/json',...(mode==='cut'&&{'content-length':'100'})});
+    if(mode==='cut'){res.write('{');return void setTimeout(()=>req.socket.destroy(),20);}
+    res.end(mode==='invalid'?'not json':'{"tasks":[],"capabilities":{"file_path":1,"file_preview":1}}');
+  });
+  const server=createHttpServer(hub,new Access(join(dir,'token'),4317),join(dir,'uploads'),{workspaces:links});
+  const logged:unknown[][]=[];
+  t.mock.method(console,'error',(...args:unknown[])=>{logged.push(args);});
+  try {
+    store.database.prepare('INSERT INTO workspace_link(id,name,url,workspace_id,token) VALUES(?,?,?,?,?)').run('far','private-name',await listen(far),'remote','secret-token');
+    const base=await listen(server)+'/api/workspaces/far';
+    const get=async(path:string)=>{const res=await fetch(base+path);return [res.status,(await res.json()).error];};
+    const lost=[503,'작업공간에 연결하지 못했습니다'];
+    assert.deepEqual(await get('/state'),lost);
+    assert.deepEqual(await get('/state'),lost);
+    assert.equal(logged.length,1,'a workspace that stays away is logged once');
+    assert.match(String(logged[0]),/^작업공간 연결 실패: far GET \/state [A-Z_]+$/);
+    assert.deepEqual(await get('/tasks/private-task/events?q=private-search'),lost);
+    assert.match(String(logged[1]),/^작업공간 연결 실패: far GET \/tasks\/:id\/events [A-Z_]+$/,'no IDs, search words, name or token');
+    await assert.rejects(links.documentPath('far','private-task','private.md'),{status:503});
+    await assert.rejects(links.previewFile('far','private-task','private.md',undefined,async()=>''),{status:503});
+    await assert.rejects(links.trustedCall('far','/v1/code-view',{}),{status:503});
+    await assert.rejects(links.trustedCall('far','/v1/broker/test',{}),TypeError,'other calls keep their own error handling');
+    assert.deepEqual(logged.slice(2).map(args=>String(args[0]).split(' ')[4]),['identity','code-view']);
+
+    logged.length=0;mode='files';
+    for(let n=0;n<2;n++){
+      await assert.rejects(links.documentPath('far','private-task','private.md'),{status:503});
+      await assert.rejects(links.previewFile('far','private-task','private.md',undefined,async()=>''),{status:503});
+    }
+    assert.deepEqual(logged.map(args=>String(args[0]).split(' ')[4]),['file-path','file'],'a good identity reply does not repeat the line');
+
+    logged.length=0;mode='ok';assert.equal((await get('/state'))[0],200);
+    mode='cut';assert.deepEqual(await get('/state'),lost,'a reply cut short is a lost connection too');
+    assert.equal(logged.length,1,'a new failure after a recovery is logged again');
+
+    logged.length=0;mode='ok';assert.equal((await get('/state'))[0],200);
+    mode='hold';
+    const controller=new AbortController(),canceled=links.read('far','/state',undefined,controller.signal);
+    await wait(()=>held===1);controller.abort();
+    await assert.rejects(canceled,{name:'AbortError'});
+    assert.equal(logged.length,0,'a canceled read is not a lost connection');
+    await assert.rejects(links.read('far','/state',50),{status:503});
+    assert.equal(String(logged[0]),'작업공간 연결 실패: far GET /state TIMEOUT');
+
+    logged.length=0;mode='invalid';
+    assert.equal((await get('/state'))[0],500);
+    assert.ok(logged[0][0] instanceof SyntaxError,'an unexpected error keeps its stack');
+
+    logged.length=0;mode='drop';
+    const id=randomUUID();
+    const send=()=>fetch(base+'/tasks/one/messages',{method:'POST',headers:{'content-type':'application/json','x-desk-operation-id':id},body:'{"text":"hi"}'});
+    const pending=await send();
+    assert.equal(pending.status,202);assert.equal((await pending.json()).shared_pending,true);
+    mode='ok';await links.flush('far');
+    assert.equal((await send()).status,200);
+    assert.ok(operations.length>=2&&operations.every(sent=>sent===id),'the change is sent again under the same ID');
+    assert.equal(logged.length,0);
+  } finally {
+    await links.close();await stop(server);await stop(far);hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});
+  }
+});
 
 test('code view reads on the owning shared runner through the authenticated gateway',async()=>{
  const f=fixture(),authority=f.runtime.workspace.server();const origin=await listen(authority);
