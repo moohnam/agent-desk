@@ -223,8 +223,36 @@ test('a turn that went on past the card stays running over a reconnect and an an
   assert.equal(f.status(), 'waiting');
   f.hub.resolveApproval('engine-approval', true);
   assert.equal(f.status(), 'running');
+  f.say({ type: 'approval_request', sessionId: f.asker.sessionId, approvalId: 'expiring', toolName: 'Bash', input: {} });
+  f.say({ type: 'approval_cancelled', sessionId: f.asker.sessionId, approvalId: 'expiring', reason: 'expired' });
+  assert.equal(f.status(), 'running');
+  const second = f.ask(f.peer, '둘째 문의');
+  assert.equal(f.status(), 'waiting');
+  f.hub.resolveApproval(second.approval_id!, true);
+  assert.equal(f.status(), 'running');
   f.hello(live(false));
   assert.equal(f.status(), 'waiting');
+});
+
+test('an engine approval named desk_request is answered to its engine, and goes with it', t => {
+  const f = fixture(t);
+  const ask = (approvalId: string) => f.say({ type: 'approval_request', sessionId: f.asker.sessionId, approvalId, toolName: 'desk_request', input: {} });
+  ask('named');
+  f.hub.resolveApproval('named', true);
+  assert.deepEqual(f.sent.filter(c => c.type === 'approval_result').map(c => [c.approvalId, c.allow]), [['named', true]]);
+  ask('left');
+  f.hello();
+  assert.equal(f.store.getApproval('left')?.status, 'lost');
+  assert.deepEqual(f.pending(), [f.card.approval_id], "the hub's own card stays");
+});
+
+test('an answer the engine is waiting for after a stop is not called left behind', async t => {
+  const f = fixture(t);
+  f.hub.interrupt(f.asker.id);
+  const answer = f.hub.requests.waitRequest(f.allowed.id, 5000);
+  f.reply(f.peer, f.allowed.id, '답');
+  assert.equal((await answer).answer, '답');
+  assert.doesNotMatch(JSON.stringify(f.store.listEvents(f.asker.id)), /자동으로 이어 가지 않았습니다/);
 });
 
 for (const cause of ['a stop', "another hub's turn"]) test(`a result that ${cause} keeps from going on says so`, async t => {

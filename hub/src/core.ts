@@ -162,8 +162,9 @@ export class DeskCore {
         const previous = this.store.assistantStreamEvent(sessionId, snapshot.streamId);
         if (previous) {
           const held = previous.payload as EventPayloads['assistant'];
-          // A stream the hub ended (finishStreams) still takes its whole text, should the runner deliver it later.
-          if (snapshot.revision <= (held.revision ?? 0) || held.streamComplete && !snapshot.streamComplete) return previous;
+          // A stream the hub ended (finishStreams) still takes what the runner delivers later, and stays ended.
+          if (snapshot.revision <= (held.revision ?? 0)) return previous;
+          if (held.streamComplete) payload = {...payload, streamComplete: true};
           this.store.updateAssistantEvent(previous.id, payload);
           const event = {...previous, payload};
           // Nothing else about the task changes until the reply is whole.
@@ -226,6 +227,8 @@ export class DeskCore {
     });
   }
 
+  /** Whether something waits on question or request `id` now (waitFor). */
+  awaited(id: string) { return !!this.waiters.get(id)?.size; }
   /** Wakes the waits on question or request `id` (waitFor) to look again. */
   wake(id: string) {
     for (const w of [...(this.waiters.get(id) ?? [])]) w();

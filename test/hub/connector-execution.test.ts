@@ -33,7 +33,8 @@ function fixture(scoped = false) {
   const task=hub.withConnectorContext(context(),()=>hub.compose(`@fixture:${dir} #codex 시작`));
   const start=sent[0] as Extract<HubToRunner,{type:'start'}>;
   if (start.connectorMcp) broker.markScopedTools(start.connectorMcp.token);
-  return {hub,store,broker,sent,say,context,task,start,
+  return {hub,store,broker,sent,context,task,start,
+    say:(message:RunnerToHub)=>{if(message.type==='closed')live.delete(message.sessionId);say(message);},
     close:()=>{hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});}};
 }
 
@@ -556,6 +557,28 @@ test('a card asked in a connector context outlives its session closing idle, sti
   } finally {f.close();}
 });
 
+test('a card whose connection is gone can be turned down by its hub or this one, or closed with its session',()=>{
+  for(const by of ['its hub','this hub','close','stop'] as const) {
+    const f=cardFixture('connector');
+    try {
+      f.hub.ownPeer='peer-own';
+      f.say({type:'closed',sessionId:f.start.sessionId,reason:'idle',busy:false});
+      const as=(peer:string,work:()=>void)=>f.hub.withInputPeer('peer-'+peer,work);
+      assert.throws(()=>f.answer('A',true,'new'),/응답 계정/);
+      assert.throws(()=>f.answer('own',true),/응답 계정/);
+      for(const refused of [()=>f.answer('B',false),()=>as('B',()=>f.hub.closeSession(f.task.id)),()=>as('B',()=>f.hub.interrupt(f.task.id))])
+        assert.throws(refused,/응답 계정/);
+      assert.equal(f.store.getRequest(f.request.id)?.status,'approval');
+      if(by==='its hub')f.answer('A',false,'new');
+      else if(by==='this hub')f.answer('own',false);
+      else as('own',()=>by==='close'?f.hub.closeSession(f.task.id):f.hub.interrupt(f.task.id));
+      assert.equal(f.store.getRequest(f.request.id)?.status,by.endsWith('hub')?'denied':'failed');
+      assert.equal(f.store.pendingApprovals().length,0);
+      assert.equal(f.store.getTask(f.task.id)?.status,'done');
+    } finally {f.close();}
+  }
+});
+
 for(const allow of [true,false]) test(`${allow?'allowing':'denying'} a card after another account's turn answers for the account that asked`,()=>{
   const f=cardFixture('connector');
   try {
@@ -564,7 +587,7 @@ for(const allow of [true,false]) test(`${allow?'allowing':'denying'} a card afte
     assert.equal(f.broker.stored(f.start.sessionId)?.requestId,'second');
     assert.throws(()=>f.answer('B',allow),/응답 계정/);
     assert.throws(()=>f.answer(undefined,allow),/응답 계정/);
-    assert.throws(()=>f.answer('A',allow,'another-connection'),/응답 계정/);
+    if(allow)assert.throws(()=>f.answer('A',allow,'another-connection'),/응답 계정/);
     assert.equal(f.store.getRequest(f.request.id)?.status,'approval');
     const before=f.sent.length;
     f.answer('A',allow);

@@ -151,13 +151,16 @@ export class ConnectorBroker {
   }
   /**
    * The answer to a card for sending a desk_request. It comes from the account the card was asked under, whatever
-   * input the session has taken since: sending never uses the session's connector grant.
+   * input the session has taken since: sending never uses the session's connector grant. Turning it down sends
+   * nothing, so that hub may do it without its connection, and so may `own`, the user of this hub.
    */
-  assertCardReply(approvalId: string, sessionId: string, peerId?: string, context?: ConnectorRequestContext | null, identity?: ConnectorIdentity): void {
+  assertCardReply(approvalId: string, sessionId: string, peerId?: string, context?: ConnectorRequestContext | null, identity?: ConnectorIdentity, denies?: { own?: string }): void {
     const binding = this.binding(approvalId);
     // Cards from before the upgrade may not say which account asked.
     if (!binding) return this.assertApprovalReply(approvalId, sessionId, peerId, context, identity);
     if (binding.session_id === sessionId && !binding.policy) return;
+    if (denies && binding.session_id === sessionId && peerId && (!context || context.sourcePeerId === peerId)
+      && (peerId === binding.peer_id || peerId === denies.own)) return this.peer(peerId);
     if (binding.session_id !== sessionId || !peerId || peerId !== binding.peer_id
       || (context && (context.sourcePeerId !== peerId || policy(this.checked(context)) !== binding.policy)))
       throw new HttpError(409, '문의 전송 승인을 요청한 외부 연결 계정과 응답 계정이 다릅니다. 원래 허브에서 응답하세요');

@@ -17,6 +17,8 @@ export interface Delivery {
   dispatch(sessionId: string, body: string, skills: string[], steer?: boolean, inputEventId?: number): void;
   /** Sends the session's oldest waiting message if it has no turn running. */
   drain(sessionId: string): void;
+  /** Other cards are left: the turn may go on past them. */
+  settle?: (sessionId: string) => void;
   scheduleResume(sessionId:string): void;
   ready(sessionId: string): boolean;
   connected(sessionId: string): boolean;
@@ -671,7 +673,7 @@ export class AgentRequests {
         text: `에이전트 문의 결과 · ${r.text}\n\n${answer}`, request_result: r.id,
       });
       if (changed) this.delivery.scheduleResume(r.from_session_id);
-      else if (!explained && this.resumeState(r.id) === 'cancelled') this.notContinued(r);
+      else if (!explained && this.resumeState(r.id) === 'cancelled' && !this.core.awaited(r.id)) this.notContinued(r);
     });
     this.dropCard(r);
     this.core.wake(r.id);
@@ -769,7 +771,7 @@ export class AgentRequests {
       if (r && !this.core.busy.has(approval.session_id)) this.core.setStatus(approval.task_id,approval.session_id,'done');
       else this.core.transition(approval.task_id, approval.session_id, 'approvals_cleared');
       this.delivery.drain(approval.session_id);
-    }
+    } else this.delivery.settle?.(approval.session_id);
   }
 
   /** Resolves with the request once it is settled, or as it is after `timeoutMs`. */

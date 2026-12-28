@@ -12,8 +12,15 @@ type Task = Pick<TaskView, 'status' | 'pending_ask' | 'pending_asks' | 'last_eve
 const busy = (status: string) => status === 'running' || status === 'waiting';
 
 /**
+ * Which cards their task has already waited on. One the state brings just before its task's own change is new:
+ * the task is not back at it. Those there at the first look count as old.
+ */
+export function waitedCards(cards: Iterable<{ id: string; task_id: string }>, status: (taskId: string) => string | undefined, before?: Set<string>) {
+  return new Set([...cards].filter(card => !before || before.has(card.id) || status(card.task_id) === 'waiting').map(card => card.id));
+}
+/**
  * Keep unanswered questions across turns, but only this turn's questions suppress its completion.
- * `oldCards`: all the task waits on is cards for sending a desk_request that were there before.
+ * `oldCards`: all the task waits on is cards for sending a desk_request it waited on before (`waitedCards`).
  */
 export function taskNotificationTransition(task: Task, before?: TaskNotificationSnapshot, latestInput = 0, oldCards = false) {
   const pending = task.pending_asks ?? (task.pending_ask ? [task.pending_ask] : []);

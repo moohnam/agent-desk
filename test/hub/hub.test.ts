@@ -771,8 +771,14 @@ test('a waiting session that did not close idle is still reported lost', () => {
 test('a session that closed idle while the hub was away ends as usual once its report arrives', () => {
   const t = started();
   t.hub.sendMessage(t.taskId, '#later 이어서 할 일');
-  t.runner.hello([], undefined, [t.sessionId]);
-  const starts = () => t.runner.sent.filter((c) => c.type === 'start').length;
+  const target = started(t, '묻는 대상');
+  t.runner.hello([], undefined, [t.sessionId, target.sessionId]);
+  const starts = () => t.runner.sent.filter((c) => c.type === 'start' && c.sessionId === t.sessionId).length;
+  t.hub.sendMessage(t.taskId, '바로 보낸 글 #now');
+  const asker = started(t, '묻는 작업');
+  const request = t.hub.requests.request({ to: target.taskId, text: '질문', fromTaskId: asker.taskId });
+  t.hub.resolveApproval(request.approval_id!, true);
+  assert.equal(t.hub.store.getRequest(request.id)?.status, 'queued', 'nor is a question handed to it');
   assert.equal(starts(), 1, 'nothing starts before the old session is reported closed');
   t.runner.say({ type: 'event', sessionId: t.sessionId, event: { kind: 'assistant', text: '마지막 글' } });
   t.runner.say({ type: 'busy', sessionId: t.sessionId, busy: false });
@@ -2229,7 +2235,6 @@ test('assistant snapshots update one durable event and ignore duplicate or older
   runner.say({type:'event', sessionId, event:{kind:'assistant', streamId, revision:3, text:'작업을 마쳤습니다', streamComplete:true}});
   snapshot(2, '오래된 응답');
   snapshot(3, '중복 응답');
-  snapshot(4, '완료 뒤에 도착한 응답');
   const list = hub.store.listEvents(taskId).filter(e => e.kind === 'assistant');
   assert.equal(list.length, 1);
   assert.deepEqual(list[0], {...first, payload:{kind:'assistant', streamId, revision:3, text:'작업을 마쳤습니다', streamComplete:true}});
@@ -2261,6 +2266,12 @@ test('a reply still being written ends with its session, and a later whole text 
     assert.deepEqual(reply()[1], {kind:'assistant', streamId: next, revision:1, text:'처음 온 조각', streamComplete:true});
     say(3, '쓰다 만 글의 전체', {streamComplete:true});
     assert.deepEqual(reply()[0], {kind:'assistant', streamId, revision:3, text:'쓰다 만 글의 전체', streamComplete:true});
+    if (end === 'lost') {
+      t.hub.sendMessage(t.taskId, '이어서');
+      t.runner.say({ type: 'busy', sessionId: t.sessionId, busy: true });
+      say(4, '이어 보낸 뒤에 온 글');
+      assert.deepEqual(reply()[0], {kind:'assistant', streamId, revision:4, text:'이어 보낸 뒤에 온 글', streamComplete:true});
+    }
     t.hub.dispose(); t.hub.store.database.close();
   }
 });
