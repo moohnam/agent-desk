@@ -10,10 +10,13 @@ test('a save whose answer was lost is told from one that was not made or was cha
  for(const latest of [[rule],[],[{...mine,target:'git diff'}]])assert.equal(savedAlready([rule],[mine],latest),false);
  // Only what I changed counts.
  assert.equal(savedAlready([rule,theirs],[rule],[]),true);
+ // Nothing changed tells nothing, and only a rule it added tells that a request was allowed with it.
+ assert.equal(savedAlready([rule],[rule],[rule]),false);
+ assert.equal(savedAlready([rule],[mine],[mine],true),false);assert.equal(savedAlready([rule],[rule,theirs],[rule,theirs],true),true);
  const tool:PermissionRule={id:'t',scope:'hub',scopeId:'hub',engines:'*',runnerId:'runner',kind:'tool',target:'x',connection:'c',match:'exact',inputDigest:'old'};
  const {inputDigest,...rest}=tool,entered={...rest,input:{q:1}};
- assert.equal(savedAlready([tool],[entered],[{...tool,inputDigest:'new'}]),true);
- assert.equal(savedAlready([tool],[entered],[tool]),false);
+ assert.equal(savedAlready([tool],[entered],[{...tool,inputDigest:'new'}]),false,'may be of another screen');
+ assert.equal(savedAlready([],[entered],[tool]),true,'only my save has its ID');
 });
 test('permission conflict preserves unrelated changes and explicitly chooses same-rule edits/deletions',()=>{
  const theirs={...rule,target:'git diff'},mine={...rule,target:'git log'},added={...rule,id:'two'};

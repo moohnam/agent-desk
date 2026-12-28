@@ -112,6 +112,10 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
     const note = detailed && item.kind === 'approval' ? commandNote(item.approval.input, ROOM) : undefined;
     const unseen = item.kind === 'approval' && !question && origin === 'own' && !isSendCard(item.approval)
       ? unseenInput(item.approval.tool_name, item.approval.input, note, ROOM) : undefined;
+    // One line of a later request can be cut anywhere, so all of it can always be read before it is allowed.
+    const input = item.kind === 'approval' && !question && origin === 'own' ? item.approval.input : undefined;
+    const viewable = !!unseen || !detailed && !!input && Object.keys(input).length > 0;
+    const message = item.kind === 'approval' && isSendCard(item.approval) && <div className="request-message">{item.approval.input?.request_pair ? <RequestDirection taskId={item.task_id} pair={item.approval.input.request_pair}/> : <span className="qtag">{String(item.approval.input?.to ?? '')}에게</span>}<RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>;
     const opened = viewed === item.id, view = () => setViewed(opened ? undefined : item.id);
     return (
       <div key={item.id} ref={detailed ? firstRow : undefined} data-queue-index={i} tabIndex={detailed ? 0 : undefined}
@@ -132,8 +136,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
         {detailed && <>
           {item.kind === 'workspace' ? <span className="tool">{item.request.name} · {item.request.ownerName}</span>
             : item.kind === 'approval' && isAsk(item.approval.tool_name) ? <span className="tool" title={askSummary(item.approval.input)}>{askSummary(item.approval.input)}</span>
-            : item.kind === 'approval' ? unknown ? <span className="tool">{UNKNOWN_ORIGIN}</span> : shared ? <SharedChange input={item.approval.input as SharedApprovalInput}/> : isSendCard(item.approval)
-              ? <div className="request-message">{item.approval.input?.request_pair ? <RequestDirection taskId={item.task_id} pair={item.approval.input.request_pair}/> : <span className="qtag">{String(item.approval.input?.to ?? '')}에게</span>}<RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
+            : item.kind === 'approval' ? unknown ? <span className="tool">{UNKNOWN_ORIGIN}</span> : shared ? <SharedChange input={item.approval.input as SharedApprovalInput}/> : message ? message
               : <><span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
                 {note && <span className="tool-note muted small">{note}</span>}</>
             : <span className="tool" title={item.kind === 'ask' ? item.text : item.question.text}>{(item.kind === 'ask' ? item.text : item.question.text).split('\n')[0]}</span>}
@@ -149,7 +152,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
               {decisionPending && <span role="status" className="muted small">{decision === 'sending' ? '전송 중…' : '처리 결과 대기 중…'}</span>}
               {decision === 'failed' && <span role="status" className="error small">전송 실패 · 다시 시도하세요</span>}
               {origin === 'own' && <PermissionApproval approval={item.approval} task={task} disabled={decisionPending} tabIndex={detailed ? undefined : -1} onAllow={() => onAllow(item.approval)}/>}
-              {unseen && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} aria-expanded={opened} title={`${unseen}. 전체 입력을 여기서 펼칩니다`} onClick={view}>{opened ? '입력 접기' : detailed ? `${unseen} 보기` : '입력 보기'}</button>}
+              {viewable && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} aria-expanded={opened} title={`${unseen ? unseen + '. ' : ''}전체 입력을 여기서 펼칩니다`} onClick={view}>{opened ? '입력 접기' : detailed ? `${unseen} 보기` : '입력 보기'}</button>}
               {!detailed && shared ? <button aria-describedby={summaryId} tabIndex={-1} aria-expanded={opened} title="공유 변경은 첫 요청이 되면 승인할 수 있습니다" onClick={view}>{opened ? '내용 접기' : '내용 보기'}</button>
               : <button disabled={decisionPending || unknown} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="yes" title={detailed ? '승인 (y)' : '승인'} onClick={() => onAllow(item.approval)}>{permissionAllowLabel(item.approval, '승인')}</button>}
               <button disabled={decisionPending || unknown} aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="no" title={detailed ? '거절 (n)' : '거절'} onClick={() => onDeny(item.approval)}>거절</button>
@@ -157,7 +160,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
           {item.kind !== 'workspace' && <button aria-describedby={!detailed ? summaryId : undefined} tabIndex={detailed ? undefined : -1} className="icon-btn" title={detailed ? '스레드 (Enter)' : '스레드'} onClick={() => onOpen(item)} aria-label="스레드 열기"><ArrowUpRight /></button>}
         </span>
         {!detailed && opened && item.kind === 'approval' && shared && <SharedChange input={item.approval.input as SharedApprovalInput}/>}
-        {unseen && opened && item.kind === 'approval' && <div className="shared-change"><pre className="mono" tabIndex={detailed ? 0 : undefined} aria-label="도구 입력 전체">{JSON.stringify(item.approval.input, null, 2)}</pre></div>}
+        {viewable && opened && item.kind === 'approval' && (message || <div className="shared-change"><pre className="mono" tabIndex={detailed ? 0 : undefined} aria-label="도구 입력 전체">{JSON.stringify(item.approval.input, null, 2)}</pre></div>)}
       </div>
     );
   };

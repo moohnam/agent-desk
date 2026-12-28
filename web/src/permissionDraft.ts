@@ -1,18 +1,19 @@
 import {canonicalInput,type PermissionRule} from '../../shared/permissions.ts';
 /**
- * Whether the latest rules hold every change of a save whose answer never came. The hub keeps a digest in place
- * of an input, so one that was just entered only shows as another digest than before.
+ * Whether the latest rules show for certain that a save whose answer never came was made. `approving`: it was also to
+ * allow a request, which only a rule added by it can tell. The hub keeps a digest in place of an input, so an input
+ * entered into a rule that was there before may be anybody's.
  */
-export function savedAlready(base:PermissionRule[],local:PermissionRule[],latest:PermissionRule[]) {
- const text=(rule:PermissionRule)=>canonicalInput(JSON.parse(JSON.stringify(rule)));
+export function savedAlready(base:PermissionRule[],local:PermissionRule[],latest:PermissionRule[],approving=false) {
+ const text=(rule?:PermissionRule)=>rule&&canonicalInput(JSON.parse(JSON.stringify(rule)));
  const find=(rules:PermissionRule[],id:string)=>rules.find(r=>r.id===id);
- return [...new Set([...base,...local].map(r=>r.id))].every(id=>{
+ const changed=[...new Set([...base,...local].map(r=>r.id))].filter(id=>text(find(base,id))!==text(find(local,id)));
+ return changed.some(id=>!approving||!find(base,id))&&changed.every(id=>{
   const before=find(base,id),mine=find(local,id),now=find(latest,id);
-  if(before&&mine&&text(before)===text(mine))return true;
   if(!mine||!now)return !mine&&!now;
   if(!Object.hasOwn(mine,'input'))return text(mine)===text(now);
   const {input,...rest}=mine,{inputDigest,...kept}=now;
-  return text(rest)===text(kept)&&inputDigest!==before?.inputDigest;
+  return !before&&text(rest)===text(kept);
  });
 }
 /** Rebase only the user's edits. Never overwrite unrelated changes from another screen. */

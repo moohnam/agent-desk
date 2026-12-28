@@ -188,6 +188,21 @@ export interface DeckKeyContext {
   widthOf: (id: string) => number;
 }
 
+/**
+ * The control reached with Tab, until another key or the mouse is used: whatever moves the selection of the deck
+ * leaves the focus where it was, and Enter then means what is selected. (`:focus-visible` holds on after such a key.)
+ */
+let tabbed: EventTarget | null = null, lastKey = '';
+if (typeof document !== 'undefined') {
+  addEventListener('keydown', ev => {
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
+    lastKey = ev.key;
+    if (!['Tab', 'Enter', ' '].includes(ev.key)) tabbed = null;
+  }, true);
+  addEventListener('pointerdown', () => { lastKey = ''; tabbed = null; }, true);
+  addEventListener('focusin', ev => { tabbed = lastKey === 'Tab' ? ev.target : null; }, true);
+}
+
 /** Handles a key pressed anywhere in the app; ignored while typing or while a dialog or menu is open. */
 export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
     if (ev.key !== 'Shift' && (latinKey(ev) !== 'D' || !ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey))
@@ -252,9 +267,9 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       return;
     }
     if (ev.repeat && ['y', 'n', 's', 'Enter', 'D'].includes(key)) { ev.preventDefault(); return; }
-    // A control reached with the keyboard is pressed by them; one that was only clicked leaves them to the deck.
+    // They press the control just reached with Tab; any other focus leaves them to the deck.
     if ((ev.key === 'Enter' || ev.key === ' ') && !help && !queueActive && ev.target instanceof Element
-      && ev.target.closest('button, a[href], summary')?.matches(':focus-visible')) return;
+      && ev.target === tabbed && ev.target.matches('button, a[href], summary')) return;
     const e = { key, preventDefault: () => ev.preventDefault() };
     if (help && !mine) { if (e.key === '?' || e.key === 'q') setHelp(false); return; }
 

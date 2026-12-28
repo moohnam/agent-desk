@@ -251,7 +251,7 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .queue-row.compact .where b { flex: 0 1 auto; max-width: 42%; }
 .queue-row.compact .queue-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .queue-row.compact .acts { grid-column: 3; grid-row: 1; gap: 3px; }
-.queue-row.compact > .shared-change { grid-column: 1 / -1; }
+.queue-row.compact > .shared-change, .queue-row.compact > .request-message { grid-column: 1 / -1; }
 .queue-row.compact .acts button { padding: 3px 5px; white-space: nowrap; }
 .queue-row.compact .acts .icon-btn { padding: 3px; }
 .queue-hint { flex: none; margin: 0; padding: 8px 12px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
