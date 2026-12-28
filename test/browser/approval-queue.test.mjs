@@ -95,6 +95,8 @@ test('response queue always sends shortcuts to its global first request and keep
         if (workspace) await page.setExtraHTTPHeaders({'x-desk-workspace':'1'});
         await page.goto(`http://127.0.0.1:${server.address().port}`);
         await page.waitForSelector('.queue-row');
+        // The feed is a separate request and can arrive after the queue; k has nothing to select until then.
+        await page.waitForSelector('.column.focused .post');
         await page.keyboard.press('k');
         await page.waitForFunction(() => Number(document.querySelector('.post.selected')?.getAttribute('data-post')) >= 217);
         await exercise(page);
