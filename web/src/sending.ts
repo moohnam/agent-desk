@@ -21,3 +21,25 @@ export function useSending(key: string) {
   const busy = useSyncExternalStore(subscribe, () => active.has(key), () => false);
   return { busy, send: useCallback(<T,>(work: () => Promise<T>) => sendOnce(key, work), [key]) };
 }
+
+/** Texts sent without an answer for so long that their box was freed: they may have arrived. */
+const unanswered = new Map<string, Promise<unknown>>();
+
+/**
+ * Like `sendOnce`, but the key is free again after `ms` without an answer. The request is not stopped:
+ * `work`, which must not fail, still does what is left when the answer comes. `late` is told of the wait.
+ */
+export const sendWithin = (key: string, ms: number, work: () => Promise<void>, late: (done: Promise<void>) => void) => sendOnce(key, async () => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  unanswered.delete(key);
+  const done = work();
+  const waited = await Promise.race([done, new Promise<true>(resolve => { timer = setTimeout(() => resolve(true), ms); })]);
+  clearTimeout(timer);
+  if (waited) late(done);
+});
+/** Until `done`, every box with the key can say that its text may have been sent already. */
+export function markUnanswered(key: string, done: Promise<void>) {
+  unanswered.set(key, done); tell();
+  void done.then(() => { if (unanswered.get(key) === done) { unanswered.delete(key); tell(); } });
+}
+export const useUnanswered = (key: string) => useSyncExternalStore(subscribe, () => unanswered.has(key), () => false);
