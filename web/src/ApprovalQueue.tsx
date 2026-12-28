@@ -3,10 +3,10 @@ import type { SharedApprovalInput } from '../../shared/collaboration.ts';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
 import { ArrowUpRight, ChevronDown, KeyRound, MessageCircleQuestion } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { ENGINE_SHORT, REQUEST_TOOL, engineOf } from '../../shared/compose.ts';
+import { ENGINE_SHORT, engineOf } from '../../shared/compose.ts';
 import { askSummary, isAsk } from './AskCard.tsx';
 import { commandNote, relTime, toolSummary, unseenInput } from './format.ts';
-import {RequestDirection} from './RequestGrants.tsx';
+import {isSendCard,RequestDirection} from './RequestGrants.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
 import { SharedChange } from './SharedChange.tsx';
 import { visibleText } from './sharedChangeText.ts';
@@ -106,11 +106,11 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
     const location = locationLabel(item);
     const summary = item.kind === 'workspace' ? `${item.request.name} · ${item.request.ownerName}`
       : item.kind === 'approval' ? isAsk(item.approval.tool_name) ? askSummary(item.approval.input)
-        : unknown ? UNKNOWN_ORIGIN : `${item.approval.tool_name} ${item.approval.tool_name === REQUEST_TOOL ? `${String(item.approval.input?.to ?? '')}에게 · ` : ''}${shared ? visibleText(toolSummary(item.approval.tool_name, item.approval.input)) : toolSummary(item.approval.tool_name, item.approval.input)}`.trim()
+        : unknown ? UNKNOWN_ORIGIN : `${item.approval.tool_name} ${isSendCard(item.approval) ? `${String(item.approval.input?.to ?? '')}에게 · ` : ''}${shared ? visibleText(toolSummary(item.approval.tool_name, item.approval.input)) : toolSummary(item.approval.tool_name, item.approval.input)}`.trim()
       : item.kind === 'ask' ? item.text : item.question.text;
     const summaryId = `${panelId}-summary-${i}`;
     const note = detailed && item.kind === 'approval' ? commandNote(item.approval.input, ROOM) : undefined;
-    const unseen = item.kind === 'approval' && !question && origin === 'own' && item.approval.tool_name !== REQUEST_TOOL
+    const unseen = item.kind === 'approval' && !question && origin === 'own' && !isSendCard(item.approval)
       ? unseenInput(item.approval.tool_name, item.approval.input, note, ROOM) : undefined;
     const opened = viewed === item.id, view = () => setViewed(opened ? undefined : item.id);
     return (
@@ -132,7 +132,7 @@ export function ApprovalQueue({ items, visibleCount, tasks, queueActive, locatio
         {detailed && <>
           {item.kind === 'workspace' ? <span className="tool">{item.request.name} · {item.request.ownerName}</span>
             : item.kind === 'approval' && isAsk(item.approval.tool_name) ? <span className="tool" title={askSummary(item.approval.input)}>{askSummary(item.approval.input)}</span>
-            : item.kind === 'approval' ? unknown ? <span className="tool">{UNKNOWN_ORIGIN}</span> : shared ? <SharedChange input={item.approval.input as SharedApprovalInput}/> : item.approval.tool_name === REQUEST_TOOL
+            : item.kind === 'approval' ? unknown ? <span className="tool">{UNKNOWN_ORIGIN}</span> : shared ? <SharedChange input={item.approval.input as SharedApprovalInput}/> : isSendCard(item.approval)
               ? <div className="request-message">{item.approval.input?.request_pair ? <RequestDirection taskId={item.task_id} pair={item.approval.input.request_pair}/> : <span className="qtag">{String(item.approval.input?.to ?? '')}에게</span>}<RequestMessage text={String(item.approval.input?.description ?? '')} taskId={item.task_id} onError={onError} /></div>
               : <><span className="tool"><b>{item.approval.tool_name}</b> <span className="mono">{toolSummary(item.approval.tool_name, item.approval.input)}</span></span>
                 {note && <span className="tool-note muted small">{note}</span>}</>

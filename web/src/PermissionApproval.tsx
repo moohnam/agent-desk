@@ -7,15 +7,15 @@ import type {McpConnectionReview,McpRegistration} from '../../shared/mcp-consent
 import type {PermissionProof} from '../../shared/permissions.ts';
 import type {ApprovalPayload} from '../../shared/events.ts';
 import {MCP_SOURCE_LABEL,connectionEngine} from './mcpConnections.ts';
-import { ENGINE_LABEL, REQUEST_TOOL, type PermissionMode } from '../../shared/compose.ts';
-import {RequestGrantButton} from './RequestGrants.tsx';
+import { ENGINE_LABEL, type PermissionMode } from '../../shared/compose.ts';
+import {isSendCard,RequestGrantButton} from './RequestGrants.tsx';
 import { isAsk } from './AskCard.tsx';
 import { openPermissionPanel } from './PermissionPanel.tsx';
 import type { Approval, TaskView } from './types.ts';
 
 /** Questions and information entry keep their existing response flow. */
 export function isPermissionApproval(approval: Approval) {
-  return !isAsk(approval.tool_name) && approval.tool_name !== REQUEST_TOOL && approval.permission?.reasonCode !== 'user_input';
+  return !isAsk(approval.tool_name) && !isSendCard(approval) && approval.permission?.reasonCode !== 'user_input';
 }
 export function permissionUnavailableReason(approval: Approval, task?: TaskView) {
   if (!task) return '스레드 정보를 확인할 수 없어 Whitelist에 추가할 수 없습니다.';
@@ -25,7 +25,7 @@ export function permissionUnavailableReason(approval: Approval, task?: TaskView)
   return undefined;
 }
 export function permissionAllowLabel(approval?: Approval, fallback = '허가') {
-  if(approval?.tool_name===REQUEST_TOOL)return '이번 문의만 승인';
+  if(isSendCard(approval))return '이번 문의만 승인';
   return approval?.permission?.lifetime === 'turn' ? '이번 턴에 허가' : fallback;
 }
 /** Shared affordance: unavailable requests stay visible with an explicit explanation. */
@@ -34,7 +34,7 @@ export function PermissionApproval({ approval, task, disabled, tabIndex, onAllow
 }) {
   const id = useId();
   const [connectionOpen,setConnectionOpen]=useState(false);
-  if (approval.tool_name === REQUEST_TOOL) return <RequestGrantButton approval={approval} disabled={disabled} tabIndex={tabIndex}/>;
+  if (isSendCard(approval)) return <RequestGrantButton approval={approval} disabled={disabled} tabIndex={tabIndex}/>;
   if (!isPermissionApproval(approval)) return approval.permission?.reasonCode === 'user_input' ? <span className="small muted">{approval.permission.reason ?? '사용자 입력 요청은 Whitelist 대상이 아닙니다.'}</span> : null;
   const reason = permissionUnavailableReason(approval, task);
   const turn = approval.permission?.lifetime === 'turn';

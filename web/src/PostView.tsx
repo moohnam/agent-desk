@@ -4,7 +4,7 @@ import { MessageLinkMenu } from './MessageLinkMenu.tsx';
 import { createPortal } from 'react-dom';
 import { imeKey } from './keys.ts';
 import { useAnswerWriter, answerOperation } from './answerComposer.tsx';
-import {RequestDirection} from './RequestGrants.tsx';
+import {isSendCard, RequestDirection} from './RequestGrants.tsx';
 import { RequestMessage } from './RequestMessage.tsx';
 import { openLink } from './documentLinks.ts';
 import { Bookmark, ChevronRight, Paperclip, PenLine, Trash2 } from 'lucide-react';
@@ -296,7 +296,7 @@ function ApprovalCard({ task, post, approval, unsettled, expanded, onAllow, onDe
   const unseen = unseenInput(p.toolName, p.input, commandNote(p.input));
   return (
     <div className={`approve-card${outcome ? ' resolved' : ''}`}>
-      {p.toolName === REQUEST_TOOL ? (<>
+      {p.toolName === REQUEST_TOOL && (!approval || isSendCard(approval)) ? (<>
         <div className="what" title={p.input?.request_pair?undefined:p.input?.title}>{!p.input?.request_pair && `${p.input?.to}에게 `} {outcome ? '보낼 질문' : '질문을 보내려 합니다'}</div>
         <RequestDirection taskId={approval?.task_id} pair={approval?.input?.request_pair ?? p.input?.request_pair}/>
         <RequestMessage text={String(p.input?.description ?? '')} taskId={post.taskId} onError={onError} />

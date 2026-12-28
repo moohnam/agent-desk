@@ -1,11 +1,15 @@
 import {createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore} from 'react';
 import type {AgentRequestEndpoint, AgentRequestGrant} from '../../shared/api.ts';
+import {REQUEST_TOOL} from '../../shared/compose.ts';
 import {api} from './api.ts';
 import {Modal} from './Modal.tsx';
 import {RequestMessage} from './RequestMessage.tsx';
 import {Select} from './Select.tsx';
 import {getPeers, scopeId, splitId, subscribeSources} from './federation.ts';
 import type {Approval,TaskView} from './types.ts';
+
+/** The hub's own card for sending a question to another agent. An engine names its tools itself, but its requests carry what it told of the permission. */
+export const isSendCard=(approval?:Pick<Approval,'tool_name'|'permission'>)=>approval?.tool_name===REQUEST_TOOL&&!approval.permission;
 
 export const RequestGrantOpener = createContext<((id:string)=>void) | undefined>(undefined);
 

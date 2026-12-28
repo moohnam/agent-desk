@@ -102,6 +102,43 @@ test('what the summary of an own approval leaves out is told and opens in place,
   await settled(ALLOWED);
 });
 
+test('a tool an engine calls desk_request is shown as the tool it is, unlike the hub\'s own card',{timeout:30000},async t=>{
+  const input={to:'@팀#1',description:'안녕하세요',request_pair:{from:{title:'가',label:'가#1'},to:{title:'나',label:'나#1'}},danger:true};
+  const own=[{...approval('ap1','t2','desk_request',input),permission:{version:1,engine:'agy',method:'agy.desk_request',kind:'tool',lifetime:'once',supported:false,reason:'확인 필요'}},approval('ap2','t2','desk_request',input,2)];
+  const {page,text,settled}=await open(t,{own});
+  assert.match(await text('.queue-row.detail'),/desk_request 안녕하세요.*요약에 없는 입력 3개 보기.*승인 거절/);
+  assert.equal(await page.$('.queue-row.detail .request-message, [data-post] .request-preview'),null);
+  assert.match(await text('.queue-row.compact'),/이번 문의만 승인/);
+  await settled([]);
+});
+
+test('the same notice again has its full time',{timeout:30000},async t=>{
+  const {page,settled}=await open(t,{own:[approval('ap1','t2',TOOL,{title:'회의록'})]});
+  await page.evaluate(()=>{const {setTimeout:set,clearTimeout:clear}=window;window.notices=[];
+    window.setTimeout=(f,ms,...rest)=>ms===2500?-window.notices.push(f):set(f,ms,...rest);
+    window.clearTimeout=id=>id<0?void(window.notices[-id-1]=undefined):clear(id);});
+  await page.keyboard.press('X');await page.waitForSelector('.toast');
+  await page.keyboard.press('X');await page.waitForFunction(()=>window.notices.length===2);
+  assert.deepEqual(await page.evaluate(()=>window.notices.map(f=>!!f)),[false,true],'the first time no longer ends it');
+  await page.evaluate(()=>window.notices[1]());await page.waitForSelector('.toast',{hidden:true});
+  await settled([]);
+});
+
+test('Enter and Space press the button reached with the keyboard, and stay the deck\'s after a click',{timeout:30000},async t=>{
+  const {page,settled}=await open(t,{own:[approval('ap1','t2',TOOL,{title:'회의록'})]});
+  await page.click('[data-post] .ph');await page.waitForSelector('.thread .code-view-toggle');
+  const code='.thread .code-view-toggle',pressed=on=>page.waitForSelector(`${code}[aria-pressed="${on}"]`);
+  await page.focus(code);
+  await page.keyboard.press('Enter');await pressed(true);await page.focus(code);
+  await page.keyboard.press('Space');await pressed(false);
+  await page.keyboard.press('j');await page.click(code);await pressed(true);
+  await page.evaluate(()=>{window.spaces=[];addEventListener('keydown',e=>window.spaces.push(e.defaultPrevented));});
+  if(await page.$eval(code,e=>document.activeElement===e)){
+    await page.keyboard.press('Space');assert.deepEqual(await page.evaluate(()=>window.spaces),[true]);await pressed(true);
+  }
+  await settled([]);
+});
+
 test('a change of a shared server is one even before its thread is here',{timeout:30000},async t=>{
   const change={command:'rm 임시.txt',shared:{seq:3,server:'user@host'}};
   const {page,text,settled}=await open(t,{remote:{shared:true,approvals:[approval('x1','far','Bash',change),approval('x2','far','Bash',change,2)]}});

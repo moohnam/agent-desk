@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mergePermissionDraft} from '../../web/src/permissionDraft.ts';
+import {mergePermissionDraft,savedAlready} from '../../web/src/permissionDraft.ts';
 import type {PermissionRule} from '../../shared/permissions.ts';
 const rule:PermissionRule={id:'one',scope:'hub',scopeId:'hub',engines:'*',runnerId:'runner',kind:'command',cwd:'/work',target:'git status',match:'exact'};
+test('a save whose answer was lost is told from one that was not made or was changed since',()=>{
+ const mine={...rule,target:'git log'},theirs={...rule,id:'two'},reordered=Object.fromEntries(Object.entries(mine).reverse()) as unknown as PermissionRule;
+ assert.equal(savedAlready([rule],[mine],[reordered,theirs]),true);
+ assert.equal(savedAlready([rule],[],[theirs]),true);
+ for(const latest of [[rule],[],[{...mine,target:'git diff'}]])assert.equal(savedAlready([rule],[mine],latest),false);
+ // Only what I changed counts.
+ assert.equal(savedAlready([rule,theirs],[rule],[]),true);
+ const tool:PermissionRule={id:'t',scope:'hub',scopeId:'hub',engines:'*',runnerId:'runner',kind:'tool',target:'x',connection:'c',match:'exact',inputDigest:'old'};
+ const {inputDigest,...rest}=tool,entered={...rest,input:{q:1}};
+ assert.equal(savedAlready([tool],[entered],[{...tool,inputDigest:'new'}]),true);
+ assert.equal(savedAlready([tool],[entered],[tool]),false);
+});
 test('permission conflict preserves unrelated changes and explicitly chooses same-rule edits/deletions',()=>{
  const theirs={...rule,target:'git diff'},mine={...rule,target:'git log'},added={...rule,id:'two'};
  assert.deepEqual(mergePermissionDraft([rule],[mine],[theirs,added]).items,[theirs,added]);

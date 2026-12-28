@@ -252,6 +252,9 @@ export function onDeckKey(ev: KeyboardEvent, c: DeckKeyContext) {
       return;
     }
     if (ev.repeat && ['y', 'n', 's', 'Enter', 'D'].includes(key)) { ev.preventDefault(); return; }
+    // A control reached with the keyboard is pressed by them; one that was only clicked leaves them to the deck.
+    if ((ev.key === 'Enter' || ev.key === ' ') && !help && !queueActive && ev.target instanceof Element
+      && ev.target.closest('button, a[href], summary')?.matches(':focus-visible')) return;
     const e = { key, preventDefault: () => ev.preventDefault() };
     if (help && !mine) { if (e.key === '?' || e.key === 'q') setHelp(false); return; }
 
