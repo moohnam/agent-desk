@@ -35,7 +35,7 @@ export function setSharedChoice(taskId: string, change: Partial<SharedChoice>) {
   tell();
 }
 /** A request went out: what it chose stays with the thread. */
-export const keepSharedPlan = (taskId: string, { keeps, engine, model, effort }: SharedPlan) =>
-  setSharedChoice(taskId, { ...(keeps && { engine, model, effort }), last: { engine, ...(model !== undefined && { model }) } });
+export const keepSharedPlan = (taskId: string, { keep, engine, model }: SharedPlan) =>
+  setSharedChoice(taskId, { ...keep, last: { engine, ...(model !== undefined && { model }) } });
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const useSharedChoice = (taskId: string) => useSyncExternalStore(subscribe, () => getSharedChoice(taskId));

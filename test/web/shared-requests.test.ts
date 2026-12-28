@@ -1,19 +1,21 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {myRunning,sharedPlan} from '../../web/src/sharedPlan.ts';
+import {myRunning,SHARED_TAGS,sharedPlan} from '../../web/src/sharedPlan.ts';
 import {writeTagEdit} from '../../web/src/writeTag.ts';
 import {readSharedRequest} from '../../shared/shared-request.ts';
-import {parseComposeTarget} from '../../shared/compose.ts';
+import {modelReference,parseComposeTarget} from '../../shared/compose.ts';
 import {projectAddress} from '../../web/src/projectAddress.ts';
-import {choiceProblem} from '../../hub/src/collaboration/engines.ts';
-import {sharedTarget} from '../../web/src/sharedTarget.ts';
+import {codexCatalog} from '../../hub/src/runner/model-catalog.ts';
+import {catalogModelTags} from '../../shared/model-catalog.ts';
+import {choiceProblem,modelId} from '../../hub/src/collaboration/engines.ts';
+import {sharedBody,sharedTarget} from '../../web/src/sharedTarget.ts';
 import {sharedOutcome} from '../../web/src/notifyTasks.ts';
 import type {SharedEngines} from '../../shared/collaboration.ts';
 
 const editor={role:'Editor' as const},viewer={role:'Viewer' as const};
 const engines:SharedEngines={engineChoice:true,engines:[
-  {engine:'codex',label:'Codex',available:false,reason:'없음',modelShared:true,models:[]},
-  {engine:'claude',label:'Claude',available:true,modelShared:true,models:[{id:'opus-1',label:'Opus',efforts:['low','high'],isDefault:true}]},
+  {engine:'codex',label:'Codex',available:false,reason:'없음',modelShared:true,models:[{id:'gpt-6.1-sol',label:'Sol',efforts:['low','ultra'],isDefault:true}]},
+  {engine:'claude',label:'Claude',available:true,modelShared:true,models:[{id:'opus-1',label:'Opus',efforts:['low','high'],isDefault:true},{id:'claude-haiku-1',label:'Haiku',efforts:['low','high']}]},
   {engine:'pi',label:'Pi',available:true,modelShared:false,models:[{id:'local',label:'로컬',efforts:[]}]}]};
 const plan=(text:string,choice={},project:typeof editor|typeof viewer=editor)=>sharedPlan(text,choice,project,{engines});
 
@@ -30,7 +32,7 @@ test('쓰기는 글 맨 앞의 #write로만 되고, 이 기기에 남은 예전 
 const asHub=({body}:ReturnType<typeof plan>)=>{
   const read=readSharedRequest(body.text,{write:false,role:'Editor',engines:['codex','claude','pi']});
   const engine=read.engine??body.engine,same=engine===body.engine&&read.model===undefined;
-  return [engine,read.model??(same?body.model:undefined),read.effort??(same?body.effort:undefined),read.write];
+  return [engine,(read.model&&(modelReference(read.model)?.id??read.model))??(same?body.model:undefined),read.effort??(same?body.effort:undefined),read.write];
 };
 test('태그로 고른 엔진·모델·강도는 이어지고, 허브도 화면이 보인 것과 같게 읽는다',()=>{
   const kept={engine:'claude' as const,model:'opus-1',effort:'low'};
@@ -38,11 +40,11 @@ test('태그로 고른 엔진·모델·강도는 이어지고, 허브도 화면�
   assert.deepEqual(at('봐 주세요',kept),['claude','opus-1','low']);
   assert.deepEqual(at('#write 고쳐 주세요',kept),['claude','opus-1','low']);
   assert.deepEqual(at('#high 봐 주세요',kept),['claude','opus-1','high']);
-  assert.deepEqual(at('#haiku 봐 주세요',kept),['claude','haiku','low'],'모델만 바꾸면 강도는 남는다');
-  assert.deepEqual(at('#write #haiku\n\n    코드',kept),['claude','haiku','low']);
+  assert.deepEqual(at('#haiku 봐 주세요',kept),['claude','claude-haiku-1','low'],'모델만 바꾸면 강도는 남는다');
+  assert.deepEqual(at('#write #haiku\n\n    코드',kept),['claude','claude-haiku-1','low']);
   assert.deepEqual(at('#codex 봐 주세요',kept),['codex',undefined,undefined],'다른 엔진에는 앞의 모델과 강도를 쓰지 않는다');
-  assert.deepEqual(at('#sol #ultra 봐 주세요',kept),['codex','sol','ultra']);
-  assert.equal(plan('봐 주세요',kept).keeps,false);assert.equal(plan('#low 봐 주세요',kept).keeps,true);
+  assert.deepEqual(at('#sol #ultra 봐 주세요',kept),['codex','gpt-6.1-sol','ultra']);
+  assert.equal(plan('봐 주세요',kept).keep,undefined);assert.deepEqual(plan('#low 봐 주세요',kept).keep,kept);
   assert.equal(plan('#pi 봐 주세요',{last:{engine:'claude',model:'opus-1'}}).changed,true);
   assert.equal(plan('봐 주세요').engine,'claude','쓸 수 있는 첫 엔진');
   assert.equal(plan('봐 주세요',{engine:'codex'}).problem,'없음');
@@ -71,14 +73,60 @@ test('이어받은 강도는 새 모델이 지원하는 가장 가까운 값으�
   assert.equal(at('#haiku 봐',high).effort,'low');assert.equal(at('#claude-haiku-9 봐',high).effort,'low');
   assert.equal(at('#nova 봐',high).effort,undefined);assert.equal(at('#opus 봐',high).effort,'high');
   // Kept by an earlier request, with no tag now: what runs is kept instead.
-  const old=at('#write 봐',{...high,model:'haiku'});assert.deepEqual([old.effort,old.keeps],['low',true]);
-  const none=at('봐',{...high,model:'claude-nova-9'});assert.deepEqual([none.effort,none.keeps],[undefined,true]);
+  const old=at('#write 봐',{...high,model:'haiku'});assert.deepEqual([old.effort,old.keep],['low',{engine:'claude',model:'haiku',effort:'low'}]);
+  const none=at('봐',{...high,model:'claude-nova-9'});assert.deepEqual([none.effort,none.keep],[undefined,{engine:'claude',model:'claude-nova-9',effort:undefined}]);
   assert.equal(at('봐',{engine:'claude',effort:'xhigh'}).effort,'high');
   // A tag of this text: near enough for a family, refused for an exact model, as in the desk's own threads.
   assert.equal(at('#write #haiku #high 봐 #low',{}).effort,'low');assert.equal(at('#high\n\n    코드',{model:'haiku'}).effort,'low');
   assert.match(at('#claude-haiku-9 #high 봐',{}).problem!,/high effort를 지원하지 않습니다/);
   assert.match(at('#high 봐',{model:'claude-nova-9'}).problem!,/지원하지 않습니다/);
-  assert.equal(sharedPlan('봐',{engine:'claude',model:'claude-gone-1',effort:'high'},editor,{engines:listed,lists}).effort,'high','목록에 없는 모델은 그대로');
+  const gone=sharedPlan('봐',{engine:'claude',model:'claude-gone-1',effort:'high'},editor,{engines:listed,lists});
+  assert.equal(gone.effort,'high','목록에 없는 모델은 그대로');assert.match(gone.problem!,/claude-gone-1 모델이 없습니다/);
+});
+
+test('자동 완성에 나오는 모델 태그는 모두 화면에 보인 모델로 허브를 통과한다',()=>{
+  const row=(id:string,more={})=>({id,displayName:id,supportedReasoningEfforts:['low','high'],...more});
+  const codex=codexCatalog([row('gpt-6-sol'),row('gpt-6.1-sol',{isDefault:true}),row('gpt-6.1-astra'),row('gpt-6.1-terra'),row('gpt-6.1-luna')]);
+  const claude=['opus','sonnet','haiku'].flatMap(name=>[{id:`claude-${name}-8`,label:name+' 8',efforts:['max']},{id:`claude-${name}-9`,label:name+' 9',aliases:[name],efforts:['low','high'],...(name==='opus'&&{isDefault:true})}]);
+  const list=(engine:string,models:object[])=>({engine,models,checkedAt:'2026-01-01',updatedAt:'2026-01-01'});
+  const world=(codex:object[])=>{
+    const catalogs={claude:list('claude',claude),codex:list('codex',codex)} as never;
+    // As the hub lists them: without the short names.
+    const rows=(models:any[])=>models.map(({aliases:_,...m})=>m);
+    const engines={engineChoice:true,engines:[['claude',claude],['codex',codex]].map(([engine,models])=>({engine,label:'',available:true,modelShared:true,models:rows(models as object[])}))} as never;
+    return {catalogs,known:{engines,modelTags:catalogModelTags([catalogs]),lists:[catalogs]}};
+  };
+  const now=world(codex);
+  const passes=(text:string,choice:object,{catalogs,known}:ReturnType<typeof world>)=>{
+    const x=sharedPlan(text,choice,editor,known),read=readSharedRequest(x.body.text,{write:false,role:'Editor',engines:['codex','claude','pi'],modelTags:catalogModelTags([catalogs])});
+    assert.equal(x.problem,undefined,text);
+    const engine=read.engine??x.body.engine,same=engine===x.body.engine&&!read.model,name=read.model?modelReference(read.model)?.id??read.model:same?x.body.model:undefined;
+    const model=name&&modelId(engine,name,catalogs),effort=read.effort??(same?x.body.effort:undefined);
+    assert.equal(choiceProblem(engine,{model,effort},catalogs,true),undefined,text);
+    assert.deepEqual([engine,model,effort,read.write],[x.engine,x.model,x.effort,x.write],text);
+    return x;
+  };
+  const tags=SHARED_TAGS.map(t=>t.tag).filter(tag=>['opus','sonnet','haiku','sol','astra','terra','luna'].includes(tag));
+  assert.equal(tags.length,7);
+  for(const lists of [now.known.lists,[]])for(const tag of tags){
+    const w={...now,known:{...now.known,lists}},first=passes(`#write #${tag} #high 고쳐`,{},w);
+    // The thread keeps the name, and the next request runs the same model.
+    assert.equal(first.keep!.model,tag);
+    const next=passes('봐',{...first.keep,last:{engine:first.engine,model:first.model}},w);
+    assert.deepEqual([next.model,next.effort,next.changed,next.keep],[first.model,first.effort,false,undefined],tag);
+    if(lists.length)assert.match(first.model!,/-(9|6\.1-\w+)$/,tag);
+  }
+  // A newer model of the family is followed, and said to be another; what an earlier version kept is not.
+  const later=world([...codex,...codexCatalog([row('gpt-7-sol')])]),kept={engine:'codex',model:'sol'};
+  assert.deepEqual((({model,changed})=>[model,changed])(passes('봐',{...kept,last:{engine:'codex',model:'gpt-6.1-sol'}},later)),['gpt-7-sol',true]);
+  assert.equal(passes('봐',{...kept,last:{engine:'codex',model:'sol'}},now).changed,false);
+  assert.equal(passes('봐',{engine:'codex',model:'gpt-6.1-sol'},later).model,'gpt-6.1-sol');
+  // Without the desk's own lists, an exact tag is still read as the hub reads it.
+  assert.equal(passes('#gpt-6.1-luna 봐',{},{...now,known:{engines:now.known.engines,modelTags:{},lists:[]}}).model,'gpt-6.1-luna');
+  // Listed by the desk before the shared part has read it again.
+  assert.equal(passes('#gpt-7-sol 봐',{},{catalogs:later.catalogs,known:{...later.known,engines:now.known.engines}}).model,'gpt-7-sol');
+  assert.match(sharedPlan('#luna 봐',{},editor,world(codex.slice(0,2)).known).problem!,/모델이 없습니다/);
+  assert.match(sharedPlan('#sol 봐',{},editor,world([]).known).problem!,/확인하고 있습니다/);
 });
 
 test('Pi는 설정의 모델과 강도만 쓰고, 예전에 고른 값은 보내지 않는다',()=>{
@@ -92,7 +140,7 @@ test('Pi는 설정의 모델과 강도만 쓰고, 예전에 고른 값은 보내
 
 test('권한 버튼은 맨 앞의 #write만 넣고 빼며, 켰다 끄면 원래 글이 된다',()=>{
   const writes=(body:string)=>plan(body).write;
-  const press=(text:string,bodyOf:(text:string)=>string|undefined=t=>t)=>{const e=writeTagEdit(text,bodyOf,writes);return e?text.slice(0,e.from)+e.insert+text.slice(e.to):text;};
+  const press=(text:string,bodyOf:(text:string)=>string|undefined=t=>t)=>{const e=writeTagEdit(text,bodyOf,plan);return e?text.slice(0,e.from)+e.insert+text.slice(e.to):text;};
   for(const text of ['','고쳐 주세요','  들여 쓴 글','\n\n글','#opus #high 고쳐','#없는태그 고쳐','본문 속 #write 는 글','`#write` 고쳐','    #write 코드','```\n#write\n```\n고쳐','> #write 인용']){
     const on=press(text);
     assert.equal(writes(on),true,text);assert.equal(press(on),text);
@@ -122,8 +170,21 @@ test('권한 버튼은 맨 앞의 #write만 넣고 빼며, 켰다 끄면 원래 
   assert.equal(press('@공유# 할 일',mention),'@공유 #write # 할 일');assert.equal(press('@공유 #write # 할 일',mention),'@공유 # 할 일');
   assert.equal(press('@공유#',mention),'@공유 #write #');
   // An edit that would not do what the button says is not made.
-  assert.equal(writeTagEdit('고쳐',t=>t==='고쳐'?t:undefined,writes),undefined);
-  assert.equal(writeTagEdit('고쳐',t=>t,()=>false),undefined);
+  assert.equal(writeTagEdit('고쳐',t=>t==='고쳐'?t:undefined,plan),undefined);
+  assert.equal(writeTagEdit('고쳐',t=>t,()=>plan('고쳐')),undefined);
+  // The spaces around it tell a tag from code, which stays what it was.
+  const asked=(body:string)=>{const {engine,asks}=plan(body);return [engine,asks];};
+  const spaced:[string,(text:string)=>string|undefined,string][]=[['host:~/quick    #codex 고쳐',folder,'host:~/quick #write    #codex 고쳐'],['@공유\n    #codex 고쳐',mention,'@공유  #write\n\n\n    #codex 고쳐'],['host:~/quick\n\n    #codex 고쳐',folder,'host:~/quick\n\n    #write #codex 고쳐'],['@공유 \t#codex 고쳐',mention,'@공유  #write\n\n \t#codex 고쳐'],
+
+    ['#write     #codex 고쳐',t=>t,'#codex 고쳐'],['#write\n    #codex 고쳐',t=>t,'#codex 고쳐'],['@공유 #write    #codex 고쳐',mention,'@공유 #codex 고쳐'],['@공유 #write\t#codex 고쳐',mention,'@공유 #codex 고쳐']];
+  for(const [text,bodyOf,wanted] of spaced){
+    assert.equal(press(text,bodyOf),wanted);assert.deepEqual(asked(bodyOf(wanted)!),asked(bodyOf(text)!),text);
+    if(!text.includes('#write'))assert.equal(press(wanted,bodyOf),text);
+  }
+  // Without it this would be a note.
+  const shared={project:{id:'p',name:'공유'}} as never,note='@공유 #write #note 회의';
+  assert.equal(sharedBody(note,shared),' #write #note 회의');assert.equal(press(note,t=>sharedBody(t,shared)),note);
+  assert.equal(sharedBody('@다른 고쳐',shared),undefined);assert.equal(sharedBody('@공유#3 고쳐',shared),undefined);
 });
 
 test('중단할 수 있는 것은 실행 중인 내 요청뿐이다',()=>{

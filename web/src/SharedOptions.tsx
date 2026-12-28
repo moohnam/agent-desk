@@ -9,9 +9,9 @@ export const VIEWER_READS = '뷰어는 쓰기를 요청할 수 없습니다';
  * What the request will really be allowed, beside the button that sends it. Pressing it writes `#write` at the
  * start of the text or takes it out: the text alone says what is asked for, so nothing else is kept or sent.
  */
-export function SharedRight({ plan, viewer, text, bodyOf, writes, inputRef, onNotice }: {
+export function SharedRight({ plan, viewer, text, bodyOf, read, inputRef, onNotice }: {
   plan: SharedPlan; viewer: boolean; text: string; /** A text without where it goes; undefined when it no longer goes to the same place. */ bodyOf: (text: string) => string | undefined;
-  writes: (body: string) => boolean; inputRef: RefObject<DeskInput | null>; onNotice: (message: string) => void;
+  read: (body: string) => SharedPlan; inputRef: RefObject<DeskInput | null>; onNotice: (message: string) => void;
 }) {
   const denied = viewer && !plan.write;
   return <button type="button" className="toggle shared-right" aria-label={`이 요청의 권한: ${plan.write ? '쓰기' : '읽기 전용'}`}
@@ -23,7 +23,7 @@ export function SharedRight({ plan, viewer, text, bodyOf, writes, inputRef, onNo
       const input = inputRef.current, button = e.currentTarget;
       if (denied) { onNotice(VIEWER_READS); return; }
       if (!input) return;
-      const edit = writeTagEdit(text, bodyOf, writes);
+      const edit = writeTagEdit(text, bodyOf, read);
       if (!edit) { onNotice('이 글은 버튼으로 권한을 바꿀 수 없습니다. 맨 앞의 #write를 직접 고쳐 주세요'); return; }
       editInput(input, edit);
       // From the keyboard it stays on the button, which says what it is now.

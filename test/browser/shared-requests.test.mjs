@@ -143,10 +143,10 @@ test('태그로 고른 엔진과 강도는 그 스레드의 다음 요청에 이
   const say=async text=>{const before=turns(d).length;await write(page,text);await enabled(page,send);await page.click(send);await until(()=>turns(d).length===before+1&&turns(d).at(-1).state==='done');};
   await say('#low 봐 주세요');assert.deepEqual(last(),{engine:'claude',model:null,effort:'low',writing:0});
   await say('#haiku 봐 주세요');assert.deepEqual(last(),{engine:'claude',model:'claude-haiku-9',effort:'low',writing:0},'모델만 바꾸면 강도는 남는다');
-  await shows(page,audience,'Haiku · low');
+  await shows(page,audience,'Haiku 9 · low');
   await say('#write 고쳐 주세요');assert.deepEqual(last(),{engine:'claude',model:'claude-haiku-9',effort:'low',writing:1});
   await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
-  await shows(page,audience,'Haiku · low');await writes(page,false);
+  await shows(page,audience,'Haiku 9 · low');await writes(page,false);
   await openThread(page,'둘째 답변');await shows(page,audience,'Claude · Opus 9');
   assert.equal(sent.length,3);assert.deepEqual(d.errors,[]);
 });

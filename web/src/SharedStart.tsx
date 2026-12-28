@@ -7,13 +7,12 @@ import { Select } from './Select.tsx';
 import { keepSharedPlan, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
 import { SharedPlanNotes } from './SharedOptions.tsx';
-import { parseComposeTarget } from '../../shared/compose.ts';
 import { projectAddress } from './projectAddress.ts';
 import { sharedPlan } from './sharedPlan.ts';
 import { sharedProblem, visibilityLabel } from './sharedProjects.ts';
 import { useSharedSend } from './sharedSend.ts';
 import { addSharedProject } from './collaborationLinks.ts';
-import type { SharedTarget } from './sharedTarget.ts';
+import { sharedBody, type SharedTarget } from './sharedTarget.ts';
 
 interface Row { label: string; value: ReactNode; action?: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
 /** A folder of a shared server, whose project this page may not know. */
@@ -80,8 +79,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
       const to = projectAddress(text);
       return to?.path === folder.path && to.address === folder.address && to.explicitName === folder.alias ? to.message : undefined;
     }
-    const { mention, text: rest } = parseComposeTarget(text);
-    return mention && !mention.path && mention.no === task?.seq && mention.name.toLowerCase() === project!.name.toLowerCase() ? rest : undefined;
+    return sharedBody(text, target!);
   };
   const send = async () => {
     // A refused request may have made its thread: sent with other tags, it goes to the same one.
@@ -93,5 +91,5 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     keepSharedPlan(receipt.task_id, plan);
     return receipt;
   };
-  return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: { plan, viewer: info.role === 'Viewer', bodyOf, writes: (body: string) => sharedPlan(body, choice, info, known).write }, sender, busy: sender.busy, send, edited: sender.edited };
+  return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: { plan, viewer: info.role === 'Viewer', bodyOf, read: (body: string) => sharedPlan(body, choice, info, known) }, sender, busy: sender.busy, send, edited: sender.edited };
 }

@@ -163,7 +163,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       <span title="이 요청을 실행할 엔진과 모델입니다. #codex, #opus, #high 같은 태그로 바꾸면 이 스레드에 유지됩니다">· {plan.runs}</span></div>
     <ReplyComposer inlineReply shared value={text} onChange={edit} onSubmit={() => void submit()} onEscape={onEscape} inputRef={inputRef} onBeforeResize={onBeforeResize}
       projects={[]} tasks={[]} placeholder="" beforeSend={<SharedRight plan={plan} viewer={project.role === 'Viewer'} text={editorText(text)} bodyOf={text => text}
-        writes={body => sharedPlan(body, choice, project, known).write} inputRef={inputRef} onNotice={onNotice} />}
+        read={body => sharedPlan(body, choice, project, known)} inputRef={inputRef} onNotice={onNotice} />}
       submitHint={mine && stopShortcutActive && !editing ? `${sendKey} · 중단 s` : sendKey}
       submitLabel={takeover ? '중단하고 인수' : shared.requests.length && content ? '대기' : '전송'} submitDisabled={!ready || sender.busy} onSendClick={() => void submit()}
       stopTitle="내 요청 중단 (s)" onStop={mine ? () => void stopMine(task).then(onNotice, fail) : undefined}>
