@@ -132,22 +132,46 @@ export class ConnectorBroker {
     this.db.prepare('INSERT OR IGNORE INTO connector_approval VALUES (?,?,?,?,?)')
       .run(approvalId, sessionId, context.sourcePeerId, row!.epoch, policy(context));
   }
+  /** A card for sending a desk_request outlives its turn, so one asked without a connector account says so. */
+  bindCard(approvalId: string, sessionId: string): void {
+    this.bindApproval(approvalId, sessionId);
+    this.db.prepare("INSERT OR IGNORE INTO connector_approval VALUES (?,?,'','','')").run(approvalId, sessionId);
+  }
+  private binding(approvalId: string) {
+    return this.db.prepare('SELECT * FROM connector_approval WHERE approval_id=?').get(approvalId) as
+      { session_id: string; peer_id: string; epoch: string; policy: string } | undefined;
+  }
   /** Whether answering the approval needs the connector context it was asked in. */
-  boundApproval(approvalId: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM connector_approval WHERE approval_id=?').get(approvalId);
+  boundApproval(approvalId: string): boolean { return !!this.binding(approvalId)?.policy; }
+  private assertIdentity(binding: { policy: string }, identity?: ConnectorIdentity) {
+    const expected=JSON.parse(binding.policy) as ConnectorRequestContext;
+    if ((expected.inputScoped || identity) && (!identity || identity.hubId!==expected.hubId
+      || !Array.isArray(identity.connections) || expected.connections.some(p=>!identity.connections.some(c=>c?.service===p.service&&c?.generation===p.generation))))
+      throw new HttpError(409,'질문·승인을 요청한 외부 연결 계정과 응답 계정이 다릅니다. 원래 허브의 연결 계정을 확인하세요');
+  }
+  /**
+   * The answer to a card for sending a desk_request. It comes from the account the card was asked under, whatever
+   * input the session has taken since: sending never uses the session's connector grant.
+   */
+  assertCardReply(approvalId: string, sessionId: string, peerId?: string, context?: ConnectorRequestContext | null, identity?: ConnectorIdentity): void {
+    const binding = this.binding(approvalId);
+    // Cards from before the upgrade may not say which account asked.
+    if (!binding) return this.assertApprovalReply(approvalId, sessionId, peerId, context, identity);
+    if (binding.session_id === sessionId && !binding.policy) return;
+    if (binding.session_id !== sessionId || !peerId || peerId !== binding.peer_id
+      || (context && (context.sourcePeerId !== peerId || policy(this.checked(context)) !== binding.policy)))
+      throw new HttpError(409, '문의 전송 승인을 요청한 외부 연결 계정과 응답 계정이 다릅니다. 원래 허브에서 응답하세요');
+    if (!context) this.assertIdentity(binding, identity);
+    this.peer(peerId);
   }
   assertApprovalReply(approvalId: string, sessionId: string, peerId?: string, context?: ConnectorRequestContext | null, identity?:ConnectorIdentity): void {
-    const binding = this.db.prepare('SELECT * FROM connector_approval WHERE approval_id=?').get(approvalId) as
-      { session_id: string; peer_id: string; epoch: string; policy: string } | undefined;
+    const binding = this.binding(approvalId);
     const row = this.row(sessionId);
     // Pre-upgrade approvals with active grants have no trustworthy originating epoch.
     if (!binding && !row?.context) return;
     if (binding && !context && binding.session_id === sessionId && row?.active && row.epoch === binding.epoch
       && peerId === binding.peer_id) {
-      const expected=JSON.parse(binding.policy) as ConnectorRequestContext;
-      if ((expected.inputScoped || identity) && (!identity || identity.hubId!==expected.hubId
-        || !Array.isArray(identity.connections) || expected.connections.some(p=>!identity.connections.some(c=>c?.service===p.service&&c?.generation===p.generation))))
-        throw new HttpError(409,'질문·승인을 요청한 외부 연결 계정과 응답 계정이 다릅니다. 원래 허브의 연결 계정을 확인하세요');
+      this.assertIdentity(binding, identity);
       this.peer(peerId); return;
     }
     if (!binding || binding.session_id !== sessionId || !row?.active || row.epoch !== binding.epoch

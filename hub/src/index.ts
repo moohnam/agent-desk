@@ -50,5 +50,7 @@ await registerRuntimeControl({ role: 'hub', ready: () => server.listening && (!!
   blockers: () => hubBlockers(hub), stop: async () => {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
+    // Closing cancels a shared turn left waiting on an unreachable server. Let it record that, so it can be finished after the restart.
+    await new Promise(resolve => setImmediate(resolve));
     await workspaces?.close(); hub.dispose(); store.database.close(); process.exit(0);
   } });

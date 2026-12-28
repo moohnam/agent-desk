@@ -71,6 +71,7 @@ export function mapMessage(source:string,index:number,m:HubMessage):HubMessage|n
     case 'approval': return {...m,approval:mapRequest(source,m.approval)};
     case 'question': return {...m,question:mapRequest(source,m.question)};
     case 'runners': return {...m,runners:m.runners.map(r=>({...r,id:scopeId(source,r.id)}))};
+    case 'access_revoked':
     case 'removed': return {...m,taskIds:m.taskIds.map(id=>scopeId(source,id)),projectIds:m.projectIds.map(id=>scopeId(source,id))};
     default: return null; // Access and local-runner state belong to the gateway only.
   }
@@ -85,26 +86,69 @@ export function sourceFilter(source:string,q:FeedFilter):FeedFilter|null {
 }
 export interface Source extends SharedWorkspaceView { connected?:boolean }
 let sources:Source[]=[];
+/** The workspaces where the desk itself runs work; shared servers only add to what is read. */
+let peers:Source[]=[];
+/** Shared servers this device was disconnected from or refused by: nothing written for them can be sent any more. */
+let ended:ReadonlySet<string>=new Set();
+const SHARED_KEY='agent-desk.sharedSources';
 export const legacyTaskId=(id:string)=>{const ids=legacyIds(sources);return ids.scoped(id,ids.tasks);};
 export const legacySourceId=(id:string)=>resolveLegacySourceId(id,sources);
 const listeners=new Set<()=>void>();
 export const getSources=()=>sources;
+export const getPeers=()=>peers;
+export const endedSources=()=>ended;
+export const sharedSource=(id:string)=>{const [source]=splitId(id);return source?sources.find(s=>s.id===source&&s.shared):undefined;};
+/**
+ * Whose request this is, by where its thread lives and never by what it says: an agent writes its own input.
+ * `unknown`: that workspace is not listed, or no longer; until it is, neither kind can be decided.
+ */
+export function requestOrigin(taskId:string):'own'|'shared'|'unknown' {
+  const [source]=splitId(taskId);
+  if(!source)return 'own';
+  const found=ended.has(source)?undefined:sources.find(s=>s.id===source);
+  return !found?'unknown':found.shared?'shared':'own';
+}
+export const UNKNOWN_ORIGIN='어느 작업공간의 요청인지 확인하지 못했습니다. 연결 상태를 확인해 주세요.';
+/** What stands for a thread that is not here. Access to a shared one may come back, so it is not called deleted. */
+export function missingTaskName(id:string,shared=false) {
+  const [source]=splitId(id),server=sharedSource(id);
+  if(server?.shared?.state==='loading')return '공유 스레드 확인 중';
+  return shared||server||ended.has(source)?'볼 수 없는 공유 스레드':'삭제된 작업';
+}
+/** A shared server answers only once everything readable is there. */
+export const readable=(s:Pick<Source,'shared'|'connected'>)=>!s.shared||s.connected===true||s.shared.state==='ready';
 export const subscribeSources=(fn:()=>void)=>{listeners.add(fn);return()=>{listeners.delete(fn);};};
-function publish(next:Source[]) { if(JSON.stringify(next)!==JSON.stringify(sources)){sources=next;listeners.forEach(f=>f());} }
+function publish(next:Source[]) { if(JSON.stringify(next)!==JSON.stringify(sources)){sources=next;peers=next.filter(s=>!s.shared);listeners.forEach(f=>f());} }
 export const sourceIndex=(source:string)=>{
   if(!source)return 0;
   const index=sources.find(s=>s.id===source)?.view_index;
   if(!index)throw new Error('공유 작업공간 연결을 확인하지 못했습니다');
   return index;
 };
-export function sourceConnected(source:string,connected:boolean) {publish(sources.map(s=>s.id===source?{...s,connected}:s));}
+export function sourceConnected(source:string,connected:boolean) {
+  publish(sources.map(s=>s.id===source?{...s,connected,...(s.shared&&connected&&{shared:{...s.shared,state:'ready' as const,connected}})}:s));
+}
+/** The time of the last check moves constantly while connected and says nothing then. */
+function steady(shared:Source['shared']) {
+  return shared&&{state:shared.state,connected:shared.connected,checked_at:shared.connected?null:shared.checked_at};
+}
+/** Remembers which servers were shared, so one that is gone after a reload is noticed too. */
+function endMissing(next:Source[]) {
+  const live=next.filter(s=>s.shared&&s.shared.state!=='denied').map(s=>s.id);
+  let known:string[]=[];
+  const stored=typeof localStorage!=='undefined';
+  if(stored)try{const saved=JSON.parse(localStorage.getItem(SHARED_KEY)??'[]');if(Array.isArray(saved))known=saved.filter(id=>typeof id==='string');}catch{/* unreadable: start over */}
+  const gone=[...new Set([...ended,...known,...sources.filter(s=>s.shared).map(s=>s.id)])].filter(id=>!live.includes(id));
+  if(gone.length!==ended.size||gone.some(id=>!ended.has(id))){ended=new Set(gone);queueMicrotask(()=>listeners.forEach(f=>f()));}
+  if(stored&&(known.length!==live.length||known.some(id=>!live.includes(id))))try{localStorage.setItem(SHARED_KEY,JSON.stringify(live));}catch{/* private mode or full storage */}
+}
 let discovering:Promise<void>|undefined;
 let discoveredAt=0;
 export async function discoverSources(force=false) {
   if(discovering)return discovering;
   if(!force && Date.now()-discoveredAt<3000)return;
   discovering=(async()=>{
-    const r=await fetch('/api/workspaces');if(!r.ok)throw new Error('공유 러너 목록을 불러오지 못했습니다');
+    const r=await fetch('/api/workspaces?shared=1');if(!r.ok)throw new Error('공유 러너 목록을 불러오지 못했습니다');
     const next=await r.json() as Source[];
     if(typeof localStorage!=='undefined'&&next.some(s=>s.legacy_project_ids?.length||s.legacy_task_ids?.length
       ||s.legacy_approval_ids?.length||s.legacy_question_ids?.length||s.legacy_runner_ids?.length)) {
@@ -112,16 +156,19 @@ export async function discoverSources(force=false) {
         throw new Error('저장 중인 초안을 보존하려고 작업공간 전환을 기다립니다');
       if(migrateLegacyStorage(localStorage,next) && typeof window!=='undefined')window.dispatchEvent(new Event('desk-legacy-migrated'));
     }
-    publish(next.map(s=>({...s,connected:sources.find(p=>p.id===s.id)?.connected})));
+    endMissing(next);
+    publish(next.map(s=>({...s,...(s.shared&&{shared:steady(s.shared)}),connected:sources.find(p=>p.id===s.id)?.connected})));
     discoveredAt=Date.now();
   })().finally(()=>{discovering=undefined;});
   return discovering;
 }
 export function composeSource(text:string,projects:DeskState['projects'],chosen?:string):string {
-  if(chosen!==undefined)return chosen;
+  // Posts of a shared server are for others too: only its own request form sends there.
+  const own=(id:string)=>{if(sources.some(s=>s.id===id&&s.shared))throw new Error('공유 프로젝트에 보낼 내용과 권한을 다시 확인해 주세요');return id;};
+  if(chosen!==undefined)return own(chosen);
   const name=parseCompose(text).mention?.name.toLowerCase();
   const matches=projects.filter(p=>p.name.toLowerCase()===name);
   const candidates=[...new Set(matches.map(p=>splitId(p.id)[0]))];
   if(candidates.length>1)throw new Error('같은 이름의 프로젝트가 여러 작업공간에 있습니다. 새 지시의 실행 대상을 선택하세요');
-  return candidates[0]??'';
+  return own(candidates[0]??'');
 }

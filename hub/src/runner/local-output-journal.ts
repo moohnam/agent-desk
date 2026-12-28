@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import { ReusingDatabase } from '../sqlite.ts';
 import {closeSync,openSync,lstatSync} from 'node:fs';
 import {isRunnerOutput,wireSequence} from './wire.ts';
 import {checkRunnerToHub} from '../../../shared/protocol.ts';
@@ -19,7 +20,7 @@ export class LocalOutputJournal {
     const info=lstatSync(path);
     if(!info.isFile() || info.nlink!==1 || (process.getuid && (info.uid!==process.getuid() || (info.mode&0o077))))
       throw new Error('러너 출력 기록의 소유자와 접근 권한을 확인하세요.');
-    this.db=new DatabaseSync(path);
+    this.db=new ReusingDatabase(path);
     try {
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS identity(id INTEGER PRIMARY KEY CHECK(id=1),stream TEXT NOT NULL,last INTEGER NOT NULL);
@@ -40,11 +41,12 @@ export class LocalOutputJournal {
       yield {sequence,line};
     }
   }
-  commit(rows:JournalRecord[],ack:number) {
-    if(!rows.length && !ack)return;
+  commit(rows:JournalRecord[],ack:number,changed:JournalRecord[]=[]) {
+    if(!rows.length && !ack && !changed.length)return;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if(ack)this.db.prepare('DELETE FROM pending WHERE sequence<=?').run(ack);
+      for(const row of changed)this.db.prepare('UPDATE pending SET line=? WHERE sequence=?').run(row.line,row.sequence);
       if(rows.length){
         const save=this.db.prepare('INSERT INTO pending VALUES (?,?)');
         for(const row of rows)save.run(row.sequence,row.line);

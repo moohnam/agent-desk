@@ -30,7 +30,7 @@ if(mode!=='runner'){
   const s=new Collaboration(db),auth=new WorkspaceAuth(db);
   if(mode==='init'){
     const [name,path,owner,pub]=args;
-    if(!pub)throw Error('프로젝트명, 별도 프로젝트 디렉터리, 오너 이름, SSH 공개키 파일을 지정하세요');
+    if(!pub)throw Error('프로젝트명, 별도 프로젝트 디렉터리, 소유자 이름, SSH 공개키 파일을 지정하세요');
     const home=realpathSync(homedir());
     const folder=relative(home,path);
     if(!folder||folder.startsWith('.'))throw Error('서버 홈 아래의 프로젝트 폴더를 지정하세요');
@@ -68,7 +68,13 @@ if(mode!=='runner'){
   if(!existsSync(join(dist,'collaboration.html')))throw Error('먼저 npm run build를 실행하세요');
   const cwd=join(root,'model');
   mkdirSync(cwd,{recursive:true});
-  const {runner,call,ui:dispatch}=personalClient(db,key,workspace,{port:port(remotePort,4450)},personalModel(cwd));
+  const {runnerModelCatalogs}=await import('../runner/model-catalog.ts');
+  // Read only when a choice or the engine list asks for them.
+  const catalogs=()=>{
+    for(const engine of ['codex','claude','pi'] as const)void runnerModelCatalogs.read(engine);
+    return runnerModelCatalogs.snapshot();
+  };
+  const {runner,call,ui:dispatch}=personalClient(db,key,workspace,{port:port(remotePort,4450)},personalModel(cwd,catalogs),catalogs);
   const secret=randomBytes(32).toString('hex');
   const deskOrigin='http://127.0.0.1:'+port(args[4],17641);
   const ui=createServer((req,res)=>{

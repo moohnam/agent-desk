@@ -28,6 +28,7 @@ import { HttpError } from './errors.ts';
 import { ExternalSessions } from './external.ts';
 import { Channels, type ChannelOptions } from './channels.ts';
 import { Subagents } from './subagents.ts';
+import { SharedModels } from './shared-models.ts';
 import { AgentRequests } from './requests.ts';
 import { expandHome } from './paths.ts';
 import { Store, now, type Queued, type ScheduledReply, type Session } from './db.ts';
@@ -85,6 +86,7 @@ export class Hub extends DeskCore {
   private connectorIdentity = new AsyncLocalStorage<ConnectorIdentity|undefined>();
   connectorBroker?: ConnectorBroker;
   connectorQueriesPending?: () => boolean;
+  sharedTurnBlockers?: () => string[];
   connectorMcpUrl?: string;
   ipv6DeskMcpUrl?: string;
   /** Only the colocated journal runtime can use this workspace's loopback MCP endpoint. */
@@ -100,20 +102,33 @@ export class Hub extends DeskCore {
   withConnectorIdentity<T>(identity:ConnectorIdentity|undefined,work:()=>T):T {return this.connectorIdentity.run(identity,work);}
   private assertApprovalReply(approval: Approval) {
     const context = this.connectorContext.getStore();
-    this.connectorBroker?.assertApprovalReply(approval.id, approval.session_id,
-      this.inputPeer.getStore() ?? context?.sourcePeerId, context,this.connectorIdentity.getStore());
+    const args = [approval.id, approval.session_id, this.inputPeer.getStore() ?? context?.sourcePeerId, context, this.connectorIdentity.getStore()] as const;
+    if (this.sendCard(approval)) this.connectorBroker?.assertCardReply(...args);
+    else this.connectorBroker?.assertApprovalReply(...args);
   }
   connectorIdle(sessionId: string) { this.finishConnectorInput(sessionId);this.drain(sessionId); }
   private finishConnectorInput(sessionId:string) {
     if (!this.connectorPending(sessionId)) this.connectorBroker?.finishInput(sessionId);
   }
   private connectorPending(sessionId: string, includeBackground = true) {
-    return this.busy.has(sessionId) || this.approvalPending(sessionId) || (includeBackground && !!this.background.get(sessionId)?.length) || !!this.connectorBroker?.busy(sessionId);
+    return this.busy.has(sessionId) || this.approvalBlocks(sessionId) || (includeBackground && !!this.background.get(sessionId)?.length) || !!this.connectorBroker?.busy(sessionId);
   }
   private foreignRun(sessionId:string, author=this.store.origins.current()) {
     return this.connectorPending(sessionId) && this.store.origins.run(sessionId)?.peerId !== author?.peerId;
   }
   private approvalPending(sessionId:string) {return this.store.pendingApprovals().some(a=>a.session_id===sessionId);}
+  /** The hub's own card for sending a desk_request, told by its request: a tool name alone is the engine's word. */
+  private sendCard(approval:Approval) {
+    return approval.tool_name===REQUEST_TOOL && this.store.openRequests().some(r=>r.status==='approval'&&r.approval_id===approval.id);
+  }
+  /**
+   * Whether pending approvals hold the session back. No engine waits on a card for sending a desk_request once
+   * the turn has ended, so when only such cards are left, results and messages go on and the cards stay.
+   */
+  private approvalBlocks(sessionId:string) {
+    const pending=this.store.pendingApprovals().filter(a=>a.session_id===sessionId);
+    return pending.length>0 && (this.busy.has(sessionId) || !pending.every(a=>this.sendCard(a)));
+  }
   private connectorSwitchBlocked(sessionId: string, context: ConnectorExecutionContext | null | undefined, textOnly = true) {
     if (textOnly && (context === null || context?.inputScoped || this.connectorBroker?.scoped(sessionId))) return false;
     return this.store.getSession(sessionId)?.engine !== 'agy' && context !== undefined && this.connectorPending(sessionId)
@@ -194,6 +209,7 @@ export class Hub extends DeskCore {
   readonly channels: Channels;
   readonly subagents: Subagents;
   readonly remotes: RemoteRunners;
+  readonly sharedModels: SharedModels;
   /** Whether the connected runner can close a session on request (runners before it ignore the command). */
   private runnerCloses = false;
   private localOutputStream?: string;
@@ -218,10 +234,10 @@ export class Hub extends DeskCore {
       dispatch: (sessionId, body, skills, steer, inputEventId) => this.connectorContext.run(null, () => this.remotes.asAgyRequest(() => this.dispatch(sessionId, body, skills, steer, undefined, undefined, inputEventId))),
       drain: (sessionId) => this.drain(sessionId),
       scheduleResume: (sessionId) => this.scheduleResume(sessionId),
-      ready: (sessionId) => !this.foreignRun(sessionId) && !this.store.origins.stopping(sessionId) && this.remotes.ready(sessionId) && !this.approvalPending(sessionId) && !this.connectorSwitchBlocked(sessionId,null,false),
+      ready: (sessionId) => !this.foreignRun(sessionId) && !this.store.origins.stopping(sessionId) && this.remotes.ready(sessionId) && !this.approvalBlocks(sessionId) && !this.connectorSwitchBlocked(sessionId,null,false),
       connected: (sessionId) => this.remotes.ready(sessionId),
       agyMcpSupported: (sessionId) => this.canAgyMcp(sessionId),
-      bindApproval: (approvalId, sessionId) => this.connectorBroker?.bindApproval(approvalId, sessionId),
+      bindApproval: (approvalId, sessionId) => this.connectorBroker?.bindCard(approvalId, sessionId),
     });
     this.external = new ExternalSessions(this, (name, rootPath) => this.createProject(name, rootPath));
     this.channels = new Channels(store, (message) => this.publish(message), opts.channelOptions);
@@ -236,10 +252,12 @@ export class Hub extends DeskCore {
         });
       },
       (connected, problem) => {
+        if (!connected) this.sharedModels?.disconnected();
         if (!connected) { this.localAgyMcp = false; this.localNeedsReceiptSync = true; this.remotes?.localUsageDisconnected(); }
         this.publish({ type: 'runner', connected, problem });
       },
     );
+    this.sharedModels = new SharedModels(localRunner, () => this.settings(), () => this.localModelCatalogs);
     this.remotes = new RemoteRunners(store, localRunner, (m, at) => this.atTime(at, () => this.onRunnerMessage(m)),
       (sessions, id) => this.reconcile(sessions, id), () => {
         this.publish({ type: 'runners', runners: this.remotes.list() });
@@ -337,6 +355,8 @@ export class Hub extends DeskCore {
       }
     }
     // App sessions the runner no longer has died with it (runner restart, crash): say so instead of going quiet.
+    const running = new Set(sessions.map((s) => s.sessionId));
+    for (const id of this.store.writingSessions()) if (ownedSession(id) && !running.has(id)) this.finishStreams(id);
     for (const r of lost) {
       this.addEvent(r.id, r.task_id, 'status', { kind: 'status', state: 'error', detail: {
         message: '세션이 비정상 종료되었습니다. 메시지를 전송하면 이어서 재개합니다.', reason: 'session_lost',
@@ -766,7 +786,7 @@ export class Hub extends DeskCore {
       this.connectorBroker?.assertScopedTools(session.id);
     // Behind messages already waiting too, so they keep their order.
     const offline = !this.remotes.ready(session.id);
-    const wait = !asked && content && (foreignInput || this.approvalPending(session.id) || this.connectorSwitchBlocked(session.id,this.connectorContext.getStore()) || offline ||
+    const wait = !asked && content && (foreignInput || this.approvalBlocks(session.id) || this.connectorSwitchBlocked(session.id,this.connectorContext.getStore()) || offline ||
       this.requests.awaitsContinuation(session.id) || (c.delivery !== 'now' && (busy || this.store.queued({ sessionId: session.id }).length > 0)));
     if (!wait && !asked && content && busy && engine === 'agy' && c.delivery === 'now')
       this.remotes.requireAgySteering(session.id);
@@ -777,7 +797,7 @@ export class Hub extends DeskCore {
     if (model || effort) this.checkCatalog(engine,model ?? session.model,effort ?? session.effort,undefined,session.runner_id);
     // Persisted mode is the requested setting, not an acknowledgement from the engine.
     const changeMode = c.mode && c.mode !== session.permission_mode;
-    const approvalBlocked = this.approvalPending(session.id);
+    const approvalBlocked = this.approvalBlocks(session.id);
     const connectorBlocked = this.connectorSwitchBlocked(session.id,this.connectorContext.getStore(),false);
     if ((model || effort || changeMode) && approvalBlocked)
       throw new HttpError(409,'먼저 대기 중인 승인·질문에 답한 뒤 실행 설정을 바꿔 주세요');
@@ -1183,10 +1203,12 @@ export class Hub extends DeskCore {
 
   private drainInner(sessionId: string) {
     if (maintenanceActive() || this.approvalReplayDepth>0) return;
-    if (!this.remotes.ready(sessionId) || this.busy.has(sessionId) || this.approvalPending(sessionId)
+    if (!this.remotes.ready(sessionId) || this.busy.has(sessionId) || this.approvalBlocks(sessionId)
       || this.requests.awaitsContinuation(sessionId)) return;
     const next = this.store.queued({ sessionId })[0];
     if (!next) { this.scheduleResume(sessionId); return; }
+    // A new session would cut the answer to a waiting card off from the one that asked.
+    if (next.kind === 'reset' && this.approvalPending(sessionId)) return;
     if (next?.kind === 'scheduled' && this.remotes.canQueue(sessionId)
       && this.store.getSession(sessionId)?.runner_id !== this.scheduledExchangeRunner) return;
     if (next?.skill_snapshot && !this.remotes.canSnapshot(sessionId)) return;
@@ -1271,7 +1293,7 @@ export class Hub extends DeskCore {
     const q = scheduled ? this.queuedScheduledReply(scheduled) : this.store.queued({ taskId }).find((x) => x.id === queuedId);
     if (!q) throw new HttpError(404, '대기 중인 메시지가 없습니다. 이미 보냈을 수 있습니다');
     if (q.kind === 'reset') throw new HttpError(409, '컨텍스트 재구성은 지금 턴이 끝난 뒤에 실행됩니다');
-    if (this.approvalPending(q.session_id)) throw new HttpError(409,'먼저 대기 중인 승인·질문에 답해 주세요. 메시지는 대기열에 보관됩니다');
+    if (this.approvalBlocks(q.session_id)) throw new HttpError(409,'먼저 대기 중인 승인·질문에 답해 주세요. 메시지는 대기열에 보관됩니다');
     this.requireRunner(q.session_id);
     this.requireSkillSnapshotRunner(q.skill_snapshot, q.session_id);
     if (!this.remotes.ready(q.session_id)) throw new HttpError(409, '러너 재연결 후 즉시 전달할 수 있습니다. 메시지는 대기열에 보관됩니다');
@@ -1398,7 +1420,7 @@ export class Hub extends DeskCore {
     const body = text?.trim();
     if (!body) throw new HttpError(400, '새 세션에 넘길 내용을 쓰세요');
     const session = this.appSession(taskId);
-    if (!this.remotes.ready(session.id) || this.connectorPending(session.id) || this.store.queued({ sessionId: session.id }).length) {
+    if (!this.remotes.ready(session.id) || this.connectorPending(session.id) || this.approvalPending(session.id) || this.store.queued({ sessionId: session.id }).length) {
       this.store.enqueue({
         id: randomUUID(), task_id: taskId, session_id: session.id, text: body, body, skills: [], mode: null, created_at: now(), kind: 'reset', async_question_watermark: this.store.lastEvent(taskId)?.id ?? 0, connector_context: this.connectorContext.getStore(),
       });
@@ -1493,7 +1515,7 @@ export class Hub extends DeskCore {
     for (const id of this.store.origins.runs(peer)) {
       if (this.store.origins.stopping(id) && this.revokedCloseSent.has(id)) continue;
       const session=this.store.getSession(id);
-      if (!session || !(this.store.origins.stopping(id)||this.busy.has(id)||this.background.get(id)?.length||this.approvalPending(id))) continue;
+      if (!session || !(this.store.origins.stopping(id)||this.busy.has(id)||this.background.get(id)?.length||this.approvalBlocks(id))) continue;
       this.store.origins.stop(id);
       try {
         if (!this.remotes.cancelSession(id)) this.runner.handle({type:'close',sessionId:id});
@@ -1595,8 +1617,8 @@ export class Hub extends DeskCore {
 
   private settleApprovals(sessionId:string) {
     const session=this.store.getSession(sessionId);
-    if(!session||this.approvalPending(sessionId)||this.store.latestSession(session.task_id)?.id!==sessionId)return;
-    if(session.status==='waiting')this.setStatus(session.task_id,sessionId,this.busy.has(sessionId)?'running':'done');
+    if(!session||this.approvalBlocks(sessionId)||this.store.latestSession(session.task_id)?.id!==sessionId)return;
+    if(session.status==='waiting'&&!this.approvalPending(sessionId))this.setStatus(session.task_id,sessionId,this.busy.has(sessionId)?'running':'done');
     if(!this.busy.has(sessionId))this.drain(sessionId);
   }
   private deliverApproval(command: Extract<import('../../shared/protocol.ts').HubToRunner,{type:'approval_result'}>) {
@@ -1726,12 +1748,15 @@ export class Hub extends DeskCore {
       this.localModelLabel = m.host;
       this.localModelsSupported = m.capabilities.modelCatalogs !== undefined;
       this.localAgyMcp = m.capabilities.agyMcp === true;
+      this.sharedModels.supported = m.capabilities.sharedModel === true;
+      this.sharedModels.engines = this.localModelsSupported ? m.capabilities.engines : [];
       this.remotes.pathsHello('local',m.capabilities.pathCompletion===true);
       this.remotes.profilesHello('local',m.capabilities.accountProfiles===true,m.capabilities.accountAutoSwitch===true,m.capabilities.accountPriority===true);
       this.remotes.localUsageHello(m.runnerId, m.capabilities.usage === true);
       this.reconcile(m.sessions);
       return;
     }
+    if(m.type==='shared_model'){this.sharedModels.accept(m.sessionId,m.report);return;}
     if(m.type==='path_completion'){this.remotes.acceptPaths(m.report);return;}
     if(m.type==='account_profiles'){this.remotes.acceptProfiles(m.report);return;}
     if (m.type === 'usage') { this.remotes.acceptLocalUsage(m.report); return; }
@@ -1785,7 +1810,8 @@ export class Hub extends DeskCore {
         this.busy.delete(session.id);
         this.subagents.turnEnded(session, this.eventTime);
         this.finishConnectorInput(session.id);
-        this.transition(taskId, session.id, 'turn_ended');
+        // A turn that went on past a card for sending a desk_request leaves the task waiting on it again.
+        this.transition(taskId, session.id, session.status === 'running' && this.approvalPending(session.id) ? 'approval_pending' : 'turn_ended');
         if (m.awaitingContinuation) this.requests.backgroundFinished(session.id);
         this.requests.answerRequests(session.id);
         this.drain(session.id);
@@ -1871,6 +1897,7 @@ export class Hub extends DeskCore {
         this.connectorBroker?.deactivate(session.id);
         this.busy.delete(session.id);
         this.background.delete(session.id);
+        this.finishStreams(session.id);
         this.subagents.stopped(session, this.eventTime);
         if (session.source !== 'app') break;
         this.requests.answerRequests(session.id, '대상 작업의 세션이 끝나');
@@ -1926,7 +1953,11 @@ export class Hub extends DeskCore {
           // waiting with no card or question to answer (one ended just above) is done instead.
           if (status === 'waiting' && this.store.pendingApprovals().every((a) => a.task_id !== taskId)
             && this.store.pendingQuestions().every((q) => q.task_id !== taskId)) this.setStatus(taskId, session.id, 'done');
-          else this.publishTask(taskId);
+          else {
+            // The task waits on; its session does not. Left as waiting, the next hello would take it for one that died.
+            if (status === 'waiting' && m.reason === 'idle') this.store.updateSession(session.id, { status: 'idle' });
+            this.publishTask(taskId);
+          }
         }
         break;
       }

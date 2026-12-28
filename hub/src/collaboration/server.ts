@@ -35,15 +35,21 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
     const a={...auth.identify(token),device:field(b.device)};
     const {project:p,seq,lease}=b;
     const owner=()=>{
-      if(auth.identify(token).id!==a.id||s.member(p,a.id).role!=='Owner')throw new HttpError(403,'오너 권한이 필요합니다');
+      if(auth.identify(token).id!==a.id||s.member(p,a.id).role!=='Owner')throw new HttpError(403,'소유자 권한이 필요합니다');
     };
     switch(b.action){
-      case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a)};
+      // `engineChoice`: requests may name any engine, a model and an effort. A server without it ignores the last two.
+      // `requestGuards`: `createThread` takes a `key` and `submit` a `writeEpoch`. A server without it ignores both.
+      case 'catalog':return {admin:registration?.admin===a.id,projects:s.projects(a),engineChoice:true,requestGuards:true};
       case 'startProject':return startProject(s,registration,a,b);
       case 'register':return registerProject(s,registration,a.id,b);
       case 'projects':return s.projects(a);
       case 'state':return s.state(a,p,b.thread,b.after);
+      case 'sync':return s.sync(a,b.tag);
+      case 'thread':return s.thread(a,p,b.thread,b.after);
       case 'createInvite':owner();return invites.create(p);
+      case 'listInvites':owner();return invites.links(p);
+      case 'cancelInvite':owner();invites.cancel(p,b.id);return;
       case 'listRequests':owner();return invites.list(p);
       case 'decideRequest':return invites.decide(a,p,b.id,b.role,owner);
       case 'invite':{
@@ -65,8 +71,8 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
         commands.cancelStopped(s);return;
       case 'createThread':
         if(!b.visibility||!Array.isArray(b.users))throw new HttpError(400,'공개 범위를 선택하세요');
-        return s.fork(a,p,b.title,undefined,b.visibility,b.users);
-      case 'fork':return s.fork(a,p,b.title,b.parent);
+        return s.fork(a,p,b.title,undefined,b.visibility,b.users,b.key);
+      case 'fork':return s.fork(a,p,b.title,b.parent,undefined,undefined,b.key);
       case 'source':return s.file(a,p,b.path);
       case 'browse':return s.browse(a,p,b.folder,b.after);
       case 'files':return s.list(a,p);
@@ -76,7 +82,7 @@ export function workspaceServer(s:Collaboration,auth:WorkspaceAuth,registration?
       }
       case 'cancel':s.cancel(a,seq);commands.cancelStopped(s);return;
       case 'confirm':return s.confirm(a,seq,b.reference);
-      case 'pending':return s.db.prepare(`SELECT seq,project,thread,engine,state FROM turns WHERE author=? AND device=?
+      case 'pending':return s.db.prepare(`SELECT seq,project,thread,engine,state,model,effort,request_key AS key FROM turns WHERE author=? AND device=?
           AND state IN ('queued','confirm','running','stopping') ORDER BY seq`).all(a.id,a.device);
       case 'claim':return s.claim(a,p,b.thread,b.after,b.seq,b.attempt);
       case 'check':s.active(a,seq,lease);return true;

@@ -95,6 +95,8 @@ test('response queue always sends shortcuts to its global first request and keep
         if (workspace) await page.setExtraHTTPHeaders({'x-desk-workspace':'1'});
         await page.goto(`http://127.0.0.1:${server.address().port}`);
         await page.waitForSelector('.queue-row');
+        // The feed is a separate request and can arrive after the queue; k has nothing to select until then.
+        await page.waitForSelector('.column.focused .post');
         await page.keyboard.press('k');
         await page.waitForFunction(() => Number(document.querySelector('.post.selected')?.getAttribute('data-post')) >= 217);
         await exercise(page);
@@ -557,6 +559,11 @@ test('response queue always sends shortcuts to its global first request and keep
           await leftQueue(page);
         } else if (pending) {
           await active(page);
+          // The key pressed twice in a thread's own window must not decide the first request here.
+          await page.keyboard.press('y');
+          await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('응답 대기를 방금 열었습니다. 잠시 뒤 다시 눌러 주세요'));
+          await resolved([]);
+          await new Promise(done => setTimeout(done, 500));
           await page.keyboard.press('y');
           await resolved([allow('apA')]);
         } else {

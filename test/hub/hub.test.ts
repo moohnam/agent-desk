@@ -720,6 +720,75 @@ test('a desk_request card outlives the asker session closing idle, and allowing 
   assert.equal(t.hub.state().approvals.length, 0);
 });
 
+/** A task whose turn ended on a desk_request card, and whose session the runner then closed as `close` says. */
+function askerClosed(close: { reason?: 'idle' | 'shutdown'; busy?: boolean } | null = { reason: 'idle', busy: false }) {
+  const t = setup();
+  const target = started(t, '대상 작업');
+  t.runner.say({ type: 'busy', sessionId: target.sessionId, busy: false });
+  const asker = started(t, '묻는 작업');
+  const request = t.hub.requests.request({ to: target.taskId, text: '보완해 주세요', fromTaskId: asker.taskId });
+  t.runner.say({ type: 'busy', sessionId: asker.sessionId, busy: false });
+  assert.equal(status(t.hub, asker.taskId), 'waiting');
+  if (close) t.runner.say({ type: 'closed', sessionId: asker.sessionId, ...close });
+  const lost = (hub = t.hub) => hub.store.listEvents(asker.taskId)
+    .filter((e) => (e.payload as { detail?: { reason?: string } }).detail?.reason === 'session_lost').length;
+  return { ...t, target, asker, request, lost };
+}
+
+test('a session closed idle on a waiting card is not reported lost, also by a restarted hub', () => {
+  for (const restarted of [false, true]) for (const allow of [true, false]) {
+    const t = askerClosed();
+    let hub = t.hub, runner = t.runner;
+    if (restarted) {
+      hub.dispose();
+      hub = new Hub(t.hub.store, { skills: t.hub.skills, runner: (m, c) => (runner = new FakeRunner(m, c)) });
+    }
+    runner.hello([]);
+    runner.hello([]);
+    assert.equal(t.lost(hub), 0);
+    assert.equal(status(hub, t.asker.taskId), 'waiting');
+    assert.deepEqual(hub.state().approvals.map((a) => a.id), [t.request.approval_id]);
+    hub.resolveApproval(t.request.approval_id!, allow);
+    if (allow) {
+      assert.equal(status(hub, t.asker.taskId), 'done');
+      assert.equal(runner.last('start')?.sessionId, t.target.sessionId, 'the request goes out');
+    } else assert.equal(hub.store.getRequest(t.request.id)?.status, 'denied');
+    assert.equal(t.lost(hub), 0);
+    hub.dispose();
+  }
+});
+
+test('a waiting session that did not close idle is still reported lost', () => {
+  for (const close of [null, { busy: false }, { reason: 'shutdown' as const, busy: false }]) {
+    const t = askerClosed(close);
+    t.runner.hello([]);
+    assert.equal(t.lost(), 1, JSON.stringify(close));
+    assert.equal(status(t.hub, t.asker.taskId), 'error');
+    t.hub.dispose();
+  }
+});
+
+test('a session started again after an idle close is reported lost when it then dies', () => {
+  const t = askerClosed();
+  t.hub.resolveApproval(t.request.approval_id!, true);
+  t.hub.sendMessage(t.asker.taskId, '이어서 해 주세요');
+  assert.equal(t.runner.last('start')?.sessionId, t.asker.sessionId);
+  t.runner.say({ type: 'busy', sessionId: t.asker.sessionId, busy: true });
+  t.runner.hello([]);
+  assert.equal(t.lost(), 1);
+  assert.equal(status(t.hub, t.asker.taskId), 'error');
+  t.hub.dispose();
+});
+
+test('an asker closed idle is settled at startup when its card is gone', () => {
+  const t = askerClosed();
+  t.hub.dispose();
+  t.hub.store.setApprovalStatus(t.request.approval_id!, 'cancelled');
+  const hub = new Hub(t.hub.store, { skills: t.hub.skills, runner: (m, c) => new FakeRunner(m, c) });
+  assert.equal(status(hub, t.asker.taskId), 'done');
+  hub.dispose();
+});
+
 test('a kept desk_request card ends with its request and releases the closed asker', () => {
   const t = setup();
   const target = started(t, '대상 작업');
@@ -728,13 +797,14 @@ test('a kept desk_request card ends with its request and releases the closed ask
   const request = t.hub.requests.request({ to: target.taskId, text: '보완해 주세요', fromTaskId: asker.taskId });
   t.runner.say({ type: 'closed', sessionId: asker.sessionId, reason: 'idle', busy: false });
   t.hub.sendMessage(asker.taskId, '그동안 보낸 말');
-  assert.equal(t.hub.taskView(t.hub.store.getTask(asker.taskId)!).queued.length, 1, 'the card holds the message');
+  assert.equal(t.hub.taskView(t.hub.store.getTask(asker.taskId)!).queued.length, 0, 'the card does not hold the message');
+  assert.equal(t.runner.last('start')?.sessionId, asker.sessionId);
+  t.runner.say({ type: 'busy', sessionId: asker.sessionId, busy: false });
+  assert.equal(status(t.hub, asker.taskId), 'waiting');
   t.hub.deleteTask(target.taskId);
   assert.equal(t.hub.store.getRequest(request.id)?.status, 'failed');
   assert.equal(t.hub.store.getApproval(request.approval_id!)?.status, 'cancelled', 'the ended request takes its card along');
   assert.equal(t.hub.state().approvals.length, 0);
-  assert.equal(t.hub.taskView(t.hub.store.getTask(asker.taskId)!).queued.length, 0, 'the held message goes out');
-  assert.equal(t.runner.last('start')?.sessionId, asker.sessionId);
   assert.notEqual(status(t.hub, asker.taskId), 'waiting', 'no card is left to wait on');
 });
 
@@ -784,17 +854,17 @@ test('bulk deletion delivers only the user input left behind a card, in either d
       const b = started(t, 'B');
       const c = started(t, 'C');
       const d = started(t, 'D');
-      t.runner.say({ type: 'busy', sessionId: a.sessionId, busy: false });
       t.hub.requests.request({ to: b.taskId, text: 'A asks B', fromTaskId: a.taskId });
       for (const from of [c, d]) {
         const r = t.hub.requests.request({ to: a.taskId, text: `${from === c ? 'C' : 'D'} asks A`, fromTaskId: from.taskId });
         t.hub.resolveApproval(r.approval_id!, true);
-        assert.equal(t.hub.store.getRequest(r.id)?.status, 'queued', "A's card holds the question");
+        assert.equal(t.hub.store.getRequest(r.id)?.status, 'queued', "A's turn with a card holds the question");
       }
       t.hub.sendMessage(a.taskId, '사용자 입력');
       const before = t.runner.sent.length;
       const deleted = [b.taskId, c.taskId, d.taskId];
       t.hub.deleteTasks(order === 'forward' ? deleted : deleted.reverse());
+      t.runner.say({ type: 'busy', sessionId: a.sessionId, busy: false });
       const work = t.runner.sent.slice(before).filter((m) => m.type === 'send' || m.type === 'start');
       assert.deepEqual(work.map((m) => m.sessionId), [a.sessionId], `${order}: only A runs, once`);
       assert.match(JSON.stringify(work[0]), /사용자 입력/);
@@ -2149,6 +2219,63 @@ test('assistant snapshots update one durable event and ignore duplicate or older
   runner.say({type:'event', sessionId, event:{kind:'assistant', text:'일반 응답'}});
   runner.say({type:'event', sessionId, event:{kind:'assistant', streamId, revision:0, text:'잘못된 응답'}});
   assert.equal(hub.store.listEvents(taskId).filter(e => e.kind === 'assistant').length, 3);
+});
+
+test('a reply still being written ends with its session, and a later whole text still replaces it', () => {
+  for (const end of ['idle', 'user', 'shutdown', 'lost'] as const) {
+    const t = started();
+    const streamId = '44444444-4444-4444-8444-444444444444';
+    const say = (revision: number, text: string, more = {}) => t.runner.say({type:'event', sessionId: t.sessionId, event:{kind:'assistant', streamId, revision, text, ...more}});
+    const reply = () => t.hub.store.listEvents(t.taskId).filter(e => e.kind === 'assistant').map(e => e.payload);
+    say(1, '쓰다 만');
+    const messages: HubMessage[] = [];
+    t.hub.bus.on('message', message => messages.push(message));
+    if (end === 'lost') t.runner.hello([]);
+    else t.runner.say({type:'closed', sessionId: t.sessionId, reason: end, busy: end !== 'idle'});
+    assert.deepEqual(reply(), [{kind:'assistant', streamId, revision:1, text:'쓰다 만', streamComplete:true}], end);
+    assert.equal(messages.filter(m => m.type === 'event_updated').length, 1, 'open pages learn of it');
+    say(2, '늦은 조각');
+    assert.equal((reply()[0] as {text:string}).text, '쓰다 만', 'it is not being written again');
+    say(3, '쓰다 만 글의 전체', {streamComplete:true});
+    assert.deepEqual(reply(), [{kind:'assistant', streamId, revision:3, text:'쓰다 만 글의 전체', streamComplete:true}]);
+    t.hub.dispose(); t.hub.store.database.close();
+  }
+});
+
+test('a reply an older hub left open ends once its session is known to be gone, not while it runs', () => {
+  const t = setup(), gone = started(t, '끝난 작업'), live = started(t, '도는 작업');
+  const ids = [gone, live].map(({taskId, sessionId}) => t.hub.store.addEvent(sessionId, taskId, 'assistant', {kind:'assistant', text:'쓰다 만', streamId:'s', revision:1}).id);
+  t.hub.store.database.prepare("UPDATE session SET status='done' WHERE id=?").run(gone.sessionId);
+  const writing = () => ids.map(id => t.hub.store.beingWritten(id));
+  assert.deepEqual(writing(), [true, true]);
+  t.runner.hello([{sessionId: live.sessionId, busy: true, approvals: []}]);
+  assert.deepEqual(writing(), [false, true]);
+  t.runner.say({type:'event', sessionId: live.sessionId, event:{kind:'status', state:'error', detail:{message:'대기 입력 전달 실패'}}});
+  assert.deepEqual(writing(), [false, true], 'an error that does not end the turn');
+  t.hub.dispose();
+});
+
+test('pieces of a reply change nothing but its text: the task, its questions and requests wait for the whole', () => {
+  const t = setup(), target = started(t, '대상 작업'), asker = started(t, '묻는 작업');
+  const request = t.hub.requests.request({to: target.taskId, text: '확인해 주세요', fromTaskId: asker.taskId});
+  t.runner.say({type:'busy', sessionId: target.sessionId, busy:false});
+  t.hub.resolveApproval(request.approval_id!, true);
+  t.runner.say({type:'busy', sessionId: target.sessionId, busy:true});
+  const streamId = '55555555-5555-4555-8555-555555555555';
+  const say = (revision: number, text: string, more = {}) => t.runner.say({type:'event', sessionId: target.sessionId, event:{kind:'assistant', streamId, revision, text, ...more}});
+  say(1, '답');
+  const messages: HubMessage[] = [], updated = '2026-01-01T00:00:00.000Z';
+  t.hub.store.database.prepare('UPDATE task SET updated_at=? WHERE id=?').run(updated, target.taskId);
+  t.hub.bus.on('message', message => messages.push(message));
+  say(2, '답을 쓰는'); say(3, '답을 쓰는 중');
+  assert.deepEqual(messages.map(m => m.type), ['event_updated', 'event_updated']);
+  assert.equal(t.hub.store.getTask(target.taskId)!.updated_at, updated);
+  assert.equal(t.hub.store.getRequest(request.id)?.status, 'running');
+  assert.equal(t.hub.store.openAsyncQuestions(target.taskId).length, 0);
+  say(4, '답을 썼습니다', {streamComplete:true, questions:[{title:'방향', options:['왼쪽']}]});
+  assert.ok(messages.some(m => m.type === 'task'));
+  assert.equal(t.hub.store.openAsyncQuestions(target.taskId).length, 1);
+  t.hub.dispose();
 });
 
 test('assistant stream lookup survives a fresh hub instance without creating another event', t => {

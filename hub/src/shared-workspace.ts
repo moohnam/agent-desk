@@ -353,6 +353,12 @@ export class SharedWorkspace {
             if(!this.hub.remotes.accepts(runnerId,req.headers['x-runner-token']))throw new HttpError(401,'이 러너의 연결 토큰이 필요합니다');
             return this.hub.remotes.exchange(runnerId,body as import('../../shared/remote.ts').RemoteExchange); }));
         }
+        if (this.localAuthority && req.method === 'POST' && url.pathname === '/v1/shared-model') {
+          if (this.isRuntime(peer)) throw new HttpError(403,'허브만 요청할 수 있습니다');
+          const body=await readBody(req,64*1024*1024);
+          assertAuthorized();
+          return await this.hub.sharedModels.respond(body,res);
+        }
         if (this.localAuthority && req.method === 'POST' && url.pathname.startsWith('/v1/channel-ingest/')) {
           const channelId=decodeURIComponent(url.pathname.slice('/v1/channel-ingest/'.length));
           if (!this.hub.channels.acceptsToken(channelId,req.headers['x-channel-token'] as string|undefined)) throw new HttpError(401,'이 채널의 입력 토큰이 필요합니다');

@@ -1,7 +1,8 @@
-import { taskNotificationTransition, type TaskNotificationSnapshot } from './notifyTasks.ts';
+import { sharedOutcome, taskNotificationTransition, type TaskNotificationSnapshot } from './notifyTasks.ts';
 import { onNoteChange } from './noteEvents.ts';
 import type { WorkspaceConnectRequest } from '../../shared/workspace.ts';
-import { legacySourceId, legacyTaskId, scopeId, splitId } from './federation.ts';
+import { getSharedProject } from './sharedProjects.ts';
+import { legacySourceId, legacyTaskId, requestOrigin, scopeId, sharedSource, splitId } from './federation.ts';
 // OS notifications for what needs the user while the desk is not in front: approval requests, agent
 // questions, and tasks that finished or failed. The desktop app shows them through its own commands
 // (macOS UserNotifications, granted to the hub page only; a click opens the thread); a browser through
@@ -141,6 +142,8 @@ function deliver(n: Note, open: (taskId: string) => void) {
 }
 
 const name = (t: TaskView | undefined) => (t ? t.title.trim() || `${t.project_name}#${t.seq}` : '작업');
+/** Titles of shared threads are text of others too, so only the number shows. */
+const sharedName = (t: TaskView | undefined) => t ? `${t.project_name}#${t.seq}` : '공유 스레드';
 /** One line, short enough for a notification. */
 const clip = (text: unknown, max = 180) => {
   const s = (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim();
@@ -155,13 +158,16 @@ const clip = (text: unknown, max = 180) => {
  */
 export function useDeskNotifications(hub: { synced: number; tasks: Map<string, TaskView>; approvals: Map<string, Approval>; questions: Map<string, Question>;
   onEvent: (fn: (e: HubEvent) => void) => () => void; access: AccessView | null; gone: Set<string> }, open: (taskId: string) => void, workspaceRequests: WorkspaceConnectRequest[] = [], enabled = true) {
-  const prev = useRef<{ access: Set<string>; workspace: Set<string>; approvals: Set<string>; questions: Set<string>; tasks: Map<string, TaskNotificationSnapshot> } | null>(null);
+  const prev = useRef<{ access: Set<string>; workspace: Set<string>; approvals: Set<string>; questions: Set<string>; tasks: Map<string, TaskNotificationSnapshot>;
+    /** My open requests per shared thread. */ mine: Map<string, Set<number>> } | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
   /** Each task's latest agent message seen live; events reach this before the state they come with renders. */
   const said = useRef(new Map<string, string>());
   const saidEvent = useRef(new Map<string, number>());
   const latestInput = useRef(new Map<string, number>());
+  /** Ends of my shared requests seen live and not told yet. */
+  const ended = useRef<{ taskId: string; seq: number; failed: boolean }[]>([]);
   useEffect(() => {
     if (hub.synced) for (const values of [said.current, saidEvent.current, latestInput.current]) {
       for (const id of values.keys()) if (!hub.tasks.has(id)) values.delete(id);
@@ -189,6 +195,12 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
   useEffect(() => {
     const remember = (e: HubEvent) => {
       if (hub.gone.has(e.task_id)) return;
+      // The text of a shared thread never leaves the desk's own window.
+      if (sharedSource(e.task_id)) {
+        const outcome = sharedOutcome(e);
+        if (outcome) ended.current.push({ taskId: e.task_id, ...outcome });
+        return;
+      }
       if (e.kind === 'user') latestInput.current.set(e.task_id, Math.max(latestInput.current.get(e.task_id) ?? 0, e.id));
       const text = e.kind === 'assistant' || e.kind === 'update' ? clip(e.payload?.text) : '';
       if (text && e.id >= (saidEvent.current.get(e.task_id) ?? 0)) {
@@ -212,8 +224,13 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
       approvals: new Set(hub.approvals.keys()),
       questions: new Set(hub.questions.keys()),
       tasks: new Map([...transitions].map(([id, transition]) => [id, transition.snapshot])),
+      mine: new Map([...hub.tasks].flatMap(([id, t]) => {
+        const me = t.shared && getSharedProject(t.project_id)?.me;
+        return me ? [[id, new Set(t.shared!.requests.filter(r => r.author === me).map(r => r.seq))] as const] : [];
+      })),
     };
     prev.current = now;
+    const finished = ended.current.splice(0);
     if (!before) return;
     const notes: (Note & { kind: 'ask' | 'done' | 'error' })[] = [];
     for (const request of workspaceRequests) {
@@ -227,8 +244,12 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
       if (!before.access.has(r.id)) notes.push({ kind: 'ask', id: `access:${r.id}`, title: `접속 요청 · ${r.name}`, body: `${r.ip}에서 데스크 접속을 요청했습니다. 앱의 다른 기기 연결에서 확인하세요.` });
     }
     for (const a of hub.approvals.values()) {
-      if (before.approvals.has(a.id)) continue;
       const t = hub.tasks.get(a.task_id);
+      if (before.approvals.has(a.id)) continue;
+      if (requestOrigin(a.task_id) !== 'own') {
+        notes.push({ kind: 'ask', id: `approval:${a.id}`, title: sharedName(t), body: '승인이 필요합니다', taskId: a.task_id });
+        continue;
+      }
       const asked = a.tool_name === ASK_USER ? clip(a.input?.questions?.[0]?.question) : '';
       notes.push(a.tool_name === ASK_USER
         ? { kind: 'ask', id: `approval:${a.id}`, title: `질문 · ${name(t)}`, body: asked || latest(a.task_id, '에이전트가 답을 기다립니다'), taskId: a.task_id }
@@ -241,13 +262,22 @@ export function useDeskNotifications(hub: { synced: number; tasks: Map<string, T
     }
     for (const [id, t] of hub.tasks) {
       const was = before.tasks.get(id);
-      if (!was) continue;
+      if (!was || t.shared) continue;
       const transition = transitions.get(id)!;
       for (const ask of transition.asked) notes.push({ kind: 'ask', id: `ask:${ask.event_id}`, title: `질문 · ${name(t)}`, body: clip(ask.text) || '에이전트가 답을 기다립니다', taskId: id });
       if (transition.done) {
         notes.push({ kind: 'done', id: `done:${id}:${t.updated_at}`, title: `작업 끝남 · ${name(t)}`, body: latest(id, '답을 마쳤습니다'), taskId: id });
       }
       if (was.status !== 'error' && t.status === 'error') notes.push({ kind: 'error', id: `error:${id}:${t.updated_at}`, title: `오류 · ${name(t)}`, body: '오류로 멈췄습니다', taskId: id });
+    }
+    // Missed while the page was not connected: the newest post tells how my open request ended.
+    for (const [id, seqs] of before.mine) {
+      const outcome = sharedOutcome(hub.tasks.get(id)?.last_event);
+      if (outcome && seqs.has(outcome.seq) && !now.mine.get(id)?.has(outcome.seq)) finished.push({ taskId: id, ...outcome });
+    }
+    for (const { taskId, seq, failed } of finished) {
+      const t = hub.tasks.get(taskId);
+      if (t) notes.push({ kind: failed ? 'error' : 'done', id: `shared:${taskId}:${seq}`, title: sharedName(t), body: failed ? '요청이 실패했습니다' : '요청이 끝났습니다', taskId });
     }
     const fresh = notes.filter((n) => claim(n.id));
     if (!fresh.length) return;

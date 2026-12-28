@@ -5,6 +5,8 @@ export interface SharedWorkspaceView {
   legacy_approval_ids?: string[]; legacy_question_ids?: string[];
   legacy_runner_ids?: string[];
   route_addresses?: string[];
+  /** Set for a shared server, which only pages asking for it (`shared=1`) receive. */
+  shared?: import('./collaboration.ts').SharedConnection;
 }
 export interface WorkspaceOperation {
   id: string; method: string; path: string; body: Record<string, unknown>;

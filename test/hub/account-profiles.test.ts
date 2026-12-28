@@ -73,7 +73,7 @@ test('expired remote account changes are rejected rather than applied after reco
  assert.equal(profiles.view().profiles.length,0);assert(out.some(m=>m.type==='account_profiles'&&m.report.error?.includes('만료')));
 });
 
-import {claudeQuotaReset} from '../../hub/src/runner/claude.ts';
+import {claudeQuotaReset} from '../../hub/src/runner/claude-quota.ts';
 
 test('only rejected personal Claude usage windows trigger a switch',()=>{
  const quota={status:'rejected',rateLimitType:'five_hour',resetsAt:200} as const;

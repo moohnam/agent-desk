@@ -8,7 +8,7 @@ import type { BackgroundTask, SubagentInfo } from './protocol.ts';
 
 export type TaskStatus = 'idle' | 'running' | 'waiting' | 'done' | 'error';
 
-export interface Project { id: string; name: string; root_path: string; created_at: string }
+export interface Project { id: string; name: string; root_path: string; created_at: string; shared?: import('./collaboration.ts').SharedProjectInfo }
 
 export interface Task {
   id: string; project_id: string; title: string; status: TaskStatus;
@@ -131,6 +131,8 @@ export interface TaskView<E = WireEvent> extends Task {
   queued: { async_question_id?: number; async_question_watermark?: number; async_question_ids?: number[]; id: string; text: string; created_at: string; scheduled_at?: string; repeat?: import('./scheduled-reply.ts').Series; kind?: QueuedKind; channel_entry_count?: number; note_context_count?: number }[];
   /** What the agent left running between turns (subagents, background commands); the session stays open meanwhile. */
   background: BackgroundTask[];
+  /** Only on threads of a shared server. */
+  shared?: import('./collaboration.ts').SharedTaskInfo;
 }
 
 /** Desk-wide defaults for new tasks of each engine; null leaves the choice to the engine. */
@@ -192,6 +194,8 @@ export type HubMessage<E = WireEvent, A = Approval> =
   | { type: 'channel_removed'; channel_id: string }
   /** Tasks and projects deleted, with everything recorded for them. */
   | { type: 'removed'; taskIds: string[]; projectIds: string[] }
+  /** Shared threads and projects this member can no longer read. Unlike `removed`, they can come back. */
+  | { type: 'access_revoked'; taskIds: string[]; projectIds: string[] }
   /** Devices asking to connect and devices let in; sent to this Mac's own pages only. */
   | ({ type: 'access' } & AccessView);
 

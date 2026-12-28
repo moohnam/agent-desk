@@ -2,7 +2,7 @@ import { listenForDeckKeys, type DeckHandlers } from './keys.ts';
 import {LibraryResults} from './LibraryResults.tsx';
 import {SharedInvitation} from './SharedInvitation.tsx';
 import {SharedProjects} from './WorkspaceServer.tsx';
-import type {SharedTarget} from './collaborationLinks.ts';
+import {onOpenShared} from './collaborationLinks.ts';
 import { useThreadAutoScroll } from './booleanSetting.ts';
 import {Select} from './Select.tsx';
 import {THREAD_FILTERS,filterThreadPosts,nextThreadFilter,type ThreadFilter} from './threadFilter.ts';
@@ -17,8 +17,11 @@ import { useMessageNavigation } from './useMessageNavigation.ts';
 import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
+import type { LineReference } from '../../shared/collaboration.ts';
+import { dropLoneLines } from './sharedDraft.ts';
+import { onSharedCode, sharedCodeRequest, type SharedCodeRequest } from './sharedCode.ts';
 import { sendCode } from './codeSend.ts';
-import { CodePanelBoundary, DeferredCodePanel } from './CodePanelBoundary.tsx';
+import { CodePanelBoundary, DeferredCodePanel, DeferredSharedCodePanel } from './CodePanelBoundary.tsx';
 import { useRemovalView } from './useRemovalView.ts';
 import { feedCursor } from './feedCache.ts';
 import { ThreadPrompt } from './ThreadPrompt.tsx';
@@ -27,9 +30,10 @@ import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
 import { ANSWER_COMPOSE, ANSWER_START, ANSWER_SENT } from './answerComposer.tsx';
 import { FileAppPickerHost } from './FileAppPicker.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
-import { compareEvents, splitId } from './federation.ts';
+import { compareEvents, discoverSources, endedSources, requestOrigin, scopeId, sharedSource, splitId, UNKNOWN_ORIGIN } from './federation.ts';
+import { sharedProblem, sharedUnavailable } from './sharedProjects.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
-import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api.ts';
 import { isAsk } from './AskCard.tsx';
@@ -39,7 +43,7 @@ import { SettingsDialog, runnerGuidance } from './SettingsDialog.tsx';
 import { useUpdates } from './useUpdates.ts';
 import { UpdateSettingsButton } from './Updates.tsx';
 import { RunnersDialog } from './Runners.tsx';
-import { SshPeers, useWorkspaceRequests, WorkspaceDialog, initialLocation, inLocation, useSources } from './Workspaces.tsx';
+import { SshPeers, useWorkspaceRequests, WorkspaceDialog, initialLocation, inLocation, useAllSources } from './Workspaces.tsx';
 import { SharedPending, workspaceId } from './workspace.ts';
 import { writeClipboardText } from './clipboard.ts';
 import { noteRevision } from './noteEvents.ts';
@@ -58,7 +62,7 @@ import { SkillsDialog } from './Skills.tsx';
 import { stalledMinutes, taskRunning } from './format.ts';
 import { HandoffPanel, handoffDelivering, toggleHandoff, togglePick, useHandoff } from './Handoff.tsx';
 import { flushDrafts, getDraft, setSharedDraft, pruneDrafts, useDraftTasks } from './drafts.ts';
-import { keepTaskDraft } from './draftRetention.ts';
+import { confirmedMissingTask, keepTaskDraft } from './draftRetention.ts';
 import { DEFAULT_WIDTH, SAVE_DELAY, useColumnWidths, useColumns } from './columns.ts';
 import { buildPosts, placeThread } from './posts.ts';
 import { taskColor } from './task-colors.ts';
@@ -67,11 +71,13 @@ import { useColumnFeeds, useHub, useTaskEvents } from './useHub.ts';
 import { SearchHead } from './Search.tsx';
 import { parseSearch, taskSearchQuery } from './search.ts';
 import { ORDERED, SORT_LABEL, VIEWS, VIEW_MAX, applyOrder, defaultColumn, viewColumns, viewColumnLimit, useView, type View, type ViewSort } from './views.ts';
-import { SEARCH, THREAD, firstPostBelow, isAllFilter, observeThreadSize } from './layout.ts';
+import { SEARCH, THREAD, columnTitle, firstPostBelow, isAllFilter, observeThreadSize, withoutSharedNames } from './layout.ts';
 import { NARROW, PHONE, isNarrow, useMedia } from './media.ts';
 import { FIXED_NOTE, onDeckKey, type DeckKeyContext } from './deckKeys.ts';
 import { Chip } from './badges.tsx';
-import { EXTERNAL_NOTE, ExternalNote, FeedColumn, sameCtx, type ColumnActions, type ColumnCtx, type DeckColumn } from './FeedColumn.tsx';
+import { SharedManage, type SharedManaging } from './SharedManage.tsx';
+import { SharedReplyBox } from './SharedReply.tsx';
+import { EXTERNAL_NOTE, FeedColumn, sameCtx, type ColumnActions, type ColumnCtx, type DeckColumn } from './FeedColumn.tsx';
 import { ThreadHead } from './ThreadHead.tsx';
 import { SubagentPanel, type SubagentPaneKeys } from './SubagentPanel.tsx';
 import { isActive, isCommand, isCurrentCommand, hasSubagentPaneTarget, backgroundRunningCount, subagentKey, useSubagents, type Subagent } from './subagents.tsx';
@@ -116,10 +122,10 @@ export function App() {
   const windows = window.__AGENT_DESK_WINDOWS__;
   const [detached] = useState(() => windows && window.__AGENT_DESK_THREAD_WINDOW__);
   const editorMode = useEditorMode();
-  const [codeRequest,setCodeRequest]=useState<ReturnType<typeof startCodeOpening> | null>(null);
+  const [codeRequest,setCodeRequest]=useState<ReturnType<typeof startCodeOpening> | SharedCodeRequest | null>(null);
   const codeTask=codeRequest?.taskId;
   const closeCode=useCallback(()=>setCodeRequest(null),[]);
-  useEffect(()=>()=>codeRequest?.controller.abort(),[codeRequest]);
+  useEffect(()=>()=>codeRequest?.controller?.abort(),[codeRequest]);
   /** The task whose subagent pane is open; it shows only beside that task's thread. */
   const [subagentTask, setSubagentTask] = useState<string | null>(null);
   /** The subagent a chip asked the pane to show. */
@@ -148,7 +154,9 @@ export function App() {
   const queueGuards = useRef(new Map<string, { until: number; protectDeck: boolean }>());
   const [permissionContext,setPermissionContext]=useState<{taskId:string;approvalId?:string;opening:string}>();
   const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
-  const guardPermission=(action:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}});return true};
+  /** Deleted, or its deletion waits for a runner: its permission panel is gone with it, and cannot be asked. */
+  const removed=(taskId:string)=>hub.gone.has(taskId)||hub.removalsReady&&hub.hiddenTasks.has(taskId);
+  const guardPermission=(action:()=>void,cancel?:()=>void)=>{if(!permissionContext||permissionBypass.current||removed(permissionContext.taskId))return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}},cancel);return true};
   const [threadTask, setThreadTask] = useState<string | null>(detached?.taskId ?? null);
   const [threadFilterState,setThreadFilterState]=useState<{taskId:string|null;value:ThreadFilter}>({taskId:null,value:'all'});
   const threadFilter=threadFilterState.taskId===threadTask?threadFilterState.value:'all';
@@ -202,26 +210,6 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceApproval, setWorkspaceApproval] = useState<string>();
   const [runnersOpen, setRunnersOpen] = useState(false);
-  const sharedDirty=useRef(false);
-  const [sharedInstance,newSharedInstance]=useState(0);
-  const markSharedDraft=useCallback((value:boolean)=>{sharedDirty.current=value;},[]);
-  const changeShared=useCallback((next?:SharedTarget|'manual')=>{
-    if(sharedDirty.current&&!confirm('공유 스레드에 작성 중인 글이나 진행 중인 요청이 있습니다. 이동할까요?'))return false;
-    if(next)newSharedInstance(n=>n+1);
-    sharedDirty.current=false;
-    setCollaborating(next);
-    return true;
-  },[]);
-  const [collaborating,setCollaborating]=useState<SharedTarget|'manual'>();
-  useEffect(()=>{
-    if(!hub.local||detached)return;
-    const open=(e:Event)=>{
-      const target=(e as CustomEvent<SharedTarget>).detail;
-      if(changeShared(target))setDrawer(false);
-    };
-    window.addEventListener('desk-open-collaboration',open);
-    return ()=>window.removeEventListener('desk-open-collaboration',open);
-  },[hub.local,detached]);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [phoneChannel, setPhoneChannel] = useState<string | null>(null);
@@ -306,9 +294,9 @@ export function App() {
   const olderCols = view === 'task' ? Math.max(0, visibleTasks.size - viewLimit)
     : view === 'project' ? Math.max(0, new Set([...visibleTasks.values()].map((t) => t.project_id)).size - viewLimit) : 0;
   const setColumns: typeof setCustom = editable ? setCustom : () => setToast(FIXED_NOTE);
-  const switchView = (v: View) => {
-    if (detached || (collaborating&&!changeShared()) || v === view) return;
-    if(guardPermission(()=>switchView(v)))return;
+  const switchView = (v: View, cancel?: () => void) => {
+    if (detached || v === view) return;
+    if(guardPermission(()=>switchView(v),cancel))return;
     messageNavigation.reset();
     closeCode();
     setView(v);
@@ -364,7 +352,7 @@ export function App() {
   const threadIsNote = !!threadTask && hub.tasks.get(threadTask)?.kind === 'note';
   useLayoutEffect(() => { activeThread.current = messageWindow ? null : threadTask; }, [messageWindow, threadTask]);
   const liveThread = useTaskEvents(messageWindow ? null : threadTask, hub.onEvent, threadFocus ?? undefined, hub.synced,
-      threadTask ? hub.sourceSynced.get(splitId(threadTask)[0]) : undefined, threadIsNote);
+      threadTask ? hub.sourceSynced.get(splitId(threadTask)[0]) : undefined, threadIsNote, hub.gone);
   // The live subscription is off while a message window is open or opening; new events still offer the next page.
   const noteLive = messageNavigation.noteLive;
   const navigating = messageNavigation.active;
@@ -383,7 +371,7 @@ export function App() {
   const visibleThreadPosts=useMemo(()=>filterThreadPosts(threadPosts,threadFilter),[threadPosts,threadFilter]);
   const threadTaskInfo = threadTask ? hub.tasks.get(threadTask) : undefined;
   /** Only engine sessions the desk runs have subagents to show. */
-  const subagentsShown = threadTaskInfo?.source === 'app' && threadTaskInfo.kind !== 'note';
+  const subagentsShown = threadTaskInfo?.source === 'app' && threadTaskInfo.kind !== 'note' && !threadTaskInfo.shared;
   const subagentReload = hub.synced + (threadTask ? hub.sourceSynced.get(splitId(threadTask)[0]) ?? 0 : 0);
   const subagents = useSubagents(subagentsShown ? threadTask : null, subagentReload);
   const previousByPost = useRef(new Map<number, Subagent[]>());
@@ -402,20 +390,27 @@ export function App() {
     return out;
   }, [subagents, threadPosts]);
   /** The thread task's context reset (컨텍스트 재구성), if one is being prepared; never for terminal tasks. */
-  const handoff = useHandoff(threadTask && hub.tasks.get(threadTask)?.source === 'app' ? threadTask : null);
+  const handoff = useHandoff(threadTask && threadTaskInfo?.source === 'app' && !threadTaskInfo.shared ? threadTask : null);
   const phone = useMedia(PHONE);
   const narrow = useMedia(NARROW);
   const drawerOverlays = drawer && narrow;
+  // The phone's one feed keeps its own grouping, apart from the PC's columns.
+  const phoneFeed = useMemo<ColumnDef>(() => ({ ...PHONE_FEED, byTask: !!viewByTask[PHONE_FEED.id] }), [viewByTask[PHONE_FEED.id]]);
+  // A menu belongs to the layout it was opened in.
+  useEffect(() => setMenu(null), [phone]);
   // Search metadata for every column, without fetching the hidden columns' feeds.
   const finderColumns = useMemo(() => {
-    if (phone) return phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [PHONE_FEED];
+    if (phone) return phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [phoneFeed];
     if (!finder || (view !== 'project' && view !== 'task')) return columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
     const shown = new Set(columns.map((c) => c.id));
     return [...columns, ...viewColumns(view, visibleTasks, visibleProjects, stalled, drafts, viewByTask, Infinity)
       .filter((c) => !shown.has(c.id))];
-  }, [finder, phone, phoneChannel, hub.channels, columns, view, locationFilter, visibleTasks, visibleProjects, stalled, drafts, viewByTask]);
+  }, [finder, phone, phoneFeed, phoneChannel, hub.channels, columns, view, locationFilter, visibleTasks, visibleProjects, stalled, drafts, viewByTask]);
   /** One list per hub update, so the boxes given it keep their memoized suggestions between renders. */
   const taskList = useMemo(() => [...hub.tasks.values()], [hub.tasks]);
+  /** What replies can @mention: an agent of this desk cannot ask a shared thread. */
+  const ownProjects = useMemo(() => hub.projects.some(p => p.shared) ? hub.projects.filter(p => !p.shared) : hub.projects, [hub.projects]);
+  const ownTasks = useMemo(() => taskList.some(t => t.shared) ? taskList.filter(t => !t.shared) : taskList, [taskList]);
   // The thread as a panel on the right half of the workspace, next to a narrower deck, instead of a column.
   const [floatPref, setFloatPref] = useState(() => { try { return localStorage.getItem(FLOAT_KEY) !== '0'; } catch { return true; } });
   /**
@@ -460,7 +455,7 @@ export function App() {
   const deckDefs = useMemo(() => {
     if (detached) return search == null ? [] : [{ id: SEARCH, title: '검색', filter: parsedSearch.filter }];
     if (phone) {
-      const base = phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [PHONE_FEED];
+      const base = phoneChannel && (!locationFilter||locationFilter==='local') ? [{ id: `phone-channel:${phoneChannel}`, title: hub.channels.get(phoneChannel)?.name ?? '채널', channelId: phoneChannel, filter: {} }] : [phoneFeed];
       return search == null ? base : [...base, { id: SEARCH, title: '검색', filter: parsedSearch.filter }];
     }
     if (search == null) return columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
@@ -468,7 +463,7 @@ export function App() {
     const next = columns.filter(c=>!c.channelId||!locationFilter||locationFilter==='local');
     next.splice(k + 1, 0, { id: SEARCH, title: '검색', filter: parsedSearch.filter });
     return next;
-  }, [phone, phoneChannel, hub.channels, columns, search != null, parsedSearch,locationFilter]);
+  }, [phone, phoneFeed, phoneChannel, hub.channels, columns, search != null, parsedSearch,locationFilter]);
   // Each feed column loads its own events, filtered by the hub, so older history is a page away.
   // An empty search shows a hint, not a second copy of everything.
   const searching = !!searchApplied.trim();
@@ -500,6 +495,8 @@ export function App() {
   const models = useMemo(() => lookupModels(hub.events, threadEvents, ...[...feeds.values()].map((f) => f.events)),
     [hub.events, threadEvents, feeds, lookupModels]);
   const projectsById = useMemo(() => new Map(hub.projects.map((p) => [p.id, p])), [hub.projects]);
+  useEffect(() => setCustom(columns => withoutSharedNames(columns, projectsById, hub.tasks)), [custom, projectsById, hub.tasks]);
+  const titleOf = (def: ColumnDef) => columnTitle(def, projectsById, hub.tasks);
 
   // The newest post of a running task shows a "working" marker.
   const working = useMemo(() => {
@@ -691,18 +688,21 @@ export function App() {
     queueReturnTask.current = document.activeElement === threadFeedRef.current ? threadTask : null;
     setQueueActive(true);
   };
+  /** The key that opened it, here or in a thread's own window, pressed twice must not decide its first request. */
+  const guardOpenedQueue = () => queueGuards.current.set('opened', { until: performance.now() + 450, protectDeck: false });
   const openResponseQueue = () => {
     if (detached) { void windows!.openMain({ queue: true }).catch(fail); return; }
     if (queueActive) setQueueActive(false);
     else if (queue.length) enterResponseQueue();
     else setToast('응답 대기가 없습니다.');
   };
-  const sources = useSources();
+  const sources = useAllSources();
   const queueLocationLabel = (item: QueueItem) => {
     if (item.kind === 'workspace') return `${item.request.workspaceName} · ${item.request.name} · ${item.request.ownerName}`;
     const task = hub.tasks.get(item.task_id);
     const source = splitId(item.task_id)[0];
     const workspace = source ? sources.find(s => s.id === source)?.name ?? source : undefined;
+    if (requestOrigin(item.task_id) === 'shared') return [workspace, '공유'].filter(Boolean).join(' · ');
     const runnerId = task?.runner_id ? splitId(task.runner_id)[1] : undefined;
     const runner = task?.runner_label ?? (runnerId?.startsWith('remote-') ? runnerId : undefined);
     return [workspace, runner ?? (source ? '공유 러너' : '이 기기')].filter(Boolean).join(' · ');
@@ -720,10 +720,11 @@ export function App() {
   useEffect(() => {
     if (!hub.synced) return;
     const state = { tasks: rawHub.tasks, questions: rawHub.questions, approvals: rawHub.approvals,
-      gone: hub.gone, availableSources: hub.availableSources };
+      gone: hub.gone, availableSources: hub.availableSources,
+      shared: new Set(sources.flatMap(s => s.shared ? [s.id] : [])), ended: endedSources() };
     pruneDrafts((k, d) => keepTaskDraft(k, d, state));
     if (hub.availableSources.has('')) pruneDrafts((k) => !k.startsWith('channel-chat:') && !k.startsWith('channel-sources:') || hub.channels.has(k.slice(k.indexOf(':') + 1)));
-  }, [hub.synced, rawHub.tasks, rawHub.questions, rawHub.approvals, hub.channels, hub.gone, hub.availableSources]);
+  }, [hub.synced, rawHub.tasks, rawHub.questions, rawHub.approvals, hub.channels, hub.gone, hub.availableSources, sources, endedSources()]);
 
   const widthOf = (id: string) => widths[id] ?? (id === THREAD ? THREAD_WIDTH : DEFAULT_WIDTH);
 
@@ -878,6 +879,18 @@ export function App() {
     deckRef.current?.scrollTo({ left: 0 });
     for (const f of deckRef.current?.querySelectorAll<HTMLElement>('section[data-col] .feed') ?? []) f.scrollTop = 0;
   }, [view]);
+  // Grouping makes a column start again at its top: a shorter list would leave it at its very bottom,
+  // where nothing scrolls further to load older tasks. A selection no longer in view goes to the top too.
+  const regrouped = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const colId = regrouped.current;
+    if (!colId) return;
+    regrouped.current = null;
+    const feed = document.querySelector(`section[data-col="${colId}"] .feed`);
+    if (feed) feed.scrollTop = 0;
+    const first = deck.find((c) => c.id === colId)?.posts[0], id = selection[colId];
+    if (first && id != null && !postInView(colId, id)) select(colId, first.id);
+  }, [deck]);
   // Keep the selected post (or column) visible. Coming into a column whose post selected last is out
   // of view (scrolled away from, or pushed down by new posts), the post at the top of its view is
   // selected instead: the feed stays where the user left it.
@@ -992,7 +1005,6 @@ export function App() {
       void windows.detach({ taskId, postId: at.post }).catch(fail);
       return;
     }
-    if(collaborating&&!changeShared())return;
     setThreadFilterState({taskId,value:'all'});
     if (!at.message) messageNavigation.reset();
     if (openedThreadFrame.current != null) cancelAnimationFrame(openedThreadFrame.current);
@@ -1025,7 +1037,7 @@ export function App() {
     if (detached && target.postId == null) return;
     if (target.queue) {
       if (!queueReady) pendingQueueOpen.current = true;
-      else if (queue.length) enterResponseQueue();
+      else if (queue.length) { enterResponseQueue(); guardOpenedQueue(); }
       else if (workspaceRequests.failed || !hub.availableSources.has('')) setToast('응답 대기 목록을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.');
       else setToast('응답 대기가 없습니다.');
     } else if (target.taskId) {
@@ -1049,13 +1061,13 @@ export function App() {
     restoredPane.current = true;
     if (detached.fileHref || pendingFile) return;
     if (detached.referencesVisible) references.show(true);
-    else if (detached.codeVisible) setCodeRequest(startCodeOpening(detached.taskId));
+    else if (detached.codeVisible) openCode(detached.taskId);
     else if (detached.subagentsVisible) setSubagentTask(detached.taskId);
   }, [detached, hub.tasks, pendingFile, references]);
   const permissionOpenHandler=useRef<(taskId:string,approvalId?:string)=>void>(()=>{});
   permissionOpenHandler.current=(taskId,approvalId)=>{
     const task=hub.tasks.get(taskId);
-    if(!task||task.source==='external'||task.kind==='note')return;
+    if(!task||task.shared||task.source==='external'||task.kind==='note')return;
     if(approvalId){const approval=hub.approvals.get(approvalId);if(!approval||approval.task_id!==taskId||!approval.permission?.supported||!isPermissionApproval(approval))return;}
     const go=()=>{openThread(taskId,{ main:true });setPermissionContext({taskId,approvalId,opening:crypto.randomUUID()})};
     if(guardPermission(go))return;go();
@@ -1092,10 +1104,25 @@ export function App() {
   useEffect(() => {
     if (messageNavigation.state.status === 'error') setToast(messageNavigation.state.message);
   }, [messageNavigation.state]);
+  /** A shared thread shows the files of its server, never those of this computer. */
+  const openCode = (taskId: string, at?: LineReference) =>
+    setCodeRequest(hub.tasks.get(taskId)?.shared ? sharedCodeRequest(taskId, at) : startCodeOpening(taskId));
+  // Only the thread on screen names lines to open.
+  useEffect(() => onSharedCode((taskId, at) => {
+    if (taskId !== threadTask || !hub.tasks.get(taskId)?.shared) return;
+    setAttachmentImage(null); references.show(false); if (drawerOverlays) setDrawer(false);
+    openCode(taskId, at);
+  }));
+  useEffect(() => {
+    dropLoneLines(id => confirmedMissingTask(id, hub.tasks.has(id), hub.availableSources));
+    // What was open does not come back by itself with the access.
+    if (codeRequest && 'shared' in codeRequest && !hub.tasks.has(codeRequest.taskId)) closeCode();
+  }, [hub.tasks, hub.availableSources, codeRequest]);
   const openFileInPane = (taskId:string,href:string) => {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
     if (!task) return;
+    if (task.shared) { setToast(sharedUnavailable('파일 열기를')); return; }
     if (windows && detached?.taskId !== taskId && window.__AGENT_DESK_DETACHED_TASKS__?.includes(taskId)) {
       void windows.detach({taskId, fileHref:href}).catch(fail);
       return;
@@ -1144,7 +1171,8 @@ export function App() {
   };
   const closeThread = () => {if(guardPermission(closeThread))return;if(detached){void windows!.close().catch(fail);return;}history.state?.thread ? history.back() : dropThread()};
   // The thread's task was deleted (here or in another window).
-  useEffect(() => { if (threadTask && (hub.gone.has(threadTask) || hub.removalsReady && hub.hiddenTasks.has(threadTask))) closeThread(); }, [hub.gone, hub.hiddenTasks, hub.removalsReady]);
+  useEffect(() => { if (permissionContext && removed(permissionContext.taskId)) setPermissionContext(undefined); }, [hub.gone, hub.hiddenTasks, hub.removalsReady, permissionContext]);
+  useEffect(() => { if (threadTask && removed(threadTask)) closeThread(); }, [hub.gone, hub.hiddenTasks, hub.removalsReady]);
   /** Deletes a task or a project for good (the menu asks twice first). */
   const remove = (what: 'task' | 'project', id: string) => {
     (what === 'task' ? api.deleteTask(id) : api.deleteProject(id))
@@ -1159,9 +1187,10 @@ export function App() {
   const removable = (colId: string): { label: string; onRemove: () => void } | undefined => {
     const taskId = colId === THREAD ? threadTask : colId.startsWith('v:t:') ? colId.slice(4) : null;
     const task = taskId ? hub.tasks.get(taskId) : undefined;
+    if (task?.shared) return;
     if (task) return { label: `작업 삭제 (${task.project_name}#${task.seq})`, onRemove: () => remove('task', task.id) };
     const project = colId.startsWith('v:p:') ? hub.projects.find((p) => p.id === colId.slice(4)) : undefined;
-    if (!project) return undefined;
+    if (!project || project.shared) return undefined;
     const n = [...hub.tasks.values()].filter((t) => t.project_id === project.id).length;
     return { label: `프로젝트 삭제 (@${project.name}, 작업 ${n}개)`, onRemove: () => remove('project', project.id) };
   };
@@ -1350,7 +1379,7 @@ export function App() {
     const pending = answerFollow.current;
     if (!pending) return;
     if (pending.task !== threadTask || threadInteracted.current || threadFilter !== 'all' ||
-        collaborating || messageWindow || (pending.anchor != null && selection[THREAD] !== pending.anchor)) {
+        messageWindow || (pending.anchor != null && selection[THREAD] !== pending.anchor)) {
       answerFollow.current = null;
       return;
     }
@@ -1372,7 +1401,7 @@ export function App() {
       });
       return;
     }
-  }, [threadTask, threadPosts, selection, threadFilter, collaborating, messageWindow]);
+  }, [threadTask, threadPosts, selection, threadFilter, messageWindow]);
   // A page that brought no older posts (or failed) has nothing to hold in place.
   useEffect(() => { if (!threadLoadingEarlier) threadAnchor.current = null; }, [threadLoadingEarlier]);
   /** Puts the anchored post back where it was read; false when the thread should stick to its bottom. */
@@ -1496,15 +1525,20 @@ export function App() {
       setToast('이미 처리되었거나 종료된 요청입니다. 현재 대기 목록을 확인해 주세요.');
       return false;
     }
+    if (requestOrigin(a.task_id) === 'unknown') { setToast(UNKNOWN_ORIGIN); return false; }
     if (!resolvingApprovals.current.has(a.id)) return true;
     setToast('요청을 처리하고 있습니다. 결과가 반영될 때까지 기다려 주세요.');
     return false;
   };
+  /** Why a decision has to wait a moment, if it has to. */
+  const queueHeld = (deck = false) => {
+    const now = performance.now(), held = [...queueGuards.current].filter(([, guard]) => guard.until > now && (!deck || guard.protectDeck));
+    return held.length && `${held.every(([key]) => key === 'opened') ? '응답 대기를 방금 열었습니다' : '방금 요청을 처리했습니다'}. 잠시 뒤 다시 눌러 주세요.`;
+  };
   const queueDecisionReady = (deck = false) => {
-    const now = performance.now();
-    if (![...queueGuards.current.values()].some(guard => guard.until > now && (!deck || guard.protectDeck))) return true;
-    setToast('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.');
-    return false;
+    const held = queueHeld(deck);
+    if (held) setToast(held);
+    return !held;
   };
   const resolveQueueDecision = (id: string, present: boolean, action: () => Promise<unknown>, fromQueue = false): Promise<void> => {
     const pending = resolvingApprovals.current.get(id);
@@ -1512,7 +1546,8 @@ export function App() {
       ? '요청을 전송 중입니다. 결과가 반영될 때까지 기다려 주세요.'
       : '이미 처리를 요청했습니다. 대기 목록에 결과가 반영될 때까지 기다려 주세요.'));
     if (!present) return Promise.reject(new Error('이미 처리되었거나 종료된 요청입니다. 현재 대기 목록을 확인해 주세요.'));
-    if (fromQueue && !queueDecisionReady()) return Promise.reject(new Error('방금 요청을 처리했습니다. 잠시 뒤 다시 눌러 주세요.'));
+    const held = fromQueue && queueHeld();
+    if (held) { setToast(held); return Promise.reject(new Error(held)); }
     // Only a submission from this screen starts the guard. Queue changes never reset it.
     const started = performance.now();
     for (const [key, { until }] of queueGuards.current) {
@@ -1553,11 +1588,25 @@ export function App() {
     resolvingApprovals.current.set(id, { operation, status: 'sending' });
     return operation;
   };
-  const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) =>
-    resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);
+  /** The one place that sends a decision, so every button and key passes the check for shared changes. */
+  const resolveApproval = (a: Approval, allowed: boolean, message?: string, fromQueue = false) => {
+    const origin = requestOrigin(a.task_id);
+    if (origin === 'unknown') return Promise.reject(new Error(UNKNOWN_ORIGIN));
+    // A shared change is allowed only from the list, where all of it is open: that is its first request.
+    if (allowed && origin === 'shared' && (detached || !fromQueue || queue[0]?.id !== a.id)) {
+      if (!queueActive) {
+        openResponseQueue();
+        guardOpenedQueue();
+      }
+      return Promise.reject(new Error('공유 변경은 응답 대기의 첫 요청에서 전체 내용을 확인한 뒤 승인할 수 있습니다.'));
+    }
+    return resolveQueueDecision(a.id, hub.approvals.has(a.id), () => api.resolve(a.id, allowed, message), fromQueue);
+  };
   const beginDeny = (a: Approval, fromQueue = false) => {
     if (detached && a.task_id !== detached.taskId) { openResponseQueue(); return; }
     if (!approvalReady(a) || fromQueue && !queueDecisionReady()) return;
+    // The shared server takes only a yes or a no.
+    if (requestOrigin(a.task_id) === 'shared') { void resolveApproval(a, false, undefined, fromQueue).catch(fail); return; }
     denyingFromQueue.current = fromQueue;
     setDenying(a);
   };
@@ -1568,6 +1617,55 @@ export function App() {
     if (isAsk(a.tool_name)) answerQuestion(a.task_id, a.id);
     else void resolveApproval(a, true, undefined, fromQueue).catch(fail);
   };
+  /** A new shared thread comes with the next check. It opens unless another was opened since. */
+  const [arriving, setArriving] = useState<{ id: string; over: string | null; until: number }>();
+  const openArrived = (taskId: string) => openThread(taskId, { from: columns.find((c) => !c.channelId && isAllFilter(c.filter))?.id });
+  const openWhenReady = (id: string) => { if (hub.tasks.has(id)) openArrived(id); else setArriving({ id, over: threadTask, until: Date.now() + 20_000 }); };
+  useEffect(() => {
+    if (!arriving) return;
+    if (threadTask !== arriving.over || Date.now() > arriving.until) setArriving(undefined);
+    else if (hub.tasks.has(arriving.id)) { setArriving(undefined); openArrived(arriving.id); }
+  }, [arriving, hub.tasks, threadTask]);
+  /** A project of a shared server opens as its own column, with its latest thread. One just joined comes a moment later. */
+  const [openingShared, setOpeningShared] = useState<{ project: string; switched?: boolean }>();
+  useEffect(() => onOpenShared(({ server, project }) => {
+    setDrawer(false); setOpeningShared({ project: scopeId(server, project) });
+    void discoverSources(true).catch(() => {});
+  }), []);
+  useEffect(() => {
+    // Once it has come, only the user can hold it back.
+    if (!openingShared || openingShared.switched) return;
+    const timer = setTimeout(() => {
+      const source = sharedSource(openingShared.project), problem = source && sharedProblem(source);
+      setOpeningShared(undefined); setToast(`${problem ?? '공유 프로젝트를 아직 받지 못했습니다'}. 연결 상태를 확인한 뒤 다시 여세요.`);
+    }, 20_000);
+    return () => clearTimeout(timer);
+  }, [openingShared]);
+  useEffect(() => {
+    if (!openingShared) return;
+    const { project, switched } = openingShared, [server] = splitId(project);
+    if (!projectsById.has(project) || !hub.availableSources.has(server)) {
+      const source = sources.find(s => s.id === server);
+      // Waiting does not help with these.
+      if (source?.shared?.state === 'outdated' || source?.shared?.state === 'denied') { setOpeningShared(undefined); setToast(`${sharedProblem(source)}.`); }
+      return;
+    }
+    const threads = [...hub.tasks.values()].filter(t => t.project_id === project);
+    if (!threads.length) { setOpeningShared(undefined); setToast('이 프로젝트에는 볼 수 있는 스레드가 없습니다. 새 작업 창에서 시작하세요.'); return; }
+    const { id: task } = threads.reduce((a, b) => b.updated_at > a.updated_at ? b : a), column = 'v:p:' + project;
+    // Columns are in the main window, which opens the thread.
+    if (detached) { setOpeningShared(undefined); openThread(task); return; }
+    if (view !== 'project' || (switched && threadTask)) {
+      if (!switched) { setOpeningShared({ project, switched: true }); switchView('project', () => setOpeningShared(undefined)); }
+      return;
+    }
+    setOpeningShared(undefined);
+    if (!visibleTasks.has(task)) changeLocation('');
+    // One used long ago has no column until older ones are shown.
+    const limit = viewColumnLimit('project', column, hub.tasks, hub.projects, viewLimit);
+    if (limit != null) setViewLimit(limit);
+    setFinderThread({ column, task });
+  }, [openingShared, projectsById, hub.tasks, hub.availableSources, sources, view, threadTask]);
   const openQueueItem = (item: QueueItem) => {
     // A Codex async question: answered by a reply in its thread.
     if (item.kind === 'workspace') {
@@ -1623,7 +1721,6 @@ export function App() {
     const i = (jumpIndex.current[key] ?? -1) + 1;
     jumpIndex.current[key] = i;
     const task = list[i % list.length];
-    if(collaborating){openThread(task.id);return;}
     const order = [activeIdx, ...deck.map((_, k) => k).filter((k) => k !== activeIdx)];
     for (const k of order) {
       const col = deck[k];
@@ -1691,13 +1788,15 @@ export function App() {
       ? columns.filter((column) => !column.channelId || hub.channels.has(column.channelId)) : columns);
     if (phoneChannel && !hub.channels.has(phoneChannel)) setPhoneChannel(null);
   }, [hub.synced, hub.availableSources, hub.channels, phoneChannel]);
-  /** Toggles "작업별로 묶기" on a user column. */
+  /** Toggles "작업별로 묶기" on a column, or on the phone's feed. */
   const toggleByTask = (colId: string) => {
-    const col = columns.find((c) => c.id === colId);
+    const onPhone = colId === phoneFeed.id;
+    const col = onPhone ? phoneFeed : columns.find((c) => c.id === colId);
     if (!col || col.channelId) return;
-    if (editable) setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, byTask: !c.byTask } : c)));
+    if (editable && !onPhone) setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, byTask: !c.byTask } : c)));
     else setViewByTask((b) => ({ ...b, [colId]: !col.byTask }));
-    setToast(col.byTask ? `“${col.title}”: 글을 모두 봅니다.` : `“${col.title}”: 작업마다 최근 글 하나만 봅니다.`);
+    regrouped.current = colId;
+    setToast(col.byTask ? `“${titleOf(col)}”: 글을 모두 봅니다.` : `“${titleOf(col)}”: 작업마다 최근 글 하나만 봅니다.`);
   };
   /**
    * "작업별 컬럼으로 나누기": a column per task shown in the column, right after it. Active tasks
@@ -1744,7 +1843,7 @@ export function App() {
       setCustom(custom.map((c) => (c.id === colId ? { ...c, filter: { ...c.filter, taskIds: [...col.filter.taskIds!, taskId] } } : c)));
     }
     setFocusCol(colId);
-    setToast(`“${col.title}” 컬럼에 추가했습니다.`);
+    setToast(`“${titleOf(col)}” 컬럼에 추가했습니다.`);
   };
   const deleteColumn = (id: string) => {
     if (id === SEARCH) { closeSearch(); return; }
@@ -2001,11 +2100,6 @@ export function App() {
       togglePostReference: canPinPosts ? togglePostReference : undefined,
     };
     const onKey = (ev: KeyboardEvent) => {
-      if(collaborating && !drawer){
-        if(ev.key==='Escape'&&!ev.defaultPrevented&&!ev.isComposing&&!document.querySelector('[aria-modal=true]'))
-          document.querySelector<HTMLButtonElement>('[data-close-shared]')?.click();
-        return;
-      }
       onDeckKey(ev, keys);
     };
     const onDocumentKey = (event: MessageEvent) => {
@@ -2039,7 +2133,7 @@ export function App() {
 
   // The global answer shortcut must open the thread using the latest App state.
   const latestEvent = Math.max(threadEvents.at(-1)?.id ?? 0, threadTaskInfo?.last_event?.id ?? 0);
-  const postActions = useRef({ openThread, threadTask, collaborating, latestEvent });
+  const postActions = useRef({ openThread, threadTask, latestEvent });
   useEffect(() => {
     const openAnswer = (event: Event) => {
       const taskId = (event as CustomEvent).detail?.taskId;
@@ -2056,7 +2150,7 @@ export function App() {
     };
     const answered = (event: Event) => {
       const taskId = (event as CustomEvent).detail?.taskId;
-      if (typeof taskId === 'string' && taskId === postActions.current.threadTask && !postActions.current.collaborating)
+      if (typeof taskId === 'string' && taskId === postActions.current.threadTask)
         postActions.current.openThread(taskId, { focus: false, answerAfter: starts.get((event as CustomEvent).detail) });
     };
     window.addEventListener(ANSWER_COMPOSE, openAnswer);
@@ -2069,7 +2163,7 @@ export function App() {
     };
   }, []);
 
-  postActions.current = { openThread, threadTask, collaborating, latestEvent };
+  postActions.current = { openThread, threadTask, latestEvent };
   const threadActions = useRef<ThreadPostActions>(null!);
   threadActions.current = {
     select: p => { const k = deck.findIndex(c => c.id === THREAD); if (k >= 0) setActive(k); select(THREAD, p.id); },
@@ -2114,6 +2208,11 @@ export function App() {
     lastCtx.current = out;
     return out;
   }, [deck, hub.tasks, models, hub.approvals, hub.questions, working, draftPosts]);
+  /** Opens a column's ⋯ menu under its button; on a phone the same button closes it again. */
+  const openMenu = (colId: string, button: HTMLButtonElement) => {
+    const r = button.getBoundingClientRect();
+    setMenu((m) => phone && m?.colId === colId ? null : { colId, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
+  };
   // Column handlers go through the latest state, like the posts' (a memoized column keeps old closures).
   const columnActions = useRef<ColumnActions>(null!);
   columnActions.current = {
@@ -2125,27 +2224,44 @@ export function App() {
     openThread: (taskId, from, post) => openThread(taskId, post == null ? { from } : { from, post }),
     renaming: (colId, on) => setRenaming(on && editable ? colId : null),
     rename: (colId, title) => setColumns((cs) => cs.map((c) => (c.id === colId ? { ...c, title } : c))),
-    menu: (colId, r) => setMenu({ colId, x: r.right, y: r.bottom }),
+    menu: openMenu,
     scroll: (colId, el) => onFeedScroll(colId, el),
     showNewest: (colId) => showNewest(colId),
     older: (colId) => loadEarlierColumn(colId),
     resize: (colId, px) => setWidth(colId, px),
   };
 
+  const searchNote = [...new Set(sources.flatMap(s => s.shared && s.shared.state !== 'ready' ? sharedProblem(s) ?? [] : []))].join(' · ') || undefined;
   const threadIdx = deck.findIndex((c) => c.id === THREAD);
   const searchIdx = deck.findIndex((c) => c.id === SEARCH);
-  const togglePermissions = threadTaskView && threadTaskView.source !== 'external' && threadTaskView.kind !== 'note'
+  const togglePermissions = threadTaskView && !threadTaskView.shared && threadTaskView.source !== 'external' && threadTaskView.kind !== 'note'
     ? () => {
         if (permissionContext) permissionLeave.current(() => {});
         else setPermissionContext({taskId: threadTaskView.id, opening: crypto.randomUUID()});
       } : undefined;
+  const [managing, setManaging] = useState<SharedManaging>();
+  const stopManaging = useCallback(() => setManaging(undefined), []);
+  /** The menu of a shared thread or project offers what this member may do there. */
+  const sharedActions = () => {
+    const task = menu?.colId === THREAD ? threadTaskView : undefined;
+    const project = task?.shared ? task.project_id : menu?.colId.startsWith('v:p:') ? menu.colId.slice(4) : undefined;
+    if (!project || !projectsById.get(project)?.shared) return undefined;
+    const item = (label: string, next: SharedManaging) => <button className="item" role="menuitem" onClick={() => { setMenu(null); setManaging(next); }}>{label}</button>;
+    return <>
+      {task?.shared?.actions.includes('access') && item('공개 범위 변경', { kind: 'access', task: task.id })}
+      {task?.shared?.access && item('포크', { kind: 'fork', task: task.id })}
+      {item('멤버 및 권한', { kind: 'members', project })}
+    </>;
+  };
+  /** The last change a request of this thread made to the project's files. */
+  const sharedChange = threadTaskView?.shared && threadEvents.findLast(e => e.kind === 'tool')?.id;
   const toggleThreadCode = () => {
     setAttachmentImage(null);
     if (codeVisible) { closeFilePane(); return; }
     if (!threadTask) return;
     if (drawerOverlays) setDrawer(false);
     setActive(threadSlot(threadAfter));
-    setCodeRequest(startCodeOpening(threadTask));
+    openCode(threadTask);
   };
   const searchCovered = !!attachmentImage || codeVisible || referencesVisible || subagentsVisible || (activeCol?.id === THREAD && (!floatThread || paneCover));
   /** One deck column; the thread is drawn outside the deck when it floats. */
@@ -2164,7 +2280,7 @@ export function App() {
       return (
         <FeedColumn key={col.id} col={col} active={i === activeIdx} selected={i === activeIdx ? selection[col.id] : undefined}
           width={widthOf(col.id)} ctx={columnCtx.get(col.id)!} projects={projectsById} flash={flash} expanded={expanded}
-          tick={tick} unseen={unseen[col.id] ?? 0} more={!!f?.more} loading={!!f?.loading} renaming={renaming === col.id}
+          tick={tick} unseen={unseen[col.id] ?? 0} phone={phone} menuOpen={menu?.colId === col.id} more={!!f?.more} loading={!!f?.loading} renaming={renaming === col.id}
           total={f?.total && (col.def?.byTask ? f.total.tasks : f.total.posts)}
           pageCursor={col.def?.byTask && cursor ? `${cursor.id}:${cursor.edited_at ?? cursor.ts}` : undefined}
           pageGeneration={col.def?.byTask ? f?.token : undefined}
@@ -2174,7 +2290,7 @@ export function App() {
           head={col.id === SEARCH ? (
             <SearchHead value={search ?? ''} onChange={setSearch} inputRef={searchRef} projects={hub.projects}
               tasks={taskList} count={f?.total ? `${col.posts.length} / ${Math.max(f.total.posts, col.posts.length)}` : `${col.posts.length}${f?.more ? '+' : ''}`}
-              unknown={parsedSearch.unknown} onDone={searchResults} onClose={closeSearch} onSave={phone ? undefined : saveSearch} />
+              unknown={parsedSearch.unknown} note={searchNote} onDone={searchResults} onClose={closeSearch} onSave={phone ? undefined : saveSearch} />
           ) : undefined}
           onError={setToast} act={columnActions} />
       );
@@ -2204,10 +2320,7 @@ export function App() {
           onSubagents={toggleSubagents}
           permissionOpen={permissionContext?.taskId===threadTask} onPermissions={phone ? undefined : togglePermissions}
           codeOpen={codeTask===threadTask} onCode={phone ? undefined : toggleThreadCode}
-          onMenu={button => {
-            const r = button.getBoundingClientRect();
-            setMenu(current => phone && current?.colId === col.id ? null : { colId: col.id, x: r.right, y: r.bottom, trigger: phone ? button : undefined });
-          }} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
+          onMenu={button => openMenu(col.id, button)} onNotice={setToast} onRenamed={hub.updateTaskTitle} />
         <ThreadFeed ref={threadFeedRef} tabIndex={-1}
           onPointerDown={() => { threadInteracted.current = true; }}
           onTouchStart={e => { threadInteracted.current = true; touchStartY.current = e.touches[0]?.clientY ?? null; }}
@@ -2259,7 +2372,7 @@ export function App() {
               <button onClick={() => openThread(messageWindow.taskId)}>최신으로</button>
             </div>}
             {col.posts.length === 0 && (
-              <p className="empty">{threadLoaded && threadFilter !== 'all' ? '불러온 대화에 조건에 맞는 글이 없습니다.' : threadLoaded && !threadMore && !threadLoadingEarlier ? '글이 없습니다.' : '불러오는 중…'}</p>
+              <p className="empty">{threadLoaded && threadFilter !== 'all' ? '불러온 대화에 조건에 맞는 글이 없습니다.' : threadLoaded && !threadMore && !threadLoadingEarlier ? threadTaskView?.shared?.failed ? '아직 글을 불러오지 못했습니다.' : '글이 없습니다.' : '불러오는 중…'}</p>
             )}
           </div>
         </ThreadFeed>
@@ -2268,8 +2381,10 @@ export function App() {
         ) : handoff?.open && threadTaskView.source !== 'external' ? (
           <HandoffPanel key={threadTaskView.id} task={threadTaskView} state={handoff} model={models.get(threadTaskView.id)?.model} events={threadEvents}
             onError={setToast} onDone={(message, taskId) => { setToast(message); if (taskId) { if (detached) void windows!.openMain({ taskId }).catch(fail); else openThread(taskId); } }} />
+        ) : threadTaskView.shared ? (
+          <SharedReplyBox key={threadTaskView.id} stopShortcutActive={i === activeIdx && !queueActive && !menu && !help && !paneExpanded} task={threadTaskView} inputRef={replyRef} onNotice={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ) : (
-          <ReplyBox key={threadTaskView.id} stopShortcutActive={i === activeIdx && !queueActive && !menu && !help && !paneExpanded} task={threadTaskView} projects={hub.projects} tasks={taskList} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
+          <ReplyBox key={threadTaskView.id} stopShortcutActive={i === activeIdx && !queueActive && !menu && !help && !paneExpanded} task={threadTaskView} projects={ownProjects} tasks={ownTasks} inputRef={replyRef} onError={setToast} onSend={onThreadSend} onEscape={leaveReply} onBeforeResize={beforeReplyResize} />
         ))}
         {permissionContext?.taskId===threadTask&&threadTaskView&&<PermissionPanel key={permissionContext.opening} task={threadTaskView}
           approvalId={permissionContext.approvalId} approval={permissionContext.approvalId?hub.approvals.get(permissionContext.approvalId):undefined}
@@ -2281,7 +2396,7 @@ export function App() {
 
   return (
     <RequestTasks value={hub.tasks}><RequestGrantOpener value={setGrantApprovalId}><AttachmentImageContext value={(image,fullscreen=false) => setAttachmentImage({image,fullscreen})}><div className={detached ? 'app detached-thread' : 'app'}>
-      <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
+      <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&!task.shared&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
         onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
           const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
           const text=(draft?.text?draft.text+'\n\n':'')+quote+'\n';
@@ -2366,7 +2481,8 @@ export function App() {
       <div className={`workspace${detached && search == null && !(attachmentImage || referencesVisible || codeVisible || subagentsVisible) ? ' thread-only' : ''}${overlayReading?' document-overlay':''}`} ref={workspaceRef}>
         {!hub.removalsReady && <p className="empty" role="status">삭제 처리 상태를 확인하고 있습니다…</p>}
         {drawer && (
-          <ComposeDrawer sharedProjects={hub.local?<SharedProjects active drawer/>:null} projects={hub.projects} tasks={taskList} inputRef={composeRef}
+          <ComposeDrawer sharedProjects={hub.local?<SharedProjects active drawer/>:null} projects={hub.projects} tasks={taskList} availableSources={hub.availableSources} inputRef={composeRef}
+            onNotice={setToast} onSharedSent={id => { setToast('보냈습니다.'); setDrawer(false); openWhenReady(id); }}
             noteAttachment={noteAttachment}
             onClearNoteAttachment={(attachment) => setNoteAttachment(current => current === attachment ? undefined : current)}
             onClose={() => setDrawer(false)}
@@ -2378,12 +2494,7 @@ export function App() {
               openThread(task.id, { from: columns.find((c) => !c.channelId && isAllFilter(c.filter))?.id });
             }} />
         )}
-        {collaborating && hub.local && <div className="deck-space" inert={drawerOverlays}>
-          <Suspense fallback={<p>공유 스레드를 여는 중…</p>}><CollaborationPane
-            key={sharedInstance}
-            target={collaborating==='manual'?undefined:collaborating} onDraft={markSharedDraft} onClose={()=>changeShared()}/></Suspense>
-        </div>}
-        <div className="deck-space" style={collaborating?{display:'none'}:undefined} inert={!!collaborating || (drawerOverlays && !attachmentImage)}>
+        <div className="deck-space" inert={drawerOverlays && !attachmentImage}>
         {attachmentImage && <AttachmentImagePane key={attachmentImage.image.id} image={attachmentImage.image} fullscreen={attachmentImage.fullscreen || phone} onClose={() => setAttachmentImage(null)} />}
         {canRead && threadTaskView && (referencesVisible || (referenceTask === threadTask && (references.ids.length > 0 || !!references.files?.length))) && <ThreadReferences navigation={referenceNavigation} key={threadTaskView.id} task={threadTaskView}
           visible={referencesVisible} expanded={paneExpanded && referencesVisible}
@@ -2396,7 +2507,10 @@ export function App() {
             openThread(threadTaskView.id, { post: id });
           }} onError={setToast} />}
         {codeVisible && codeTask && codeRequest && <CodePanelBoundary key={codeTask} onClose={closeFilePane}>
-          <DeferredCodePanel expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
+          {'shared' in codeRequest ? threadTaskView?.shared && <DeferredSharedCodePanel key={codeRequest.id} task={threadTaskView} request={codeRequest} changed={sharedChange}
+            expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} onClose={closeFilePane}
+            onReply={() => { if (documentOverlay) closeCode(); if (paneExpanded) setExpandedPane(null); requestAnimationFrame(() => replyRef.current?.focus()); }} />
+          : <DeferredCodePanel expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
             onDocument={href=>{closeCode();references.addFile(codeTask,href);}}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{
@@ -2407,7 +2521,7 @@ export function App() {
               if(documentOverlay)closeCode();
               if(paneExpanded)setExpandedPane(null);
               requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
-            }:undefined} />
+            }:undefined} />}
         </CodePanelBoundary>}
         {subagentsVisible && threadTaskView && <SubagentPanel expanded={paneExpanded} onExpand={togglePaneSize} key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}
           projectColor={taskColor(threadTaskView.id)} reveal={subagentReveal} keys={subagentKeys} onClose={closeSubagents} onError={setToast} />}
@@ -2432,7 +2546,7 @@ export function App() {
             {{live:'대화',archive:'보관 문서',backup:'백업'}[mode]}</button>)}</div>}
           {libraryMode==='live'||!hub.local?renderColumn(deck[searchIdx],searchIdx):<LibraryResults key={libraryMode==='backup'?libraryMode+backupId:libraryMode} copy={libraryMode==='backup'?backupId:''} mode={libraryMode} close={()=>closeSearch()}/>}</aside>}
         </div>
-        {!collaborating && floatThread && threadIdx >= 0 && (
+        {floatThread && threadIdx >= 0 && (
           // Covering the whole workspace, the thread steps aside (keeping its place) while the focus is in the deck.
           <div inert={drawerOverlays || overlayReading} className={`thread-split${paneCover ? ` cover${activeCol?.id === THREAD ? '' : ' away'}` : ''}`}
             style={paneCover ? undefined : { flexBasis: paneWidth }}>
@@ -2448,9 +2562,9 @@ export function App() {
       {!detached && hub.local && !accessOpen && hub.access && <AccessRequests requests={hub.access.requests} onError={setToast} />}
 
       {menu && menuCol >= 0 && (
-        <ColumnMenu trigger={menu.trigger} onRequestGrants={menu.colId===THREAD&&threadTaskView&&threadTaskView.kind!=='note'?()=>{
+        <ColumnMenu trigger={menu.trigger} onRequestGrants={menu.colId===THREAD&&threadTaskView&&!threadTaskView.shared&&threadTaskView.kind!=='note'?()=>{
           setMenu(null);setGrantListTask(threadTaskView.id);
-        }:undefined} mobileThreadActions={phone && menu.colId === THREAD ? <>
+        }:undefined} phone={phone} sharedActions={sharedActions()} mobileThreadActions={phone && menu.colId === THREAD ? <>
           {togglePermissions && <button className="item" role="menuitem" onClick={() => { setMenu(null); togglePermissions(); }}>권한 규칙 관리</button>}
           <button className="item" role="menuitem" onClick={() => { setMenu(null); toggleThreadCode(); }}>코드뷰</button>
         </> : undefined} accountMenuRef={setAccountMenuSlot} x={menu.x} y={menu.y} width={widthOf(menu.colId)} thread={menu.colId === THREAD}
@@ -2458,15 +2572,15 @@ export function App() {
           sort={editable || !reorderable ? undefined : typeof viewOrder[view] === 'string' ? viewOrder[view] as ViewSort : null}
           autoOrder={!editable && reorderable && AUTO_ORDER[view] ? { label: AUTO_ORDER[view]!, on: viewOrder[view] === undefined } : undefined}
           onSort={(k) => { sortColumns(k); setMenu(null); }}
-          onRenameProject={menu.colId.startsWith('v:p:') ? () => { setRenamingProject(menu.colId.slice(4)); setMenu(null); } : undefined}
+          onRenameProject={menu.colId.startsWith('v:p:') && !projectsById.get(menu.colId.slice(4))?.shared ? () => { setRenamingProject(menu.colId.slice(4)); setMenu(null); } : undefined}
           onRename={menuDef >= 0 && editable ? () => { setRenaming(menu.colId); setMenu(null); } : undefined}
-          addTo={menu.colId === THREAD && threadTask ? custom.filter((c) => c.filter.taskIds?.length && !c.filter.taskIds.includes(threadTask)) : []}
+          addTo={menu.colId === THREAD && threadTask ? custom.filter((c) => c.filter.taskIds?.length && !c.filter.taskIds.includes(threadTask)).map((c) => ({ ...c, title: titleOf(c) })) : []}
           onAddTo={(colId) => { if (threadTask) addToColumn(colId, threadTask); setMenu(null); }}
           onPin={() => { if (threadTask) pinTask(threadTask); setMenu(null); }}
           onDetach={menu.colId === THREAD ? detachThread : undefined}
           floating={floatThread} onFloat={phone || detached ? undefined : () => { changeThreadLayout(!floatPref); setMenu(null); }}
-          byTask={menuDef >= 0 && !columns[menuDef].channelId ? !!columns[menuDef].byTask : undefined}
-          onByTask={() => { toggleByTask(menu.colId); setMenu(null); }}
+          byTask={menu.colId === phoneFeed.id ? !!phoneFeed.byTask : menuDef >= 0 && !columns[menuDef].channelId ? !!columns[menuDef].byTask : undefined}
+          onByTask={() => { toggleByTask(menu.colId); menu.trigger?.focus({ preventScroll: true }); setMenu(null); }}
           onSplit={() => { splitColumn(menu.colId); setMenu(null); }}
           canLeft={menuDef > 0} canRight={menuDef >= 0 && menuDef < columns.length - 1} onClose={() => setMenu(null)}
           onWidth={(px) => setWidth(menu.colId, px)}
@@ -2475,6 +2589,8 @@ export function App() {
           onDelete={() => { if (menu.colId === THREAD) closeThread(); else deleteColumn(menu.colId); setMenu(null); }}
           remove={removable(menu.colId)} onRemoved={() => setMenu(null)} />
       )}
+      {managing && <SharedManage key={JSON.stringify(managing)} managing={managing} projects={hub.projects} tasks={hub.tasks} onClose={stopManaging}
+        onForked={id => { stopManaging(); setToast('포크를 만들었습니다.'); openWhenReady(id); }} />}
       {renamingProject && hub.projects.some(p => p.id === renamingProject) && <ProjectRenameDialog
         key={renamingProject} project={hub.projects.find(p => p.id === renamingProject)!}
         onClose={() => setRenamingProject(null)} onRenamed={hub.updateProject} onNotice={setToast} />}
@@ -2498,7 +2614,7 @@ export function App() {
       {help && <Help onClose={() => setHelp(false)} />}
       {finder && (
         <ColumnFinder onClose={() => setFinder(false)}
-          items={finderColumns.map((c) => ({ id: c.id, title: c.title, sub: c.note, canOpenThread: !c.channelId && !c.note && c.filter.taskIds?.length === 1 && hub.tasks.has(c.filter.taskIds[0]) && !hub.gone.has(c.filter.taskIds[0]) }))}
+          items={finderColumns.map((c) => ({ id: c.id, title: titleOf(c), sub: c.note, canOpenThread: !c.channelId && !c.note && c.filter.taskIds?.length === 1 && hub.tasks.has(c.filter.taskIds[0]) && !hub.gone.has(c.filter.taskIds[0]) }))}
           onPick={(id, withThread) => {
             const column = finderColumns.find(c => c.id === id);
             const task = withThread && !column?.channelId && !column?.note && column?.filter.taskIds?.length === 1 ? column.filter.taskIds[0] : undefined;
@@ -2524,10 +2640,8 @@ export function App() {
           workspaceRequests.requests.some(item => item.linkId === request.linkId && item.id === request.id), action, true)}
         onClose={()=>{setWorkspaceApproval(undefined);void workspaceRequests.refresh();}} />}
       <SharedInvitation active={hub.local&&!detached}/>
-      {workspaceOpen && <WorkspaceDialog onCollaborate={hub.local && location.hostname==='127.0.0.1' ? ()=>{setWorkspaceOpen(false);changeShared('manual');} : undefined} value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
+      {workspaceOpen && <WorkspaceDialog value={locationFilter} onChange={changeLocation} onClose={() => setWorkspaceOpen(false)} />}
       {channelsOpen && <ChannelsDialog channels={[...hub.channels.values()]} onClose={() => setChannelsOpen(false)} onChanged={hub.refresh} onOpen={openChannel} />}
     </div></AttachmentImageContext></RequestGrantOpener></RequestTasks>
   );
 }
-
-const CollaborationPane=lazy(async()=>({default:(await import('./Collaboration.tsx')).CollaborationPane}));

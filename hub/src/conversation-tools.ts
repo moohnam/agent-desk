@@ -42,13 +42,13 @@ export function searchMessages(store: Store, args: Record<string, unknown>) {
   }
   const page = store.conversationMatches(query, limit + 1, task, project, before);
   const parsed = parseSearchQuery(query);
-  const results = page.slice(0, limit).map(({text: message, ...metadata}) => {
+  const results = page.slice(0, limit).map(({text: message, incomplete, ...metadata}) => {
     let start = Math.max(0, searchExcerptPosition(parsed, message) - 80);
     if (splitsCharacter(message, start)) start--;
     let end = Math.min(message.length, start + 320);
     if (splitsCharacter(message, end)) end--;
     return {...metadata, excerpt: message.slice(start, end),
-      truncated: start > 0 || message.length > end};
+      truncated: start > 0 || message.length > end, ...(incomplete && {incomplete: true})};
   });
   const last = results.at(-1);
   return {results, next_before: last && page.length > limit ? {ts:last.ts,event_id:last.event_id} : null};
@@ -61,15 +61,18 @@ export function readMessage(store: Store, args: Record<string, unknown>) {
   const [event] = store.eventsByIds(task, [id]);
   if (!event || !conversationKinds.includes(event.kind)) throw new HttpError(404, '이 작업에서 해당 대화 메시지를 찾을 수 없습니다');
   const message = body(event);
+  const incomplete = store.beingWritten(id);
   const version = createHash('sha256').update(message, 'utf16le').digest('hex');
   if (offset > 0 && args.message_version === undefined)
     throw new HttpError(400, '이어 읽으려면 직전 응답의 message_version을 함께 전달하세요');
   if (args.message_version !== undefined && stringArg(args.message_version, 'message_version', 64) !== version)
-    throw new HttpError(409, '대화 원문이 변경되었습니다. 이전에 읽은 내용을 버리고 offset=0으로 message_version 없이 처음부터 다시 읽으세요');
+    throw new HttpError(409, incomplete
+      ? '아직 쓰는 중인 글이라 원문이 계속 바뀝니다. 바로 되풀이해 읽지 말고, 글이 완성된 뒤 이전에 읽은 내용을 버리고 offset=0으로 message_version 없이 처음부터 다시 읽으세요. 완성된 글에는 incomplete가 없습니다'
+      : '대화 원문이 변경되었습니다. 이전에 읽은 내용을 버리고 offset=0으로 message_version 없이 처음부터 다시 읽으세요');
   if (offset > message.length) throw new HttpError(400, 'offset이 본문 길이를 초과합니다');
   if (splitsCharacter(message, offset)) throw new HttpError(400, 'offset이 문자 경계에 있지 않습니다');
   let end = Math.min(message.length, offset + pageSize);
   if (splitsCharacter(message, end)) end--;
   return {task_id: task, event_id: id, kind: event.kind, ts: event.ts, message_version: version, text: message.slice(offset, end),
-    next_offset: end < message.length ? end : null};
+    next_offset: end < message.length ? end : null, ...(incomplete && {incomplete: true})};
 }

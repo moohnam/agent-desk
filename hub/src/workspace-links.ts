@@ -15,6 +15,7 @@ import {permissionRulesContainInput} from '../../shared/permissions.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { once } from 'node:events';
+import type { SharedModelCall } from '../../shared/shared-model.ts';
 import type { SharedWorkspaceView, WorkspaceOperation, WorkspaceRemoval, SshConnectRequest, WorkspaceConnectRequest, OutgoingConnectRequest } from '../../shared/workspace.ts';
 import type { Store } from './db.ts';
 import { HttpError, retryableStatus } from './errors.ts';
@@ -23,7 +24,7 @@ import { executeConnectorJob, type ConnectorAuthority, type ConnectorPolicy, typ
 import { validatePromptInput, connectorInputScopes, type ConnectorScope } from '../../shared/connector-tags.ts';
 import type { ConnectorJob } from './connector-broker.ts';
 import { readBody } from './body.ts';
-import { DocumentPermissionError, TemporaryFiles } from './shared-files.ts';
+import { DocumentPermissionError, idleLimited, TemporaryFiles } from './shared-files.ts';
 import type { LinkTarget } from './open.ts';
 import { isAbsolute, resolve } from 'node:path';
 import { closeRequestBroker } from './request-broker.ts';
@@ -81,6 +82,8 @@ export class WorkspaceLinks {
   removalRevision = randomUUID();
   private removalCache?: {local?:string;items:WorkspaceRemoval[]};
   private invalidateRemovals() { this.removalCache=undefined;this.removalRevision=randomUUID(); }
+  /** How long a file's source may send nothing before its transfer ends; the whole transfer has no limit. */
+  fileIdleMs = 30_000;
   constructor(store:Store,skills?:SkillStore) {
     this.store=store;
     this.db=store.database;
@@ -231,6 +234,12 @@ export class WorkspaceLinks {
     },{} as Record<string,unknown>),
     view_index:Number((this.db.prepare('SELECT seq FROM workspace_view_index WHERE link_id=?').get(link.id) as {seq:number}).seq),
     pending:Number((this.db.prepare('SELECT count(*) n FROM workspace_delivery WHERE link_id=? AND status IS NULL').get(link.id) as {n:number}).n)}));}
+  /** The never reused position of a source in the pages' event IDs, also for shared servers. */
+  viewIndex(id:string) {
+    const find=this.db.prepare('SELECT seq FROM workspace_view_index WHERE link_id=?');
+    if(!find.get(id))this.db.prepare('INSERT INTO workspace_view_index(link_id) VALUES(?)').run(id);
+    return (find.get(id) as {seq:number}).seq;
+  }
   private async connectionToken(link:Link, signal:AbortSignal) {
     if(!link.publicKey)return link.token;
     const key=JSON.stringify([link.url,link.workspace_id,link.publicKey]);
@@ -476,22 +485,22 @@ export class WorkspaceLinks {
   }
 
   /** A bounded preview transfer; the runner must enforce the document-directory boundary. */
-  async previewFile(id:string, taskId:string, href:string, base:string|undefined, receive:(r:Response)=>Promise<string>, approvedPath?:string) {
+  async previewFile(id:string, taskId:string, href:string, base:string|undefined, receive:(r:Response)=>Promise<string>, approvedPath?:string, signal?:AbortSignal) {
     const link=this.link(id);
-    const identity=await this.request(link,'/v1/identity');
+    const identity=await this.request(link,'/v1/identity',{signal});
     if(!('status' in identity)||identity.status!==200||identity.body.capabilities?.file_preview!==1)
       throw new HttpError(409,'문서 미리보기를 사용하려면 해당 러너를 업데이트해야 합니다');
     if(approvedPath!==undefined&&identity.body.capabilities?.file_permission!==1)
       throw new HttpError(409,'파일별 문서 허용을 사용하려면 해당 러너를 업데이트해야 합니다');
-    const reply=await this.request(link,'/v1/file?'+new URLSearchParams({task_id:taskId,href,...(base?{base}:{}),...(approvedPath!==undefined?{approved_path:approvedPath}:{})}),{},true);
+    const reply=await this.request(link,'/v1/file?'+new URLSearchParams({task_id:taskId,href,...(base?{base}:{}),...(approvedPath!==undefined?{approved_path:approvedPath}:{})}),{signal},true);
     if(!('response' in reply))throw new HttpError(502,'파일 응답을 받지 못했습니다');
-    const timer=setTimeout(reply.release,30_000);
+    const response=idleLimited(reply.response,this.fileIdleMs);
     try {
-      if(!reply.response.ok) {
-        const status=reply.response.status;
+      if(!response.ok) {
+        const status=response.status;
         // Only a small typed permission response may cross the runner boundary; never its free-form error.
-        if(status===403&&reply.response.headers.get('content-type')?.includes('application/json')&&reply.response.body) {
-          const reader=reply.response.body.getReader();let size=0;const chunks:Uint8Array[]=[];let permission:unknown;
+        if(status===403&&response.headers.get('content-type')?.includes('application/json')&&response.body) {
+          const reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];let permission:unknown;
           try {
             while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>16*1024){await reader.cancel();break;}chunks.push(part.value);}
             if(size<=16*1024)permission=JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -508,8 +517,8 @@ export class WorkspaceLinks {
           :`문서 파일을 가져오지 못했습니다 (HTTP ${status})`;
         throw new HttpError(status,reason);
       }
-      return await receive(reply.response);
-    } finally { clearTimeout(timer);reply.release(); }
+      return await receive(response);
+    } finally { reply.release(); }
   }
   async fetchFile(id: string, taskId: string, href: string, signal?: AbortSignal) {
     let reply: Awaited<ReturnType<WorkspaceLinks['request']>>;
@@ -519,8 +528,6 @@ export class WorkspaceLinks {
       throw new HttpError(504, '공유 러너의 파일 응답 시간이 초과되었거나 연결할 수 없습니다');
     }
     if (!('response' in reply)) throw new HttpError(502, '파일 응답을 받지 못했습니다');
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; reply.release(); }, 60_000);
     try {
       if (!reply.response.ok) {
         // Do not buffer untrusted error bodies; old runners return 404 for this endpoint.
@@ -528,13 +535,12 @@ export class WorkspaceLinks {
           ? '파일이나 작업이 없거나 공유 러너 업데이트가 필요합니다'
           : `공유 러너에서 파일을 가져오지 못했습니다 (HTTP ${reply.response.status})`);
       }
-      try { return await this.files.receive(reply.response); }
+      try { return await this.files.receive(idleLimited(reply.response, this.fileIdleMs)); }
       catch (error) {
-        if (timedOut) throw new HttpError(504, '파일 전송 시간이 초과되었습니다');
         if (signal?.aborted) throw new HttpError(499, '파일 전송이 취소되었습니다');
         throw error;
       }
-    } finally { clearTimeout(timer); reply.release(); }
+    } finally { reply.release(); }
   }
   async discardFile(target: LinkTarget) {
     if(target.kind==='file')await this.files.discard(target.path);
@@ -659,6 +665,18 @@ export class WorkspaceLinks {
       path.startsWith('/v1/channel-refresh/')?30_000:10_000);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
     return reply;
+  }
+  /** A model call can take long, so only the start of the answer has a time limit. */
+  async sharedModel(id:string,call:SharedModelCall,signal?:AbortSignal):Promise<any> {
+    const reply=await this.request(this.link(id),'/v1/shared-model',{method:'POST',body:JSON.stringify(call),...(signal&&{signal})},true,10_000);
+    if(!('response' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
+    try {
+      // An earlier version has no such address.
+      if(reply.response.status===404)return call.action==='info'?{supported:false,catalogs:{},defaults:{}}:{unsupported:true};
+      const text=await reply.response.text();
+      if(!reply.response.ok)throw new Error('로컬 작업공간이 모델 요청을 받지 않았습니다');
+      return JSON.parse(text);
+    } finally {reply.release();}
   }
   async proxyMcp(id:string,req:IncomingMessage,res:ServerResponse,suppliedBody?:unknown) {
     const link=this.link(id);

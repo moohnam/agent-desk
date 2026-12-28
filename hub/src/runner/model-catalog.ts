@@ -1,6 +1,8 @@
 import { readPiCatalog } from './pi-models.ts';
 import { execFile, spawn } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { EFFORT_TAGS, ENGINES, type Effort, type EngineName } from '../../../shared/compose.ts';
@@ -11,6 +13,8 @@ export const MODEL_CATALOG_TTL_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
 const TIMEOUT_MS = 30_000;
 type Reader = () => Promise<CatalogModel[]>;
+/** Identifies the signed-in account without reading its credentials; undefined when it cannot be told. */
+type Accounts = Partial<Record<EngineName,()=>string|undefined>>;
 type Json = any;
 const efforts = (value: unknown): Effort[] | null => Array.isArray(value)
   ? [...new Set(value.map(v => typeof v === 'string' ? v : v?.reasoningEffort).filter((v): v is Effort => EFFORT_TAGS.includes(v)))] : null;
@@ -108,6 +112,15 @@ function readAgy():Promise<CatalogModel[]> {
   }));
 }
 
+/** The account `readClaude` runs as: this process's own, never a desk profile's. */
+export function claudeAccount(env:NodeJS.ProcessEnv=process.env,home=homedir()):string|undefined {
+  // Credentials given by the environment stay the same as long as this process lives.
+  if(env.ANTHROPIC_API_KEY||env.ANTHROPIC_AUTH_TOKEN||env.CLAUDE_CODE_OAUTH_TOKEN)return 'environment';
+  const account=JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR||home,'.claude.json'),'utf8')).oauthAccount;
+  return typeof account?.accountUuid==='string'&&account.accountUuid
+    ? JSON.stringify([account.accountUuid,account.organizationUuid??null]) : undefined;
+}
+
 /** Per-process runner cache: bounded retries, coalesced reads, last success on refresh failure. */
 export class ModelCatalogCache {
   private values:ModelCatalogs={};
@@ -116,24 +129,48 @@ export class ModelCatalogCache {
   private now: () => number;
   private ttl: number;
   private timeoutMs: number;
-  constructor(readers:Record<EngineName,Reader>,now:()=>number=Date.now,ttl=MODEL_CATALOG_TTL_MS,timeoutMs=TIMEOUT_MS) {
-    this.readers=readers;this.now=now;this.ttl=ttl;this.timeoutMs=timeoutMs;
+  private accounts: Accounts;
+  /** Whose list each value is; kept here because the values go to the hub. */
+  private owners=new Map<EngineName,string|undefined>();
+  constructor(readers:Record<EngineName,Reader>,now:()=>number=Date.now,ttl=MODEL_CATALOG_TTL_MS,timeoutMs=TIMEOUT_MS,accounts:Accounts={}) {
+    this.readers=readers;this.now=now;this.ttl=ttl;this.timeoutMs=timeoutMs;this.accounts=accounts;
   }
+  private account(engine:EngineName) {try{return this.accounts[engine]?.();}catch{return undefined;}}
   snapshot():ModelCatalogs {return structuredClone(this.values);}
   read(engine:EngineName,force=false,reader?:Reader):Promise<EngineModelCatalog> {
     const flight=this.flights.get(engine);if(flight)return flight;
     const old=this.values[engine],now=this.now();
     if(!force&&old&&now-Date.parse(old.checkedAt)<(old.error?RETRY_MS:this.ttl))return Promise.resolve(structuredClone(old));
     const checkedAt=new Date(now).toISOString();
+    const account=this.account(engine);
+    const owner=this.owners.get(engine);
+    // Without a new list, another account may not keep the old one.
+    const previous=account!==undefined&&owner!==undefined&&owner!==account?undefined:old;
     const promise=timeout(Promise.resolve().then(reader??this.readers[engine]),engine,this.timeoutMs).then(models=>{
       if(!models.length||new Set(models.map(m=>m.id)).size!==models.length)throw new Error('비어 있거나 중복된 모델 목록입니다');
-      const result:EngineModelCatalog={engine,models,checkedAt,updatedAt:checkedAt};this.values[engine]=result;return structuredClone(result);
+      const result:EngineModelCatalog={engine,models,checkedAt,updatedAt:checkedAt};this.values[engine]=result;
+      // A login that changed while the list was read leaves it unclear whose list it is.
+      this.owners.set(engine,this.account(engine)===account?account:undefined);return structuredClone(result);
     }).catch(error=>{
-      const result:EngineModelCatalog={engine,models:old?.models??[],updatedAt:old?.updatedAt??null,checkedAt,
-        error:(error instanceof Error?error.message:String(error)).slice(0,2000)};this.values[engine]=result;return structuredClone(result);
+      const result:EngineModelCatalog={engine,models:previous?.models??[],updatedAt:previous?.updatedAt??null,checkedAt,
+        error:(error instanceof Error?error.message:String(error)).slice(0,2000)};this.values[engine]=result;if(!previous)this.owners.set(engine,account);return structuredClone(result);
     }).finally(()=>this.flights.delete(engine));
     this.flights.set(engine,promise);return promise;
   }
+  /**
+   * The last list even when it is due for a refresh, which then runs behind it. Waits only when there is
+   * no list, or when it cannot be shown to be the current account's.
+   */
+  async current(engine:EngineName):Promise<EngineModelCatalog> {
+    const old=this.values[engine],account=this.account(engine);
+    if(account===undefined)return this.read(engine);
+    const mine=()=>this.owners.get(engine)===account;
+    if(old?.updatedAt&&mine()){void this.read(engine);return structuredClone(old);}
+    const fresh=await this.read(engine,!!old&&!mine());
+    // A read already under way may have started before the login changed.
+    return mine()?fresh:this.read(engine,true);
+  }
   async refresh(force=false) {await Promise.all(ENGINES.map(engine=>this.read(engine,force)));return this.snapshot();}
 }
-export const runnerModelCatalogs=new ModelCatalogCache({claude:readClaude,codex:readCodex,agy:readAgy,pi:async()=>readPiCatalog()});
+export const runnerModelCatalogs=new ModelCatalogCache({claude:readClaude,codex:readCodex,agy:readAgy,pi:async()=>readPiCatalog()},
+  Date.now,MODEL_CATALOG_TTL_MS,TIMEOUT_MS,{claude:()=>claudeAccount()});

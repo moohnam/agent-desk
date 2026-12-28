@@ -1,6 +1,6 @@
 import { appendImages, appendPendingImages, draftImages, ImageAttachments, removeImages, useImageAttachments, withImages } from './imageAttachments.tsx';
 import { addressTarget, projectAddress, type AddressTarget } from './projectAddress.ts';
-import { linkRequest, linksChanged, openShared } from './collaborationLinks.ts';
+import { linkRequest, linksChanged } from './collaborationLinks.ts';
 import type { CollaborationLink } from '../../shared/collaboration.ts';
 import { remoteLocation } from '../../shared/remote.ts';
 import { replaceFieldText, revealCaret } from './emacsKeys.ts';
@@ -12,6 +12,7 @@ import { useEnterSends } from './booleanSetting.ts';
 import { EditorInput, editorText, inputElement, type DeskInput } from './EditorInput.tsx';
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
+import { isSending, markUnanswered, sendWithin, useSending, useUnanswered } from './sending.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
 import { ArrowDown, ArrowUp, ArrowUpToLine, Paperclip, Square, X } from 'lucide-react';
 import { createPortal, flushSync } from 'react-dom';
@@ -22,12 +23,12 @@ import {
 } from '../../shared/compose.ts';
 import { api, workspaceOperationId } from './api.ts';
 import { composeSource, splitId } from './federation.ts';
-import { useSources } from './Workspaces.tsx';
+import { useAllSources } from './Workspaces.tsx';
 import { SharedPending } from './workspace.ts';
 import type { MessageReceipt, NoteContext } from '../../shared/api.ts';
 import { type ScheduleTime, type Series, type Repeat, durationMinutes, scheduleTime, parseScheduledReply, scheduledReplyDraft, scheduledReplyHint, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
-import { getDraft, setDraft, useDraftSync } from './drafts.ts';
-import { useDeskApp, useFileDrop } from './files.ts';
+import { getDraft, getDraftShared, setDraft, useDraftSync, setSharedDraft, type SharedStart } from './drafts.ts';
+import { REMOTE_FILES, SHARED_FILES, useDeskApp, useFileDrop } from './files.ts';
 import { projectColor, rankProjects } from './projects.ts';
 import { useSettings } from './settings.ts';
 import { trackEditorHeight, saveEditorHeight, useEditorHeight, type EditorHeightKind } from './editorHeight.ts';
@@ -37,6 +38,11 @@ import { NotePreview } from './NotePreview.tsx';
 import { inDraftCode, slackEmoji } from './slackEmoji.ts';
 import { toolSummary } from './format.ts';
 import { QueuedShortcut, type QueuedTarget } from './queuedShortcut.ts';
+import { SHARED_TAGS } from './sharedPlan.ts';
+import { sharedModelTags } from './sharedEngines.ts';
+import { SharedRefusal } from './SharedOptions.tsx';
+import { mergeStart, storedStart, useSharedStart } from './SharedStart.tsx';
+import { sharedTarget } from './sharedTarget.ts';
 import type { Approval, Project, Settings, Skill, TaskView } from './types.ts';
 
 // ── 자동 완성 ──
@@ -67,6 +73,7 @@ interface CompletionCycle {
 const MAX_OPTIONS = 50;
 
 const TAG_OPTIONS: Option[] = TAG_HELP.map(({ tag, help }) => ({ key: tag, insert: tag, label: `#${tag}`, desc: help, space: true }));
+const SHARED_OPTIONS: Option[] = SHARED_TAGS.map(({ tag, help }) => ({ key: tag, insert: tag, label: `#${tag}`, desc: help, space: true }));
 const EMOJI_OPTIONS: Option[] = [...slackEmoji]
   .map(([code, emoji]) => ({ key: code, insert: code, label: code, desc: emoji }));
 
@@ -75,7 +82,7 @@ const EMOJI_OPTIONS: Option[] = [...slackEmoji]
  * mention says where the text goes (and may define a new project), 'refer' where it names a project
  * or task the agent may ask (replies).
  */
-function suggest(text: string, caret: number, projects: Project[], tasks: TaskView[], mentions: Mentions, skills: Skill[], models: Record<string,ModelName> = {}, emojiEnabled = true) {
+function suggest(text: string, caret: number, projects: Project[], tasks: TaskView[], mentions: Mentions, skills: Skill[], models: Record<string,ModelName> = {}, emojiEnabled = true, only?: Option[]) {
   const before = text.slice(0, caret);
   const emoji = emojiEnabled ? /(?:^|[\s([{])(:[a-z0-9_+-]*)$/i.exec(before) : null;
   if (emoji && !/^[a-z0-9_+:-]/i.test(text.slice(caret))) {
@@ -98,7 +105,7 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
     const ranked = rankProjects(projects, tasks, q);
     const items: Option[] = ranked.slice(0, MAX_OPTIONS).map(({ project, last }) => ({
       key: project.id, insert: project.name, label: `@${project.name}`, color: projectColor(project.id),
-      desc: last ? `› ${last.title}` : undefined, workdir: project.root_path,
+      desc: [project.shared && '공유', last && `› ${last.title}`].filter(Boolean).join(' ') || undefined, workdir: project.root_path,
     }));
     if (mentions === 'route' && q && !projects.some((p) => p.name.toLowerCase() === q.toLowerCase())) {
       items.push({ key: 'new', insert: `${q}:/`, label: `@${q}:/경로`, desc: '새 프로젝트 만들기' });
@@ -108,13 +115,13 @@ function suggest(text: string, caret: number, projects: Project[], tasks: TaskVi
   const hash = /(^|\s)#([a-z0-9.-]*)$/i.exec(before);
   if (hash && !inDraftCode(before)) {
     const q = hash[2].toLowerCase();
-    const creatingNote = mentions === 'route' && /^\s*(?:@[^\s:@#]+\s+)?$/.test(before.slice(0, hash.index + hash[1].length));
+    const creatingNote = !only && mentions === 'route' && /^\s*(?:@[^\s:@#]+\s+)?$/.test(before.slice(0, hash.index + hash[1].length));
     const skillOptions: Option[] = skills.filter(k => !creatingNote || k.name !== 'note').map((k) => ({
       key: `skill:${k.name}`, insert: k.name, label: `#${k.name}`, desc: `스킬 · ${k.description || '설명 없음'}`, space: true,
     }));
-    const modelOptions: Option[] = Object.entries(models).map(([tag,model]) => ({key:`model:${tag}`,insert:tag,label:`#${tag}`,desc:`${ENGINE_LABEL[modelEngine(model)]} · ${modelLabel(model)}`,space:true}));
+    const modelOptions: Option[] = Object.entries(models).filter(([,model]) => !only || only.some(o => o.insert === modelEngine(model))).map(([tag,model]) => ({key:`model:${tag}`,insert:tag,label:`#${tag}`,desc:`${ENGINE_LABEL[modelEngine(model)]} · ${modelLabel(model)}`,space:true}));
     const noteOption: Option[] = creatingNote ? [{ key: 'create:note', insert: 'note', label: '#note', desc: '등록된 프로젝트에 메모 작업 만들기', space: true }] : [];
-    const items = [...noteOption, ...TAG_OPTIONS, ...modelOptions, ...skillOptions].filter(t => t.insert.startsWith(q));
+    const items = [...noteOption, ...only ?? TAG_OPTIONS, ...modelOptions, ...only ? [] : skillOptions].filter(t => t.insert.startsWith(q));
     // Replace a recognized tag across the caret without consuming adjacent prose.
     const suffix = /^[a-z0-9.-]+(?=\s|$)/i.exec(text.slice(caret))?.[0] ?? '';
     if (!suffix && items.length === 1 && items[0].insert === q) return null;
@@ -233,7 +240,9 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, inlineReply = false, compactMeasure, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, inlineReply = false, compactMeasure, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange, shared }: {
+  /** The text goes to a shared server: only its tags complete, and nothing of this computer is attached. */
+  shared?: boolean;
   value: string; onChange: (v: string) => void; onSubmit: (queuedShortcut?: boolean) => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
@@ -259,10 +268,11 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const modelTags = useMemo(() => {
     const mention = mentions === 'route' ? parseCompose(value).mention : undefined;
     const project = mention && projects.find(p=>p.name.toLowerCase()===mention.name.toLowerCase());
+    if(shared)return sharedModelTags(inventory.runners,skillNames(skills));
     return catalogModelTags(catalogsForTarget(inventory.runners,{runnerId:runnerId && splitId(runnerId)[1],rootPath:mention?.path ?? project?.root_path}),skillNames(skills));
-  },[inventory.runners,source,runnerId,value,projects,mentions,skills]);
-  const regular = useMemo(() => suggest(value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled),
-    [value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled]);
+  },[inventory.runners,source,runnerId,value,projects,mentions,skills,shared]);
+  const regular = useMemo(() => suggest(value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled, shared ? SHARED_OPTIONS : undefined),
+    [value, caret, projects, tasks, mentions, skills, modelTags, emojiEnabled, shared]);
   const pathCompose=parseCompose(value,skillNames(skills),mentions==='route',modelTags);
   const route=pathCompose?.mention;
   const project=route?projects.find(p=>p.name.toLowerCase()===route.name.toLowerCase()):projects.find(p=>p.id===completionTask?.project_id)??completionProject;
@@ -275,7 +285,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const [preview, setPreview] = useState<CompletionCycle | null>(null);
   const cycle = preview?.value === value && preview.caret === caret ? preview : null;
   useLayoutEffect(() => { if (preview && !cycle) setPreview(null); }, [preview, cycle]);
-  const token=cycle ? null : pathToken(value,caret,mentions==='route');
+  const token=cycle || shared ? null : pathToken(value,caret,mentions==='route');
   const paths=usePathCompletion(token,targetTask?.cwd??route?.path??project?.root_path,source,pathCompose.delivery==='new'?undefined:targetTask?.runner_id??runnerId);
   const sug: Suggestions | null = cycle?.suggestions ?? (token ? paths : regular);
   const horizontal = !!sug && (!!cycle || sug === paths || 'tag' in sug);
@@ -295,7 +305,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
   const addImages = (images: File[]) => {
     appendImages(imageTarget(),images); onImageEdit?.(); setPasteError('');
   };
-  const files = useFileDrop(inputRef, value, onChange, !!source, {
+  const files = useFileDrop(inputRef, value, onChange, shared ? SHARED_FILES : !!source && REMOTE_FILES, {
     onUploadingChange: onFileUploadingChange,
     onImages: imageDraft ? addImages : undefined,
     onPendingImages: imageDraft ? images => { appendPendingImages(imageTarget(),images); onImageEdit?.(); setPasteError(''); } : undefined,
@@ -428,12 +438,13 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
     <div className={`cmp-field${inlineReply && rows > 1 ? ' multiline' : ''}${files.over ? ' drop-over' : ''}`} {...browserDrop}
       onClick={e => { if (inlineReply && e.target === e.currentTarget) inputRef.current?.focus(); }}
       onPasteCapture={event => {
-      if (!imageDraft) return;
+      if (!imageDraft && !shared) return;
       const data = event.clipboardData;
       const itemFiles = [...data.items].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => !!file);
       const images = (itemFiles.length ? itemFiles : [...data.files]).filter(file => file.type.startsWith('image/'));
       if (!images.length) return;
       event.preventDefault(); event.stopPropagation();
+      if (shared) { setPasteError(SHARED_FILES); return; }
       if (!insert || imageDisabled) { setPasteError('현재 입력창에는 이미지를 첨부할 수 없습니다'); return; }
       const input = inputRef.current;
       const pasted = editorText(data.getData('text/plain'));
@@ -446,7 +457,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
       } catch (error) { setPasteError(error instanceof Error ? error.message : String(error)); }
     }}>
       <EditorInput id={id} inputRef={inputRef} value={value} rows={rows} placeholder={placeholder} label={inlineReply ? placeholder || '대화 입력' : undefined}
-        onChange={(text, position) => { onChange(text); setCaret(position); setDismissed(false); }}
+        onChange={(text, position) => { onChange(text); if (pasteError) setPasteError(''); setCaret(position); setDismissed(false); }}
         onSelect={position => { if (!pendingSelection.current) setCaret(position); }} onMode={setInsert}
         onBlur={() => { setPreview(null); setDismissed(true); onBlur?.(); }} onFocus={() => setDismissed(false)}
         onKey={(e, mode) => {
@@ -488,7 +499,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
           if (e.key === 'Escape' && mode.leave && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); }
         }} />
       {pasteError && <div className="upload-note warn" role="alert">{pasteError}</div>}
-      {(!app || inlineReply) && (
+      {(!app || inlineReply) && !shared && (
         <>
           <button type="button" className="attach" title={imageDraft ? "파일 첨부: 이미지는 첨부 목록에, 일반 파일은 경로로 넣습니다" : "파일 첨부: 허브에 올리고 경로를 넣습니다"}
             aria-label="파일 첨부" onClick={() => picker.current?.click()}><Paperclip aria-hidden="true" /></button>
@@ -529,7 +540,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
 
 const engineName = (e: string | null | undefined) => ENGINE_LABEL[(e ?? DEFAULT_ENGINE) as EngineName] ?? e;
 
-interface Row { label: string; value: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
+interface Row { label: string; value: ReactNode; action?: ReactNode; tone?: 'ok' | 'bad' | 'warn' }
 
 const skillNames = (skills: Skill[]) => skills.map((s) => s.name);
 
@@ -633,7 +644,7 @@ function Preview({ ok, rows }: { ok: boolean; rows: Row[] }) {
     <dl className="preview">
       <div className="title"><span>해석 미리보기</span><span className={ok ? 'ok' : 'bad'}>{ok ? '보낼 수 있음' : '입력 필요'}</span></div>
       {rows.map((r) => (
-        <div key={r.label} style={{ display: 'contents' }}><dt>{r.label}</dt><dd className={r.tone}>{r.value}</dd></div>
+        <div key={r.label} style={{ display: 'contents' }}><dt>{r.label}</dt><dd className={r.tone}>{r.value}{r.action && <> {r.action}</>}</dd></div>
       ))}
     </dl>
   );
@@ -672,28 +683,35 @@ function useAddressTarget(address?: string, named=false) {
 }
 
 /** New work starts a fresh task unless an existing task number is addressed explicitly. */
-export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: allTasks, inputRef, onClose, onSent, noteAttachment, onClearNoteAttachment }: {
+export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: allTasks, inputRef, onClose, onSent, onSharedSent, onNotice, availableSources, noteAttachment, onClearNoteAttachment }: {
+  /** Workspaces whose projects are all here. */
+  availableSources: ReadonlySet<string>; onNotice: (message: string) => void;
+  /** A shared thread got the request. A new one appears a moment later. */
+  onSharedSent: (taskId: string) => void;
   sharedProjects?:import('react').ReactNode; projects: Project[]; tasks: TaskView[]; inputRef: RefObject<DeskInput | null>;
   onClose: () => void; onSent: (task: TaskView) => void;
   noteAttachment?: NoteContext[number]; onClearNoteAttachment?: (attachment: NoteContext[number]) => void;
 }) {
   const images = useImageAttachments('drawer');
   const fileUploads = useFileUploadBlock();
-  const sources=useSources();
+  const sources=useAllSources();
   const [target,setTarget]=useState(()=>getDraft<string>('drawer-target')??'auto');
   const showTargetSelector = !!sources.length || (!!target && target !== 'auto');
   useEffect(()=>{setDraft('drawer-target',target,{empty:target==='auto'});},[target]);
   useDraftSync<string>('drawer-target',v=>{revision.current++;setTarget(v??'auto');});
   // Unsent text stays while the drawer is closed and across reloads (drafts.ts).
   const [text, setText] = useState(() => getDraft<string>('drawer') ?? '');
+  // Kept and dropped with the text: what is still unsent is never open to more people than chosen for it, nor sent to another engine.
+  const [forShared, setForShared] = useState(() => getDraftShared('drawer'));
   const revision = useRef(0);
   const mounted = useRef(true);
   const latestAttachment = useRef(noteAttachment);
   latestAttachment.current = noteAttachment;
-  const editText = (value: string) => { revision.current++; setText(value); };
+  const editText = (value: string) => { revision.current++; sharedStart.edited(); setText(value); };
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setDraft('drawer', text, { empty: !text.trim() }); }, [text]);
-  useDraftSync<string>('drawer', (v) => editText(v ?? ''));
+  useEffect(() => { setDraft('drawer', text, { empty: !text.trim() && (forShared?.audience?.visibility ?? 'project') === 'project', shared: storedStart(forShared) }); }, [text, forShared]);
+  // A window of an earlier version saves the text alone: that chose nothing.
+  useDraftSync<string>('drawer', (v, next) => { editText(v ?? ''); setForShared(was => next ? mergeStart(was, next) : v ? was : undefined); });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sending = useRef(false);
@@ -707,38 +725,33 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   const projects=source===undefined?allProjects:allProjects.filter(p=>splitId(p.id)[0]===source);
   const tasks=source===undefined?allTasks:allTasks.filter(t=>splitId(t.id)[0]===source);
   const [showMissingInput, setShowMissingInput] = useState(false);
+  const sharing = useMemo(() => location ? undefined : sharedTarget(text, { projects: allProjects, tasks: allTasks, target: source, sources, available: availableSources }),
+    [location, text, allProjects, allTasks, source, sources, availableSources]);
+  const toShared = sharing && 'project' in sharing ? sharing : undefined;
+  // A folder of a shared server, whether or not its project is here.
+  const folder = link && location && { link, path: location.path, alias: location.explicitName, body: location.message };
+  const sharedStart = useSharedStart(toShared, sources, folder, forShared, (next: SharedStart) => { revision.current++; setForShared(next); });
   let selectedSource='';
   try{selectedSource=composeSource(composeText,allProjects,source);}catch{/* submit explains ambiguity */}
   const skills = useSkills(selectedSource);
   const settings = useSettings(selectedSource);
   const inventory = useModelCatalogs(selectedSource);
-  const command = useMemo(() => link && location ? parseCompose(location.message, [], false) : undefined, [link, location]);
-  const engine = command?.engine ?? DEFAULT_ENGINE;
-  const hint = useMemo((): ReturnType<typeof interpretNew> => {
+  const ownHint = useMemo((): ReturnType<typeof interpretNew> => {
     if (location) {
       const blocked = (value: string): ReturnType<typeof interpretNew> => ({ok:false, rows:[{label:'대상', value, tone:'bad'}]});
       if (!selected) return blocked('실행 대상 확인 중…');
       if ('error' in selected) return blocked(selected.error);
       if (images.images.length || noteAttachment) return blocked('주소로 시작하는 작업은 첨부 없이 보내세요');
-      if (link && command) {
-        if (!link.connected) return blocked(link.error || '워크스페이스 서버 연결 대기 중');
-        if (!location.path.startsWith('~/')) return blocked('워크스페이스 서버는 ~/로 시작하는 경로를 입력하세요');
-        if (command.problem) return blocked(command.problem);
-        if (engine === 'agy' || command.model || command.effort || command.delivery || command.mode === 'default')
-          return blocked('워크스페이스 서버에서는 #claude 또는 #codex로 엔진을 선택하세요. 모델, 추론 수준, 전달 방식과 승인 모드는 지정할 수 없습니다');
-        return {ok: !!command.body, rows: [
-          {label:'대상', value:`${location.explicitName ? location.explicitName+' · ' : ''}${link.address}:${location.path} · 워크스페이스 서버`},
-          ...(location.explicitName ? [{label:'이름',value:'이 허브에서만 사용하는 프로젝트 별칭'}] : []),
-          {label:'실행', value:`${ENGINE_LABEL[engine]} · 이 허브에서 실행`},
-          {label:'권한', value:command.mode === 'auto' ? '#auto는 권한을 부여하지 않습니다. 서버의 프로젝트 권한을 따릅니다' : '서버의 프로젝트 권한을 따릅니다'},
-          {label:'할 일', value:command.body || '내용을 입력하세요'},
-        ]};
-      }
       if (!location.name || /[@#:]/.test(location.name)) return blocked('프로젝트 이름을 지정하려면 @이름:서버:~/경로로 입력하세요');
     }
     return interpretNew(withImages(composeText,images.images), projects, tasks, skills, settings, inventory.runners, noteAttachment);
-  }, [location, selected, link, command, engine, composeText, images.images, projects, tasks, skills, settings, inventory.runners, noteAttachment]);
-  const recent = useMemo(() => rankProjects(projects, tasks)[0]?.project.name, [projects, tasks]);
+  }, [location, selected, composeText, images.images, projects, tasks, skills, settings, inventory.runners, noteAttachment]);
+  const hint = sharing && 'problem' in sharing ? { ok: false, rows: [{ label: '대상', value: sharing.problem, tone: 'bad' as const }] }
+    : !sharedStart.rows ? ownHint
+    : images.images.length || noteAttachment ? { ok: false, rows: [...sharedStart.rows, { label: '첨부', value: '공유 요청은 첨부 없이 보내세요', tone: 'bad' as const }] }
+    : { ok: sharedStart.ok, rows: sharedStart.rows };
+  // The examples use what only the desk's own projects take.
+  const recent = useMemo(() => rankProjects(projects.filter(p => !p.shared), tasks)[0]?.project.name, [projects, tasks]);
   useEffect(() => { if (hint.ok) setShowMissingInput(false); }, [hint.ok]);
 
   const submit = async () => {
@@ -748,31 +761,26 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
     if (attached.length && (location || selectedSource || hint.noteOnly || hint.createsNote)) { setError('첨부 이미지는 이 허브의 에이전트 작업에만 보낼 수 있습니다'); return; }
     const unchanged = revision.current;
     const submittedDraft = getDraft('drawer');
-    const clearSubmitted = () => {
+    const clearSubmitted = (tell = false) => {
       // A delayed response must preserve edits made here or after reopening the drawer.
       if (draftImages('drawer').some(image => !attached.some(sent => sent.id === image.id)) || revision.current !== unchanged || latestAttachment.current !== noteAttachment || (!mounted.current && getDraft('drawer') !== submittedDraft)) return false;
-      setDraft('drawer', '', { empty: true });
-      setText('');
+      // A shared request can take long: the drawer may have been opened again since.
+      if (tell && !mounted.current) setSharedDraft('drawer', '', { empty: true });
+      else setDraft('drawer', '', { empty: true });
+      setText(''); setForShared(undefined);
       return true;
     };
     sending.current = true;
     setBusy(true); setError(null);
     try {
-      if (link && location && command) {
-        const payload = JSON.stringify([link.id, location.path, engine, command.body]);
-        const previous = getDraft<{payload:string; key:string}>('drawer-start');
-        const key = previous?.payload === payload ? previous.key : workspaceOperationId();
-        setDraft('drawer-start', {payload, key}, {empty:false});
-        const result = await linkRequest<{id:string; name:string; thread:string}>(link.id, {
-          action:'startProject', path:location.path, engine, text:command.body, key,
-          ...(location.explicitName && {alias:location.explicitName})
-        });
-        if (getDraft<{key:string}>('drawer-start')?.key === key) setDraft('drawer-start', null, {empty:true});
-        linksChanged();
-        if (clearSubmitted() && mounted.current) {
-          onClose();
-          openShared({link:{...link,projects:[...link.projects.filter(p=>p.id!==result.id),{id:result.id,name:result.name}]}, project:result.id, thread:result.thread});
-        } else if (mounted.current) setError('이전 지시를 보냈습니다. 현재 작성 중인 내용은 보관했습니다.');
+      if (sharedStart.send) {
+        const receipt = await sharedStart.send();
+        if (!receipt) return;
+        if (folder) linksChanged();
+        const cleared = clearSubmitted(true);
+        if (cleared && mounted.current) onSharedSent(receipt.task_id);
+        else if (mounted.current) setError('이전 지시를 보냈습니다. 현재 작성 중인 내용은 보관했습니다.');
+        if (receipt.notice) onNotice(receipt.notice);
         return;
       }
       const task = await api.compose(withImages(composeText,attached), source,
@@ -810,10 +818,10 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
       <div className="cmp-body">
 
         <div className="drawer-editor">
-          <ComposeField imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || (!!location && !location.explicitName) || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
+          <ComposeField shared={!!toShared || !!folder} imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || (!!location && !location.explicitName) || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
             projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote} onFileUploadingChange={fileUploads.changed}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
-              : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일\n워크스페이스는 사용자@서버:~/경로 #claude 할 일'} />
+              : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일\n워크스페이스는 사용자@서버:~/경로 할 일'} />
         </div>
         {noteAttachment && <div className="note-attachment">
           <NotePreview note={noteAttachment} />
@@ -821,10 +829,12 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
             onClick={() => onClearNoteAttachment?.(noteAttachment)}><X /></button>
         </div>}
         {sharedProjects}
+        {sharedStart.controls}
         <Preview ok={hint.ok} rows={hint.rows} />
         {showMissingInput && !hint.ok && <p className="error" role="alert">
           {hint.rows.filter(row => row.tone === 'bad').map(row => `${row.label}: ${row.value}`).join(' · ')}
         </p>}
+        {sharedStart.sender && <SharedRefusal sender={sharedStart.sender} disabled={!hint.ok || busy} onRenew={() => void submit()} />}
         {error && <p className="error">{error}</p>}
         <div className="cmp-actions">
           <ImageAttachments draft="drawer" images={images.images} disabled={busy} onEdit={() => { revision.current++; }} />
@@ -834,6 +844,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
             {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
           </Select></div>}
           <span className="spacer" />
+          {sharedStart.right}
           <button className="btn primary" disabled={!hint.ok || busy || fileUploads.uploading || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
           <SubmitShortcut className="cmp-shortcut" />
         </div>
@@ -869,16 +880,16 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
 
 // ── 스레드 입력창 ──
 
-function SubmitShortcut({ className }: { className?: string }) {
+export function SubmitShortcut({ className }: { className?: string }) {
   const enterSends = useEnterSends();
   return <span className={className} aria-label={enterSends ? 'Enter로 전송 · Shift+Enter로 줄바꿈' : 'Command 또는 Control Enter로 전송'}>
     {!enterSends && <kbd>⌘</kbd>}<kbd>↵</kbd>{enterSends && <> · <kbd>⇧</kbd><kbd>↵</kbd> 줄바꿈</>}
   </span>;
 }
 
-export function ReplyComposer({ submitHint, submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, ...input }:
+export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시지도 취소', submitHint, submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, ...input }:
   Omit<Parameters<typeof ComposeField>[0], 'mentions' | 'rows' | 'completionSlot'> & {
-    submitHint?: ReactNode; submitLabel: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
+    submitHint?: ReactNode; submitLabel: string; stopTitle?: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
     stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode; attachments?: ReactNode;
   }) {
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
@@ -890,7 +901,7 @@ export function ReplyComposer({ submitHint, submitLabel, submitDisabled, onSendC
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {submitHint && !input.value && <span className="send-hint" onMouseDown={e => e.preventDefault()} onClick={() => input.inputRef.current?.focus()}>{submitHint}</span>}
-      {onStop && <button ref={stopRef} className="btn stop-btn" title="중단 (s) · 대기 중인 메시지도 취소" aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
+      {onStop && <button ref={stopRef} className="btn stop-btn" title={stopTitle} aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
       <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}</button>
       {!input.inlineReply && <SubmitShortcut />}
     </div>;
@@ -904,6 +915,11 @@ export function ReplyComposer({ submitHint, submitLabel, submitDisabled, onSendC
   </>;
 }
 
+/**
+ * The hub answers a reply at once, or within 3.5 seconds as waiting when it is for another hub; looking up
+ * a mentioned project over SSH takes up to 20 more. Past this the answer is most likely lost.
+ */
+const REPLY_WAIT_MS = 30_000;
 type ReplyDraft = { text: string; pick?: Delivery | null };
 function replyDraftText(draft: ReplyDraft | undefined | null) {
   const text = draft?.text ?? '';
@@ -912,7 +928,7 @@ function replyDraftText(draft: ReplyDraft | undefined | null) {
     ? `#${draft.pick}\n${text}` : text;
 }
 
-function subscribeEditorFocus(update: () => void) {
+export function subscribeEditorFocus(update: () => void) {
   document.addEventListener('focusin', update);
   document.addEventListener('focusout', update);
   return () => {
@@ -920,7 +936,7 @@ function subscribeEditorFocus(update: () => void) {
     document.removeEventListener('focusout', update);
   };
 }
-const editorFocused = () => isEditingTarget(document.activeElement);
+export const editorFocused = () => isEditingTarget(document.activeElement);
 
 export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, onError, onSend, onEscape, onBeforeResize }: {
   stopShortcutActive: boolean;
@@ -948,7 +964,8 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
   const [draft, updateDraft] = useState<ReplyDraft>(() => getDraft<ReplyDraft>(draftKey) ?? { text: '' });
   const text = answerTarget ? draft.text : replyDraftText(draft);
   const setText = (value: string) => updateDraft({ text: value });
-  const [busy, setBusy] = useState(false);
+  // Shared by every box of this thread in this window: one opened again knows that its text is still going out.
+  const { busy } = useSending(draftKey), unanswered = useUnanswered(draftKey);
   const shortcut = useRef(new QueuedShortcut());
   const revision = useRef(0);
   const mounted = useRef(true);
@@ -991,23 +1008,32 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
   const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length || images.images.length) && !(branch && !content);
 
   const send = async (body: string, attempt?: NonNullable<typeof scheduledAttempt.current>):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
-    setBusy(true);
     try { return attempt ? await api.scheduleReply(task.id, body, attempt.at, attempt.operation, attempt.session) : await api.send(task.id, body); }
     catch (e) {
       if (e instanceof SharedPending) return {task_id:task.id,shared_pending:true};
       onError(e instanceof Error ? e.message : String(e)); return null;
     }
-    finally { setBusy(false); }
   };
+  /** One request of this thread at a time. Without an answer the box is freed, as the reply may never have arrived. */
+  const once = (work: () => Promise<void>) => sendWithin(draftKey, REPLY_WAIT_MS, work, done => {
+    // The next press must send, not wait for this request.
+    shortcut.current.reset();
+    markUnanswered(draftKey, done);
+    onError('응답이 없습니다. 이미 전송됐을 수 있으니 스레드를 확인해 주세요.');
+  });
   const promote = async (target: QueuedTarget | null) => {
     if (!target) return;
-    setBusy(true);
-    try {
-      await api.sendQueuedNow(target.taskId, target.queuedId);
-    } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
+    await sendWithin(draftKey, REPLY_WAIT_MS, async () => {
+      try { await api.sendQueuedNow(target.taskId, target.queuedId); }
+      catch (e) { onError(e instanceof Error ? e.message : String(e)); }
+    }, () => onError('바로 보내기의 응답이 없습니다. 대기열을 확인해 주세요.'));
   };
-  const answerBusy = useRef(false);
+  /** Empties what was sent, unless it changed since. A box opened again meanwhile has to be told. */
+  const clearSent = (unchanged: number, submitted: unknown) => {
+    if (revision.current !== unchanged) return;
+    if (mounted.current) { setDraft(draftKey, null, { empty: true }); scheduledAttempt.current = undefined; setText(''); }
+    else if (getDraft(draftKey) === submitted) setSharedDraft(draftKey, null, { empty: true });
+  };
   const lastImageSet = useRef('');
   const submit = async (fromShortcut = false) => {
     const attached = draftImages(draftKey);
@@ -1018,21 +1044,18 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
       onError('첨부 이미지는 이 허브의 에이전트 지시에만 보낼 수 있습니다'); return;
     }
     if (answerTarget) {
-      if (busy || answerBusy.current || !text.trim() || schedule || c.problem) return;
-      answerBusy.current = true; setBusy(true); shortcut.current.reset();
+      if (isSending(draftKey) || !text.trim() || schedule || c.problem) return;
+      shortcut.current.reset();
       const unchanged = revision.current, submitted = getDraft(draftKey);
-      try {
-        await submitAnswer(answerTarget, text);
-        if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submitted)) {
-          setDraft(draftKey, null, { empty: true }); setText('');
-        }
-      } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
-      finally { answerBusy.current = false; setBusy(false); }
+      await once(async () => {
+        try { await submitAnswer(answerTarget, text); clearSent(unchanged, submitted); }
+        catch (e) { onError(e instanceof Error ? e.message : String(e)); }
+      });
       return;
     }
     if (task.source === 'external') return;
     if (fromShortcut && shortcut.current.active) { await promote(shortcut.current.repeat()); return; }
-    if (!ok || busy) return;
+    if (!ok || isSending(draftKey)) return;
     shortcut.current.reset();
     const reservation = schedule && parseScheduledReply(text);
     if (reservation && "error" in reservation) { refreshSchedule(n => n + 1); onError(reservation.error); return; }
@@ -1048,22 +1071,20 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     const submittedDraft = getDraft(draftKey);
     if (!reservation) onSend?.();
     const attempt = reservation ? scheduledAttempt.current ??= { at: scheduleTime(reservation), operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
-    const r = reservation ? await send(withImages(reservation.text,attached), attempt) : await send(withImages(text,attached));
-    if (!r) { if (request !== null) shortcut.current.finish(request); return; }
-    removeImages(draftKey,attached.map(image => image.id));
-    // A second window may add an image without blurring this editor. Only a
-    // genuinely empty remainder can repeat the previous queue shortcut.
-    const remaining = draftImages(draftKey);
-    if (remaining.length) edited();
-    lastImageSet.current = remaining.map(image => image.id).join(',');
-    // A closed box can clear its own draft, but must not erase one written after re-entering it.
-    if (!remaining.length && revision.current === unchanged && (mounted.current || getDraft(draftKey) === submittedDraft)) {
-      setDraft(draftKey, null, { empty: true });
-      scheduledAttempt.current = undefined;
-      setText('');
-    }
-
-    if (request !== null) await promote(shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined));
+    let next: QueuedTarget | null = null;
+    await once(async () => {
+      const r = await send(withImages(reservation ? reservation.text : text, attached), attempt);
+      if (!r) { if (request !== null) shortcut.current.finish(request); return; }
+      removeImages(draftKey,attached.map(image => image.id));
+      // A second window may add an image without blurring this editor. Only a
+      // genuinely empty remainder can repeat the previous queue shortcut.
+      const remaining = draftImages(draftKey);
+      if (remaining.length) edited();
+      lastImageSet.current = remaining.map(image => image.id).join(',');
+      if (!remaining.length) clearSent(unchanged, submittedDraft);
+      if (request !== null) next = shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined);
+    });
+    await promote(next);
   };
 
   /** Takes a queued message out of the queue into the box, above anything already typed there. */
@@ -1089,6 +1110,7 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     ?? (otherEngine ? `이 작업은 ${name}로 진행 중입니다. 엔진은 새 작업에서만 고를 수 있습니다.`
       : problem ? `${problem}.`
       : branch && !content ? `#${delivery}로 맡길 지시를 함께 쓰세요.` : null);
+  const resend = unanswered && !busy && (text.trim() || images.images.length) && !warning;
   const waitingCount = task.queued?.filter(q => !q.scheduled_at).length ?? 0;
 
   return (
@@ -1130,6 +1152,7 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
         {scheduled && !warning && <div className="reply-note" role="status">{scheduled.adjusted && '예정 시각이 지나 지금 한 번 전송하고 원래 주기로 이어갑니다. '}{scheduled.repeat ? '↻ '+repeatLabel(scheduled.repeat,scheduled.at,scheduled.adjusted?schedule?.previewAt:undefined)+' · 첫 전송 ' : '예약 '}{scheduled.immediate||scheduled.adjusted?'지금':scheduledTime.format(new Date(scheduled.at))}</div>}
+        {resend && <div className="reply-note warn" role="status">앞서 보낸 글의 응답이 없습니다. 이미 전송됐을 수 있으니 스레드를 확인한 뒤 다시 보내 주세요.</div>}
         {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>

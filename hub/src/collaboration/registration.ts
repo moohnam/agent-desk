@@ -45,18 +45,21 @@ export function registerProject(service:Collaboration,config:Registration|undefi
   }
 }
 
-type StartProjectInput=Pick<TurnInput,'key'|'engine'|'text'>&{path:string};
+type StartProjectInput=Pick<TurnInput,'key'|'engine'|'text'|'model'|'effort'>&{path:string};
 
 export function startProject(service:Collaboration,config:Registration|undefined,actor:Actor,
-  {path,key,engine,text}:StartProjectInput){
+  {path,key,engine,text,model,effort}:StartProjectInput){
   if(!config)throw new HttpError(403,'서버의 프로젝트 등록 설정이 필요합니다');
   const dir=projectDirectory(config,path);
   const db=service.db;
   return atomic(db,()=>{
     const existing=db.prepare('SELECT id,name FROM projects WHERE root=?').get(dir);
+    // The same answer after the same reads for both, so it does not tell that others have a project there.
+    const member=db.prepare('SELECT 1 FROM members WHERE project=? AND user=? AND role IS NOT NULL').get(existing?String(existing.id):'',actor.id);
+    if(existing?!member:actor.id!==config.admin)
+      throw new HttpError(403,'이 폴더에서는 시작할 수 없습니다. 이미 있는 프로젝트이면 멤버여야 하고, 새 폴더는 서버 관리자만 등록할 수 있습니다');
     const name=existing?String(existing.name):field(basename(dir));
     const id=existing?String(existing.id):registerProject(service,config,actor.id,{name,path,create:false});
-    service.member(id,actor.id);
     if(existing){
       try{projectRoot(dir);}catch{throw new HttpError(400,'프로젝트 경로와 접근 권한을 확인하세요');}
     }
@@ -65,7 +68,9 @@ export function startProject(service:Collaboration,config:Registration|undefined
     if(prior&&prior.device!==actor.device)throw new HttpError(409,'다른 기기에서 제출한 요청입니다');
     const thread=prior?String(prior.thread):existing?service.fork(actor,id,'새 대화'):
       String(db.prepare('SELECT id FROM threads WHERE project=?').get(id)!.id);
-    service.submit(actor,id,{thread,key,engine,text});
-    return {id,name,thread};
+    const sent=service.submit(actor,id,{thread,key,engine,text,model,effort});
+    // The sender compares the model and effort: an earlier server ignores them. Sent again, it may be a request
+    // that is already here, or that was cancelled since.
+    return {id,name,thread,model:sent.model,effort:sent.effort,seq:sent.seq,state:sent.state,...('existing' in sent&&{existing:true})};
   });
 }

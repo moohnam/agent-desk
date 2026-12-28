@@ -417,3 +417,16 @@ test('a request with an unreadable address is refused', async t => {
   assert.match(reply, /^HTTP\/1\.1 400 /);
   assert.equal((await fetch(f.url + '/api/state')).status, 200);
 });
+
+test('removing a device ends the download it is receiving', async t => {
+  const f = await fixture(t, false);
+  writeFileSync(join(f.project, 'big.pdf'), Buffer.alloc(30_000_000, 1));
+  f.access.isLocal = () => false; f.access.hostAllowed = () => true;
+  const cookie = f.access.addDevice('phone', 'test')[0].split(';')[0];
+  const response = await fetch(f.url + '/api/file-download?' + new URLSearchParams({task_id: f.taskId, href: 'big.pdf'}), {headers: {cookie}});
+  const reader = response.body!.getReader();
+  assert.equal(response.status, 200); await reader.read();
+  f.access.removeDevice(f.access.view().devices[0].id);
+  await assert.rejects(async () => { while (!(await reader.read()).done); });
+  assert.deepEqual(f.access.view().devices, []);
+});

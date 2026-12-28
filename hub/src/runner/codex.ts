@@ -17,6 +17,7 @@ import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import { codexMcpProcess, codexDeskRegistrations } from './managed-mcp.ts';
 import { StderrTail, TurnQueue, clipResult, type StartEngine } from './engine.ts';
+import { ReplyStream } from './reply-stream.ts';
 import { catalogModel, catalogProblem, catalogEffort } from '../../../shared/model-catalog.ts';
 import { runnerModelCatalogs, readCodexModels } from './model-catalog.ts';
 import { CodexSubagents } from './codex-subagents.ts';
@@ -113,6 +114,7 @@ export const startCodex: StartEngine = (opts) => {
   const closed = (error?: string) => {
     if (closedEmitted) return;
     closedEmitted = true;
+    finishReplies();
     activity.stop(); subagents?.stop();
     for (const approvalId of pending.keys()) emit({ type: 'approval_cancelled', sessionId, approvalId });
     pending.clear();resolvingMcp.clear();mcpItems.clear();
@@ -253,7 +255,23 @@ export const startCodex: StartEngine = (opts) => {
   };
 
   // --- Turn events ---
+  /** Replies being written, by item. */
+  const replies = new Map<string, ReplyStream>();
+  /** Messages that ask: a question shows once it is whole, since anything sent after it counts as its answer. */
+  const asking = new Set<string>();
+  /** What a broken connection cut off. Codex asks again and writes the answer as another item, never ending this one. */
+  let cut: ReplyStream | undefined;
+  /** The turn that ended last: a piece of it that comes late has no reply left to go on. */
+  let endedTurn: string | undefined;
+  /** An ended turn or process writes no more of them. */
+  const finishReplies = () => {
+    for (const reply of [cut, ...replies.values()]) reply?.finish();
+    cut = undefined;
+    replies.clear();
+    asking.clear();
+  };
   const toolStart = (item: Json) => {
+    if (cut && !['agentMessage', 'reasoning', 'userMessage'].includes(item.type)) { cut.finish(); cut = undefined; }
     switch (item.type) {
       case 'commandExecution':
         event({ kind: 'tool', toolUseId: item.id, name: 'Bash', input: { command: item.command, cwd: item.cwd } });
@@ -284,7 +302,12 @@ export const startCodex: StartEngine = (opts) => {
         // user's next message. Its options are kept so the desk can offer them as buttons.
         const questions = item.delivery === 'async' && Array.isArray(item.questions) && item.questions.length
           ? item.questions.map((q: Json) => ({ title: String(q.title ?? ''), options: (q.options ?? []).map(String) })) : undefined;
-        if (item.text?.trim()) event({ kind: 'assistant', text: item.text, ...(questions ? { questions } : {}) });
+        let reply = replies.get(item.id);
+        replies.delete(item.id);
+        // A question is a post of its own: in the place of an earlier one it would count as answered by what came since.
+        if (questions) { cut?.finish(); cut = undefined; }
+        if (!reply) { reply = cut ?? new ReplyStream(event); cut = undefined; }
+        reply.finish(item.text, questions);
         break;
       }
       case 'commandExecution': {
@@ -321,7 +344,29 @@ export const startCodex: StartEngine = (opts) => {
     if (p.threadId && threadId && p.threadId !== threadId && method!=='serverRequest/resolved') return;
     switch (method) {
       case 'turn/started': noteTurn(p.turn?.id); break;
-      case 'item/started': toolStart(p.item); break;
+      case 'item/started':
+        if (p.item.type === 'agentMessage' && p.item.delivery === 'async') asking.add(p.item.id);
+        toolStart(p.item);
+        break;
+      case 'error':
+        if (p.willRetry) for (const [id, reply] of replies) {
+          replies.delete(id);
+          cut?.finish();
+          cut = reply;
+          cut.restart();
+        }
+        break;
+      case 'item/agentMessage/delta': {
+        if (typeof p.delta !== 'string' || asking.has(p.itemId) || endedTurn && p.turnId === endedTurn) break;
+        let reply = replies.get(p.itemId);
+        if (!reply) {
+          reply = cut ?? new ReplyStream(event, opts.assistantStreaming);
+          cut = undefined;
+          replies.set(p.itemId, reply);
+        }
+        reply.append(p.delta);
+        break;
+      }
       case 'item/completed': itemDone(p.item); break;
       case 'serverRequest/resolved': {
         resolvingMcp.delete(String(p.requestId));
@@ -332,8 +377,10 @@ export const startCodex: StartEngine = (opts) => {
       }
       case 'turn/completed': {
         const turn = p.turn ?? {};
+        endedTurn = turn.id ?? turnId ?? undefined;
         turnId = null;
         stopAsked = false;
+        finishReplies();
         const state = turn.status === 'completed' ? 'turn_done' : turn.status === 'interrupted' ? 'interrupted' : 'error';
         event({ kind: 'status', state, detail: {
           subtype: turn.status, duration_ms: turn.durationMs ?? undefined,

@@ -9,8 +9,11 @@ import { SORT_LABEL, type View, type ViewSort } from './views.ts';
 export const AUTO_ORDER: Partial<Record<View, string>> = { project: '최근 만든 작업순' };
 
 /** The ⋯ menu: width presets plus column actions, anchored under its button. */
-export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, accountMenuRef, x, y, width, thread, floating, onFloat, onDetach, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
-  onRequestGrants?: () => void; mobileThreadActions?: ReactNode; trigger?: HTMLButtonElement;
+export function ColumnMenu({ trigger, phone, onRequestGrants, sharedActions, mobileThreadActions, accountMenuRef, x, y, width, thread, floating, onFloat, onDetach, fixed, reorderable, sort, autoOrder, onSort, canLeft, canRight, onClose, onWidth, onRename, onRenameProject, addTo, onAddTo, onPin, byTask, onByTask, onSplit, onEdit, onMove, onDelete, remove, onRemoved }: {
+  /** What a shared thread or project adds. */
+  sharedActions?: ReactNode;
+  /** On a phone: only what works there, `mobileThreadActions` for the thread and grouping for the feed. */
+  phone: boolean; onRequestGrants?: () => void; mobileThreadActions?: ReactNode; trigger?: HTMLButtonElement;
   accountMenuRef?:(el:HTMLDivElement|null)=>void;
   x: number; y: number; width: number; thread: boolean; canLeft: boolean;
   /** Thread: whether it takes the right half beside the deck; `onFloat` toggles that (not on a phone). */
@@ -39,18 +42,19 @@ export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, acco
     </button>
   );
   const requestGrants=onRequestGrants&&<button className="item" role="menuitem" onClick={onRequestGrants}>에이전트 간 전송 권한</button>;
-  const mobile = !!mobileThreadActions;
+  const grouping = byTask != null && <button className="item" role="menuitemcheckbox" aria-checked={byTask} onClick={onByTask}>
+    {byTask ? '✓ ' : ''}작업별로 묶어 보기{!phone && <> <kbd>v</kbd></>}</button>;
   useEffect(() => {
-    if (mobile) ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
-  }, [mobile]);
+    if (phone) ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }, [phone]);
   useEffect(() => {
     const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node) && !trigger?.contains(e.target as Node)) onClose(); };
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || (mobile && e.key === 'Tab')) {
+      if (e.key === 'Escape' || (phone && e.key === 'Tab')) {
         if (e.key === 'Escape') e.preventDefault();
         trigger?.focus({ preventScroll: true });
         onClose();
-      } else if (mobile && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      } else if (phone && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
         e.preventDefault();
         focusMenuItem(ref.current, e.target, e.key);
       }
@@ -58,21 +62,20 @@ export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, acco
     window.addEventListener('mousedown', down);
     window.addEventListener('keydown', key);
     return () => { window.removeEventListener('mousedown', down); window.removeEventListener('keydown', key); };
-  }, [onClose, mobile, trigger]);
+  }, [onClose, phone, trigger]);
   useLayoutEffect(() => {
     const menu = ref.current;
-    if (!menu || mobile) return;
+    if (!menu || phone) return;
     const fit = () => menu.classList.toggle('scroll-menu', menu.scrollHeight > menu.clientHeight);
     const observer = new ResizeObserver(fit);
     observer.observe(menu);
     fit();
     return () => observer.disconnect();
-  }, [mobile, y]);
+  }, [phone, y]);
   const left = Math.max(8, Math.min(x - 236, window.innerWidth - 244));
-  if (mobileThreadActions) return (
-    <div ref={ref} className="menu mobile-thread-menu" role="menu" aria-label="스레드 더보기" style={{ left, top: y + 4 }}>
-      {mobileThreadActions}{requestGrants}
-      <div ref={accountMenuRef} />
+  if (phone) return (
+    <div ref={ref} className="menu mobile-thread-menu" role="menu" aria-label={thread ? '스레드 더보기' : '전체 더보기'} style={{ left, top: y + 4 }}>
+      {thread ? <>{mobileThreadActions}{sharedActions}{requestGrants}<div ref={accountMenuRef} /></> : <>{grouping}{sharedActions}</>}
     </div>
   );
   return (
@@ -88,6 +91,7 @@ export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, acco
       {thread ? (
         <>
           <div ref={accountMenuRef} />
+          {sharedActions}
           {onDetach && <button className="item" role="menuitem" onClick={onDetach}>새 창으로 분리</button>}
           {requestGrants}
           {onFloat && <button className="item" role="menuitemcheckbox" aria-checked={floating} onClick={onFloat}>
@@ -101,12 +105,12 @@ export function ColumnMenu({ trigger, onRequestGrants, mobileThreadActions, acco
         </>
       ) : (
         <>
+          {sharedActions}
           {onRenameProject && <button className="item" onClick={onRenameProject}>프로젝트 이름 바꾸기</button>}
           {onRename && <button className="item" onClick={onRename}>이름 바꾸기</button>}
           {!fixed && <button className="item" onClick={onEdit}>작업·필터 편집 <kbd>e</kbd></button>}
           {byTask != null && <>
-            <button className="item" role="menuitemcheckbox" aria-checked={byTask} onClick={onByTask}>
-              {byTask ? '✓ ' : ''}작업별로 묶어 보기 <kbd>v</kbd></button>
+            {grouping}
             <button className="item" onClick={onSplit}>작업별 컬럼으로 나누기</button>
           </>}
           {reorderable && <>

@@ -1,5 +1,7 @@
 import { taskColor } from './task-colors.ts';
 import { Select } from './Select.tsx';
+import { missingTaskName } from './federation.ts';
+import { namesShared } from './layout.ts';
 import { imeKey } from './keys.ts';
 import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -39,18 +41,21 @@ export function ColumnDialog({ column, projects, tasks, channels = [], onManageC
       : projectIds.length
       ? projectListLabel(projectIds.map((id) => projects.find((p) => p.id === id)?.name ?? '?'))
       : kinds.length ? kinds.map((k) => KIND_LABEL[k]).join('·') : '전체';
+    const filter: ColumnDef['filter'] = channelId ? {} : {
+      taskIds: taskIds.length ? taskIds : undefined,
+      projectIds: projectIds.length ? projectIds : undefined,
+      kinds: kinds.length ? kinds : undefined,
+      statuses: statuses.length ? statuses : undefined,
+      query: query.trim() || undefined,
+    };
+    // A shared name is not saved, but read each time the column is shown.
+    const unnamed = namesShared({ filter, channelId: channelId || undefined, title: column?.title }, new Map(projects.map(p => [p.id, p])), new Map(tasks.map(t => [t.id, t])));
     onSave({
       ...(column?.byTask && !channelId ? { byTask: true } : {}),
       ...(channelId ? { channelId } : {}),
       id: column?.id ?? crypto.randomUUID(),
-      title: title.trim() || fallback,
-      filter: channelId ? {} : {
-        taskIds: taskIds.length ? taskIds : undefined,
-        projectIds: projectIds.length ? projectIds : undefined,
-        kinds: kinds.length ? kinds : undefined,
-        statuses: statuses.length ? statuses : undefined,
-        query: query.trim() || undefined,
-      },
+      title: title.trim() || (unnamed ? '' : fallback),
+      filter,
     });
   };
 
@@ -140,7 +145,7 @@ function TaskPicker({ tasks, value, onChange }: { tasks: TaskView[]; value: stri
           return words.every((w) => hay.includes(w));
         }).map(item);
       }}
-      chip={(id) => { const t = byId.get(id); return t ? item(t) : { id, label: '삭제된 작업', desc: '', color: 'var(--faint)' }; }} />
+      chip={(id) => { const t = byId.get(id); return t ? item(t) : { id, label: missingTaskName(id), desc: '', color: 'var(--faint)' }; }} />
   );
 }
 

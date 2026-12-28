@@ -77,4 +77,4 @@ export function createSourceStreams(connect: () => Connection,
     return stream;
   };
 }
-export const openSourceStream = createSourceStreams(() => new EventSource('/api/streams'));
+export const openSourceStream = createSourceStreams(() => new EventSource('/api/streams?shared=1'));

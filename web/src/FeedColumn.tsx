@@ -5,8 +5,8 @@ import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode, 
 import { PostView } from './PostView.tsx';
 import { taskColor } from './task-colors.ts';
 import type { Approval, ColumnDef, PlacedPost, Post, Project, Question, TaskView } from './types.ts';
-import { visibleFeedGroups, filterLabel } from './layout.ts';
-import { StatusBadge, TerminalBadge } from './badges.tsx';
+import { visibleFeedGroups, columnTitle, filterLabel } from './layout.ts';
+import { SharedBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { ResizeHandle } from './handles.tsx';
 
 /** A deck column as drawn: its definition (none for the thread), its posts, and how they are placed. */
@@ -44,7 +44,7 @@ export interface ColumnActions {
   openThread(taskId: string, from: string, post?: number): void;
   renaming(colId: string, on: boolean): void;
   rename(colId: string, title: string): void;
-  menu(colId: string, r: DOMRect): void;
+  menu(colId: string, button: HTMLButtonElement): void;
   scroll(colId: string, feed: HTMLElement): void;
   showNewest(colId: string): void;
   older(colId: string): void;
@@ -56,10 +56,10 @@ export interface ColumnActions {
  * on every hub update or move to another column. `selected`: the selected post, given only while
  * the column is active. `head`: a header in place of the column's own (the search column's).
  */
-export const FeedColumn = memo(function FeedColumn({ col, active, selected, width, ctx, projects, flash, expanded, tick, unseen, more,
+export const FeedColumn = memo(function FeedColumn({ col, active, selected, width, ctx, projects, flash, expanded, tick, unseen, phone, menuOpen, more,
   loading, total, pageCursor, pageGeneration, olderPage, renaming, empty, head, onError, act }: {
   col: DeckColumn; active: boolean; selected?: number; width: number; ctx: ColumnCtx; projects: Map<string, Project>;
-  flash: number | null; expanded: Set<number>; tick: number; unseen: number; more: boolean; loading: boolean; total?: number;
+  flash: number | null; expanded: Set<number>; tick: number; unseen: number; phone: boolean; menuOpen: boolean; more: boolean; loading: boolean; total?: number;
   pageCursor?: string; pageGeneration?: object; olderPage?: ReadonlySet<string>;
   renaming: boolean; empty: ReactNode; head?: ReactNode; onError: (msg: string) => void; act: RefObject<ColumnActions>;
 }) {
@@ -168,7 +168,7 @@ export const FeedColumn = memo(function FeedColumn({ col, active, selected, widt
       {head ?? (
         <ColumnHead single={single} onOpen={taskId => act.current.openThread(taskId, id)} def={col.def!} loaded={placed.length} selectedAt={selectedAt} total={total} projects={projects} tasks={ctx.tasks}
           renaming={renaming} onRenaming={(on) => act.current.renaming(id, on)}
-          onRename={(title) => act.current.rename(id, title)} onMenu={(r) => act.current.menu(id, r)} />
+          onRename={(title) => act.current.rename(id, title)} phone={phone} menuOpen={menuOpen} onMenu={(button) => act.current.menu(id, button)} />
       )}
       <div className="feed" ref={feedRef} onScroll={(e) => onScroll(e.currentTarget)}>
         {unseen ? (
@@ -218,6 +218,7 @@ export function GroupContext({ task, now, onOpen }: { task: TaskView; now: numbe
     <div className="ctx" title="스레드 열기 (Enter)" onClick={onOpen}>
       <span className="pdot" style={{ background: taskColor(task.id) }} />
       <span className="pname">{task.project_name}<span className="seq">#{task.seq}</span></span>
+      {task.shared && <SharedBadge />}
       <span className="ttl">› {task.title}</span>
       {task.source === 'external' && <TerminalBadge />}
       <StatusBadge task={task} now={now} />
@@ -281,17 +282,18 @@ function ProjectFolder({ path }: { path: string }) {
 }
 
 /** `loaded`: the posts the column has loaded; `total`: all it has in the hub, when counted. */
-export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, projects, tasks, renaming, onRenaming, onRename, onMenu }: {
+export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, projects, tasks, renaming, onRenaming, onRename, phone, menuOpen, onMenu }: {
   single?: TaskView; onOpen:(id:string)=>void;
   def: ColumnDef; loaded: number; selectedAt: number; total?: number; projects: Map<string, Project>; tasks: Map<string, TaskView>;
-  renaming: boolean; onRenaming: (on: boolean) => void; onRename: (title: string) => void; onMenu: (r: DOMRect) => void;
+  renaming: boolean; onRenaming: (on: boolean) => void; onRename: (title: string) => void; phone: boolean; menuOpen: boolean; onMenu: (button: HTMLButtonElement) => void;
 }) {
   const label = filterLabel(def, projects, tasks);
   const f = def.filter;
   const project = f.projectIds?.length === 1 && !def.note && !f.taskIds?.length && !f.kinds?.length && !f.statuses?.length && !f.query
     ? projects.get(f.projectIds[0]) : undefined;
   const key = single && `${single.project_name}#${single.seq}`;
-  const name = key && def.title.startsWith(key+' ') ? def.title.slice(key.length+1) : def.title;
+  const title = columnTitle(def, projects, tasks);
+  const name = key && title.startsWith(key+' ') ? title.slice(key.length+1) : title;
   const unit = def.byTask ? '작업' : '글';
   const size = total == null ? undefined : Math.max(total, loaded);
   const count = `불러온 ${unit} ${loaded}개` + (size == null ? '' : ` / 전체 ${size}개`);
@@ -302,27 +304,30 @@ export function ColumnHead({ single, onOpen, def, loaded, selectedAt, total, pro
           <span>{single.project_name}</span><span className="seq">#{single.seq}</span>
         </button>}
         {renaming ? (
-          <input className="input col-rename" defaultValue={def.title} aria-label="컬럼 이름" autoFocus
+          <input className="input col-rename" defaultValue={title} aria-label="컬럼 이름" autoFocus
             onFocus={(e) => e.currentTarget.select()}
             onKeyDown={(e) => {
               if (imeKey(e.nativeEvent)) return;
               if (e.key === 'Enter') e.currentTarget.blur();
-              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.currentTarget.value = def.title; e.currentTarget.blur(); }
+              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.currentTarget.value = title; e.currentTarget.blur(); }
             }}
-            onBlur={(e) => { const t = e.currentTarget.value.trim(); if (t && t !== def.title) onRename(t); onRenaming(false); }} />
+            onBlur={(e) => { const t = e.currentTarget.value.trim(); if (t && t !== title) onRename(t); onRenaming(false); }} />
         ) : (
-          <h2 title={`${def.title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={name} /></h2>
+          <h2 title={`${title} (더블클릭: 이름 바꾸기)`} onDoubleClick={() => onRenaming(true)}><ColumnName text={name} /></h2>
         )}
         {single && <>
+          {single.shared && <SharedBadge />}
           {single.source === 'external' && <TerminalBadge />}
           <StatusBadge task={single} now={Date.now()} iconOnly />
         </>}
         <span className="count" title={position ? `위에서 ${position}번째 · ${count}` : count}>
           {position?.toLocaleString()}<span className="of">{position && ' / '}{size?.toLocaleString() ?? '…'}</span>
         </span>
-        {project && <ProjectFolder key={project.id} path={project.root_path} />}
+        {project?.shared && <SharedBadge />}
+        {project && !project.shared && <ProjectFolder key={project.id} path={project.root_path} />}
         {!single && label && <span className="filter" title={label}>{label}</span>}
-        <button className="icon-btn" title="컬럼 메뉴" aria-label="컬럼 메뉴" onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}><Ellipsis /></button>
+        <button className="icon-btn phone-feed-action" title={phone ? `${def.title} 더보기` : '컬럼 메뉴'} aria-label={phone ? `${def.title} 더보기` : '컬럼 메뉴'}
+          aria-haspopup="menu" aria-expanded={menuOpen} onClick={(e) => onMenu(e.currentTarget)}><Ellipsis /></button>
     </ColumnHeader>
   );
 }

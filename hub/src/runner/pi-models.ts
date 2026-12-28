@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { validModelId, type CatalogModel } from '../../../shared/model-catalog.ts';
-import { modelReference, type ModelName } from '../../../shared/compose.ts';
+import { modelReference, type Effort, type ModelName } from '../../../shared/compose.ts';
 
 export const piHome = () => process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
 /** Keep credentials and provider-specific compatibility settings on the runner only. */
@@ -15,6 +15,8 @@ export function piProviderForModel(choice?:ModelName):PiProviderName|undefined {
   if(ref?.engine!=='pi'||(name!=='omlx'&&name!=='lmstudio'))throw new Error('지원하지 않는 Pi 모델 공급자입니다');
   return name;
 }
+/** Pi's thinking level for a desk effort. */
+export const piThinking=(reasoning:boolean,e?:Effort)=>!reasoning?'off':e==='low'?'low':e==='medium'||!e?'medium':'high';
 export function piRegistry(provider:any) {
   const {deskProvider,...config}=provider;
   return JSON.stringify({providers:{[piProviderName(provider)]:config}});

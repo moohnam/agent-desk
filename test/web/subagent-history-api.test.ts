@@ -8,7 +8,7 @@ test('subagent history maps remote task, session and event identities and native
   const event = { id: 7, task_id: 'task', session_id: 'session', subagent_id: 'agent:a', ts: '2026-01-01T00:00:00Z', kind: 'assistant', payload: { text: 'whole' } };
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const path = String(input); calls.push(path);
-    if (path === '/api/workspaces') return Response.json([{ id: source, view_index: index, name: source }]);
+    if (path.startsWith('/api/workspaces?')) return Response.json([{ id: source, view_index: index, name: source }]);
     return Response.json({ events: [event], more: true });
   });
   await discoverSources(true);

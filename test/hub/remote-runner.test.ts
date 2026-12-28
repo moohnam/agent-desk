@@ -426,6 +426,24 @@ test('a hub restart preserves commands and never marks another runner session lo
   }finally{next?.remotes.close();t.cleanup();}
 });
 
+test('a remote session closed idle on a waiting card stays waiting across later reports',()=>{
+  const t=setup();
+  try{
+    const id=t.registered.runner.id;
+    const target=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex 대상`);t.exchange();t.finish();t.exchange();
+    const asker=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #new #codex 묻기`);t.exchange();
+    const session=t.store.latestSession(asker.id)!.id;
+    const request=t.hub.requests.request({to:target.id,text:'확인',fromTaskId:asker.id});
+    t.finish();t.exchange();
+    t.starts.at(-1)!.emit({type:'closed',sessionId:session,reason:'idle',busy:false});
+    const report=()=>{const input={...t.request(),sessions:[]};const reply=t.hub.atomic(()=>t.hub.remotes.exchange(id,input));t.journal.acknowledge(reply.eventAck,input.events.at(-1)?.seq??t.journal.eventAck);};
+    report();report();
+    assert.equal(t.store.getTask(asker.id)!.status,'waiting');
+    assert.equal(t.store.getApproval(request.approval_id!)!.status,'pending');
+    assert.equal(t.store.listEvents(asker.id).some(e=>(e.payload as StatusPayload).detail?.reason==='session_lost'),false);
+  }finally{t.cleanup();}
+});
+
 test('a missing remote session settles its running question while pending starts stay protected',()=>{
   const t=setup();try{
     const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex first`);t.exchange();t.exchange();
@@ -669,6 +687,43 @@ test('a queued remote follow-up does not become uncertain on an unrelated runner
   } finally {t.agent.runner.shutdown();t.cleanup();}
 });
 
+
+test('a remote asker goes on past its waiting send card, which is then sent once', async () => {
+  const t=setup();
+  try {
+    t.exchange();
+    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex start`);
+    const start=t.exchange().commands[0].value;
+    assert.ok(start.type==='start');
+    t.exchange();
+    const project=t.hub.createProject('local',t.dir);
+    const {signRequest,toolFields}=await import('../../hub/src/request-proof.ts');
+    const [first,second]=['하나','둘'].map(question=>{
+      const args={session_id:'engine-1',to:t.hub.createTask(project.id,question,'test','default','codex').id,question};
+      return t.hub.requests.request({sessionId:args.session_id,to:args.to,text:question,
+        resumeProof:signRequest(start.requestCredential,toolFields('desk_request',args))});
+    });
+    t.finish();t.exchange();
+    t.hub.sendMessage(task.id,'기다리지 않을 글');
+    t.exchange();t.exchange();
+    assert.deepEqual(t.sent,['기다리지 않을 글']);
+    t.hub.resolveApproval(first.approval_id!,false);
+    t.finish();t.exchange();
+    await new Promise(resolve=>setImmediate(resolve));
+    t.exchange();t.exchange();
+    assert.equal(t.hub.requests.resumeState(first.id),'received');
+    assert.equal(t.sent.length,2);
+    t.finish();t.exchange();
+    assert.equal(t.store.getTask(task.id)?.status,'waiting');
+    assert.equal(t.store.getApproval(second.approval_id!)?.status,'pending');
+    const to=second.to_session_id,sends=()=>t.localSent.filter(c=>(c.type==='send'||c.type==='start')&&c.sessionId===to).length,before=sends();
+    t.hub.resolveApproval(second.approval_id!,true);
+    t.exchange();
+    assert.equal(t.store.getTask(task.id)?.status,'done');
+    assert.ok(['running','queued'].includes(t.store.getRequest(second.id)!.status));
+    assert.ok(sends()-before<=1);
+  } finally {t.cleanup();}
+});
 
 test('approval receipt uses the legacy event envelope and cannot block later remote output',()=>{
  const t=setup();
@@ -997,5 +1052,40 @@ test('skill delivery uses the selected snapshot on remote start and follow-up',(
     assert.match(t.sent[0],/follow #child if needed/);
     assert.doesNotMatch(t.sent[0],/replaced|child fixture|desk-delivery:/);
     assert.ok(t.sent[0].endsWith('second'));
+  } finally {t.cleanup();}
+});
+
+test('a reply written while the remote hub is away keeps one place; what was offered never changes',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-remote-reply-')),path=join(dir,'runner.db');
+  let journal=new RemoteJournal(path);
+  try {
+    const say=(text:string,revision:number,more={},sessionId='s')=>journal.emit({type:'event',sessionId,event:{kind:'assistant',text,streamId:'44444444-4444-4444-8444-444444444444',revision,...more}});
+    const held=()=>journal.events().map(e=>[e.seq,e.value.type==='event'&&e.value.event.kind==='assistant'?e.value.event.text:e.value.type]);
+    say('하나',1);journal.emit({type:'busy',sessionId:'s',busy:true});say('다른 세션',1,{},'other');say('하나 둘',2);
+    assert.deepEqual(held(),[[1,'하나 둘'],[2,'busy'],[3,'다른 세션']]);
+    // That exchange may have reached the hub although its answer was lost.
+    say('셋',3);say('넷',4);
+    journal.emit({type:'busy',sessionId:'s',busy:false});say('전체',5,{streamComplete:true});
+    assert.deepEqual(held(),[[1,'하나 둘'],[2,'busy'],[3,'다른 세션'],[4,'전체'],[5,'busy']]);
+    assert.equal(journal.lastEvent,5,'no sequence is skipped: the hub refuses a gap');
+    journal.close();journal=new RemoteJournal(path);
+    say('재시작 뒤',2,{},'other');
+    assert.deepEqual(held().slice(2),[[3,'다른 세션'],[4,'전체'],[5,'busy'],[6,'재시작 뒤']]);
+    journal.acknowledge(6,6);assert.deepEqual(held(),[]);
+  } finally {journal.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a remote reply cut short by lost exchanges reaches the hub whole and once',()=>{
+  const t=setup();
+  try {
+    const task=t.hub.compose(`@remote:moohnam@ws20:${t.dir} #codex 시작`),session=t.store.latestSession(task.id)!.id;
+    t.exchange();t.exchange();
+    const say=(text:string,revision:number,more={})=>t.starts[0].emit({type:'event',sessionId:session,event:{kind:'assistant',text,streamId:'44444444-4444-4444-8444-444444444444',revision,...more}});
+    say('하나',1);t.request();say('하나 둘',2);say('하나 둘 셋',3);
+    const input=t.request();t.hub.atomic(()=>t.hub.remotes.exchange(t.registered.runner.id,input)); // The answer is lost.
+    say('하나 둘 셋 넷',4);say('전체',5,{streamComplete:true});
+    t.exchange();t.exchange();
+    assert.deepEqual(t.store.listEvents(task.id).filter(e=>e.kind==='assistant').map(e=>e.payload),
+      [{kind:'assistant',text:'전체',streamId:'44444444-4444-4444-8444-444444444444',revision:5,streamComplete:true}]);
   } finally {t.cleanup();}
 });

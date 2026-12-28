@@ -4,13 +4,12 @@ import {useEnterSends} from './booleanSetting.ts';
 import {useReadingClass} from './reading.ts';
 import {Markdown} from './Markdown.tsx';
 import {CopyButton} from './CopyButton.tsx';
-import {ProjectInvitations} from './SharedInvitation.tsx';
+import {Members,ThreadAccessDialog,type Act} from './SharedManage.tsx';
+import {visibilityLabel} from './sharedProjects.ts';
 import {ThreadFrame,ThreadFeed,ThreadHeader} from './ThreadLayout.tsx';
-import {useLinks,linkRequest,type SharedTarget} from './collaborationLinks.ts';
 import {useEffect,useRef,useState} from 'react';
-import {Modal} from './Modal.tsx';
 import {Select} from './Select.tsx';
-import {inheritedRequests,writeRequested,type ProjectState,type ThreadAccess,type ThreadVisibility,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
+import {inheritedRequests,writeRequested,type ProjectState,type LineReference,type RecordEntry,type DirectoryPage,type RunState} from '../../shared/collaboration.ts';
 import './styles.css';
 import './collaboration.css';
 
@@ -27,77 +26,9 @@ export function connect(origin:string,secret:string){
 }
 type Call=ReturnType<typeof connect>;
 const states:Record<RunState,string>={running:'진행 중',queued:'대기',stopping:'종료 확인 중',confirm:'다시 확인',cancelled:'취소',done:'완료',failed:'실패'};
-type State=ProjectState & {approvals:{id:string;seq:number;proposal:unknown}[]};
+type State=ProjectState & {approvals:{id:string;seq:number;proposal:unknown}[];problems?:{seq:number;text:string}[]};
 type FileView={path:string;text:string;revision:string};
-type Action=(name:string,args:Record<string,unknown>,then?:(result:any)=>void)=>void;
-
-const scopes={project:'프로젝트 전체',selected:'지정 멤버',private:'나만 보기'} as const;
-
-function ThreadAccessDialog({state,access,busy,error,close,save}:{
-  state:State;access?:ThreadAccess;busy:boolean;error:string;close:()=>void;
-  save:(visibility:ThreadVisibility,users:string[],title:string)=>void;
-}){
-  const [title,setTitle]=useState('');
-  const [visibility,setVisibility]=useState<ThreadVisibility>(access?.visibility??'project');
-  const [users,setUsers]=useState(access?.users??[]);
-  const creator=access?.creator??state.me;
-  const editable=creator===state.me&&!access?.restrictedFork;
-  const candidates=state.members.filter(m=>m.id!==creator);
-  const selected=visibility==='selected'?users.filter(id=>candidates.some(m=>m.id===id)):[];
-  const invalid=(!access&&!title.trim())||(visibility==='selected'&&!selected.length);
-  const form=<>
-    <form className="form ws-members" onSubmit={e=>{
-      e.preventDefault();
-      if(editable&&!busy&&!invalid)save(visibility,selected,title.trim());
-    }}>
-      {!access&&<label className="field">스레드 이름<input className="input" aria-label="스레드 이름" required disabled={busy} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
-      {access&&<p>작성자 · {state.members.find(m=>m.id===creator)?.name??'이전 멤버'}</p>}
-      {access?.restrictedFork?<p>원본 스레드의 공개 범위가 제한되어 있어 변경할 수 없습니다.</p>:
-        !editable&&<p>작성자만 공개 범위를 변경할 수 있습니다.</p>}
-      <div className="ws-row" role="radiogroup" aria-label="공개 범위">
-        {(['project','selected','private'] as const).map(scope=><label key={scope}>
-          <input type="radio" name="visibility" value={scope} checked={scope===visibility} disabled={!editable||busy} onChange={()=>setVisibility(scope)}/> {scopes[scope]}
-        </label>)}
-      </div>
-      {visibility==='selected'&&<>
-        <p>작성자와 선택한 멤버만 볼 수 있습니다.</p>
-        {candidates.map(m=><label key={m.id}>
-          <input type="checkbox" aria-label={m.name} disabled={!editable||busy} checked={users.includes(m.id)}
-            onChange={e=>setUsers(e.target.checked?[...users,m.id]:users.filter(id=>id!==m.id))}/> {m.name} · {m.role}
-        </label>)}
-        {!candidates.length&&<p>선택할 다른 멤버가 없습니다.</p>}
-      </>}
-      <p className="muted small">공개 범위는 스레드의 제목과 대화에 적용됩니다. 프로젝트 권한은 그대로 유지되며 공유 파일과 변경 내용은 프로젝트 멤버가 볼 수 있습니다.</p>
-      {error&&<p role="alert">{error}</p>}
-      {editable&&<button className="btn primary" disabled={busy||invalid}>{access?'저장':'만들기'}</button>}
-      <button type="button" className="btn" disabled={busy} onClick={close}>닫기</button>
-    </form>
-  </>;
-  return access?<Modal title="스레드 공개 범위" onClose={close}>{form}</Modal>:<section aria-label="새 스레드">{form}</section>;
-}
-
-function Members({state,act,close,error,link,busy}:{link?:SharedTarget["link"];busy:boolean;error:string;state:State;act:Action;close:()=>void}){
-  const owner=state.members.some(m=>m.id===state.me&&m.role==='Owner');
-  const [name,setName]=useState(''),[key,setKey]=useState(''),[role,setRole]=useState('Viewer');
-  return <Modal title={state.name+' · 멤버 및 권한'} onClose={close} wide>
-    <div className="ws-members">{error&&<div role="alert">{error}</div>}
-      <p>기본은 읽기 전용입니다. Owner와 Editor만 문장 맨 앞에 <code>#write</code>를 붙여 한 요청의 편집과 명령을 허용할 수 있습니다.</p>
-      {state.members.map(m=><div className="ws-row" key={m.id}><b>{m.name}{m.id===state.me?' (나)':''}</b><small>{m.role}</small>
-        {owner&&m.id!==state.me&&<>{[m.role==='Editor'?'Viewer':'Editor','Owner',null].map(r=>
-          <button className="btn" key={r??'remove'} onClick={()=>{
-            if(confirm(m.name+' 님의 권한을 '+(r??'회수')+' 상태로 변경할까요?'))act('role',{user:m.id,role:r});
-          }}>{r==='Owner'?'소유권 이전':r??'접근 회수'}</button>)}</>}</div>)}
-      {owner&&<>
-        <ProjectInvitations state={state} link={link} act={act} busy={busy}/>
-        <h3>SSH 공개키로 초대</h3>
-        <div className="ws-row"><input className="input" placeholder="이름" value={name} onChange={e=>setName(e.target.value)}/>
-        <Select className="input" aria-label="초대 역할" value={role} onChange={e=>setRole(e.target.value)}><option>Viewer</option><option>Editor</option></Select></div>
-        <textarea className="input" placeholder="SSH 공개키 한 줄" value={key} onChange={e=>setKey(e.target.value)}/>
-        <button className="btn primary" disabled={!name||!key} onClick={()=>act('invite',{name,key,role},()=>{setName('');setKey('');})}>초대</button>
-      </>}
-    </div>
-  </Modal>;
-}
+type Action=Act;
 
 function ProjectFiles({project,call,open,revision}:{project:string;call:Call;open:(path:string)=>void;revision:number}){
   const [folder,setFolder]=useState('');
@@ -133,13 +64,13 @@ function ProjectFiles({project,call,open,revision}:{project:string;call:Call;ope
   </>;
 }
 
-function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget["link"];project:string;initialThread?:string;call:Call;onDraft?:(dirty:boolean)=>void}){
+function Workspace({project,call,onDraft}:{project:string;call:Call;onDraft?:(dirty:boolean)=>void}){
   const editor=useRef<DeskInput|null>(null);
   const reading=useReadingClass('chat');
   const enterSends=useEnterSends();
   const feed=useRef<HTMLDivElement>(null);
   const follow=useRef(true);
-  const [thread,setThread]=useState(initialThread??''),[state,setState]=useState<State>();
+  const [thread,setThread]=useState(''),[state,setState]=useState<State>();
   const [error,setError]=useState(''),[members,setMembers]=useState(false);
   const [draft,setDraft]=useState(''),[pickedEngine,setEngine]=useState<string>(),[busy,setBusy]=useState(false);
   const [file,setFile]=useState<FileView>(),[reference,select]=useState<LineReference>();
@@ -239,7 +170,7 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
         <button className="btn primary" disabled={busy||!title.trim()}>만들기</button>
       </form>}
     {((dialog==='create'&&state.canSetThreadAccess)||(dialog==='access'&&access))&&<ThreadAccessDialog key={dialog==='create'?'create':JSON.stringify(access)}
-      state={state} access={dialog==='access'?access:undefined} busy={busy} error={error}
+      me={state.me} members={state.members} access={dialog==='access'?access:undefined} busy={busy} error={error}
       close={()=>{if(!busy)setDialog(undefined);}}
       save={(visibility,users,title)=>{
         if(dialog==='create'){
@@ -255,7 +186,7 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
       <ThreadHeader meta={<><span>실행 · 내 허브</span><span>{me.name} · {me.role}</span></>}><h2>{current.title}</h2>
         <button className="btn" onClick={()=>{setError('');setMembers(true);}}>멤버 및 권한</button>
         {access&&<button className="btn" title="스레드 공개 범위" disabled={busy} onClick={()=>{setError('');setDialog('access');}}>
-          {access.visibility==='selected'?'지정 멤버 '+access.users.length+'명':scopes[access.visibility]}
+          {visibilityLabel(access)}
         </button>}
       </ThreadHeader>
       <ThreadFeed ref={feed} onScroll={e=>{const f=e.currentTarget;follow.current=f.scrollHeight-f.scrollTop-f.clientHeight<32;}}>
@@ -272,6 +203,7 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
                 <span className="spacer"/><CopyButton text={e.text} label="메시지 Markdown 원문 복사" className="reference-button"/>
               </div>
               {e.reference&&<button className="btn" onClick={()=>open(e.reference!.path)}>{e.reference.path} · {e.reference.line}행</button>}
+              {e.kind==='failure'&&state.problems?.filter(p=>p.seq===e.seq).map(p=><p key={p.seq}><b>나에게만 표시</b> · {p.text}</p>)}
               {kind==='alert'?<pre>{e.text}</pre>:<div className={'body md '+reading}><Markdown text={e.text} emoji linkPolicy={{kind:'external'}}/></div>}
             </div>
           </article>;
@@ -317,74 +249,28 @@ function Workspace({project,call,onDraft,initialThread,link}:{link?:SharedTarget
       {file?.text.split('\n').map((line,i)=><button key={i} className="ws-line" aria-pressed={reference?.line===i+1}
         onClick={()=>select({path:file.path,line:i+1,revision:file.revision})}><small>{i+1}</small>{line}</button>)}
     </aside>}
-    {members&&<Members link={link} busy={busy} error={error} state={state} act={act} close={()=>setMembers(false)}/>}
+    {members&&<Members busy={busy} error={error} state={state} act={act} close={()=>setMembers(false)}/>}
   </main>;
 }
 
 type Projects={id:string;name:string}[];
-export function Collaboration({call,initial,onDraft,target,onClose}:{onClose?:()=>void;call:Call;initial?:Projects;onDraft?:(dirty:boolean)=>void;target?:SharedTarget}){
-  const [projects,list]=useState(initial),[project,choose]=useState(target?.project??initial?.[0]?.id??''),[error,setError]=useState('');
+/** The page of a runner started from the command line. The desk shows shared work among its own. */
+export function Collaboration({call}:{call:Call}){
+  const [projects,list]=useState<Projects>(),[project,choose]=useState(''),[error,setError]=useState('');
   const [dirty,setDirty]=useState(false);
 
-  useEffect(()=>onDraft?.(dirty),[dirty,onDraft]);
   useEffect(()=>{
     let live=true;
     const load=()=>void call('projects').then((items:Projects)=>{
       if(!live)return;
       list(items);choose(old=>old||items[0]?.id||'');
     }).catch(e=>{if(live)setError(String(e));});
-    if(!initial)load();
+    load();
     const interval=setInterval(load,15000);
     return ()=>{live=false;clearInterval(interval);};
-  },[call,initial]);
-  return <div className="ws-shell"><header className="ws-row"><strong>Agent Desk</strong> {target?.link.address??'공유 작업공간'}
+  },[call]);
+  return <div className="ws-shell"><header className="ws-row"><strong>Agent Desk</strong> 공유 작업공간
     {project&&<Select className="input" aria-label="프로젝트" value={project} onChange={e=>{if(!dirty||confirm('작성 중인 글이나 진행 중인 요청이 있습니다. 프로젝트를 바꿀까요?'))choose(e.target.value);}}>
       {projects?.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
-    {onClose&&<button className="btn" data-close-shared onClick={onClose}>스레드 닫기</button>}
-  </header>{project?<Workspace link={target?.link} key={project} project={project} initialThread={target?.project===project?target.thread:undefined} call={call} onDraft={setDirty}/>:<p>{error||(projects?'초대받은 프로젝트가 없으면 오너에게 공개키 등록을 요청하세요.':'프로젝트를 불러오는 중…')}</p>}</div>;
-}
-
-// Keeps the capability out of the hub, URL history and persistent storage.
-export function CollaborationPane({onClose,target,onDraft}:{onDraft:(dirty:boolean)=>void;onClose:()=>void;target?:SharedTarget}){
-  const links=useLinks(!target);
-  const [selected,select]=useState(target);
-  const [session,setSession]=useState<{call:Call;initial:Projects} | undefined>(()=>target?{
-    call:(action,args)=>linkRequest(target.link.id,{...args,action}),initial:target.link.projects
-  }:undefined);
-  const [error,setError]=useState('');
-  const [busy,setBusy]=useState(false);
-  const input=useRef<HTMLInputElement>(null);
-  async function pair(){
-    const match=input.current?.value.trim().match(/^http:\/\/127\.0\.0\.1:(\d{4,5})\/#([a-f0-9]{64})$/);
-    if(!match||Number(match[1])<1024||Number(match[1])>65535||Number(match[1])===Number(location.port)){
-      setError('개인 러너가 출력한 로컬 주소 전체를 입력하세요.');return;
-    }
-    const rpc=connect('http://127.0.0.1:'+match[1],match[2]);
-    setBusy(true);setError('');
-    try{
-      const initial=await rpc('projects');
-      if(!Array.isArray(initial))throw Error();
-      setSession({call:rpc,initial});
-    }catch{setError('개인 러너의 실행 상태와 주소, 허용한 데스크 주소를 확인하세요.');}
-    finally{setBusy(false);}
-  }
-  if(session)return <Collaboration {...session} target={selected} onDraft={onDraft} onClose={onClose}/>;
-  return <section className="column ws-pair">
-    <header className="ws-row">공유 작업공간 <button className="btn" data-close-shared onClick={onClose}>닫기</button></header>
-    <form className="form" onSubmit={e=>{e.preventDefault();if(!busy)void pair();}}>
-      {links.map(link=><fieldset key={link.id} disabled={!link.connected} className="field">
-        <legend>{link.address} · {link.connected?'이 허브에서 실행':'연결 대기'}</legend>
-        {link.projects.map(project=><button type="button" className="btn" key={project.id} onClick={()=>{
-          select({link,project:project.id});
-          setSession({call:(action:string,args?:Record<string,unknown>)=>linkRequest(link.id,{...args,action}),initial:link.projects});
-        }}>{project.name}</button>)}
-      </fieldset>)}
-      <label className="field"><span className="lbl">개인 러너 연결 주소</span>
-        <input disabled={busy} ref={input} className="input" autoComplete="off" type="password" placeholder="http://127.0.0.1:4451/#…" required/>
-      </label>
-      <p className="muted small">이 기기에서 실행한 개인 러너의 주소를 붙여 넣으세요. 주소는 이 창을 닫으면 잊어버립니다.</p>
-      {error&&<p role="alert">{error}</p>}
-      <button className="btn primary" disabled={busy}>{busy?'연결 중…':'연결'}</button>
-    </form>
-  </section>;
+  </header>{project?<Workspace key={project} project={project} call={call} onDraft={setDirty}/>:<p>{error||(projects?'초대받은 프로젝트가 없으면 소유자에게 공개키 등록을 요청하세요.':'프로젝트를 불러오는 중…')}</p>}</div>;
 }

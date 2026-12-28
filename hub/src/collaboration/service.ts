@@ -2,9 +2,11 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { HttpError } from '../errors.ts';
 import { checkInputSize } from '../../../shared/input-limits.ts';
-import { inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
+import { validModelId } from '../../../shared/model-catalog.ts';
+import { CHOICE_NAME, LINE_CHANGED, inheritedRequests, writeRequested, type ThreadVisibility, type MemberRole, type TurnInput, type SharedTurn, type ProjectState, type RecordEntry, type LineReference } from '../../../shared/collaboration.ts';
 import { audience, canRead, installAccess, requireAccess, threadList } from './thread-access.ts';
-import { atomic, head, installQueue, requireTurn, stop, type Row } from './queue.ts';
+import { atomic, head, installQueue, modelChoice, requireTurn, stop, turn, type Row } from './queue.ts';
+import { installSync, syncProjects, threadPage, writeEpoch } from './sync.ts';
 import { directoryPage, readSource, saveSource, files, projectRoot } from './source.ts';
 
 export interface Actor { id:string; device:string }
@@ -15,10 +17,6 @@ export function field(value:unknown,max=160) {
 }
 function conflict(message:string):never {throw new HttpError(409,message);}
 function denied():never {throw new HttpError(403,'해당 작업의 권한이 없습니다');}
-function turn(row:Row):SharedTurn {
-  const {seq,project,thread,author,engine,text,state}=row;
-  return {seq,project,thread,author,engine,text,state,takeover:row.takeover??undefined,write:!!row.writing,reference:row.reference?JSON.parse(row.reference):undefined};
-}
 
 export class Collaboration {
   readonly db:DatabaseSync;
@@ -30,10 +28,13 @@ export class Collaboration {
       CREATE TABLE IF NOT EXISTS members(project TEXT,user TEXT,name TEXT,role TEXT,epoch INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(project,user));
       CREATE UNIQUE INDEX IF NOT EXISTS project_owner ON members(project) WHERE role='Owner';
       CREATE TABLE IF NOT EXISTS changes(id INTEGER PRIMARY KEY,project TEXT,actor TEXT,subject TEXT,action TEXT,at INTEGER);
+      CREATE INDEX IF NOT EXISTS member_changes ON changes(project,subject,action);
+      CREATE INDEX IF NOT EXISTS project_changes ON changes(project);
       CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,project TEXT,title TEXT,parent TEXT);
     `);
     installQueue(db);
     installAccess(db);
+    installSync(db);
     atomic(db,()=>{
       db.exec(`CREATE TABLE IF NOT EXISTS thread_numbers(
         thread TEXT PRIMARY KEY,project TEXT NOT NULL,number INTEGER NOT NULL,
@@ -116,9 +117,18 @@ export class Collaboration {
       }
     });
   }
-  fork(actor:Actor,project:string,title:string,parent?:string,visibility:ThreadVisibility='project',users:string[]=[]) {
+  /** `key`: the same member asking again gets the thread made the first time, whatever became of its scope since. */
+  fork(actor:Actor,project:string,title:string,parent?:string,visibility:ThreadVisibility='project',users:string[]=[],key?:string) {
     return atomic(this.db,()=>{
       this.member(project,actor.id);
+      let payload:string|null=null;
+      if(key!==undefined){
+        if(field(key)!==key)throw new HttpError(400,'요청 ID를 확인하세요');
+        payload=createHash('sha256').update(JSON.stringify([field(title),parent??null,visibility,users])).digest('hex');
+        const made=this.db.prepare(`SELECT t.id,m.payload FROM thread_meta m JOIN threads t ON t.id=m.thread JOIN thread_access x ON x.thread=t.id
+          WHERE m.request_key=? AND t.project=? AND x.creator=?`).get(key,project,actor.id);
+        if(made)return made.payload===payload?String(made.id):conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+      }
       const id=randomUUID();
       if(parent!=null){
         const source=requireAccess(this.db,project,parent,actor.id);
@@ -128,15 +138,17 @@ export class Collaboration {
       const list=audience(this.db,project,actor.id,visibility,users);
       this.db.prepare('INSERT INTO threads VALUES(?,?,?,?)').run(id,project,field(title),parent??null);
       this.numberThread(id,project);
+      const now=Date.now();
+      this.db.prepare('INSERT INTO thread_meta(thread,at,updated,request_key,payload) VALUES(?,?,?,?,?)').run(id,now,now,key??null,payload);
       this.db.prepare('INSERT INTO thread_access(thread,creator,visibility,users) VALUES(?,?,?,?)').run(id,actor.id,visibility,list);
-      if(parent)this.db.prepare(`INSERT INTO timeline(project,thread,seq,author,kind,text,reference)
-        SELECT project,?,seq,author,kind,text,reference FROM timeline WHERE project=? AND thread=? ORDER BY id`).run(id,project,parent);
+      if(parent)this.db.prepare(`INSERT INTO timeline(project,thread,seq,author,kind,text,reference,at)
+        SELECT project,?,seq,author,kind,text,reference,at FROM timeline WHERE project=? AND thread=? ORDER BY id`).run(id,project,parent);
       return id;
     });
   }
   private records(project:string,thread:string,after:number):RecordEntry[]{
-    return this.db.prepare('SELECT l.id,l.thread,l.seq,l.author,l.kind,l.text,l.reference,t.engine FROM timeline l JOIN turns t ON t.seq=l.seq AND t.project=l.project WHERE l.project=? AND l.thread=? AND l.id>? ORDER BY l.id')
-      .all(project,thread,after).map(r=>({...r,reference:r.reference?JSON.parse(String(r.reference)):undefined})) as RecordEntry[];
+    return this.db.prepare('SELECT l.id,l.thread,l.seq,l.author,l.kind,l.text,l.reference,t.engine,t.model,t.effort FROM timeline l JOIN turns t ON t.seq=l.seq AND t.project=l.project WHERE l.project=? AND l.thread=? AND l.id>? ORDER BY l.id')
+      .all(project,thread,after).map(({model,effort,...r})=>({...r,...modelChoice({model,effort}),reference:r.reference?JSON.parse(String(r.reference)):undefined})) as RecordEntry[];
   }
   state(actor:Actor,project:string,thread?:string,after=0):ProjectState {
     const m=this.member(project,actor.id);
@@ -155,6 +167,12 @@ export class Collaboration {
       turns:!thread?[]:(this.db.prepare('SELECT * FROM turns WHERE project=? AND thread=? ORDER BY seq').all(project,thread) as unknown as Row[]).map(turn),
       entries:thread?this.records(project,thread,after):[]};
   }
+  /** What the actor can read across projects, to find changed threads without reading them. */
+  sync(actor:Actor,known?:unknown) {return syncProjects(this.db,actor.id,known);}
+  thread(actor:Actor,project:string,id:string,after?:unknown) {
+    this.member(project,actor.id);
+    return threadPage(this.db,project,id,actor.id,after);
+  }
   file(actor:Actor,project:string,path:string) {
     this.member(project,actor.id);
     return readSource(this.root(project),path);
@@ -168,26 +186,39 @@ export class Collaboration {
     return files(this.root(project));
   }
   private record(r:Row,kind:RecordEntry['kind'],text:string,ref?:LineReference){
-    return Number(this.db.prepare('INSERT INTO timeline(project,thread,seq,author,kind,text,reference) VALUES(?,?,?,?,?,?,?)')
-      .run(r.project,r.thread,r.seq,r.author,kind,text,ref?JSON.stringify(ref):null).lastInsertRowid);
+    return Number(this.db.prepare('INSERT INTO timeline(project,thread,seq,author,kind,text,reference,at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(r.project,r.thread,r.seq,r.author,kind,text,ref?JSON.stringify(ref):null,Date.now()).lastInsertRowid);
+  }
+  /** Whether the file is still as it was when the line was picked. One that can no longer be opened is not. */
+  private stands(project:string,{path,line,revision}:LineReference){
+    try{
+      const source=readSource(this.root(project),path);
+      return source.revision===revision&&Number.isSafeInteger(line)&&line>=1&&line<=source.text.split('\n').length;
+    }catch(e){if(e instanceof HttpError)return false;throw e;}
   }
   submit(a:Actor,p:string,input:TurnInput) {
     return atomic(this.db,()=>{
-      const {key,thread,engine,text,reference,takeover}=input;
+      const {key,thread,engine,text,reference,takeover,model,effort,writeEpoch:chosen}=input;
       if(reference!==undefined&&(!reference||typeof reference!=='object')) denied();
       const member=this.member(p,a.id);
       requireAccess(this.db,p,thread,a.id);
-      if(!['claude','codex'].includes(engine)||typeof text!=='string'||!text.trim()||field(key)!==key) denied();
+      // The hub that runs the request decides which engines and models it supports.
+      if(typeof engine!=='string'||!CHOICE_NAME.test(engine)||typeof text!=='string'||!text.trim()||field(key)!==key) denied();
+      if(model!==undefined&&!validModelId(model)||effort!==undefined&&(typeof effort!=='string'||!CHOICE_NAME.test(effort)))
+        throw new HttpError(400,'모델과 노력 값을 확인하세요');
+      if(chosen!==undefined&&(!Number.isSafeInteger(chosen)||chosen<0))throw new HttpError(400,'쓰기 권한 확인값을 확인하세요');
       checkInputSize(text);
       const writing=writeRequested(text);
-      if(writing && (member.role==='Viewer'||!text.slice(6).trim())) denied();
-      const payload=createHash('sha256').update(JSON.stringify([thread,engine,text,reference && [reference.path,reference.line,reference.revision],takeover])).digest('hex');
+      if(writing && member.role==='Viewer')
+        throw new HttpError(403,'현재 역할이 뷰어라서 쓰기 요청을 보낼 수 없습니다. 읽기 전용으로 보내거나, 소유자에게 편집자 이상의 역할을 요청하세요');
+      if(writing && !text.slice(6).trim()) denied();
+      const payload=createHash('sha256').update(JSON.stringify([thread,engine,text,reference && [reference.path,reference.line,reference.revision],takeover,
+        ...(model===undefined&&effort===undefined?[]:[model??null,effort??null])])).digest('hex');
       const old=this.db.prepare('SELECT * FROM turns WHERE project=? AND author=? AND request_key=?').get(p,a.id,key) as unknown as Row|undefined;
-      if(old) return old.payload===payload?turn(old):conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+      if(old) return old.payload===payload?{...turn(old),existing:true}:conflict('같은 요청 ID로 다른 내용을 보낼 수 없습니다');
+      if(writing&&chosen!==undefined&&chosen!==writeEpoch(this.db,p,a.id)) conflict('쓰기 권한이 바뀌었습니다. 쓰기를 다시 고르세요');
       if(reference){
-        const source=this.file(a,p,reference.path);
-        if(source.revision!==reference.revision||!Number.isSafeInteger(reference.line)||reference.line<1||
-          reference.line>source.text.split('\n').length) conflict('대상 파일과 줄을 다시 확인하세요');
+        if(!this.stands(p,reference)) conflict(LINE_CHANGED);
       }
       if(takeover!==undefined){
         const current=head(this.db,p,thread);
@@ -195,18 +226,18 @@ export class Collaboration {
         stop(this.db,current.seq);
         this.audit(p,a.id,current.author,'takeover '+current.seq);
       }
-      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch,takeover)
-        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
-          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch,takeover??null) as unknown as Row;
+      const row=this.db.prepare(`INSERT INTO turns(project,thread,author,device,engine,request_key,payload,text,writing,state,reference,epoch,takeover,at,model,effort)
+        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?) RETURNING *`).get(p,thread,a.id,a.device,engine,key,payload,text,Number(writing),
+          reference?JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}):null,member.epoch,takeover??null,Date.now(),model??null,effort??null) as unknown as Row;
       return turn(row);
     });
   }
   confirm(a:Actor,seq:number,reference:LineReference){
     const row=this.db.prepare("SELECT * FROM turns WHERE seq=? AND state='confirm'").get(seq) as unknown as Row;
     if(!row||row.author!==a.id||row.device!==a.device||turn(row).reference?.path!==reference.path) denied();
+    this.member(row.project,a.id);
     requireAccess(this.db,row.project,row.thread,a.id);
-    const source=this.file(a,row.project,reference.path);
-    if(source.revision!==reference.revision||!Number.isSafeInteger(reference.line)||reference.line<1||reference.line>source.text.split('\n').length)
+    if(!this.stands(row.project,reference))
       conflict('바뀐 파일의 줄을 다시 선택하세요');
     this.db.prepare("UPDATE turns SET state='queued',reference=? WHERE seq=?").run(JSON.stringify({path:reference.path,line:reference.line,revision:reference.revision}),seq);
   }
@@ -225,7 +256,7 @@ export class Collaboration {
       if(r.epoch!==member.epoch||(r.writing && member.role==='Viewer')) denied();
       if(r.writing&&this.db.prepare("SELECT 1 FROM turns WHERE project=? AND writing=1 AND state IN ('running','stopping')").get(p))return null;
       const ref=turn(r).reference;
-      if(ref && this.file(a,p,ref.path).revision!==ref.revision){
+      if(ref && !this.stands(p,ref)){
         this.db.prepare("UPDATE turns SET state='confirm' WHERE seq=?").run(r.seq);
         return null;
       }

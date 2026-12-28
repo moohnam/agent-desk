@@ -67,7 +67,7 @@ test('account workspace discovery has a deadline and cannot send a delayed write
  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
  let finish!:(value:Response)=>void,failure:unknown;const writes:string[]=[];
  t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
-  if(String(input)==='/api/workspaces')return new Promise<Response>(resolve=>{finish=resolve;});
+  if(String(input).startsWith('/api/workspaces?'))return new Promise<Response>(resolve=>{finish=resolve;});
   writes.push(init?.method??'GET');return Response.json({});
  });
  void api.taskAccountProfiles('w:remote:task','select','11111111-1111-1111-1111-111111111111').catch(error=>{failure=error;});

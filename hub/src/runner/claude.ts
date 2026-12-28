@@ -5,31 +5,23 @@ import {normalizePermission} from './permission-request.ts';
 import {claudeToolPermission} from './permission-tool.ts';
 import {profileEnvironment} from './account-profiles.ts';
 import {profileMcpServers} from './profile-mcp.ts';
+import {ClaudeStartup} from './claude-startup.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
-import { query, type PermissionResult, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query, type PermissionResult, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { modelReference, type ModelName, type Effort } from '../../../shared/compose.ts';
 import { clipResult, type StartEngine } from './engine.ts';
+import { ReplyStream } from './reply-stream.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
 import type { BackgroundTask, SubagentEvent, SubagentInfo, SubagentStatus } from '../../../shared/protocol.ts';
 import { claudeMcpOptions } from './managed-mcp.ts';
+import { claudeQuotaReset } from './claude-quota.ts';
 
 /** #ultra is Codex's; the hub refuses it for Claude, and anything that slips through runs as max. */
 const claudeEffort = (e: Effort | undefined) => (e === 'ultra' ? 'max' : e);
-
-/** Only a rejected personal subscription window triggers an account change. */
-export function claudeQuotaReset(limit:SDKRateLimitInfo, now=Date.now()):number|undefined {
-  const window=limit.rateLimitType;
-  if(limit.status!=='rejected'||limit.limitScope||limit.errorCode||limit.isUsingOverage||limit.overageInUse||
-     limit.overageStatus==='allowed'||limit.overageStatus==='allowed_warning')return;
-  if(window!=='five_hour'&&window!=='seven_day'&&window!=='seven_day_sonnet'&&window!=='seven_day_opus')return;
-  if (limit.resetsAt === undefined) return now+(window==='five_hour'?5:168)*3600000;
-  const reset = limit.resetsAt * 1000;
-  return Number.isFinite(reset) && reset > now ? reset : undefined;
-}
 
 /** Push-based prompt stream so one long-lived query can take follow-up messages. */
 class PromptQueue implements AsyncIterable<SDKUserMessage> {
@@ -303,6 +295,7 @@ export const startClaude: StartEngine = (opts) => {
       reason:'profile_mcp_unavailable',
     }}});}
   }
+  const startup = new ClaudeStartup(sessionId);
   const q = query({
     prompt: prompts,
     options: {
@@ -314,6 +307,7 @@ export const startClaude: StartEngine = (opts) => {
       effort: claudeEffort(opts.effort),
       // Subagents' own words, not just their tool calls (subagentTracker).
       ...(opts.subagents && { forwardSubagentText: true }),
+      ...(opts.assistantStreaming && { includePartialMessages: true }),
       plugins: opts.skillsHome ? [{ type: 'local', path: opts.skillsHome }] : undefined,
       ...managedMcp,
       mcpServers:{...inheritedMcp,...managedMcp.mcpServers},
@@ -366,6 +360,8 @@ export const startClaude: StartEngine = (opts) => {
     emit(message);
   }, opts.subagentLinks,commands.answers) : undefined;
   const forkParents=new Map<string,string>();
+  // The main conversation's text block being written. Its whole message follows and replaces it.
+  const reply = new ReplyStream(event => emit({ type: 'event', sessionId, event }), opts.assistantStreaming);
   const handle = (m: SDKMessage) => {
     if (inherited && m.type==='system') {
       if (m.subtype==='background_tasks_changed') {
@@ -387,9 +383,18 @@ export const startClaude: StartEngine = (opts) => {
     if (m.type==='system' && (m.subtype==='task_started' || m.subtype==='task_updated')) commands.trackStart(m);
     if (m.type==='system' && m.subtype==='task_notification') commands.finish(m,outputTail);
     if (commands.draining) {
+      reply.finish();
       if ((m.type==='system' && m.subtype==='task_started') ||
           ((m.type==='assistant' || m.type==='user') && m.parent_tool_use_id)) subagents?.(m);
       if (m.type==='system' && m.subtype==='background_tasks_changed') commands.observe(m,[]);
+      return;
+    }
+    if (m.type === 'stream_event') {
+      const { event } = m;
+      if (m.parent_tool_use_id !== null) return;
+      // A request made again writes its answer from the start.
+      if (event.type === 'message_start') reply.restart();
+      else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') reply.append(event.delta.text);
       return;
     }
     if (m.type==='rate_limit_event') {
@@ -428,7 +433,7 @@ export const startClaude: StartEngine = (opts) => {
       started = true;
       model = m.model;
       emit({ type: 'engine_session', sessionId, engineSessionId: m.session_id });
-      emit({ type: 'event', sessionId, event: { kind: 'status', state: 'started', detail: { model: m.model, cwd: m.cwd, ...(appliedEffort && { reasoning_effort: appliedEffort }) } } });
+      emit({ type: 'event', sessionId, event: { kind: 'status', state: 'started', detail: { model: m.model, cwd: m.cwd, ...(appliedEffort && { reasoning_effort: appliedEffort }), startup: startup.finish(m.mcp_servers) } } });
     } else if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
       // The whole list each time; ambient tasks (watchers) are not work the agent is doing.
       const tasks: BackgroundTask[] = m.tasks.filter((t) => !t.ambient)
@@ -450,9 +455,11 @@ export const startClaude: StartEngine = (opts) => {
       setBusy(true);
       for (const block of m.message.content) {
         if (block.type === 'text' && block.text.trim()) {
-          emit({ type: 'event', sessionId, event: { kind: 'assistant', text: block.text } });
+          reply.finish(block.text);
         } else if (block.type === 'tool_use') {
           if(turn)turn.progress=true;
+          // A request made again can go straight to a tool: what the first one wrote ends before it.
+          reply.finish();
           emit({ type: 'event', sessionId, event: { kind: 'tool', toolUseId: block.id, name: block.name, input: block.input } });
         }
       }
@@ -489,6 +496,7 @@ export const startClaude: StartEngine = (opts) => {
       }
       turn=undefined;
       interrupting = false;
+      reply.finish();
       emit({ type: 'event', sessionId, event: {
         kind: 'status', state,
         detail: { subtype: m.subtype, cost_usd: m.total_cost_usd, duration_ms: m.duration_ms, num_turns: m.num_turns },
@@ -500,9 +508,11 @@ export const startClaude: StartEngine = (opts) => {
   (async () => {
     try {
       for await (const m of q) handle(m);
+      reply.finish();
       if (commands.draining) { commands.lost(); return; }
       emit({ type: 'closed', sessionId });
     } catch (err) {
+      reply.finish();
       if (commands.draining) { commands.lost(); return; }
       if (closing) emit({ type: 'closed', sessionId });
       else emit({ type: 'closed', sessionId, error: err instanceof Error ? err.message : String(err) });
@@ -522,6 +532,7 @@ export const startClaude: StartEngine = (opts) => {
     else turn={prompt,progress:false,quota:false,rejected:false,ambiguous:!!retryInput || fromBackground};
     retryInput=false;
     firstPrompt=false;
+    startup.prompted();
     prompts.push(handoffNote+prompt, steer ? 'next' : 'later',requestInputId);
   };
   commands.retryRecovered=text=>{
@@ -546,8 +557,12 @@ export const startClaude: StartEngine = (opts) => {
   };
   let selectedChoice = opts.model, selectedEffort = opts.effort;
   const validateModel = async (choice?: ModelName, effort?: Effort) => {
-    const catalog = await runnerModelCatalogs.read('claude');
-    const problem = catalogProblem('claude',choice,effort,catalog);
+    // Nothing to check: the list is only kept up to date.
+    if (!choice && !effort) { void runnerModelCatalogs.read('claude'); return undefined; }
+    let catalog = await runnerModelCatalogs.current('claude');
+    let problem = catalogProblem('claude',choice,effort,catalog);
+    // A model released since the list was read is only in the new one.
+    if (problem) { catalog = await runnerModelCatalogs.read('claude'); problem = catalogProblem('claude',choice,effort,catalog); }
     if (problem) throw new Error(problem);
     return catalogEffort(catalog,choice,effort);
   };
@@ -564,6 +579,7 @@ export const startClaude: StartEngine = (opts) => {
     } catch { appliedEffort = undefined; }
     finally { clearTimeout(timer); }
   };
+  startup.watch(q);
   let initialized = false;
   let deliveryVersion = 0;
   setBusy(true);

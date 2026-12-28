@@ -3,6 +3,7 @@ import { libraryApi } from './library-api.ts';
 import { httpPermissions } from './http-policy.ts';
 import {createLibrary} from './library.ts';
 import {CollaborationLinks} from './collaboration/links.ts';
+import {RunnerModels} from './collaboration/execution.ts';
 import { listGithubPrs, githubAccounts, switchGithubAccount, githubLoginState, startGithubLogin, githubPrDiff, githubPrRender } from './github-cli.ts';
 import { messageReceipt } from './message-receipt.ts';
 import { taskCodeView } from './code-view.ts';
@@ -19,7 +20,7 @@ import { ConnectorAuthority, executeConnectorJob } from './connector-authority.t
 import { connectorInputScopes } from '../../shared/connector-tags.ts';
 import { SharedWorkspace, connectorUserInput } from './shared-workspace.ts';
 import { handleConnectorMcp } from './connector-mcp.ts';
-import { DocumentPreviews, type PreviewReader } from './document-previews.ts';
+import { DocumentPreviews, requestSignal, type PreviewReader } from './document-previews.ts';
 import { DiagramBrowser } from './diagram-browser.ts';
 import { loadMarkdownImage } from './markdown-images.ts';
 import { DiagramCache } from './diagram-cache.ts';
@@ -39,6 +40,7 @@ import { readEngineUsage, readUsage } from './usage.ts';
 import { remoteLocation, sshAddressKey, type RemoteRunnerView } from '../../shared/remote.ts';
 import { isNoteInput, workspaceApi, workspaceRoute } from './workspace-api.ts';
 import { WorkspaceLinks } from './workspace-links.ts';
+import type { SharedWorkspaceView } from '../../shared/workspace.ts';
 import { handleBrokerMcp } from './request-broker.ts';
 import { ENGINES, parseCompose, parseNoteCompose, type EngineName } from '../../shared/compose.ts';
 import { UpdateService } from './update-service.ts';
@@ -116,14 +118,22 @@ $('send').onclick = async () => {
 </script></body></html>`;
 
 /** `uploadsDir`: where files sent from other devices (a phone) are saved. */
-export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService } = {}) {
+export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, options: { libraryPath?:string; openTarget?: typeof openTarget; queryApps?: typeof queryMacApps; workspaces?: WorkspaceLinks; collaboration?: CollaborationLinks; localAuthorityId?: string; connectors?: Connectors; instructions?: InstructionStore; updates?: UpdateService; receiverIdleMs?: number } = {}) {
   const workspaces = options.workspaces ?? new WorkspaceLinks(hub.store,hub.skills);
-  const collaboration=new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'));
+  const collaboration=options.collaboration??new CollaborationLinks(hub.store.database,join(dirname(uploadsDir),'collaboration'),hub.skills);
+  hub.sharedTurnBlockers=()=>collaboration.blockers();
   const instructions = options.instructions ?? new InstructionStore(join(dirname(uploadsDir), 'instructions.md'));
   const updates = options.updates ?? new UpdateService();
   hub.defaultInstructions = () => instructions.read().text;
   workspaces.instructions = hub.defaultInstructions;
   const localAuthorityId = options.localAuthorityId;
+  // 'gateway' brings back the earlier way: this process runs the CLIs itself, with their own logins.
+  const sharedOnRunner = () => hub.store.setting('shared_execution') !== 'gateway';
+  // Requests wait for the lists, so the whole answer has a time limit.
+  collaboration.models=new RunnerModels(localAuthorityId
+    ?{info:()=>workspaces.sharedModel(localAuthorityId,{action:'info'},AbortSignal.timeout(10_000)),call:(call,signal)=>workspaces.sharedModel(localAuthorityId,call,signal)}
+    :{info:()=>hub.sharedModels.info(),call:(call,signal)=>hub.sharedModels.call(call,signal)},sharedOnRunner);
+  void collaboration.models.fresh();
   const addingServers = new Set<string>();
   function checkServerConflict(key: string) {
     if (addingServers.has(key) || collaboration.list().some(server => sshAddressKey(server.address) === key))
@@ -197,8 +207,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
   const diagramBrowser=new DiagramBrowser(WEB_DIST,config.diagramBrowser);
   let fetchingImages = 0;
   const diagrams=new DiagramCache((source,signal)=>diagramBrowser.render(source,signal));
-  const readPreview: PreviewReader = async(source,task,href,base,receive,approvedPath)=>{
-    if(source || localAuthorityId)return workspaces.previewFile(source||localAuthorityId!,task,href,base,receive,approvedPath);
+  const readPreview: PreviewReader = async(source,task,href,base,receive,approvedPath,signal)=>{
+    if(source || localAuthorityId)return workspaces.previewFile(source||localAuthorityId!,task,href,base,receive,approvedPath,signal);
     const {file,stat,target,identity}=await workspaceFile(hub,task,href,base,approvedPath);
     try {return await receive(new Response(await file.readFile(),{headers:{'content-length':String(stat.size),'x-desk-filename':encodeURIComponent(target.path.split('/').at(-1)!),...(identity&&{'x-desk-document-identity':identity})}}));}
     finally {await file.close();}
@@ -215,6 +225,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
     const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
     const route = `${req.method} /${parts.slice(1).map((p, i) => (i % 2 === 1 ? ':id' : p)).join('/')}`;
     const id = parts[2];
+    /** Cuts this response off when the device's access is removed. */
+    const endWithAccess = (device: string) => { if (!res.destroyed) res.once('close', access.connect(device, ipOf(req), () => res.destroy())); };
 
     // Runner credentials authorize this exchange only, never the desk UI, MCP or management API.
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'runners' && parts[3] === 'exchange') {
@@ -250,7 +262,9 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       try {
         if(req.method!=='GET'||parts.length<3)throw new HttpError(404,'문서가 없습니다');
         if(!/^[a-zA-Z0-9.:[\]-]+$/.test(req.headers.host??''))throw new HttpError(400,'잘못된 호스트입니다');
-        await previews.serve(parts[1],parts.slice(2).join('/'),res,`http://${req.headers.host}`);
+        await previews.serve(parts[1],parts.slice(2).join('/'),res,`http://${req.headers.host}`,owner=>{
+          if(owner?.startsWith('device/'))endWithAccess(owner.slice('device/'.length));
+        });
       } catch(error) {
         if(!res.headersSent)send(res,error instanceof HttpError?error.status:500,{error:error instanceof Error?error.message:'문서를 읽지 못했습니다'});
         else { console.error(error); res.destroy(); }
@@ -355,12 +369,33 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         permissions.require('personal');
         res.setHeader('cache-control','no-store');
         if(req.method==='GET'&&parts.length===2)return send(res,200,collaboration.list());
+        const execution=parts.length===3&&parts[2]==='execution';
+        if(req.method==='GET'&&execution)return send(res,200,{execution:sharedOnRunner()?'runner':'gateway'});
         if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json'))throw new HttpError(405,'JSON 요청이 필요합니다');
         const body=await readJson(req);
         if(parts.length===2)return send(res,200,await addServer(body));
+        if(execution){
+          if(body.execution!=='runner'&&body.execution!=='gateway')throw new HttpError(400,'실행 방식은 runner나 gateway여야 합니다');
+          // Changing it while one runs would leave that one split between two ways.
+          if(collaboration.running)throw new HttpError(409,'실행 중인 공유 요청이 있습니다. 끝난 뒤 다시 시도하세요.');
+          hub.store.setSetting('shared_execution',body.execution);
+          return send(res,200,{execution:body.execution});
+        }
         if(parts.length===3)return send(res,200,await collaboration.dispatch(parts[2],body)??null);
         throw new HttpError(404,'워크스페이스 서버를 찾을 수 없습니다');
       }
+      const sharedWorkspace = parts[0] === 'api' && parts[1] === 'workspaces' && parts.length > 2 ? collaboration.workspace(id) : undefined;
+      if (sharedWorkspace) {
+        permissions.require('personal');
+        res.setHeader('cache-control', 'no-store');
+        const target = new URL(url);
+        target.pathname = '/' + parts.slice(3).join('/');
+        const reply = req.method === 'GET' ? sharedWorkspace.api('GET', target)
+          : await sharedWorkspace.act(req.method ?? '', target, await readJson(req), req.headers['x-desk-operation-id']);
+        return send(res, reply.status, reply.body);
+      }
+      // `shared=1` only says the page can show shared threads; who may see them is decided here.
+      const showShared = url.searchParams.get('shared') === '1' && permissions.allows('personal');
       if (parts[0] === 'api' && parts[1] === 'github') {
         permissions.require('github');
         res.setHeader('cache-control','no-store');
@@ -468,7 +503,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '문서 요청 형식이 잘못되었습니다.');
         if (typeof body.id!=='string'||typeof body.version!=='string'||!/^[a-f0-9]{64}$/.test(body.version))
           throw new HttpError(400,'확인한 문서 버전이 필요합니다.');
-        const document=await previews.interactive(body.id,body.version,clientPrincipal);
+        const document=await previews.interactive(body.id,body.version,clientPrincipal,requestSignal(res));
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         res.setHeader('cache-control','no-store');
         return send(res,200,document);
@@ -528,7 +563,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const token=access.token;
         const allowed=()=> (client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token))
           && (!source||workspaces.list().some(w=>w.id===source));
-        const document=await previews.prepare(b.href.startsWith('/_code_snapshot/')?b.source:source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,clientPrincipal);
+        const document=await previews.prepare(b.href.startsWith('/_code_snapshot/')?b.source:source,b.task_id,b.href,b.refresh===true,allowed,b.approved_path,clientPrincipal,requestSignal(res));
         if(res.destroyed){await previews.release(document.url.split('/')[2]);return;}
         return send(res,200,document);
       }
@@ -538,6 +573,8 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
         const source = url.searchParams.get('source') || workspaces.legacyOwner('task', task) || '';
         if (!source && !localAuthorityId && remoteLocation(hub.taskCwdOf(task) ?? '')) throw new HttpError(409, '원격 작업공간 연결이 필요합니다');
         const approved = previews.approvedPath(url.searchParams.get('preview_id'), source, task, href);
+        // Before waiting for the source, so removing the device meanwhile ends the download too.
+        if (client.kind === 'device') endWithAccess(client.device.id);
         await readPreview(source, task, href, undefined, async response => {
           const name = response.headers.get('x-desk-filename') ?? 'document';
           const length = response.headers.get('content-length');
@@ -560,7 +597,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           res.writeHead(200, {'content-type':'application/octet-stream','cache-control':'no-store',
             'content-disposition':"attachment; filename*=UTF-8''" + encodeURIComponent(decodeURIComponent(name)).replace(/'/g,'%27'),
             'x-content-type-options':'nosniff','content-length':length});
-          await sendStream(chunks, res);
+          await sendStream(chunks, res, options.receiverIdleMs);
           return '';
         }, approved);
         return;
@@ -633,12 +670,14 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       }
       if(req.method==='GET'&&url.pathname==='/api/streams') {
         const token=access.token;
-        const leave=client.kind==='device'?access.connect(client.device.id,ipOf(req),()=>res.destroy()):()=>{};
-        res.once('close',leave);
+        if(showShared)res.once('close',collaboration.watch());
+        const shared=()=>showShared?collaboration.workspaces().filter(({workspace})=>workspace.live)
+          .map(({link})=>({id:link.id,linkId:link.id,view_index:workspaces.viewIndex(link.id),optional:true})):[];
+        if(client.kind==='device')endWithAccess(client.device.id);
         multiplexStream(res,{
           allowed:()=>client.kind==='local'||client.kind==='device'&&access.view().devices.some(d=>d.id===client.device.id)||client.kind==='shared'&&access.matches(token),
-          sources:()=>workspaces.list().map(link=>({id:link.id===localAuthorityId?'':link.id,linkId:link.id,view_index:link.id===localAuthorityId?0:link.view_index})),
-          stream:(id,signal,opened,receive)=>workspaces.stream(id,signal,opened,message=>{if(message.type!=='access')receive(message);}),
+          sources:()=>[...workspaces.list().map(link=>({id:link.id===localAuthorityId?'':link.id,linkId:link.id,view_index:link.id===localAuthorityId?0:link.view_index})),...shared()],
+          stream:(id,signal,opened,receive)=>collaboration.workspace(id)?.stream(signal,opened,receive)??workspaces.stream(id,signal,opened,message=>{if(message.type!=='access')receive(message);}),
           ...(!localAuthorityId?{local:(receive:(message:HubMessage)=>void)=>{
             const handler=(message:HubMessage)=>{if(message.type!=='access')receive(message);};
             hub.bus.on('message',handler);return()=>{hub.bus.off('message',handler);};
@@ -664,7 +703,15 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
           ...links.filter(link => link.id !== localAuthorityId).map(link => ({ sourceId: link.id, workspaceId: link.workspace_id })) ]);
       }
       if (parts[1] === 'workspaces') {
-        if (parts.length === 2 && req.method === 'GET') return send(res,200,workspaces.list().filter(link=>link.id!==localAuthorityId));
+        if (parts.length === 2 && req.method === 'GET') {
+          const links: SharedWorkspaceView[] = workspaces.list().filter(link=>link.id!==localAuthorityId);
+          if (showShared) {
+            res.setHeader('cache-control','no-store');
+            links.push(...collaboration.workspaces().map(({link,workspace})=>({id:link.id,name:link.address,url:'',workspace_id:link.workspace,
+              pending:0,view_index:workspaces.viewIndex(link.id),shared:workspace.info})));
+          }
+          return send(res,200,links);
+        }
         if (parts.length === 3 && ['ssh-keys','ssh-requests','ssh-outgoing'].includes(id)) {
           permissions.require('ssh');
           if (req.method==='GET' && id==='ssh-keys') return send(res,200,await agentPublicKeys());
@@ -929,7 +976,7 @@ export function createHttpServer(hub: Hub, access: Access, uploadsDir: string, o
       }
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
-      if (status === 500) console.error(err);
+      if (status === 500 || res.headersSent) console.error(err);
       // A file already being sent cannot turn into an error reply; cut it short instead.
       if (res.headersSent) return void res.destroy();
       send(res, status, { error: err instanceof Error ? err.message : String(err), ...(err instanceof DocumentPermissionError?{code:err.code,path:err.path}:{}) });
