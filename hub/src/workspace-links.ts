@@ -33,9 +33,18 @@ import { collectSkillBundle, collectSkillVersion, EMPTY_SKILL_BUNDLE, type Skill
 import { parseComposeTarget, mentionsIn, RESERVED_TAGS } from '../../shared/compose.ts';
 import { hasScheduledReply, scheduledReplyHint, resolveSchedule } from '../../shared/scheduled-reply.ts';
 
+type DropFirst<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
 type Link = { id:string; name:string; url:string; workspace_id:string; token:string; publicKey?:string };
 const usageAccessDenied = (reply?: { status: number; body: any }) => reply?.status === 401 || reply?.status === 403
   || (reply?.status === 409 && reply.body?.code === 'workspace_mismatch');
+/** The code of a failed connection. A bug in the call itself has no such code, so it stays an unexpected error. */
+const connectionFailure = (error: unknown): string | undefined => {
+  if (!(error instanceof Error)) return undefined;
+  // request() aborts by itself only when time runs out, the link is removed or the hub closes.
+  if (error.name === 'AbortError') return 'TIMEOUT';
+  const code = error instanceof TypeError ? (error.cause as { code?: unknown } | undefined)?.code : undefined;
+  return typeof code === 'string' && /^(E[A-Z]+|EAI_[A-Z]+|UND_ERR_(SOCKET|[A-Z]+_TIMEOUT))$/.test(code) ? code : undefined;
+};
 type Delivery = { id:string; link_id:string; digest:string; payload:string; prepared_payload:string|null; result:string|null; status:number|null };
 type Outgoing = OutgoingConnectRequest & {
   link_id: string; link_binding: string; remote_id: string; workspace_id: string; url: string; key: string;
@@ -76,6 +85,8 @@ export class WorkspaceLinks {
   private timer:NodeJS.Timeout;
   private stopped = false;
   private requests = new Map<AbortController,string>();
+  /** Kinds of reads that last failed to connect, by link; only the first failure in a row is logged. */
+  private unreachable = new Map<string,Set<string>>();
   private usageCache = new Map<string, { targets?: UsageTarget[]; values: Map<string, EngineUsage>; requests: Map<string, object> }>();
   private files = new TemporaryFiles();
   temporaryUsage(){return this.files.usage();}
@@ -366,6 +377,21 @@ export class WorkspaceLinks {
     } catch(e) { controller.abort();this.requests.delete(controller);throw e; }
     finally {clearTimeout(timer);if(!stream)this.requests.delete(controller);}
   }
+  /** A read the user is waiting for: a lost connection is an expected 503, not a hub error with a stack. */
+  private async reading(kind:string,link:Link,...rest:DropFirst<Parameters<WorkspaceLinks['request']>>) {
+    try {
+      const reply=await this.request(link,...rest);
+      this.unreachable.get(link.id)?.delete(kind);
+      return reply;
+    } catch(error) {
+      const code=connectionFailure(error);
+      if(!code||this.stopped||rest[1]?.signal?.aborted)throw error;
+      this.link(link.id);
+      const failed=this.unreachable.get(link.id)??new Set<string>();this.unreachable.set(link.id,failed);
+      if(!failed.has(kind)){failed.add(kind);console.error(`작업공간 연결 실패: ${link.id} ${kind} ${code}`);}
+      throw new HttpError(503,'작업공간에 연결하지 못했습니다');
+    }
+  }
   async attach(input:{name?:unknown;url?:unknown;token?:unknown;publicKey?:unknown;workspaceId?:unknown},id?:string,unchanged?:()=>boolean) {
     if(typeof input.name!=='string'||!input.name.trim()||input.name.length>100)throw new HttpError(400,'작업공간 이름이 필요합니다');
     const ssh=input.publicKey!==undefined;
@@ -472,10 +498,10 @@ export class WorkspaceLinks {
   }
   /** Read source metadata directly; never queue a copy action or download its contents. */
   async documentPath(id: string, task: string, href: string, approvedPath?: string) {
-    const link = this.link(id), identity = await this.request(link, '/v1/identity');
+    const link = this.link(id), identity = await this.reading('identity', link, '/v1/identity');
     if (!('status' in identity) || identity.status !== 200 || identity.body.capabilities?.file_path !== 1)
       throw new HttpError(409, '원본 경로를 복사하려면 해당 러너를 업데이트해야 합니다');
-    const reply = await this.request(link, '/v1/file-path?' + new URLSearchParams({ task_id: task, href, ...(approvedPath ? { approved_path: approvedPath } : {}) }));
+    const reply = await this.reading('file-path', link, '/v1/file-path?' + new URLSearchParams({ task_id: task, href, ...(approvedPath ? { approved_path: approvedPath } : {}) }));
     if (!('status' in reply)) throw new HttpError(502, '원본 경로 응답을 받지 못했습니다');
     if (reply.status !== 200) throw new HttpError(reply.status, reply.status === 404 ? '원본 문서나 작업을 찾을 수 없습니다' : '원본 경로를 확인하지 못했습니다. 문서 접근 권한과 러너 연결을 확인해 주세요');
     const path = reply.body?.path;
@@ -487,12 +513,12 @@ export class WorkspaceLinks {
   /** A bounded preview transfer; the runner must enforce the document-directory boundary. */
   async previewFile(id:string, taskId:string, href:string, base:string|undefined, receive:(r:Response)=>Promise<string>, approvedPath?:string, signal?:AbortSignal) {
     const link=this.link(id);
-    const identity=await this.request(link,'/v1/identity',{signal});
+    const identity=await this.reading('identity',link,'/v1/identity',{signal});
     if(!('status' in identity)||identity.status!==200||identity.body.capabilities?.file_preview!==1)
       throw new HttpError(409,'문서 미리보기를 사용하려면 해당 러너를 업데이트해야 합니다');
     if(approvedPath!==undefined&&identity.body.capabilities?.file_permission!==1)
       throw new HttpError(409,'파일별 문서 허용을 사용하려면 해당 러너를 업데이트해야 합니다');
-    const reply=await this.request(link,'/v1/file?'+new URLSearchParams({task_id:taskId,href,...(base?{base}:{}),...(approvedPath!==undefined?{approved_path:approvedPath}:{})}),{signal},true);
+    const reply=await this.reading('file',link,'/v1/file?'+new URLSearchParams({task_id:taskId,href,...(base?{base}:{}),...(approvedPath!==undefined?{approved_path:approvedPath}:{})}),{signal},true);
     if(!('response' in reply))throw new HttpError(502,'파일 응답을 받지 못했습니다');
     const response=idleLimited(reply.response,this.fileIdleMs);
     try {
@@ -556,6 +582,7 @@ export class WorkspaceLinks {
     this.invalidateRemovals();
     this.db.prepare('DELETE FROM workspace_ssh_link WHERE link_id=?').run(id);
     this.sshSessions.delete(id);
+    this.unreachable.delete(id);
     this.usageCache.delete(id);
     this.connectorAuthority?.revokeWorkspace(link.workspace_id);
     for(const [controller,link] of this.requests)if(link===id)controller.abort();
@@ -594,9 +621,12 @@ export class WorkspaceLinks {
   async read(id:string,path:string,timeout?:number,signal?:AbortSignal) {
     const usage = /^\/runner-usage(?:\?|$)/.test(path);
     const version = this.projectNameVersions.get(id);
-    const reply=await this.request(this.link(id),`/v1/read?path=${encodeURIComponent(path)}`,{signal},false,timeout,usage);
+    const pathname = path.split('?')[0];
+    // Only known names are logged: a path may carry task IDs and search words.
+    const kind = workspaceRoute('GET', path) ?? (['/state','/open-target','/runner-usage'].includes(pathname) ? `GET ${pathname}` : '기타');
+    const reply=await this.reading(kind,this.link(id),`/v1/read?path=${encodeURIComponent(path)}`,{signal},false,timeout,usage);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
-    if (path.split('?')[0] === '/state' && reply.status === 200 && reply.body) {
+    if (pathname === '/state' && reply.status === 200 && reply.body) {
       this.stampQueueState(id, reply.body);
       if (this.projectNameVersions.get(id) === version) this.rememberProjectNames(id, reply.body.projects);
     }
@@ -661,8 +691,10 @@ export class WorkspaceLinks {
     return cache;
   }
   async trustedCall(id:string,path:string,body:unknown,headers:Record<string,string>={}) {
-    const reply=await this.request(this.link(id),path,{method:'POST',body:JSON.stringify(body),headers},false,
-      path.startsWith('/v1/channel-refresh/')?30_000:10_000);
+    const link=this.link(id),init={method:'POST',body:JSON.stringify(body),headers};
+    // The code view is the only read among these calls; the others keep their own error handling.
+    const reply=path==='/v1/code-view'?await this.reading('code-view',link,path,init,false,10_000)
+      :await this.request(link,path,init,false,path.startsWith('/v1/channel-refresh/')?30_000:10_000);
     if(!('status' in reply))throw new Error('작업공간 응답 형식이 잘못되었습니다');
     return reply;
   }
@@ -1070,7 +1102,7 @@ export class WorkspaceLinks {
     if(req.method==='GET'&&path==='/stream') {
       let release:(()=>void)|undefined;
       res.on('close',()=>release?.());
-      const r=await this.request(link,'/v1/stream',{},true);
+      const r=await this.reading('stream',link,'/v1/stream',{},true);
       if(!('response' in r))throw new Error('invalid stream');
       release=r.release;
       if(res.destroyed){release();return;}
