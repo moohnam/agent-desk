@@ -302,6 +302,13 @@ test('서버 폴더로 시작할 때 좁게 공개하는 방법과, 뷰어라서
   assert.deepEqual(d.errors,[]);
 });
 
+const editRule=async(page,taskId)=>{
+  await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),taskId);
+  await press(page,'.permission-panel','규칙 추가');await page.waitForSelector('.permission-editor');
+  await page.type('.permission-editor label input','git status');
+};
+const still=ms=>new Promise(done=>setTimeout(done,ms));
+
 test('저장 중에는 이동을 취소할 수 없고, 편집하던 스레드가 삭제돼도 공유 프로젝트를 열 수 있다',{timeout:90_000},async t=>{
   const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
   const server=d.collaboration.list()[0].id,edit=async taskId=>{
@@ -329,6 +336,80 @@ test('저장 중에는 이동을 취소할 수 없고, 편집하던 스레드가
   assert.deepEqual(d.errors.filter(e=>!/400/.test(e)),[]);
 });
 
+test('응답이 없는 저장은 저장 중이라고 알리다가 결과를 확인하게 하고, 늦게 적용된 규칙도 보인다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
+  const server=d.collaboration.list()[0].id;
+  await d.text(page,'공유 답변');
+  // The save's time limit passes when the test says so.
+  await page.evaluate(()=>{const set=window.setTimeout;window.setTimeout=(f,ms,...rest)=>{
+    if(ms<30_000||ms>60_000)return set(f,ms,...rest);
+    window.limits?.push({ms,f});return 0;
+  };});
+  const saves=[];
+  await page.setRequestInterception(true);
+  page.on('request',r=>{
+    if(r.method()!=='PUT'||!r.url().includes('permission-rules')||saves.length>1)return void r.continue();
+    saves.push({path:new URL(r.url()).pathname,id:r.headers()['x-desk-operation-id'],body:JSON.parse(r.postData())});
+  });
+  const apply=async({path,id,body})=>assert.equal((await d.http(path,{method:'PUT',headers:{'x-desk-operation-id':id},body})).status,200);
+  const save=async()=>{
+    const {length}=saves;await page.evaluate(()=>{window.limits=[];});
+    await openShared(page,server,d.project);await press(page,dialog,'저장하고 이동');
+    await until(()=>saves.length>length);
+    // Longer than the hub waits for another hub.
+    assert.ok(await page.evaluate(()=>window.limits.some(x=>x.ms>40_000)));
+    await shows(page,dialog,'저장 중…');
+    await page.keyboard.press('Escape');assert.ok(await page.$(dialog));
+    await page.evaluate(()=>window.limits.forEach(x=>x.f()));await press(page,dialog,'계속 편집');
+    await shows(page,'.permission-panel','요청이 처리됐을 수 있으니');await shows(page,'.permission-panel','접수 결과 확인');
+  };
+  await editRule(page,d.task.id);await save();
+  // It was saved after all. What is shown then is what the hub has.
+  await apply(saves[0]);
+  await openShared(page,server,d.project);await press(page,dialog,'버리고 이동');
+  await page.waitForSelector('.thread .shared-reply');
+  await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),d.task.id);
+  await shows(page,'.permission-panel .permission-list','git status');
+  await press(page,'.permission-panel','수정');await page.type('.permission-editor label input',' -s');await save();
+  // Applied once the panel is closed: the hub tells of it.
+  await press(page,'.permission-panel','Whitelist 닫기');await press(page,dialog,'버리고 이동');await page.waitForSelector('.permission-panel',{hidden:true});
+  await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),d.task.id);
+  await shows(page,'.permission-panel .permission-list','git status');
+  await apply(saves[1]);await shows(page,'.permission-panel .permission-list','git status -s');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('권한 규칙을 고치던 스레드가 삭제되거나 삭제를 기다리면 화면이 막히지 않고, 묻던 이동은 취소된다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
+  const server=d.collaboration.list()[0].id,project=d.hub.createProject('다른 로컬',d.dir),make=n=>d.hub.createTask(project.id,'작업'+n,'할 일 '+n,'default','claude').id;
+  const [asked,waiting,kept]=[make(1),make(2),make(3)];
+  let removals=[];
+  await page.setRequestInterception(true);
+  page.on('request',r=>new URL(r.url()).pathname==='/api/removals'?void r.respond({contentType:'application/json',body:JSON.stringify(removals)}):void r.continue());
+  await d.text(page,'공유 답변');await d.text(page,'할 일 3');
+  const closed=async()=>{await page.waitForSelector('.permission-panel',{hidden:true});await page.waitForSelector('.thread',{hidden:true});};
+  // Asked whether to leave, the thread goes: nothing opens by itself later.
+  await editRule(page,asked);await openShared(page,server,d.project);await page.waitForSelector(dialog);
+  d.hub.deleteTask(asked);await closed();assert.equal(await page.$(dialog),null);
+  await page.keyboard.press('F2');await page.waitForSelector('section[data-col^="v:p:"]');await still(700);
+  assert.equal(await page.$('.thread'),null);
+  await page.keyboard.press('F1');await page.waitForSelector('section[data-col="all"]');
+  // Its runner is away, so the deletion waits.
+  await editRule(page,waiting);removals=[{id:'removal-1',status:null,taskId:waiting}];await closed();
+  // The panel of another thread opens from its menu.
+  await page.evaluate(()=>[...document.querySelectorAll('article[data-post]')].find(e=>e.innerText.includes('할 일 3')).click());
+  await page.keyboard.press('Enter');await page.waitForSelector(`.thread[data-task="${kept}"]`);
+  await page.click('.thread button[aria-label="컬럼 메뉴"]');await page.waitForSelector(menu);
+  await page.click('.menu button[aria-label="Whitelist"]');
+  await page.waitForSelector('.permission-panel');
+  // The runner refused it: the thread is back and can be worked with.
+  removals=[{id:'removal-1',status:409,taskId:waiting,error:'거절'}];await d.text(page,'할 일 2');
+  await editRule(page,waiting);await page.waitForSelector('.permission-editor');
+  await openShared(page,server,d.project);await press(page,dialog,'버리고 이동');
+  await page.waitForSelector('.thread .shared-reply');await page.waitForSelector('.permission-panel',{hidden:true});
+  assert.deepEqual(d.errors,[]);
+});
+
 test('연결을 기다리는 프로젝트 추가는 다른 일을 시작하면 나중에 열리지 않는다',{timeout:60_000},async t=>{
   const d=await desk(t,undefined,{admin:true}),page=await d.open(columns([all]));hello(d);
   let connected=false;
@@ -344,10 +425,21 @@ test('연결을 기다리는 프로젝트 추가는 다른 일을 시작하면 �
   // Waiting, it opens by itself.
   connected=true;await links();await page.waitForSelector(form);await press(page,form,'취소');
   connected=false;await links();await shows(page,'aside.compose details','연결 대기 중');
-  await press(page,'.compose .preview','프로젝트 추가');
-  await page.click(input);await page.keyboard.type(' 더');
-  connected=true;await links();await shows(page,'aside.compose details','＋ 프로젝트 추가');
-  assert.equal(await page.$(form),null);
+  const after=async(act,opens)=>{
+    connected=false;await links();await shows(page,'aside.compose details','연결 대기 중');
+    await press(page,'.compose .preview','프로젝트 추가');await act();
+    connected=true;await links();
+    if(opens){await page.waitForSelector(form);return press(page,form,'취소');}
+    await shows(page,'aside.compose details','＋ 프로젝트 추가');
+    assert.equal(await page.$(form),null);
+  };
+  await after(()=>page.click(input),false);
+  await after(async()=>{await page.focus(input);await page.keyboard.press('ArrowLeft');},false);
+  // Text can come without a key.
+  await after(async()=>{await page.focus(input);await page.keyboard.sendCharacter('더');},false);
   assert.equal(await page.evaluate(at=>document.activeElement===document.querySelector(at),input),true);
+  // On the way to another app or field, nothing else was started yet.
+  await after(async()=>{await page.focus('aside.compose summary');for(const key of ['Shift','Control','Alt','Meta','Tab'])await page.keyboard.press(key);},true);
+  await after(async()=>{await page.focus('aside.compose summary');await page.keyboard.press('Tab');await page.focus(input);await page.keyboard.type('a');},false);
   assert.deepEqual(d.errors,[]);
 });

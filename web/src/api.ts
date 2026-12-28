@@ -91,6 +91,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   };
   const account = /^\/(?:account-profiles(?:\/|$)|tasks\/[^/]+\/account-profiles$)/.test(route);
   const bounded = account || /^\/(?:skills|runners|channels)(?:\/|$)/.test(route) || route === '/settings';
+  // Longer than the hub itself waits for another one, first for its receipt and then for the save.
+  const limit = method === 'PUT' && route.endsWith('/permission-rules') ? 45_000 : undefined;
   const read = async (requestSignal?: AbortSignal) => {
     const res = await fetch(`${sourceBase(source)}${path}`, {...init, signal: requestSignal});
     const data = await res.json().catch(error => { if (requestSignal?.aborted) throw requestSignal.reason; return {}; });
@@ -101,7 +103,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
       throw new Error(contextFork ? '포크 결과를 확인하지 못했습니다. 같은 요청으로 다시 확인해 주세요' : '코드 전송 결과를 확인하지 못했습니다. 다시 시도해 주세요');
     return { res, data };
   };
-  const send = () => bounded ? requestWithTimeout(read, signal, method) : read(signal);
+  const send = () => bounded || limit ? requestWithTimeout(read, signal, method, limit) : read(signal);
   let retried = false;
   const { res, data } = await send().catch(e=>{if(requestId&&!account&&!signal?.aborted&&!(e instanceof RequestTimeout)){retried=true;return send();}throw e;});
   if (!res.ok) {

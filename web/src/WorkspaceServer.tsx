@@ -119,12 +119,14 @@ export function SharedProjects({active,drawer=false}:{active:boolean;drawer?:boo
     // This list may not know yet that the server is connected.
     linksChanged();
   }):undefined,[drawer]);
-  // While it waits for the server, doing anything else calls it off: a form that comes late takes the focus.
+  // While it waits for the server, doing anything else calls it off: a form that comes late takes the focus. Moving the focus or going to another app is not that yet.
   useEffect(()=>{
     if(!adding)return;
-    const off=()=>add(undefined);
-    window.addEventListener('pointerdown',off,true);window.addEventListener('keydown',off,true);
-    return ()=>{window.removeEventListener('pointerdown',off,true);window.removeEventListener('keydown',off,true);};
+    const off=(e:Event)=>{if(!(e instanceof KeyboardEvent)||!['Shift','Control','Alt','Meta','Tab'].includes(e.key))add(undefined);};
+    // Dictated text comes without a key.
+    const events=['pointerdown','keydown','input'];
+    for(const event of events)window.addEventListener(event,off,true);
+    return ()=>{for(const event of events)window.removeEventListener(event,off,true);};
   },[adding]);
   // Without a server there is nothing to show; not knowing yet is something else.
   if(!links.length)return drawer||known.state==='failed'?<LinksState {...known} quiet/>:null;
