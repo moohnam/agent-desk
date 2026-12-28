@@ -2,12 +2,13 @@ import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
-import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {piRun} from '../../hub/src/collaboration/pi.ts';
 import {LocalProblem,personalModel} from '../../hub/src/collaboration/runner.ts';
+import {REMOVALS,removeLike} from './locked-folder.ts';
 
 /** A local model server with a Pi registration of its own, and a Pi that prints `answers`. */
 async function fixture(t:TestContext,provider:'omlx'|'lmstudio'){
@@ -52,16 +53,19 @@ async function fixture(t:TestContext,provider:'omlx'|'lmstudio'){
   return {dir,answers,ask,entry,state,asked};
 }
 
-test('Pi의 임시 폴더를 지우지 못해도 정상 답을 돌려준다',async t=>{
+for(const how of REMOVALS)test(`Pi의 임시 폴더를 지우지 못해도 정상 답을 돌려주고, 로그인 값은 남기지 않는다 (${how})`,async t=>{
   const {answers,ask,dir}=await fixture(t,'omlx'),script=join(dir,'pi');
   answers(['stop','답변']);
+  removeLike(t,how);
   // Leaves something in its home that cannot be removed.
-  writeFileSync(script,readFileSync(script,'utf8')+`echo "$HOME" > '${join(dir,'left')}'\nmkdir "$HOME/a"\ntouch "$HOME/a/file"\nchmod 500 "$HOME/a"\n`);
+  writeFileSync(script,readFileSync(script,'utf8')+`echo "$HOME" > '${join(dir,'left')}'\nfor n in a z; do mkdir "$HOME/$n"; touch "$HOME/$n/file"; chmod 500 "$HOME/$n"; done\n`);
   try{assert.equal(await ask(),'답변');}
   finally{
     const home=readFileSync(join(dir,'left'),'utf8').trim();
-    assert.ok(existsSync(join(home,'a','file')),'지우지 못한 상황이다');
-    chmodSync(join(home,'a'),0o700);rmSync(home,{recursive:true});
+    const left=readdirSync(home,{recursive:true}).map(String).sort();
+    for(const name of ['a','z'])chmodSync(join(home,name),0o700);
+    rmSync(home,{recursive:true});
+    assert.deepEqual(left,['a','a/file','z','z/file'],'지우지 못하는 것만 남는다');
   }
 });
 

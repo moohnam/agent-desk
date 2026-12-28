@@ -7,6 +7,7 @@ import {isDeepStrictEqual,promisify} from 'node:util';
 import type {DatabaseSync} from 'node:sqlite';
 import {atomic} from './queue.ts';
 import {HttpError} from '../errors.ts';
+import {removeFolder} from '../remove-folder.ts';
 import {maintenanceActive} from '../runtime-control.ts';
 import type {InheritedRequest,CollaborationEngine,ModelChoice,SharedTurn,RecordEntry} from '../../../shared/collaboration.ts';
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
@@ -174,7 +175,7 @@ export function checkLogin(before:string|undefined,now:string|undefined){
 const homes=new Set<string>();
 /** An answer or the next request never depends on this. What is left goes once it is old. */
 const remove=(home:string)=>{
-  try{rmSync(home,{recursive:true,force:true,maxRetries:2,retryDelay:50});}catch{/* in use, or not ours to remove */}
+  removeFolder(home);
   homes.delete(home);
 };
 process.once('exit',()=>homes.forEach(remove));
