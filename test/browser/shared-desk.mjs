@@ -21,7 +21,11 @@ export async function desk(t,seed,options){
   await seed?.(f);
   const browser=await puppeteer.launch({headless:true,pipe:true,args:['--host-resolver-rules=MAP *.local 127.0.0.1'],executablePath:process.env.CHROME_BIN??
     (process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome')});
-  t.after(()=>browser.close());
+  t.after(async()=>{
+    const {stdio}=browser.process();
+    // Chrome starts GoogleUpdater, which outlives it holding its output pipes; our ends would keep this process waiting for it.
+    try{await browser.close();}finally{for(const stream of stdio)stream?.destroy();}
+  });
   const id=x=>`w:${f.id}:${x}`,errors=[];
   const open=async(storage={})=>{
     const page=await browser.newPage();
