@@ -1,11 +1,21 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
+import {createServer,type Server} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {randomUUID} from 'node:crypto';
 import {chmodSync,existsSync,lutimesSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
+import {Access} from '../../hub/src/access.ts';
+import {CollaborationLinks} from '../../hub/src/collaboration/links.ts';
+import {Store} from '../../hub/src/db.ts';
+import {createHttpServer} from '../../hub/src/http.ts';
+import {Hub} from '../../hub/src/hub.ts';
+import {SkillStore} from '../../hub/src/skills.ts';
+import {WorkspaceLinks} from '../../hub/src/workspace-links.ts';
 import {RunnerModels,type ModelService} from '../../hub/src/collaboration/execution.ts';
 import {LocalProblem,personalModel,PersonalRunner,type Execution} from '../../hub/src/collaboration/runner.ts';
 import {runnerModelCatalogs} from '../../hub/src/runner/model-catalog.ts';
@@ -306,4 +316,45 @@ test('러너가 설치되지 않은 엔진을 알리는 방식을 허브가 알�
     await expects({engines:['codex']}),await expects({supported:true,engines:['claude']}),await expects({supported:false,engines:[]})],[false,true,true,false,false]);
   // Until a runner is connected, nobody has looked.
   assert.deepEqual([await expects({engines:[]}),await expects({engines:[],catalogs:{codex}})],[true,false]);
+});
+
+test('목록 응답이 도중에 멈추면 10초에 끊고, 느리지만 끝나는 목록과 오래 걸리는 모델 실행은 끊지 않는다',{timeout:60_000},async t=>{
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'desk-info-'))),workspace=randomUUID();
+  const many={claude:{...catalogs.claude!,models:Array.from({length:5000},(_,i)=>({...catalogs.claude!.models[0],id:'model-'+i,label:'가'.repeat(100),aliases:[]}))}};
+  const info=JSON.stringify({supported:true,engines:['claude'],defaults:{},catalogs:many} satisfies SharedModelInfo);
+  let stalled=true,cut=0;
+  // The local workspace, as far as the gateway sees it.
+  const local=createServer(async(req,res)=>{
+    let text='';for await(const chunk of req)text+=chunk;
+    const {action}=text?JSON.parse(text):{},part=(body:string)=>{res.writeHead(200,{'content-type':'application/json'}).write(body);};
+    if(req.url==='/v1/identity')return void res.end(JSON.stringify({version:1,workspace_id:workspace}));
+    if(req.url!=='/v1/shared-model')return void res.writeHead(404).end('{}');
+    if(action==='plan')return void res.end(JSON.stringify({account:null}));
+    if(action==='run'){part(' ');await delay(12_000);return void res.end(JSON.stringify({native:'n',output:'답'}));}
+    const half=info.length>>1;
+    part(info.slice(0,half));
+    if(stalled)return void res.on('close',()=>{cut++;});
+    await delay(6000);res.end(info.slice(half));
+  });
+  await new Promise<void>(done=>local.listen(0,'127.0.0.1',done));
+  const store=new Store(join(dir,'gateway.db')),skills=new SkillStore(join(dir,'skills')),workspaces=new WorkspaceLinks(store,skills);
+  const hub=new Hub(store,{skills,runner:()=>({connected:false,id:null,engines:new Set<string>(),has:()=>false,handle:()=>{}})});
+  const localAuthorityId=await workspaces.configureLocal(`http://127.0.0.1:${(local.address() as AddressInfo).port}/`,'x'.repeat(43));
+  const collaboration=new CollaborationLinks(store.database,join(dir,'collaboration'),skills);
+  const began=Date.now(),server:Server=createHttpServer(hub,new Access(join(dir,'token'),4317),join(dir,'uploads'),{workspaces,localAuthorityId,collaboration});
+  t.after(async()=>{
+    await new Promise<void>(done=>server.listen(0,'127.0.0.1',()=>{server.close(()=>done());server.closeAllConnections();}));
+    local.closeAllConnections();await new Promise(done=>local.close(done));
+    hub.dispose();store.database.close();rmSync(dir,{recursive:true,force:true});
+  });
+  const models=collaboration.models!;
+  const run=models.prepare(dir,async()=>{throw Error('직접 실행');},'claude',{}).then(how=>how.run('claude',undefined,'x',never,how.choice));
+  assert.equal((await models.read()).away,true);
+  const took=Date.now()-began;
+  assert.ok(took>9000&&took<20_000,`${took}ms`);
+  stalled=false;
+  const lists=await models.read();
+  assert.deepEqual([lists.away,lists.catalogs.claude?.models.length],[false,5000]);
+  assert.deepEqual(await run,{native:'n',output:'답'});
+  assert.equal(cut,1,'멈춘 연결을 남기지 않는다');
 });
