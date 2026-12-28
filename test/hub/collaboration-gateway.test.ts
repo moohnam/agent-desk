@@ -558,6 +558,17 @@ test('창 여러 개가 같은 변경을 받고, 마지막 창을 닫으면 더 
   assert.equal((await f.http(f.base+'/state')).status,200);
 });
 
+test('허브가 연결을 끊은 뒤에는 열려 있던 화면의 스트림이 DB를 읽지 않는다',{timeout:60_000},async t=>{
+  const f=await fixture(t),page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===''&&p.connected));
+  // The stream's next look, once a second, is due in the same turn of the event loop that stops the hub.
+  const due=delay(1),end=performance.now()+1100;
+  while(performance.now()<end);
+  await due;
+  await f.restart();
+  await delay(50);
+});
+
 test('화면 순번은 연결마다 하나이고 다시 연결해도 바뀌지 않는다',{timeout:60_000},async t=>{
   const f=await fixture(t);
   assert.equal(f.store.database.prepare('SELECT count(*) AS n FROM workspace_view_index').get()!.n,0,'요청하기 전에는 기록하지 않는다');
