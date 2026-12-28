@@ -1,5 +1,5 @@
 import {execFile,spawn} from 'node:child_process';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkSync,renameSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
@@ -14,6 +14,7 @@ import {choiceProblem,defaultModel,engineBin,engineName} from './engines.ts';
 import {piRun} from './pi.ts';
 import {profileEnvironment} from '../runner/account-profiles.ts';
 import {claudeQuotaReset} from '../runner/claude-quota.ts';
+import {runnerToken} from '../runner/wire.ts';
 
 /** An approval cannot be answered while its server is unreachable, so it stops holding updates after this long. */
 const OFFLINE_MS=120_000;
@@ -148,10 +149,17 @@ async function codexHome(cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal,mod
   return {env:isolated,login,args:['-c','model_catalog_json='+JSON.stringify(file)]};
 }
 
+/** A secret of this computer that the gateway and the runner both have. Without it, no login is the same as another process's. */
+let secret:string|undefined;
+const loginSecret=()=>{
+  if(!secret)try{secret=runnerToken();}catch{secret=randomBytes(32).toString('hex');}
+  return secret;
+};
 /** Tells apart who a Claude folder is signed in as, without its credentials. Undefined when that is not known. */
 export function claudeLogin(env:NodeJS.ProcessEnv=process.env){
-  // These come before a signed-in account, and stay the same as long as this process lives.
-  if(env.ANTHROPIC_API_KEY||env.CLAUDE_CODE_OAUTH_TOKEN)return 'environment';
+  // These come before a signed-in account. What is kept says only whether they are the same as before.
+  const given=[env.ANTHROPIC_API_KEY,env.CLAUDE_CODE_OAUTH_TOKEN];
+  if(given.some(Boolean))return createHmac('sha256',loginSecret()).update('claude-login'+JSON.stringify(given)).digest('hex').slice(0,16);
   try{
     const {accountUuid,organizationUuid}=JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR||env.HOME||homedir(),'.claude.json'),'utf8')).oauthAccount;
     if(typeof accountUuid==='string'&&accountUuid)
@@ -161,6 +169,15 @@ export function claudeLogin(env:NodeJS.ProcessEnv=process.env){
 export function checkLogin(before:string|undefined,now:string|undefined){
   if(before!==now)throw new LocalProblem('요청을 처리하는 동안 Claude에 로그인한 계정이 바뀌어 중단했습니다. 이전 계정의 대화를 새 계정으로 보내지 않았습니다. 이미 반영된 변경을 확인한 뒤 다시 보내세요.');
 }
+
+/** The folders of runs that go on, for a process that ends before they do. */
+const homes=new Set<string>();
+/** An answer or the next request never depends on this. What is left goes once it is old. */
+const remove=(home:string)=>{
+  try{rmSync(home,{recursive:true,force:true,maxRetries:2,retryDelay:50});}catch{/* in use, or not ours to remove */}
+  homes.delete(home);
+};
+process.once('exit',()=>homes.forEach(remove));
 
 /**
  * A Claude home that shares only the login with the personal one, so sessions and settings stay apart.
@@ -174,16 +191,17 @@ function claudeHome(cwd:string,env:NodeJS.ProcessEnv,account?:string){
   const empty={billingType:null,accountCreatedAt:null,subscriptionCreatedAt:null,ccOnboardingFlags:{}};
   const read=(path:string)=>{try{return JSON.parse(readFileSync(path,'utf8'));}catch{/* missing or broken */}};
   try{
+    homes.add(home);
     for(const dir of [home,join(shared,'projects')])mkdirSync(dir,{recursive:true,mode:0o700});
     // A killed process leaves its folder. Removing it leaves the sessions, which are only linked.
     for(const name of readdirSync(runs)){
       const old=join(runs,name);
-      if((statSync(old,{throwIfNoEntry:false})?.mtimeMs??Infinity)<Date.now()-LEFT_MS)rmSync(old,{recursive:true,force:true});
+      if((statSync(old,{throwIfNoEntry:false})?.mtimeMs??Infinity)<Date.now()-LEFT_MS)remove(old);
     }
     symlinkSync(join(shared,'projects'),join(home,'projects'));
     writeFileSync(file,JSON.stringify({...read(kept),oauthAccount:{...empty,profileFetchedAt:Date.now()}}),{mode:0o600});
   }catch{
-    rmSync(home,{recursive:true,force:true});
+    remove(home);
     throw new LocalProblem(`공유 요청용 Claude 전용 폴더를 준비하지 못했습니다. 폴더의 권한과 저장 공간을 확인하세요: ${shared}`);
   }
   return {
@@ -200,7 +218,7 @@ function claudeHome(cwd:string,env:NodeJS.ProcessEnv,account?:string){
       // What Claude keeps for itself goes on to the next run. Losing it only costs that run some time.
       try{renameSync(file,kept);}catch{/* the next run starts without it */}
     },
-    cleanup:()=>rmSync(home,{recursive:true,force:true}),
+    cleanup:()=>remove(home),
   };
 }
 
@@ -247,7 +265,7 @@ export function personalModel(cwd:string,catalogs:()=>ModelCatalogs=()=>({}),acc
       if(login&&!existsSync(login))
         throw new LocalProblem('Codex 로그인 파일이 없습니다. 키체인에 저장한 로그인은 공유 요청에 쓸 수 없으니 파일에 저장하는 방식으로 로그인하세요.');
       throw e;
-    }finally{cleanup();}
+    }finally{try{cleanup();}catch{/* what is left behind does not change the answer */}}
   };
 }
 
@@ -513,7 +531,8 @@ export class PersonalRunner {
       // answered: the model itself has no tools. So its requests are free to be reported as failed below.
       for(const r of this.db.prepare('SELECT seq,pid,owner,at FROM local_runs LEFT JOIN attempts USING(seq) WHERE owner IS NOT ?').all(OWNER))
         if(await ended(Number(r.pid),r.at===null?undefined:Number(r.at)))atomic(this.db,()=>{
-          if(this.db.prepare('DELETE FROM local_runs WHERE seq=? AND pid=?').run(r.seq,r.pid).changes)
+          // Another process may have taken the request while this one looked.
+          if(this.db.prepare('DELETE FROM local_runs WHERE seq=? AND pid=? AND (SELECT owner FROM attempts WHERE seq=local_runs.seq) IS ?').run(r.seq,r.pid,r.owner).changes)
             this.db.prepare('UPDATE attempts SET settled=1 WHERE seq=?').run(r.seq);
         });
       // Only retire attempts already known when the snapshot was requested.

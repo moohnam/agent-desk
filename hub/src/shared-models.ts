@@ -20,6 +20,8 @@ const PING_MS=15_000;
 export class SharedModels {
   /** What the connected runner says it can do. */
   supported=false;
+  /** Which engines it reads model lists of, whether or not they are installed. */
+  engines:string[]=[];
   private runner:Pick<RunnerPort,'connected'|'handle'>;
   private settings:()=>Settings;
   private catalogs:()=>ModelCatalogs;
@@ -38,7 +40,7 @@ export class SharedModels {
     return {...(id&&{model:id}),...(effort&&{effort})};
   }
   info():SharedModelInfo{
-    return {...(this.runner.connected&&{supported:this.supported}),catalogs:this.catalogs(),
+    return {...(this.runner.connected&&{supported:this.supported}),engines:this.engines,catalogs:this.catalogs(),
       defaults:Object.fromEntries(ENGINES.map(engine=>[engine,this.standard(engine)]))};
   }
   async call(request:SharedModelCall,signal:AbortSignal):Promise<SharedModelReply>{

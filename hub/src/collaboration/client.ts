@@ -57,7 +57,7 @@ export async function requestMembership(transport:Transport,workspace:string,key
 }
 
 /** How the desk's own runner takes part, where there is one. */
-export interface RunnerPart { prepare:Prepare; fresh():Promise<void>; notice(engine:string):string|undefined }
+export interface RunnerPart { prepare:Prepare; fresh():Promise<void>; expects(engine:string):boolean; notice(engine:string):string|undefined }
 
 export function personalClient(db:DatabaseSync,key:string,workspace:string,transport:Transport,model:RunModel,catalogs:()=>ModelCatalogs=()=>({}),part?:RunnerPart){
   db.exec('CREATE TABLE IF NOT EXISTS identity(workspace TEXT,fingerprint TEXT,device TEXT)');
@@ -92,8 +92,8 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
   const check=async({key,engine,text,model,effort}:Pick<TurnInput,'engine'|'text'|'model'|'effort'>&{key?:string})=>{
     await part?.fresh();
     const saved=key?runner.localChoice(key):undefined,lists=catalogs();
-    // An engine that is not on this computer never gets a list, so nothing waits for it.
-    const unread=(name:CollaborationEngine)=>!lists[name]?.updatedAt&&installed(name);
+    // An engine that is not on this computer never gets a list, so nothing waits for it. The runner may find one that this process does not.
+    const unread=(name:CollaborationEngine)=>!lists[name]?.updatedAt&&(installed(name)||part?.expects(name)===true);
     // Without a list, a short name or a model's tag cannot be read as it was the first time, so this may be the same request.
     if(saved&&(saved.model!==model||saved.effort!==effort)&&(unreadTag(text)?unread('claude')||unread('codex')
       :model!==undefined&&saved.effort===effort&&isSharedEngine(engine)&&unread(engine)))

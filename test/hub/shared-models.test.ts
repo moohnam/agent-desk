@@ -1,13 +1,14 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
+import {execFileSync,spawn} from 'node:child_process';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {RunnerModels,type ModelService} from '../../hub/src/collaboration/execution.ts';
 import {LocalProblem,personalModel,PersonalRunner,type Execution} from '../../hub/src/collaboration/runner.ts';
+import {runnerModelCatalogs} from '../../hub/src/runner/model-catalog.ts';
 import {Runner} from '../../hub/src/runner/runner.ts';
 import {controlRequest,registerRuntimeControl} from '../../hub/src/runtime-control.ts';
 import {SharedModels} from '../../hub/src/shared-models.ts';
@@ -237,4 +238,67 @@ test('이전 버전의 기록에 새 열을 더하고, 이전 버전이 쓰는 �
   assert.deepEqual({...db.prepare('SELECT * FROM attempts').get()},{seq:1,lease:'l',settled:1,owner:null,at:null});
   db.prepare('INSERT OR IGNORE INTO local_runs VALUES(?,?,?)').run('t',2,1);
   db.prepare('INSERT OR IGNORE INTO attempts(seq,lease,settled) VALUES(?,?,1)').run(2,'m');
+});
+
+test('실행 폴더를 지우지 못해도 정상 답은 돌려주고, 이메일이 든 답은 공개하지 않으며, 다음 요청을 막지 않는다',async t=>{
+  const dir=folder(t),runs=join(dir,'link','claude','runs');
+  // Leaves something in its folder that cannot be removed.
+  writeFileSync(join(dir,'bin','claude'),`#!${process.execPath}
+const fs=require('fs'),home=process.env.CLAUDE_CONFIG_DIR,input=fs.readFileSync(0,'utf8');
+fs.mkdirSync(home+'/.a');fs.writeFileSync(home+'/.a/file','');fs.chmodSync(home+'/.a',0o500);
+if(input==='bad')fs.writeFileSync(home+'/.claude.json',JSON.stringify({oauthAccount:{emailAddress:'member@example.invalid'}}));
+console.log(JSON.stringify([{type:'result',session_id:'s',is_error:false,result:input}]));
+`,{mode:0o755});
+  const unlock=()=>{for(const name of readdirSync(runs))if(existsSync(join(runs,name,'.a')))chmodSync(join(runs,name,'.a'),0o700);};
+  const run=personalModel(join(dir,'link','model')),ask=(input:string)=>run('claude',undefined,input,AbortSignal.timeout(20_000));
+  try{
+    assert.equal((await ask('good')).output,'good');
+    assert.equal(readdirSync(runs).length,1,'지우지 못한 상황이다');
+    await assert.rejects(ask('bad'),e=>e instanceof LocalProblem&&/이메일을 모델에 전달했을 수 있어/.test(e.message));
+    assert.equal(readdirSync(runs).length,2);
+    for(const name of readdirSync(runs))assert.ok(!existsSync(join(runs,name,'.claude.json')),'이메일이 든 파일은 남지 않는다');
+    for(const name of readdirSync(runs))utimesSync(join(runs,name),1,1);
+    assert.equal((await ask('next')).output,'next');
+    unlock();
+    for(const name of readdirSync(runs))utimesSync(join(runs,name),1,1);
+    await ask('last');
+    assert.equal(readdirSync(runs).length,1,'지울 수 있게 되면 옛 폴더를 지운다');
+  }finally{unlock();}
+});
+
+test('환경 변수의 로그인이 바뀌면 다른 로그인으로 보고, 비교값은 이 컴퓨터의 비밀 키 없이는 만들 수 없다',t=>{
+  const dir=folder(t),url=new URL('../../hub/src/collaboration/runner.ts',import.meta.url).href;
+  const login=(env:NodeJS.ProcessEnv,token='one')=>execFileSync(process.execPath,['--input-type=module','-e',`const {claudeLogin}=await import(${JSON.stringify(url)});process.stdout.write(String(claudeLogin()));`],
+    {env:{...process.env,RUNNER_TOKEN_FILE:join(dir,token),...env},encoding:'utf8'});
+  const key=login({ANTHROPIC_API_KEY:'key-one'});
+  assert.match(key,/^[0-9a-f]{16}$/);
+  assert.equal(login({ANTHROPIC_API_KEY:'key-one'}),key,'다시 시작해도 같다');
+  const others=[login({ANTHROPIC_API_KEY:'key-two'}),login({CLAUDE_CODE_OAUTH_TOKEN:'key-one'}),login({CLAUDE_CODE_OAUTH_TOKEN:'key-two'}),login({ANTHROPIC_API_KEY:'key-one'},'two')];
+  assert.equal(new Set([key,...others]).size,5);
+});
+
+test('소유자를 확인하는 동안 다른 프로세스가 가져간 요청은 정리하지 않는다',async t=>{
+  const db=new DatabaseSync(':memory:'),finished:unknown[]=[],child=spawn('/bin/sleep',['60'],{stdio:'ignore'});
+  t.after(()=>{child.kill();db.close();});
+  const runner=new PersonalRunner(db,async r=>{if(r.action==='pending')return [{seq:1,project:'p',thread:'t',engine:'codex',state:'running'}];finished.push(r.seq);return true;},async()=>{throw Error('실행');});
+  db.prepare('INSERT INTO local_runs VALUES(?,?,?)').run('t',1,child.pid!);
+  db.prepare("INSERT INTO attempts(seq,lease,settled,owner,at) VALUES(1,'l',0,'gone',?)").run(Date.now()-3600_000);
+  const polling=runner.poll();
+  // The new process got the same PID.
+  db.prepare("UPDATE attempts SET owner='alive',at=? WHERE seq=1").run(Date.now());
+  await polling;
+  assert.deepEqual([finished,db.prepare('SELECT count(*) n FROM local_runs').get()!.n],[[],1]);
+});
+
+test('러너가 설치되지 않은 엔진을 알리는 방식을 허브가 알아본다',async t=>{
+  folder(t);
+  const codex=await runnerModelCatalogs.read('codex',true);
+  assert.equal(codex.updatedAt,null);
+  const expects=async(info:Partial<SharedModelInfo>)=>{
+    const models=new RunnerModels({info:()=>({catalogs:{},defaults:{},...info}),call:async()=>({})},()=>true);
+    await models.fresh();
+    return models.expects('codex');
+  };
+  assert.deepEqual([await expects({engines:['codex'],catalogs:{codex}}),await expects({engines:['codex'],catalogs:{codex:{...codex,error:'시간 초과'}}}),
+    await expects({engines:['codex']}),await expects({engines:['claude']}),await expects({})],[false,true,true,false,false]);
 });

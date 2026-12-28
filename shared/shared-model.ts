@@ -43,6 +43,8 @@ export interface SharedModelReply extends SharedModelReport,ModelChoice {
 export interface SharedModelInfo {
   /** Absent while no runner is connected. */
   supported?:boolean;
+  /** Which engines the runner reads the lists of. */
+  engines?:string[];
   catalogs:ModelCatalogs;
   /** What the desk's settings use for a request that names no model. */
   defaults:Partial<Record<CollaborationEngine,ModelChoice>>;

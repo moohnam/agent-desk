@@ -407,8 +407,18 @@ test('다시 보낸 요청의 태그는 설치된 엔진의 목록만 기다려 
   hello('claude');
   assert.equal((await post(gpt,'operation-1')).status,503);
   assert.deepEqual((await post(nova,'operation-0')).json,first[0]);
-  // Without Codex there is no list to wait for, so another model is another request.
+  // The runner may have an engine that this process does not find. It reads every list, and says when an engine is not there.
   rmSync(join(bin,'codex'));
+  const says=(codex?:string)=>f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex'],close:true,modelCatalogs:{claude:lists.claude,
+    ...(codex&&{codex:{engine:'codex',models:[],checkedAt:read.checkedAt,updatedAt:null,error:codex}})} as unknown as ModelCatalogs}});
+  for(const error of [undefined,'로그인하세요']){
+    says(error);
+    assert.equal((await post(gpt,'operation-1')).status,503);
+  }
+  says('spawn codex ENOENT');
+  assert.equal((await post({...exact,model:'opus-2'},'operation-2')).status,409);
+  // Without Codex there is no list to wait for, so another model is another request.
+  hello('claude');
   assert.deepEqual((await post(exact,'operation-2')).json,first[2]);
   assert.equal((await post({...exact,model:'opus-2'},'operation-2')).status,409);
 });

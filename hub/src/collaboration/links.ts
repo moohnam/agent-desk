@@ -92,7 +92,7 @@ class Link {
     const folder=join(dir,'model'),direct=personalModel(folder,catalogs);
     this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},direct,catalogs,{
       prepare:async(engine,choice)=>await models()?.prepare(folder,direct,engine,choice)??{choice,run:direct},
-      fresh:async()=>models()?.fresh(),notice:engine=>models()?.notice(engine)});
+      fresh:async()=>models()?.fresh(),expects:engine=>models()?.expects(engine)===true,notice:engine=>models()?.notice(engine)});
     this.request=aliasClient(this.db,input=>this.client.ui(input));
   }
   async refresh(){

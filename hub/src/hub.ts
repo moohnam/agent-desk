@@ -1732,6 +1732,7 @@ export class Hub extends DeskCore {
       this.localModelsSupported = m.capabilities.modelCatalogs !== undefined;
       this.localAgyMcp = m.capabilities.agyMcp === true;
       this.sharedModels.supported = m.capabilities.sharedModel === true;
+      this.sharedModels.engines = this.localModelsSupported ? m.capabilities.engines : [];
       this.remotes.pathsHello('local',m.capabilities.pathCompletion===true);
       this.remotes.profilesHello('local',m.capabilities.accountProfiles===true,m.capabilities.accountAutoSwitch===true,m.capabilities.accountPriority===true);
       this.remotes.localUsageHello(m.runnerId, m.capabilities.usage === true);

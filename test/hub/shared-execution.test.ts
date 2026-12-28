@@ -376,4 +376,5 @@ test('러너는 연결이 바뀌거나 끊기거나 종료될 때 모델을 멈�
   assert.ok(!third.received.includes('shared_model'));
   await f.stop('daemon');
   await until(()=>!alive(three),'종료한 뒤 모델 중단');
+  assert.deepEqual(readdirSync(join(f.dir,'link','claude','runs')),[]);
 });
