@@ -122,12 +122,11 @@ export class Hub extends DeskCore {
     return approval.tool_name===REQUEST_TOOL && this.store.openRequests().some(r=>r.status==='approval'&&r.approval_id===approval.id);
   }
   /**
-   * Whether pending approvals hold the session back. No engine waits on a card for sending a desk_request once
-   * the turn has ended, so when only such cards are left, results and messages go on and the cards stay.
+   * Whether pending approvals hold the session back. The hub, not the engine, handles a card for sending a
+   * desk_request, so when only such cards are left, messages, settings and results go on and the cards stay.
    */
   private approvalBlocks(sessionId:string) {
-    const pending=this.store.pendingApprovals().filter(a=>a.session_id===sessionId);
-    return pending.length>0 && (this.busy.has(sessionId) || !pending.every(a=>this.sendCard(a)));
+    return this.store.pendingApprovals().some(a=>a.session_id===sessionId && !this.sendCard(a));
   }
   private connectorSwitchBlocked(sessionId: string, context: ConnectorExecutionContext | null | undefined, textOnly = true) {
     if (textOnly && (context === null || context?.inputScoped || this.connectorBroker?.scoped(sessionId))) return false;
@@ -341,22 +340,24 @@ export class Hub extends DeskCore {
   /**
    * Applies only the authenticated runner's actual live-session report after a (re)connect.
    */
-  private reconcile(sessions: LiveSession[], runnerId?: string) {
+  /** Sessions that closed idle while the hub was away, until the report of it arrives behind their last output. */
+  private closing = new Set<string>();
+  private reconcile(sessions: LiveSession[], runnerId?: string, idleClosed: string[] = []) {
     const owns = (id: string) => runnerId ? id === runnerId : !this.remotes.owns(id);
     const ownedSession = (id: string) => owns(this.store.getSession(id)?.runner_id ?? '');
     // A local socket write is not an acknowledgement; retry an unconfirmed close after hello.
     if (!runnerId) for (const id of this.revokedCloseSent) if (ownedSession(id)) this.revokedCloseSent.delete(id);
     const approvals = sessions.flatMap((s) => s.approvals.map((a) => ({ ...a, sessionId: s.sessionId })));
-    const { lost, touched, expired } = this.store.reconcile(
-      new Set(sessions.map((s) => s.sessionId)), new Set(approvals.map((a) => a.approvalId)), owns);
+    if (!runnerId) this.closing = new Set(idleClosed.filter(id => ownedSession(id) && !sessions.some(s => s.sessionId === id)));
+    const known = new Set([...sessions.map((s) => s.sessionId), ...this.closing]);
+    const { lost, touched, expired } = this.store.reconcile(known, new Set(approvals.map((a) => a.approvalId)), owns);
     for (const r of this.store.openRequests()) {
       if (r.status === 'running' && ownedSession(r.to_session_id) && this.store.getSession(r.to_session_id)?.engine === 'agy' && !this.canAgyMcp(r.to_session_id)) {
         this.requests.settleRequest(r, 'failed', '이 러너의 Antigravity 작업은 desk_reply 연결을 지원하지 않습니다. 러너를 업데이트하세요');
       }
     }
     // App sessions the runner no longer has died with it (runner restart, crash): say so instead of going quiet.
-    const running = new Set(sessions.map((s) => s.sessionId));
-    for (const id of this.store.writingSessions()) if (ownedSession(id) && !running.has(id)) this.finishStreams(id);
+    for (const id of this.store.writingSessions()) if (ownedSession(id) && !known.has(id)) this.finishStreams(id);
     for (const r of lost) {
       this.addEvent(r.id, r.task_id, 'status', { kind: 'status', state: 'error', detail: {
         message: '세션이 비정상 종료되었습니다. 메시지를 전송하면 이어서 재개합니다.', reason: 'session_lost',
@@ -373,7 +374,8 @@ export class Hub extends DeskCore {
       const session = this.store.getSession(s.sessionId);
       if (!session) continue;
       this.store.reconcileApprovalDeliveries(session.id,new Set(s.approvals.map(a=>a.approvalId)));
-      if (this.approvalPending(session.id)) this.setStatus(session.task_id, session.id, 'waiting');
+      // A turn that went on past a card for sending a desk_request still runs.
+      if (this.approvalBlocks(session.id) || this.approvalPending(session.id) && !(s.busy && session.status === 'running')) this.setStatus(session.task_id, session.id, 'waiting');
       else if (s.busy) this.setStatus(session.task_id, session.id, 'running');
       else if(session.status==='waiting'||session.status==='running')this.setStatus(session.task_id,session.id,'done');
     }
@@ -406,23 +408,20 @@ export class Hub extends DeskCore {
         if (s.busy || s.background?.length) this.requests.cancelBackgroundFinish(s.sessionId);
         else this.requests.backgroundFinished(s.sessionId, waiting);
       }
-      const live = new Set(sessions.map(s => s.sessionId));
-      for (const id of waiting) if (ownedSession(id) && !live.has(id) && this.store.getSession(id)?.source === 'app')
+      for (const id of waiting) if (ownedSession(id) && !known.has(id) && this.store.getSession(id)?.source === 'app')
         this.requests.answerRequests(id, '대상 작업의 세션이 끝나');
     }
     for (const s of sessions) this.finishConnectorInput(s.sessionId);
     // Subagents follow the reported background lists; those of sessions the runner no longer has stopped.
     for (const s of sessions) { const session = this.store.getSession(s.sessionId); if (session) this.subagents.background(session, s.background ?? []); }
-    const liveIds = new Set(sessions.map((s) => s.sessionId));
     for (const id of this.subagents.runningSessions()) {
       const session = this.store.getSession(id);
-      if (session && ownedSession(id) && !liveIds.has(id)) this.subagents.stopped(session);
+      if (session && ownedSession(id) && !known.has(id)) this.subagents.stopped(session);
     }
     for (const s of sessions) if (s.background?.length) { const t = this.store.getSession(s.sessionId)?.task_id; if (t) touched.push(t); }
     // Messages that waited for a session the runner no longer has will not be sent.
-    const live = new Set(sessions.map((s) => s.sessionId));
     const gone = lost.map((r) => ({ id: r.id, task_id: r.task_id }));
-    for(const id of this.store.approvalDeliverySessions())if(ownedSession(id)&&!live.has(id))this.store.reconcileApprovalDeliveries(id,new Set());
+    for(const id of this.store.approvalDeliverySessions())if(ownedSession(id)&&!known.has(id))this.store.reconcileApprovalDeliveries(id,new Set());
     for (const r of gone) {
       this.store.reconcileApprovalDeliveries(r.id,new Set());
       this.requests.answerRequests(r.id, '대상 작업의 세션이 끝나');
@@ -431,7 +430,7 @@ export class Hub extends DeskCore {
     // A completed turn is not in Store.reconcile's lost set. The authoritative hello
     // still confirms that an unacknowledged revoked session no longer exists.
     for (const id of this.store.origins.stoppingSessions()) {
-      if (ownedSession(id) && !live.has(id)) {
+      if (ownedSession(id) && !known.has(id)) {
         this.store.origins.stopped(id);
         this.revokedCloseSent.delete(id);
       }
@@ -1149,7 +1148,7 @@ export class Hub extends DeskCore {
   }
   private resumeTimers = new Map<string, ReturnType<typeof setImmediate>>();
   private scheduleResume(sessionId: string) {
-    if (this.resumeTimers.has(sessionId) || !this.requests.nextResume(sessionId)) return;
+    if (this.resumeTimers.has(sessionId) || this.closing.has(sessionId) || !this.requests.nextResume(sessionId)) return;
     const timer = setImmediate(() => {
       this.resumeTimers.delete(sessionId);
       const r = this.requests.nextResume(sessionId);
@@ -1165,6 +1164,7 @@ export class Hub extends DeskCore {
       if (session?.id !== sessionId || !session.engine_session_id || this.store.origins.stopping(sessionId)
         || this.store.origins.run(sessionId)?.peerId !== author?.peerId) {
         this.requests.markResume(r.id,'cancelled',sessionId);
+        this.requests.notContinued(r);
         this.scheduleResume(sessionId);
         return;
       }
@@ -1203,7 +1203,7 @@ export class Hub extends DeskCore {
 
   private drainInner(sessionId: string) {
     if (maintenanceActive() || this.approvalReplayDepth>0) return;
-    if (!this.remotes.ready(sessionId) || this.busy.has(sessionId) || this.approvalBlocks(sessionId)
+    if (!this.remotes.ready(sessionId) || this.closing.has(sessionId) || this.busy.has(sessionId) || this.approvalBlocks(sessionId)
       || this.requests.awaitsContinuation(sessionId)) return;
     const next = this.store.queued({ sessionId })[0];
     if (!next) { this.scheduleResume(sessionId); return; }
@@ -1615,16 +1615,17 @@ export class Hub extends DeskCore {
       `사용자가 선택지를 고르지 않고 직접 답했습니다. 이 답을 질문의 답으로 삼아 진행하세요.\n\n${text}`, undefined, true);
   }
 
-  private settleApprovals(sessionId:string) {
+  /** `answered`: the engine just got an answer, so its turn goes on, whatever cards for sending a desk_request are left. */
+  private settleApprovals(sessionId:string, answered=false) {
     const session=this.store.getSession(sessionId);
     if(!session||this.approvalBlocks(sessionId)||this.store.latestSession(session.task_id)?.id!==sessionId)return;
-    if(session.status==='waiting'&&!this.approvalPending(sessionId))this.setStatus(session.task_id,sessionId,this.busy.has(sessionId)?'running':'done');
+    if(session.status==='waiting'&&(!this.approvalPending(sessionId)||answered&&this.busy.has(sessionId)))this.setStatus(session.task_id,sessionId,this.busy.has(sessionId)?'running':'done');
     if(!this.busy.has(sessionId))this.drain(sessionId);
   }
   private deliverApproval(command: Extract<import('../../shared/protocol.ts').HubToRunner,{type:'approval_result'}>) {
     const send=()=>{
       // The stored decision survives a failed write; a matching live request retries it.
-      try{this.runner.handle(command);this.settleApprovals(command.sessionId);}catch{ /* Do not roll back the user's recorded decision. */ }
+      try{this.runner.handle(command);this.settleApprovals(command.sessionId,true);}catch{ /* Do not roll back the user's recorded decision. */ }
     };
     // Remote handle only appends to the transactional outbox; local handle writes a socket.
     if(this.remotes.canQueue(command.sessionId))send();else this.afterCommit(send);
@@ -1753,7 +1754,7 @@ export class Hub extends DeskCore {
       this.remotes.pathsHello('local',m.capabilities.pathCompletion===true);
       this.remotes.profilesHello('local',m.capabilities.accountProfiles===true,m.capabilities.accountAutoSwitch===true,m.capabilities.accountPriority===true);
       this.remotes.localUsageHello(m.runnerId, m.capabilities.usage === true);
-      this.reconcile(m.sessions);
+      this.reconcile(m.sessions, undefined, m.idleClosed);
       return;
     }
     if(m.type==='shared_model'){this.sharedModels.accept(m.sessionId,m.report);return;}
@@ -1795,7 +1796,10 @@ export class Hub extends DeskCore {
           }
           break;
         }
-        this.addEvent(session.id, taskId, m.event.kind, m.event);
+        // What a local runner that died had kept comes after its session is gone, and nothing will end it.
+        // A remote one tells its sessions after its events, which ends them.
+        this.addEvent(session.id, taskId, m.event.kind, m.event.kind === 'assistant' && m.event.streamId && !this.remotes.canQueue(session.id) && !this.runner.has(session.id) && !this.closing.has(session.id)
+          ? { ...m.event, streamComplete: true } : m.event);
         if (m.event.kind === 'status' && m.event.state === 'error') this.transition(taskId, session.id, 'failed');
         if (m.event.kind === 'status' && m.event.state === 'interrupted') this.transition(taskId, session.id, 'interrupted');
         break;
@@ -1894,6 +1898,7 @@ export class Hub extends DeskCore {
         break;
       }
       case 'closed': {
+        const late = this.closing.delete(session.id);
         this.connectorBroker?.deactivate(session.id);
         this.busy.delete(session.id);
         this.background.delete(session.id);
@@ -1903,20 +1908,20 @@ export class Hub extends DeskCore {
         this.requests.answerRequests(session.id, '대상 작업의 세션이 끝나');
         // Approvals the closed session was waiting on can no longer be answered. A desk_request card is the
         // hub's own, as in reconcile: while its request still waits on it, it stays, and allowing it later
-        // delivers the request and resumes the asker. A card bound to a connector context cannot be answered
-        // once that context closes with the session, so it and its request end here instead of waiting forever.
+        // delivers the request and resumes the asker. One asked under a connector account is only answered from
+        // that account, which may be gone by then: closing the session by hand still ends it and its request.
         const kept = new Set<string>();
         for (const approval of this.store.pendingApprovals().filter((x) => x.session_id === session.id)) {
           const request = approval.tool_name === REQUEST_TOOL
             ? this.store.openRequests().find((r) => r.approval_id === approval.id && r.status === 'approval') : undefined;
-          if (request && !this.connectorBroker?.boundApproval(approval.id)) { kept.add(approval.id); continue; }
+          if (request && (m.reason === 'idle' || !this.connectorBroker?.boundApproval(approval.id))) { kept.add(approval.id); continue; }
           this.store.setApprovalStatus(approval.id, 'cancelled');
           this.publish({ type: 'approval', approval: { ...approval, status: 'cancelled' } });
           this.addEvent(session.id,taskId,'approval',{approvalId:approval.id,toolName:approval.tool_name,decision:'cancelled'});
-          // The session just closed idle: the result stays in its thread instead of starting it again.
+          // The result stays in the thread of the closed session instead of starting it again.
           if (request) {
             this.requests.markResume(request.id, 'cancelled', session.id);
-            this.requests.settleRequest(request, 'failed', '묻는 작업의 세션이 끝나 외부 연결 문맥에서 받은 승인 요청을 처리할 수 없게 되었습니다.');
+            this.requests.settleRequest(request, 'failed', '묻는 작업의 세션이 끝나 외부 연결 문맥에서 받은 승인 요청을 처리할 수 없게 되었습니다.', true);
           }
         }
         this.store.reconcileApprovalDeliveries(session.id,kept);
@@ -1958,6 +1963,7 @@ export class Hub extends DeskCore {
             if (status === 'waiting' && m.reason === 'idle') this.store.updateSession(session.id, { status: 'idle' });
             this.publishTask(taskId);
           }
+          if (late) this.drain(session.id);
         }
         break;
       }

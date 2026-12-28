@@ -130,7 +130,6 @@ export function requestText(input:string) {
   return code===text?text.trimStart():code;
 }
 
-export interface SharedPerson { id:string; name:string }
 /** What a shared record adds to the payload of a desk event. */
 export interface SharedEventInfo extends ModelChoice {
   /** The request this record belongs to. */

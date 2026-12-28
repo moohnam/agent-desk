@@ -39,11 +39,11 @@ class FakeRunner implements RunnerPort {
     this.sent.push(cmd);
   }
   disconnect() { this.connected = false; this.onConnection(false); }
-  hello(sessions: LiveSession[] = [],outputStream?: string) {
+  hello(sessions: LiveSession[] = [],outputStream?: string, idleClosed?: string[]) {
     this.connected = true;
     this.id = 'fake';
     this.live = new Set(sessions.map((s) => s.sessionId));
-    this.onMessage({ type: 'hello', runnerId: 'fake', host: 'test', outputStream, capabilities: { engines: [...this.engines], close: true, agyMcp: true }, sessions });
+    this.onMessage({ type: 'hello', runnerId: 'fake', host: 'test', outputStream, capabilities: { engines: [...this.engines], close: true, agyMcp: true }, sessions, idleClosed });
     this.onConnection(true);
   }
   say(m: RunnerToHub) {
@@ -768,6 +768,24 @@ test('a waiting session that did not close idle is still reported lost', () => {
   }
 });
 
+test('a session that closed idle while the hub was away ends as usual once its report arrives', () => {
+  const t = started();
+  t.hub.sendMessage(t.taskId, '#later 이어서 할 일');
+  t.runner.hello([], undefined, [t.sessionId]);
+  const starts = () => t.runner.sent.filter((c) => c.type === 'start').length;
+  assert.equal(starts(), 1, 'nothing starts before the old session is reported closed');
+  t.runner.say({ type: 'event', sessionId: t.sessionId, event: { kind: 'assistant', text: '마지막 글' } });
+  t.runner.say({ type: 'busy', sessionId: t.sessionId, busy: false });
+  assert.equal(starts(), 1);
+  t.runner.say({ type: 'closed', sessionId: t.sessionId, reason: 'idle', busy: false });
+  assert.equal(starts(), 2, 'the waiting message goes on');
+  t.runner.say({ type: 'busy', sessionId: t.sessionId, busy: true });
+  assert.equal(kinds(t.hub, t.taskId).includes('status:error'), false);
+  t.runner.hello([]);
+  assert.equal(status(t.hub, t.taskId), 'error', 'one that dies is still reported');
+  t.hub.dispose();
+});
+
 test('a session started again after an idle close is reported lost when it then dies', () => {
   const t = askerClosed();
   t.hub.resolveApproval(t.request.approval_id!, true);
@@ -855,15 +873,17 @@ test('bulk deletion delivers only the user input left behind a card, in either d
       const c = started(t, 'C');
       const d = started(t, 'D');
       t.hub.requests.request({ to: b.taskId, text: 'A asks B', fromTaskId: a.taskId });
+      t.runner.say({ type: 'approval_request', sessionId: a.sessionId, approvalId: 'held', toolName: 'Bash', input: {} });
       for (const from of [c, d]) {
         const r = t.hub.requests.request({ to: a.taskId, text: `${from === c ? 'C' : 'D'} asks A`, fromTaskId: from.taskId });
         t.hub.resolveApproval(r.approval_id!, true);
-        assert.equal(t.hub.store.getRequest(r.id)?.status, 'queued', "A's turn with a card holds the question");
+        assert.equal(t.hub.store.getRequest(r.id)?.status, 'queued', "A's command to approve holds the question");
       }
       t.hub.sendMessage(a.taskId, '사용자 입력');
       const before = t.runner.sent.length;
       const deleted = [b.taskId, c.taskId, d.taskId];
       t.hub.deleteTasks(order === 'forward' ? deleted : deleted.reverse());
+      t.hub.resolveApproval('held', true);
       t.runner.say({ type: 'busy', sessionId: a.sessionId, busy: false });
       const work = t.runner.sent.slice(before).filter((m) => m.type === 'send' || m.type === 'start');
       assert.deepEqual(work.map((m) => m.sessionId), [a.sessionId], `${order}: only A runs, once`);
@@ -2235,9 +2255,12 @@ test('a reply still being written ends with its session, and a later whole text 
     assert.deepEqual(reply(), [{kind:'assistant', streamId, revision:1, text:'쓰다 만', streamComplete:true}], end);
     assert.equal(messages.filter(m => m.type === 'event_updated').length, 1, 'open pages learn of it');
     say(2, '늦은 조각');
-    assert.equal((reply()[0] as {text:string}).text, '쓰다 만', 'it is not being written again');
+    assert.deepEqual(reply(), [{kind:'assistant', streamId, revision:2, text:'늦은 조각', streamComplete:true}], 'kept, and not being written again');
+    const next = '55555555-5555-4555-8555-555555555555';
+    t.runner.say({type:'event', sessionId: t.sessionId, event:{kind:'assistant', streamId: next, revision:1, text:'처음 온 조각'}});
+    assert.deepEqual(reply()[1], {kind:'assistant', streamId: next, revision:1, text:'처음 온 조각', streamComplete:true});
     say(3, '쓰다 만 글의 전체', {streamComplete:true});
-    assert.deepEqual(reply(), [{kind:'assistant', streamId, revision:3, text:'쓰다 만 글의 전체', streamComplete:true}]);
+    assert.deepEqual(reply()[0], {kind:'assistant', streamId, revision:3, text:'쓰다 만 글의 전체', streamComplete:true});
     t.hub.dispose(); t.hub.store.database.close();
   }
 });

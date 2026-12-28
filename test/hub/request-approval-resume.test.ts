@@ -88,11 +88,12 @@ test('messages, the queue, plain later and due reservations reach an asker whose
   const f = fixture(t);
   f.hub.sendMessage(f.asker.id, '턴 도중에 쓴 글');
   f.hub.sendMessage(f.asker.id, '#now 바로 전할 글');
-  assert.equal(f.inputs().length, 0, 'a running turn with a pending card keeps its input as before');
+  f.hub.sendMessage(f.asker.id, '#high');
+  assert.equal(f.store.getSession(f.asker.sessionId)?.effort, 'high');
+  assert.equal(f.inputs().length, 1, 'only #now joins the running turn');
+  assert.match(f.inputs()[0].text, /바로 전할 글/);
   f.end(f.asker.sessionId);
   assert.match(f.inputs().at(-1)!.text, /턴 도중에 쓴 글/);
-  f.end(f.asker.sessionId);
-  assert.match(f.inputs().at(-1)!.text, /바로 전할 글/);
   f.end(f.asker.sessionId);
   f.hub.sendMessage(f.asker.id, '쉬는 동안 쓴 글');
   assert.match(f.inputs().at(-1)!.text, /쉬는 동안 쓴 글/);
@@ -209,6 +210,36 @@ test('a context reset still waits for the card, so its answer reaches the sessio
   assert.equal(f.store.latestSession(f.asker.id)?.id, f.asker.sessionId);
   f.hub.resolveApproval(f.card.approval_id!, false);
   assert.notEqual(f.store.latestSession(f.asker.id)?.id, f.asker.sessionId);
+});
+
+test('a turn that went on past the card stays running over a reconnect and an answered command', t => {
+  const f = fixture(t), live = (busy: boolean): LiveSession[] => [{ sessionId: f.asker.sessionId, busy, approvals: [] } as unknown as LiveSession];
+  f.end(f.asker.sessionId);
+  f.hub.sendMessage(f.asker.id, '다음 일을 하세요');
+  f.say({ type: 'busy', sessionId: f.asker.sessionId, busy: true });
+  f.hello(live(true));
+  assert.equal(f.status(), 'running');
+  f.say({ type: 'approval_request', sessionId: f.asker.sessionId, approvalId: 'engine-approval', toolName: 'Bash', input: {} });
+  assert.equal(f.status(), 'waiting');
+  f.hub.resolveApproval('engine-approval', true);
+  assert.equal(f.status(), 'running');
+  f.hello(live(false));
+  assert.equal(f.status(), 'waiting');
+});
+
+for (const cause of ['a stop', "another hub's turn"]) test(`a result that ${cause} keeps from going on says so`, async t => {
+  const f = fixture(t);
+  f.end(f.asker.sessionId);
+  if (cause === 'a stop') {
+    f.hub.sendMessage(f.asker.id, '다음 일을 하세요');
+    f.say({ type: 'busy', sessionId: f.asker.sessionId, busy: true });
+    await f.hub.interrupt(f.asker.id);
+  } else f.store.origins.with({ peerId: new SharedWorkspace(f.hub).grant('B').id, ownerId: 'B', ownerName: 'B', fingerprint: 'test' }, () => f.hub.sendMessage(f.asker.id, '다른 허브의 글'));
+  f.end(f.asker.sessionId);
+  f.reply(f.peer, f.allowed.id, '답');
+  await tick();
+  assert.equal(f.resumes(f.allowed.id), 0);
+  assert.equal(f.store.listEvents(f.asker.id).filter(e => /자동으로 이어 가지 않았습니다/.test(JSON.stringify(e.payload))).length, 1);
 });
 
 test('a card allowed after another hub used the session keeps its author, and that hub leaving spares the session', t => {
