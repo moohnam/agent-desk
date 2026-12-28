@@ -73,6 +73,7 @@ class Link {
   readonly tunnel:Route;
   private db:DatabaseSync;
   private catalogs:()=>ModelCatalogs;
+  private models:()=>RunnerModels|undefined;
   private shared?:SharedView;
   private client:ReturnType<typeof personalClient>;
   private request:ReturnType<typeof aliasClient>;
@@ -83,7 +84,7 @@ class Link {
   private next=0;
   constructor(root:string,config:Config,route:OpenRoute,catalogs:()=>ModelCatalogs,models:()=>RunnerModels|undefined){
     const {id,address,port,workspace,key}=config;
-    this.catalogs=catalogs;
+    this.catalogs=catalogs;this.models=models;
     const dir=join(root,id);
     mkdirSync(join(dir,'model'),{recursive:true,mode:0o700});
     this.db=new DatabaseSync(join(dir,'runner.sqlite'));
@@ -92,7 +93,7 @@ class Link {
     const folder=join(dir,'model'),direct=personalModel(folder,catalogs);
     this.client=personalClient(this.db,key,workspace,{socketPath:this.tunnel.socket},direct,catalogs,{
       prepare:async(engine,choice)=>await models()?.prepare(folder,direct,engine,choice)??{choice,run:direct},
-      fresh:async()=>models()?.fresh(),expects:engine=>models()?.expects(engine)===true,notice:engine=>models()?.notice(engine)});
+      fresh:async()=>models()?.fresh(),away:()=>models()?.away===true,expects:engine=>models()?.expects(engine)===true,notice:engine=>models()?.notice(engine)});
     this.request=aliasClient(this.db,input=>this.client.ui(input));
   }
   async refresh(){
@@ -137,7 +138,7 @@ class Link {
   workspace({skills,order}:{skills:SkillStore;order:(link:string,id:string)=>number}){
     return this.shared??=new SharedView({skills,server:this.view.address,order:id=>order(this.view.id,id),online:()=>this.view.connected,
       call:aliasClient(this.db,input=>this.client.call(input)),send:input=>this.client.ui(input),
-      check:input=>this.client.check(input),catalogs:this.catalogs,
+      check:input=>this.client.check(input),catalogs:async()=>{await this.models()?.fresh();return this.catalogs();},
       approvals:()=>this.client.runner.approvals(),problems:()=>this.client.runner.problems(),decide:(id,allow)=>this.client.runner.decide(id,allow)});
   }
   rest(){this.shared?.rest();}

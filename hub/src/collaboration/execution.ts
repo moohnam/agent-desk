@@ -50,10 +50,12 @@ export class RunnerModels {
         m.id===picked.id?{...m,isDefault:true,...(known&&{defaultEffort:effort as typeof m.defaultEffort})}:m)}];
     }));
   }
+  /** No runner is connected, or the local workspace that knows has not answered yet. */
+  get away(){return this.last?.supported===undefined;}
   /** Whether the runner can still give this engine's list. It looks for every engine, and says when one is not there. */
   expects(engine:string){
     const catalog=this.last?.catalogs[engine as CollaborationEngine];
-    return catalog?!/\bENOENT\b/.test(catalog.error??''):this.last?.engines?.includes(engine)===true;
+    return catalog?!/\bENOENT\b/.test(catalog.error??''):this.away||this.last?.engines?.includes(engine)===true;
   }
   /** What to tell the requester when the desk's account cannot be used. */
   notice(engine:string){

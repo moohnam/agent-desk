@@ -11,6 +11,7 @@ import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Access} from '../../hub/src/access.ts';
 import {WorkspaceAuth} from '../../hub/src/collaboration/auth.ts';
+import {RunnerModels} from '../../hub/src/collaboration/execution.ts';
 import {CollaborationLinks} from '../../hub/src/collaboration/links.ts';
 import {workspaceServer} from '../../hub/src/collaboration/server.ts';
 import {Collaboration} from '../../hub/src/collaboration/service.ts';
@@ -21,6 +22,7 @@ import {controlRequest,hubBlockers,registerRuntimeControl} from '../../hub/src/r
 import {SkillStore} from '../../hub/src/skills.ts';
 import type {CatalogModel,ModelCatalogs} from '../../shared/model-catalog.ts';
 import type {RunnerToHub} from '../../shared/protocol.ts';
+import type {SharedModelInfo} from '../../shared/shared-model.ts';
 import {publicKey as fingerprint} from '../../hub/src/ssh-signature.ts';
 
 // The whole path with disposable keys and folders: ssh-agent login, a real shared server, the hub's HTTP API.
@@ -411,9 +413,11 @@ test('다시 보낸 요청의 태그는 설치된 엔진의 목록만 기다려 
   rmSync(join(bin,'codex'));
   const says=(codex?:string)=>f.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex'],close:true,modelCatalogs:{claude:lists.claude,
     ...(codex&&{codex:{engine:'codex',models:[],checkedAt:read.checkedAt,updatedAt:null,error:codex}})} as unknown as ModelCatalogs}});
-  for(const error of [undefined,'로그인하세요']){
+  for(const [error,guide] of [[undefined,/잠시 뒤 그대로/],['로그인하세요',/Codex의 설치와 로그인을 확인한 뒤 그대로/]] as const){
     says(error);
-    assert.equal((await post(gpt,'operation-1')).status,503);
+    const again=await post(gpt,'operation-1');
+    assert.equal(again.status,503);
+    assert.match(again.json.error,guide);
   }
   says('spawn codex ENOENT');
   assert.equal((await post({...exact,model:'opus-2'},'operation-2')).status,409);
@@ -421,6 +425,47 @@ test('다시 보낸 요청의 태그는 설치된 엔진의 목록만 기다려 
   hello('claude');
   assert.deepEqual((await post(exact,'operation-2')).json,first[2]);
   assert.equal((await post({...exact,model:'opus-2'},'operation-2')).status,409);
+});
+
+test('러너가 연결되기 전이나 목록을 읽는 중에 다시 보낸 요청은 태그를 글로 읽지 않는다',{timeout:60_000},async t=>{
+  // The engines are only where the runner looks for them.
+  bins(t);
+  const f=await fixture(t),read={checkedAt:'2026-12-27T00:00:00Z',updatedAt:'2026-12-27T00:00:00Z'};
+  const claude={engine:'claude',...read,models:[{id:'claude-nova-1',label:'Nova',efforts:['low']}]};
+  const known={supported:true,engines:['claude','codex'],defaults:{},catalogs:{claude}} as unknown as SharedModelInfo;
+  // The gateway asks another process, as after a restart: it has read nothing yet.
+  let info:()=>Promise<SharedModelInfo>=async()=>known;
+  const restart=(next:typeof info)=>{info=next;f.collaboration.models=new RunnerModels({info:()=>info(),call:async()=>({notStarted:true})},()=>true);};
+  restart(async()=>known);
+  const page=f.open('/api/streams?shared=1');
+  await until(()=>page.packets.some(p=>p.source===f.id&&p.connected));
+  const post=(body:object,operation:string)=>f.http(`${f.base}/tasks/${f.thread}/messages`,{method:'POST',headers:{'x-desk-operation-id':operation},body:{engine:'codex',shown_write:false,...body}});
+  const nova={text:'#nova 일'},written={text:'#nova #write 일',shown_write:true};
+  const first=await post(nova,'operation-0');
+  assert.equal(first.status,200,first.text);
+  assert.equal(f.farDb.prepare('SELECT engine FROM turns WHERE seq=?').get(first.json.seq)!.engine,'claude');
+  const count=()=>f.farDb.prepare('SELECT count(*) AS n FROM turns').get()!.n,were=count();
+
+  const away={catalogs:{},defaults:{},engines:[]};
+  for(const next of [async()=>away,async():Promise<SharedModelInfo>=>{throw Error('꺼짐');}]){
+    restart(next);
+    const again=await post(nova,'operation-0');
+    assert.equal(again.status,503,again.text);
+    assert.match(again.json.error,/러너가 연결된 뒤 그대로 다시 시도.*러너가 실행 중인지 확인/);
+  }
+  // An answer that takes a moment is waited for before the tag is read, also by a request sent for the first time.
+  restart(async()=>{await delay(100);return known;});
+  assert.deepEqual((await post(nova,'operation-0')).json,first.json);
+  assert.equal(count(),were);
+  restart(async()=>{await delay(100);return known;});
+  const other=await post(written,'operation-1');
+  assert.equal(other.status,200,other.text);
+  assert.equal(f.farDb.prepare('SELECT engine FROM turns WHERE seq=?').get(other.json.seq)!.engine,'claude');
+  // The same for a model sent by its name, on the way that reads no tags.
+  restart(async()=>{await delay(100);return known;});
+  const named=await f.http('/api/collaboration/'+f.id,{method:'POST',body:{action:'submit',project:f.project,
+    input:{thread:f.thread,key:randomUUID(),engine:'claude',model:'claude-nova-1',text:'일'}}});
+  assert.equal(named.status,200,named.text);
 });
 
 test('회수, 연결 해제와 키 취소 뒤에는 글과 연결이 남지 않는다',{timeout:60_000},async t=>{

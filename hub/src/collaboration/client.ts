@@ -6,7 +6,7 @@ import {publicKey,signWithAgent} from '../ssh-signature.ts';
 import {HttpError} from '../errors.ts';
 import {login} from './auth.ts';
 import {PersonalRunner,type Prepare,type RunModel} from './runner.ts';
-import {choiceProblem,installed,isSharedEngine,sharedEngines} from './engines.ts';
+import {choiceProblem,engineName,installed,isSharedEngine,sharedEngines} from './engines.ts';
 import type {CollaborationEngine,SharedEngines,Submitted,TurnInput} from '../../../shared/collaboration.ts';
 import type {ModelCatalogs} from '../../../shared/model-catalog.ts';
 import {MODEL_TAG} from '../../../shared/compose.ts';
@@ -57,7 +57,7 @@ export async function requestMembership(transport:Transport,workspace:string,key
 }
 
 /** How the desk's own runner takes part, where there is one. */
-export interface RunnerPart { prepare:Prepare; fresh():Promise<void>; expects(engine:string):boolean; notice(engine:string):string|undefined }
+export interface RunnerPart { prepare:Prepare; fresh():Promise<void>; away():boolean; expects(engine:string):boolean; notice(engine:string):string|undefined }
 
 export function personalClient(db:DatabaseSync,key:string,workspace:string,transport:Transport,model:RunModel,catalogs:()=>ModelCatalogs=()=>({}),part?:RunnerPart){
   db.exec('CREATE TABLE IF NOT EXISTS identity(workspace TEXT,fingerprint TEXT,device TEXT)');
@@ -95,9 +95,15 @@ export function personalClient(db:DatabaseSync,key:string,workspace:string,trans
     // An engine that is not on this computer never gets a list, so nothing waits for it. The runner may find one that this process does not.
     const unread=(name:CollaborationEngine)=>!lists[name]?.updatedAt&&(installed(name)||part?.expects(name)===true);
     // Without a list, a short name or a model's tag cannot be read as it was the first time, so this may be the same request.
-    if(saved&&(saved.model!==model||saved.effort!==effort)&&(unreadTag(text)?unread('claude')||unread('codex')
-      :model!==undefined&&saved.effort===effort&&isSharedEngine(engine)&&unread(engine)))
-      throw new HttpError(503,'모델 목록을 아직 확인하지 못해 처음 보낸 요청과 같은지 알 수 없습니다. 잠시 뒤 그대로 다시 시도하세요');
+    if(saved&&(saved.model!==model||saved.effort!==effort)){
+      const needed:CollaborationEngine[]=unreadTag(text)?['claude','codex']
+        :model!==undefined&&saved.effort===effort&&isSharedEngine(engine)?[engine]:[];
+      const missing=needed.filter(unread),failed=missing.filter(name=>lists[name]?.error).map(engineName).join('와 ');
+      if(missing.length)throw new HttpError(503,'모델 목록을 아직 확인하지 못해 처음 보낸 요청과 같은지 알 수 없습니다. '+(
+        part?.away()?'로컬 러너가 연결된 뒤 그대로 다시 시도하세요. 계속되면 러너가 실행 중인지 확인하세요'
+        :failed?`이 컴퓨터에서 ${failed}의 설치와 로그인을 확인한 뒤 그대로 다시 시도하세요`
+        :'잠시 뒤 그대로 다시 시도하세요'));
+    }
     const problem=choiceProblem(engine,{model,effort},lists,!saved);
     if(problem)throw new HttpError(400,problem);
     if((engine==='pi'||model!==undefined||effort!==undefined)&&!await canChoose())

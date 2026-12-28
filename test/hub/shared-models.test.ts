@@ -1,7 +1,7 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
-import {chmodSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,lutimesSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -131,12 +131,16 @@ else{
   assert.deepEqual(readdirSync(join(shared,'runs')),[]);
   assert.doesNotMatch(readFileSync(join(shared,'.claude.json'),'utf8'),/member@/);
   // Folders of killed runs go away once no run can still use them.
+  mkdirSync(join(dir,'outside'));writeFileSync(join(dir,'outside','kept'),'');utimesSync(join(dir,'outside'),1,1);
+  symlinkSync('loop',join(shared,'runs','loop'));symlinkSync(join(dir,'outside'),join(shared,'runs','link'));
+  for(const name of ['loop','link'])lutimesSync(join(shared,'runs',name),1,1);
   for(const [name,hours] of [['old',25],['new',1]] as const){
     mkdirSync(join(shared,'runs',name));
     utimesSync(join(shared,'runs',name),new Date(),new Date(Date.now()-hours*3600_000));
   }
   await ask('last','s-good');
   assert.deepEqual([readdirSync(join(shared,'runs')),existsSync(join(shared,'projects','s-good'))],[['new'],true]);
+  assert.ok(existsSync(join(dir,'outside','kept')));
 });
 
 test('로그인한 계정이 바뀌면 이전 세션을 잇지 않고, 요청 중에 바뀌면 중단한다',async t=>{
@@ -300,5 +304,7 @@ test('러너가 설치되지 않은 엔진을 알리는 방식을 허브가 알�
     return models.expects('codex');
   };
   assert.deepEqual([await expects({engines:['codex'],catalogs:{codex}}),await expects({engines:['codex'],catalogs:{codex:{...codex,error:'시간 초과'}}}),
-    await expects({engines:['codex']}),await expects({engines:['claude']}),await expects({})],[false,true,true,false,false]);
+    await expects({engines:['codex']}),await expects({supported:true,engines:['claude']}),await expects({supported:false,engines:[]})],[false,true,true,false,false]);
+  // Until a runner is connected, nobody has looked.
+  assert.deepEqual([await expects({engines:[]}),await expects({engines:[],catalogs:{codex}})],[true,false]);
 });

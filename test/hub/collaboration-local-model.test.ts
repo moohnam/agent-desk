@@ -2,7 +2,7 @@ import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
-import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -49,8 +49,21 @@ async function fixture(t:TestContext,provider:'omlx'|'lmstudio'){
       return JSON.parse(readFileSync(join(run.env.PI_CODING_AGENT_DIR!,'models.json'),'utf8')).providers[provider].models[0];
     }finally{run.cleanup();}
   };
-  return {answers,ask,entry,state,asked};
+  return {dir,answers,ask,entry,state,asked};
 }
+
+test('Pi의 임시 폴더를 지우지 못해도 정상 답을 돌려준다',async t=>{
+  const {answers,ask,dir}=await fixture(t,'omlx'),script=join(dir,'pi');
+  answers(['stop','답변']);
+  // Leaves something in its home that cannot be removed.
+  writeFileSync(script,readFileSync(script,'utf8')+`echo "$HOME" > '${join(dir,'left')}'\nmkdir "$HOME/a"\ntouch "$HOME/a/file"\nchmod 500 "$HOME/a"\n`);
+  try{assert.equal(await ask(),'답변');}
+  finally{
+    const home=readFileSync(join(dir,'left'),'utf8').trim();
+    assert.ok(existsSync(join(home,'a','file')),'지우지 못한 상황이다');
+    chmodSync(join(home,'a'),0o700);rmSync(home,{recursive:true});
+  }
+});
 
 test('Pi의 마지막 답이 끝까지 나왔을 때만 완료로 본다',async t=>{
   const {answers,ask}=await fixture(t,'omlx');

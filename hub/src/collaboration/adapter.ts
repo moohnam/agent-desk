@@ -26,8 +26,8 @@ interface Options {
   send:(body:Body)=>Promise<any>;
   /** Refuses an engine or model that cannot be used. A retry with the same `key` keeps what it was first sent with. */
   check:(input:Request&{key:string})=>Promise<void>;
-  /** This computer's model lists. */
-  catalogs:()=>ModelCatalogs;
+  /** This computer's model lists, once they are read. A tag cannot be told from text without them. */
+  catalogs:()=>Promise<ModelCatalogs>;
   /** Why requests of mine failed on this computer. */
   problems:()=>{seq:number;text:string}[];
   /** Requests of mine whose edit or command waits for my approval on this computer. */
@@ -227,7 +227,7 @@ export class SharedView {
 
   /** What a message asks for, by the rules the page showed it with. */
   private async request(project:string,body:Body,key:string,fresh=false):Promise<Request>{
-    const {role,writeEpoch}=this.projects.get(project)!,catalogs=this.options.catalogs(),skills=this.options.skills.names();
+    const {role,writeEpoch}=this.projects.get(project)!,catalogs=await this.options.catalogs(),skills=this.options.skills.names();
     if(typeof body.text!=='string')throw new HttpError(400,'요청할 내용을 입력하세요');
     const read=readSharedRequest(body.text,{write:body.write===true,role,engines:ENGINES,skills,modelTags:catalogModelTags([catalogs],skills)});
     if(read.problem)throw new HttpError(400,read.problem);

@@ -1,6 +1,6 @@
 import {execFile,spawn} from 'node:child_process';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkSync,renameSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {isDeepStrictEqual,promisify} from 'node:util';
@@ -196,7 +196,8 @@ function claudeHome(cwd:string,env:NodeJS.ProcessEnv,account?:string){
     // A killed process leaves its folder. Removing it leaves the sessions, which are only linked.
     for(const name of readdirSync(runs)){
       const old=join(runs,name);
-      if((statSync(old,{throwIfNoEntry:false})?.mtimeMs??Infinity)<Date.now()-LEFT_MS)remove(old);
+      // Of a link, the link itself: what it leads to is not ours.
+      if((lstatSync(old,{throwIfNoEntry:false})?.mtimeMs??Infinity)<Date.now()-LEFT_MS)remove(old);
     }
     symlinkSync(join(shared,'projects'),join(home,'projects'));
     writeFileSync(file,JSON.stringify({...read(kept),oauthAccount:{...empty,profileFetchedAt:Date.now()}}),{mode:0o600});

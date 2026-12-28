@@ -43,7 +43,7 @@ function fixture(t:TestContext){
     return JSON.parse(JSON.stringify(result));
   };
   const view=new SharedView({call,send:body=>{f.sent.push(body);return call(body);},check:async input=>{f.checked.push(input);if(input.engine==='codex')throw new HttpError(400,'Codex 없음');},
-    catalogs:()=>catalogs,problems:()=>f.problems,skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,server:'서버',order:()=>7,
+    catalogs:async()=>catalogs,problems:()=>f.problems,skills:new SkillStore(join(dir,'skills')),online:()=>f.online,approvals:()=>f.approvals,server:'서버',order:()=>7,
     decide:(id,allow)=>{
       if(!f.approvals.some(x=>x.id===id))throw new HttpError(409,'이미 종료된 승인입니다');
       f.approvals=f.approvals.filter(x=>x.id!==id);f.decided.push([id,allow]);
@@ -1037,7 +1037,7 @@ test('무작위 변경과 장애 뒤에도 새로 연 화면과 같다',{timeout
     await f.synced();
     await until(()=>[...(f.view as any).threads.values()].every(x=>x.rev===x.info.rev&&!x.failed&&!x.loading));
     await until(()=>f.view.live);await delay(20);
-    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],send:async()=>{},check:async()=>{},catalogs:()=>({}),problems:()=>[],server:'서버',order:()=>7,decide:()=>{},
+    const fresh=new SharedView({skills:new SkillStore(join(dir,'skills')),online:()=>true,approvals:()=>[],send:async()=>{},check:async()=>{},catalogs:async()=>({}),problems:()=>[],server:'서버',order:()=>7,decide:()=>{},
       call:async body=>JSON.parse(JSON.stringify(body.action==='sync'?s.sync(b,body.tag):s.thread(b,String(body.project),String(body.thread),Number(body.after))))});
     void fresh.watch();
     try{
