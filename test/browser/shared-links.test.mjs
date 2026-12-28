@@ -85,6 +85,7 @@ test('서버 폴더로 시작한 작업은 일반 스레드로 열리고, 응답
 });
 
 test('결과를 모르는 폴더 작업의 글은 서버 연결을 해제하면 지우고, 다른 서버의 기록은 남긴다',{timeout:60_000},async t=>{
+  engine(t,`process.exit(1);`); // Only its presence matters here; CI has no engine installed.
   const elsewhere='shared-send:drawer:elsewhere:~/quick',at=Date.now();
   const d=await desk(t,undefined,{admin:true}),page=await d.open({...columns([all]),
     'agent-desk.drafts.v1':{[elsewhere]:{taskId:'w:elsewhere:~/quick',at,value:{text:'다른 서버 글',id:randomUUID(),unsure:true,refused:0}}}});hello(d);
@@ -304,6 +305,7 @@ test('분리한 창에서 공유 프로젝트를 누르면 메인 창에서 스�
 });
 
 test('서버 폴더로 시작할 때 좁게 공개하는 방법과, 뷰어라서 쓰지 못한 이유를 알려 준다',{timeout:90_000},async t=>{
+  engine(t,`process.exit(1);`); // Only its presence matters here; CI has no engine installed.
   const d=await desk(t,undefined,{admin:true}),page=await d.open(columns([all]));hello(d);
   const root=join(d.far,'theirs');mkdirSync(root);
   const theirs=d.s.create('준호의 것',root,other.id,'준호');d.s.change(other,theirs,d.me.id,'민지','Viewer');

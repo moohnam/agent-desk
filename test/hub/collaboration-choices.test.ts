@@ -92,6 +92,8 @@ test('서버가 돌려준 엔진과 선택도 실행하기 전에 다시 확인�
 /** A real server and login, with a stand-in for the model. */
 async function connect(t:TestContext){
   const dir=folder(t,'codex','claude','pi'),project=join(dir,'project');
+  // The hub checks that an engine is installed before it asks for one, so do not depend on this computer's.
+  env(t,{PATH:join(dir,'bin')+':'+process.env.PATH,PI_BIN:undefined});
   mkdirSync(project);
   const db=new DatabaseSync(':memory:'),local=new DatabaseSync(join(dir,'runner.sqlite'));
   const service=new Collaboration(db),auth=new WorkspaceAuth(db);
