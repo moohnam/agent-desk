@@ -301,3 +301,53 @@ test('서버 폴더로 시작할 때 좁게 공개하는 방법과, 뷰어라서
   assert.equal(await page.evaluate(()=>document.activeElement===document.querySelector('aside.compose form input')),true);
   assert.deepEqual(d.errors,[]);
 });
+
+test('저장 중에는 이동을 취소할 수 없고, 편집하던 스레드가 삭제돼도 공유 프로젝트를 열 수 있다',{timeout:90_000},async t=>{
+  const d=await desk(t,f=>f.run(f.me,'질문','공유 답변')),page=await d.open(columns([all]));hello(d);
+  const server=d.collaboration.list()[0].id,edit=async taskId=>{
+    await page.evaluate(taskId=>window.dispatchEvent(new CustomEvent('desk-whitelist',{detail:{taskId}})),taskId);
+    await page.waitForSelector('.permission-panel');await press(page,'.permission-panel','규칙 추가');await page.waitForSelector('.permission-editor');
+  };
+  await d.text(page,'공유 답변');await edit(d.task.id);
+  const saves=[];let answer;
+  await page.setRequestInterception(true);
+  page.on('request',r=>{
+    if(r.method()!=='PUT'||!r.url().includes('permission'))return void r.continue();
+    saves.push(r.url());answer=()=>r.respond({status:400,contentType:'application/json',body:'{"error":"저장하지 못했습니다"}'});
+  });
+  await page.type('.permission-editor label input','git status');
+  await openShared(page,server,d.project);await press(page,dialog,'저장하고 이동');
+  await until(()=>answer);await page.keyboard.press('Escape');
+  await new Promise(done=>setTimeout(done,300));assert.ok(await page.$(dialog),'결과가 올 때까지 남는다');
+  await answer();await shows(page,'.permission-panel','저장하지 못했습니다');
+  assert.equal(saves.length,1);
+  // The thread goes, and its unsaved rules with it.
+  d.hub.deleteTask(d.task.id);
+  await page.waitForSelector('.permission-panel',{hidden:true});
+  await openShared(page,server,d.project);
+  await page.waitForSelector('.thread .shared-reply');await page.waitForSelector('section[data-col^="v:p:w:"]');
+  assert.deepEqual(d.errors.filter(e=>!/400/.test(e)),[]);
+});
+
+test('연결을 기다리는 프로젝트 추가는 다른 일을 시작하면 나중에 열리지 않는다',{timeout:60_000},async t=>{
+  const d=await desk(t,undefined,{admin:true}),page=await d.open(columns([all]));hello(d);
+  let connected=false;
+  await page.setRequestInterception(true);
+  page.on('request',r=>{
+    if(new URL(r.url()).pathname!=='/api/collaboration'||r.method()!=='GET')return void r.continue();
+    void d.http('/api/collaboration').then(({json})=>r.respond({contentType:'application/json',body:JSON.stringify(json.map(l=>({...l,connected})))})).catch(()=>{});
+  });
+  const links=()=>page.evaluate(()=>window.dispatchEvent(new Event('desk-collaboration-links'))),form='aside.compose form';
+  await d.text(page,'로컬 질문');await links();await drawer(page);
+  await write(page,'shared-host:~/fresh 작업');
+  await press(page,'.compose .preview','프로젝트 추가');await shows(page,'aside.compose details','연결 대기 중');
+  // Waiting, it opens by itself.
+  connected=true;await links();await page.waitForSelector(form);await press(page,form,'취소');
+  connected=false;await links();await shows(page,'aside.compose details','연결 대기 중');
+  await press(page,'.compose .preview','프로젝트 추가');
+  await page.click(input);await page.keyboard.type(' 더');
+  connected=true;await links();await shows(page,'aside.compose details','＋ 프로젝트 추가');
+  assert.equal(await page.$(form),null);
+  assert.equal(await page.evaluate(at=>document.activeElement===document.querySelector(at),input),true);
+  assert.deepEqual(d.errors,[]);
+});

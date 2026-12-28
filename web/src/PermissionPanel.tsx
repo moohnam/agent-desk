@@ -64,7 +64,8 @@ export function PermissionPanel({task,approval,approvalId,onClose,onAllowOnly,re
  },[task.id,reload,approval?.id]);
  useEffect(()=>{const blocked=dirty||busy;if(wasBlocked.current&&!blocked)refreshRules.current();wasBlocked.current=blocked},[dirty,busy]);
  const leave:PermissionLeave=(action,cancel)=>{if(lock.current){cancel?.();return}if(dirty||pending)setLeaving({action,cancel});else{onClose();action()}};
- const stay=()=>{leaving?.cancel?.();setLeaving(undefined)};
+ // What is being saved goes on to `action`, as the disabled buttons say.
+ const stay=()=>{if(lock.current)return;leaving?.cancel?.();setLeaving(undefined)};
  register(leave);
  useEffect(()=>{const before=(e:BeforeUnloadEvent)=>{if(current.current.dirty){e.preventDefault();e.returnValue=''}};window.addEventListener('beforeunload',before);return()=>window.removeEventListener('beforeunload',before)},[]);
  const close=()=>leave(()=>{});

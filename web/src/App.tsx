@@ -154,7 +154,7 @@ export function App() {
   const queueGuards = useRef(new Map<string, { until: number; protectDeck: boolean }>());
   const [permissionContext,setPermissionContext]=useState<{taskId:string;approvalId?:string;opening:string}>();
   const permissionLeave=useRef<PermissionLeave>(()=>{}),permissionBypass=useRef(false);
-  const guardPermission=(action:()=>void,cancel?:()=>void)=>{if(!permissionContext||permissionBypass.current)return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}},cancel);return true};
+  const guardPermission=(action:()=>void,cancel?:()=>void)=>{if(!permissionContext||permissionBypass.current||hub.gone.has(permissionContext.taskId))return false;permissionLeave.current(()=>{permissionBypass.current=true;try{action()}finally{permissionBypass.current=false}},cancel);return true};
   const [threadTask, setThreadTask] = useState<string | null>(detached?.taskId ?? null);
   const [threadFilterState,setThreadFilterState]=useState<{taskId:string|null;value:ThreadFilter}>({taskId:null,value:'all'});
   const threadFilter=threadFilterState.taskId===threadTask?threadFilterState.value:'all';
@@ -1152,7 +1152,8 @@ export function App() {
     if (activeCol?.id === THREAD) setActive(Math.max(threadSlot(threadAfter) - 1, 0));
   };
   const closeThread = () => {if(guardPermission(closeThread))return;if(detached){void windows!.close().catch(fail);return;}history.state?.thread ? history.back() : dropThread()};
-  // The thread's task was deleted (here or in another window).
+  // The thread's task was deleted (here or in another window). Its permission panel is gone with it, and cannot be asked.
+  useEffect(() => { if (permissionContext && hub.gone.has(permissionContext.taskId)) setPermissionContext(undefined); }, [hub.gone, permissionContext]);
   useEffect(() => { if (threadTask && (hub.gone.has(threadTask) || hub.removalsReady && hub.hiddenTasks.has(threadTask))) closeThread(); }, [hub.gone, hub.hiddenTasks, hub.removalsReady]);
   /** Deletes a task or a project for good (the menu asks twice first). */
   const remove = (what: 'task' | 'project', id: string) => {
