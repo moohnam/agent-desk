@@ -21,7 +21,7 @@ import type { Approval, ChannelMessageInput, MessageReceipt, NoteContext, Settin
 import type { ApprovalPayload, UserPayload } from '../../shared/events.ts';
 import { usesReplyComposer } from '../../shared/question-input.ts';
 import { codeMask, normalizeTagInput } from '../../shared/tag-syntax.ts';
-import { durationMinutes, hasScheduledReply, scheduledReplyHint, resolveSchedule, scheduledReplyPlainText } from '../../shared/scheduled-reply.ts';
+import { durationMinutes, hasScheduledReply, scheduledReplyHint, resolveSchedule, scheduledReplyPlainText, SCHEDULE_SESSION_CHANGED } from '../../shared/scheduled-reply.ts';
 import { channelContext, channelPrompt } from './channel-context.ts';
 import { DeskCore, OWNER } from './core.ts';
 import { HttpError } from './errors.ts';
@@ -889,7 +889,7 @@ export class Hub extends DeskCore {
     const session = this.store.latestSession(taskId);
     if (session?.source !== 'app') throw new HttpError(409, '예약할 에이전트 스레드를 선택해 주세요');
     if (expectedSession !== undefined && expectedSession !== session.id)
-      throw new HttpError(409, '스레드의 세션이 바뀌었습니다. 현재 대화를 확인한 뒤 새로 예약해 주세요');
+      throw new HttpError(409, SCHEDULE_SESSION_CHANGED);
     checkInputSize(text);
     const body = normalizeTagInput(text);
     if (!body.trim() || hasScheduledReply(body) || this.parse(body, false, { runnerId: session.runner_id }).body !== body.trim())
