@@ -213,14 +213,14 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
         {points.length>0&&<div className="muted small">범위 {low} ~ {high} {unit}</div>}
     </div>;
   };
-  return <ChartColumns.Provider value={{numeric,mixed,x,ys,toggle}}><div><button type="button" aria-pressed={show} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();setShow(!show);}}>{show?'그래프 숨기기':'그래프 보기'}</button>
+  return <ChartColumns.Provider value={{numeric,mixed,x,ys,toggle}}><div><button type="button" className="btn" aria-pressed={show} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();setShow(!show);}}>{show?'그래프 숨기기':'그래프 보기'}</button>
     <div className="chart-source" data-chart-visible={show}>{children}</div>
     {show && <div className="table-chart-controls">
       <div className="chart-toolbar">
         {!x.length || !ys.length
           ? <span className="muted small">{!x.length && !ys.length ? '열 제목에서 우클릭으로 X축, 좌클릭으로 Y축을 선택하세요.' : !x.length ? 'X축에 표시할 열을 선택하세요.' : 'Y축에 표시할 숫자 열을 선택하세요.'}</span>
           : legend(series[0][1])}
-        <button type="button" className="chart-settings-toggle" aria-expanded={settingsOpen}
+        <button type="button" className="btn chart-settings-toggle" aria-expanded={settingsOpen}
           onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}}
           onClick={event=>{event.stopPropagation();setSettingsOpen(open=>!open);}}>
           축 설정 <span aria-hidden="true">{settingsOpen?'▴':'▾'}</span>
@@ -233,9 +233,9 @@ export function TableChart({heads,rows,children}:{heads:string[];rows:string[][]
         </div>
         {x.length>0&&<ol className="chart-x-order" aria-label="X축 순서">{x.map((column,index)=><li key={column}>
           <span>X{index+1} · {name(column)}</span>
-          <button type="button" disabled={index===0} aria-label={`${column+1}열 X축 앞으로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,-1);}}>앞으로</button>
-          <button type="button" disabled={index===x.length-1} aria-label={`${column+1}열 X축 뒤로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,1);}}>뒤로</button>
-          <button type="button" aria-label={`${column+1}열 X축 제외`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();toggle('x',column);}}>제외</button>
+          <button type="button" className="btn" disabled={index===0} aria-label={`${column+1}열 X축 앞으로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,-1);}}>앞으로</button>
+          <button type="button" className="btn" disabled={index===x.length-1} aria-label={`${column+1}열 X축 뒤로`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();moveX(column,1);}}>뒤로</button>
+          <button type="button" className="btn" aria-label={`${column+1}열 X축 제외`} onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation();}} onClick={event=>{event.stopPropagation();toggle('x',column);}}>제외</button>
         </li>)}</ol>}
         <fieldset><legend>Y축</legend>{numeric.map(i=><label key={i}><input type="checkbox" checked={ys.includes(i)} onChange={()=>toggle('y',i)}/>{name(i)}</label>)}</fieldset>
         <label>그래프 종류 <Select value={type} onChange={e=>setType(e.target.value)}><option value="bar">막대</option><option value="line">꺾은선</option></Select></label>

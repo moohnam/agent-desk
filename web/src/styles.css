@@ -259,6 +259,9 @@ svg.lucide { width: 1.15em; height: 1.15em; stroke-width: 1.75; vertical-align: 
 .queue-launcher > svg { color: var(--warn); width: 16px; height: 16px; }
 .queue-launcher b { font-variant-numeric: tabular-nums; font-weight: 600; }
 .queue-launcher:hover, .queue-launcher[aria-expanded="true"] { border-color: var(--muted); }
+/* On a phone the reply box reaches the bottom edge, so the folded queue takes a line of its own below it. */
+.app:has(.deck.phone > .column.thread) > .queue-dock:has(> .queue-launcher) { position: static; order: 1; flex: none; margin: 0 6px calc(6px + env(safe-area-inset-bottom)); }
+.app:has(.deck.phone > .column.thread):has(> .queue-dock > .queue-launcher) .reply-box:has(> .inline-reply) { padding-bottom: 9px; }
 .av.mini { width: 20px; height: 20px; font-size: 9.5px; }
 
 /* ── 작업 공간: 작성 서랍 + 컬럼 덱 ── */
@@ -769,6 +772,8 @@ textarea.input { resize: none; }
   .app { height: 100dvh; }
   .topbar { gap: 8px; padding: 0 10px; }
   .attn, .top-actions { padding-left: 0; border-left: 0; }
+  /* The buttons go to a second line rather than squeeze the counts. */
+  .attn { flex: 1 0 auto; max-width: 100%; }
   .topbar .btn kbd, .topbar .top-actions > button.help-btn { display: none; }
   .topbar .top-actions > button.btn { padding: 4px 5px; }
   .chip { min-width: 24px; padding-inline: 3px; }
