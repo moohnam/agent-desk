@@ -18,10 +18,10 @@ function fixture(t: TestContext, engine: 'claude' | 'codex' | 'agy' = 'claude') 
   const dir = mkdtempSync(join(tmpdir(), 'desk-card-'));
   const store = new Store(':memory:'), skills = new SkillStore(join(dir, 'skills'));
   const sent: HubToRunner[] = [], live = new Set<string>();
-  let emit!: (m: RunnerToHub) => void;
+  let emit!: (m: RunnerToHub) => void, connected = true;
   const open = () => new Hub(store, { skills, runner: onMessage => {
     emit = onMessage;
-    return { connected: true, id: 'fake', engines: new Set(['claude', 'codex', 'agy']), agySteeringSupported: true, has: id => live.has(id),
+    return { get connected() { return connected; }, id: 'fake', engines: new Set(['claude', 'codex', 'agy']), agySteeringSupported: true, has: id => connected && live.has(id),
       handle: command => { sent.push(command); if (command.type === 'start') live.add(command.sessionId); } };
   } });
   let hub = open();
@@ -59,6 +59,7 @@ function fixture(t: TestContext, engine: 'claude' | 'codex' | 'agy' = 'claude') 
     inputs: (sessionId = asker.sessionId) => sent.filter(c => c.type === 'send' && c.sessionId === sessionId) as Extract<HubToRunner, { type: 'send' }>[],
     resumes: (id: string) => sent.filter(c => c.type === 'send' && c.requestInputId === id).length,
     delivered: () => store.listEvents(other.id).filter(e => e.kind === 'user' && (e.payload as { request?: { id: string } }).request?.id === card.id).length,
+    connect(on: boolean) { connected = on; },
     restart(sessions: LiveSession[]) { hub.dispose(); hub = open(); hello(sessions); } };
 }
 const engines = ['claude', 'codex', 'agy'] as const;
@@ -230,6 +231,25 @@ for (const [end, why] of [['interrupt', '중단해서'], ['closeSession', '세�
   const dropped = f.store.listEvents(f.asker.id).filter(e => (e.payload as { state?: string }).state === 'queue_dropped');
   assert.equal(dropped.length, 2);
   for (const e of dropped) assert.ok(JSON.stringify(e.payload).includes(why));
+});
+
+for (const end of ['interrupt', 'closeSession'] as const) test(`${end} out of the runner's reach is refused and cancels nothing`, async t => {
+  const f = fixture(t), state = () => f.hub.requests.resumeState(f.allowed.id);
+  f.hub.sendMessage(f.asker.id, '턴 뒤에 보낼 글');
+  f.hub.scheduleReply(f.asker.id, '예약한 글', new Date(Date.now() + 60_000).toISOString());
+  assert.equal(state(), 'waiting');
+  const before = f.sent.length;
+  f.connect(false);
+  assert.throws(() => f.hub[end](f.asker.id), { status: 409 });
+  assert.equal(f.store.queued({ sessionId: f.asker.sessionId }).length, 1);
+  assert.equal(f.store.scheduledReplies(f.asker.id).length, 1);
+  assert.equal(state(), 'waiting');
+  f.connect(true);
+  f.hello([{ sessionId: f.asker.sessionId, busy: true, approvals: [] } as unknown as LiveSession]);
+  assert.equal(f.status(), 'running');
+  f.hub[end](f.asker.id);
+  assert.deepEqual(f.sent.slice(before).filter(c => c.type === 'interrupt' || c.type === 'close').map(c => c.sessionId), [f.asker.sessionId]);
+  assert.equal(state(), 'cancelled');
 });
 
 test('a turn that went on past the card stays running over a reconnect and an answered command', t => {

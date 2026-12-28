@@ -1540,8 +1540,10 @@ export class Hub extends DeskCore {
 
   /** Stopping or closing what no longer runs ends what is left of it: results to go on with, and cards still to answer. */
   private endWaits(session: Session, why: string): boolean {
+    // Out of the runner's reach its turn may still run: nothing is ended, rather than all but the turn.
+    if (!this.remotes.ready(session.id)) return false;
     return this.atomic(() => {
-      const cards = !this.remotes.ready(session.id) || this.closing.has(session.id) ? []
+      const cards = this.closing.has(session.id) ? []
         : this.store.pendingApprovals().filter(a => a.session_id === session.id && this.store.sendCard(a));
       for (const card of cards) this.assertApprovalReply(card, false);
       const cancelled = this.requests.cancelResumes(session.id);
