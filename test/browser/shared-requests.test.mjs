@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {other,until} from '../hub/collaboration-fixture.ts';
 import {all,columns,desk,engine,shot} from './shared-desk.mjs';
-import {chooseSelect} from './select-control.mjs';
+import {chooseSelect,settled} from './select-control.mjs';
 
 // Requests to shared threads from the desk's own reply box and new work drawer.
 const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
@@ -44,7 +44,8 @@ const role=(d,value)=>{
   d.s.change(other,d.project,d.me.id,'민지',value);
 };
 const optionState=async(page,label,value,at='.thread')=>{
-  await page.click(`${at} button[aria-label^="${label}"], ${at} [aria-label^="${label}"] button`);
+  const picker=await page.$(`${at} button[aria-label^="${label}"], ${at} [aria-label^="${label}"] button`);
+  await settled(page,picker);await picker.click();
   await page.waitForSelector('[role=option]',{visible:true});
   const found=await page.$$eval('[role=option]',(list,value)=>{const e=list.find(e=>e.innerText.includes(value));return e&&{text:e.innerText,disabled:e.disabled||e.getAttribute('aria-disabled')==='true'};},value);
   await page.keyboard.press('Escape');
