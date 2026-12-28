@@ -33,7 +33,7 @@ async function desk(t,{mode='emacs',phone=false,remote=false,detached=false,ques
     if(req.method==='POST'&&/\/(messages|scheduled-replies|async-answers|send)$/.test(path)){
       let raw='';for await(const chunk of req)raw+=chunk;
       const queued_id='q'+sent.length;
-      sent.push({path,far,text:raw&&JSON.parse(raw).text,answer:(status=200)=>json(res,status===200?{ok:true,task_id:path.split('/')[3],queued_id}:{error:'지금은 보낼 수 없습니다'},status)});
+      sent.push({path,far,operation:req.headers['x-desk-operation-id'],text:raw&&JSON.parse(raw).text,answer:(status=200)=>json(res,status===200?{ok:true,task_id:path.split('/')[3],queued_id}:{error:'지금은 보낼 수 없습니다'},status)});
       return;
     }
     if(path.startsWith('/api/')){
@@ -90,6 +90,7 @@ async function desk(t,{mode='emacs',phone=false,remote=false,detached=false,ques
     off:(on=page)=>on.$eval(button,e=>e.disabled),
     reads:async(wanted,on=page)=>d.until(async()=>await value(on)===wanted,`입력란이 ${JSON.stringify(wanted)}이어야 합니다: ${JSON.stringify(await value(on))}`),
     warned:()=>page.$$eval('.reply-box .reply-note',list=>list.some(e=>e.textContent.includes('이미 전송됐을 수 있으니'))),
+    toast:wanted=>page.waitForFunction(wanted=>document.querySelector('.toast')?.textContent.includes(wanted),{polling:50},wanted),
     expire:()=>page.evaluate(()=>{window.waits.splice(0).forEach(f=>f());}),
     paste:(text='')=>page.$eval(field,(e,text)=>{
       const clipboardData=new DataTransfer();if(text)clipboardData.setData('text/plain',text);
@@ -226,5 +227,61 @@ test('분리한 창에서 보내면 한 번만 전송되고, 다른 창에 열�
   await child.bringToFront();await child.click(button);await d.until(()=>d.sent.length===1);
   assert.equal(await d.off(child),true);await d.press(child);await d.settled();assert.equal(d.sent.length,1);
   d.sent[0].answer();await d.reads('',child);await d.reads('');
+  assert.deepEqual(d.errors,[]);
+});
+
+test('응답 전에 고쳤다 되돌리거나 이미지를 더해도, 이미 보낸 글은 비우고 새 이미지만 남긴다',{timeout:30_000},async t=>{
+  const d=await desk(t),first=await send(d,'확인해 주세요');
+  await d.write('!');await d.page.keyboard.press('Backspace');await d.reads('확인해 주세요');
+  first.answer();await d.reads('');
+  const second=await send(d,'둘째 글');await d.expire();await d.until(()=>d.warned());
+  await d.page.focus(field);await d.paste();await d.page.waitForSelector('.image-attachments');
+  second.answer();await d.reads('');assert.ok(await d.page.$('.image-attachments'));
+  assert.deepEqual(d.errors,[]);
+});
+test('응답을 모르는 글을 다시 보내다 실패해도 앞 글이 전송됐을 수 있다는 안내는 남고, 다른 스레드에서는 어느 스레드인지 알린다',{timeout:30_000},async t=>{
+  const d=await desk(t),first=await send(d,'확인해 주세요');
+  await d.show('t1');await d.expire();
+  const title=await d.page.evaluate(async()=>(await (await fetch('/api/state')).json()).tasks.find(task=>task.id==='t0').title);
+  await d.toast(title.slice(0,40));await d.show('t0');await d.until(()=>d.warned());
+  const second=await send(d);assert.equal(await d.warned(),false);
+  second.answer(503);await d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');assert.equal(await d.warned(),true);
+  // The one sent last arrives: nothing before it is waited for.
+  (await send(d)).answer();await d.reads('');await d.write('새 글');assert.equal(await d.warned(),false);
+  first.answer();await d.settled();assert.equal(await d.value(),'새 글');assert.deepEqual(d.errors,[]);
+});
+test('질문의 답에 응답이 없으면 다시 보내라고 하지 않고 버튼도 꺼 둔다',{timeout:30_000},async t=>{
+  const d=await desk(t,{question:true}),ask='.thread .ask-card .link';await d.page.waitForSelector(ask);await d.page.click(ask);
+  await d.page.waitForSelector('.reply-box .reply-note');
+  const first=await send(d,'이대로 진행');await d.expire();await d.until(()=>d.warned());
+  assert.match(await d.page.$$eval('.reply-box .reply-note',list=>list.map(e=>e.textContent).join()),/응답이 오기 전에는 이 질문에 다시 답할 수 없습니다/);
+  assert.equal(await d.off(),true);first.answer(503);
+  await d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');assert.equal(await d.warned(),false);
+  (await send(d)).answer();await d.reads('');assert.deepEqual(d.errors,[]);
+});
+test('응답을 모르는 예약은 스레드를 옮기거나 고쳤다 되돌린 뒤 다시 보내도 같은 요청이고, 다른 글은 새 요청이다',{timeout:30_000},async t=>{
+  const d=await desk(t),first=await send(d,tag+'확인해 주세요');
+  await d.expire();await d.until(()=>d.warned());await away(d);
+  await d.page.focus(field);await d.page.keyboard.press('End');await d.write('!');await d.page.keyboard.press('Backspace');await d.reads(tag+'확인해 주세요');
+  const second=await send(d);assert.ok(first.operation);assert.equal(second.operation,first.operation);second.answer(503);
+  await d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');
+  await d.page.focus(field);await d.page.keyboard.press('End');await d.write('!');
+  const other=await send(d);assert.notEqual(other.operation,first.operation);other.answer();await d.reads('');
+  assert.deepEqual(d.errors,[]);
+});
+test('한 창에서 보내는 동안 다른 창에서 고친 글은 남고, 눌러도 두 번 전송되지 않으며, 같은 글을 이어 보낼 수는 있다',{timeout:30_000},async t=>{
+  const d=await desk(t),child=await d.window({detached:true});await child.waitForSelector(field);
+  await d.page.bringToFront();const first=await send(d,'계속');await d.reads('계속',child);
+  await child.bringToFront();await child.click(button);
+  await child.waitForFunction(()=>document.body.innerText.includes('다른 창에서 이 스레드에 전송하는 중입니다'),{polling:50});
+  assert.equal(d.sent.length,1);
+  // Written right before the answer, and not saved yet.
+  await child.focus(field);await child.keyboard.press('End');await child.keyboard.type(' 더');first.answer();
+  await d.until(async()=>!await d.off(),'버튼이 풀려야 합니다');await d.reads('계속 더');await d.reads('계속 더',child);
+  await child.click(button);await d.until(()=>d.sent.length===2);d.sent[1].answer();await d.reads('',child);await d.reads('');
+  for(const count of [3,4]){
+    await child.focus(field);await child.keyboard.type('계속');await child.click(button);
+    await d.until(()=>d.sent.length===count);d.sent[count-1].answer();await d.reads('',child);
+  }
   assert.deepEqual(d.errors,[]);
 });

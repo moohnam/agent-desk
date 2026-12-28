@@ -73,6 +73,8 @@ export function useAnswerTarget(taskId: string) {
   useEffect(() => () => { targets.delete(taskId); }, [taskId]);
   return useSyncExternalStore(subscribe, () => current(taskId), () => undefined);
 }
+/** Its answer is on its way: until the server says how it ended, it is not sent again. */
+export const answerPending = (taskId: string) => pending.has(taskId);
 export async function submitAnswer(target: Target, text: string) {
   if (!text.trim()) throw new Error('답변을 입력해 주세요.');
   if (current(target.taskId) !== target || pending.has(target.taskId)) throw new Error('답변을 처리 중이거나 대상이 변경되었습니다.');

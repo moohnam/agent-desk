@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { confirmedMissingTask, keepTaskDraft } from '../../web/src/draftRetention.ts';
 
 const remote = 'w:remote-runner:task';
@@ -50,4 +53,37 @@ test('a shared thread keeps its draft while access may return, and loses it with
   assert.equal(keepTaskDraft(`reply:${remote}`,draft,state({shared,availableSources:new Set([''])})),true,'로그인 유효 기간만 끝난 경우');
   assert.equal(keepTaskDraft(`reply:${remote}`,draft,state({ended:shared})),false);
   assert.equal(keepTaskDraft('reply:local',{...draft,taskId:'local'},state({ended:shared,tasks:new Map([['local',{}]])})),true);
+});
+
+/** Windows of one browser. A window hears of the others' writes only when the test says so. */
+function windows() {
+  const items = new Map<string, string>(), all: { hear: () => void }[] = [];
+  const code = ts.transpileModule(readFileSync(new URL('../../web/src/drafts.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const open = () => {
+    const exports: Record<string, any> = {}, on: Record<string, (event: any) => void> = {}, missed: (string | null)[] = [];
+    const window = { hear: () => { for (const newValue of missed.splice(0)) on.storage({ key: 'agent-desk.drafts.v1', newValue }); }, missed };
+    runInNewContext(code, { exports, require: (name: string) => name === 'react' ? {} : { workspaceKey: (key: string) => key }, setTimeout: () => 1, clearTimeout() {}, Date,
+      addEventListener: (name: string, fn: (event: any) => void) => { on[name] = fn; },
+      localStorage: { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value); all.forEach(w => w !== window && (w as typeof window).missed.push(value)); } } });
+    all.push(window);
+    return { hear: window.hear, save: exports.flushDrafts, read: () => exports.getDraft('reply:t')?.text,
+      write: (text: string) => exports.setDraft('reply:t', { text }, { taskId: 't', empty: !text }) };
+  };
+  return { open, stored: () => JSON.parse(items.get('agent-desk.drafts.v1') ?? '{}')['reply:t']?.value.text };
+}
+test('한 창에서 보낸 글을 비워도 다른 창에서 막 고친 글은 두 창과 저장소에 남는다', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const start = () => { const w = windows(), sent = w.open(), other = w.open(); sent.write('보낸 글'); sent.save(); other.hear(); t.mock.timers.tick(1000); return { w, sent, other }; };
+  // The other window saved before, or after, the sent text is dropped here.
+  for (const first of ['other', 'sent'] as const) {
+    const { w, sent, other } = start();
+    other.write('보낸 글 더'); sent.write('');
+    if (first === 'other') { other.save(); sent.save(); } else { sent.save(); other.save(); }
+    sent.hear(); other.hear();
+    assert.deepEqual([w.stored(), sent.read(), other.read()], ['보낸 글 더', '보낸 글 더', '보낸 글 더'], first);
+  }
+  // Nothing was written elsewhere: it is gone from both.
+  const { w, sent, other } = start();
+  sent.write(''); sent.save(); other.hear();
+  assert.deepEqual([w.stored(), sent.read(), other.read()], [undefined, undefined, undefined]);
 });
