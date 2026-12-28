@@ -12,6 +12,7 @@ import { useEnterSends } from './booleanSetting.ts';
 import { EditorInput, editorText, inputElement, type DeskInput } from './EditorInput.tsx';
 import {useModelCatalogs} from './modelCatalogs.ts';
 import {catalogModelTags,catalogsForTarget,type RunnerModelCatalog} from '../../shared/model-catalog.ts';
+import { isSending, markUnanswered, sendWithin, useSending, useUnanswered } from './sending.ts';
 import { ANSWER_COMPOSE, AnswerDestination, useAnswerTarget, submitAnswer } from './answerComposer.tsx';
 import { ArrowDown, ArrowUp, ArrowUpToLine, Paperclip, Square, X } from 'lucide-react';
 import { createPortal, flushSync } from 'react-dom';
@@ -914,6 +915,11 @@ export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시�
   </>;
 }
 
+/**
+ * The hub answers a reply at once, or within 3.5 seconds as waiting when it is for another hub; looking up
+ * a mentioned project over SSH takes up to 20 more. Past this the answer is most likely lost.
+ */
+const REPLY_WAIT_MS = 30_000;
 type ReplyDraft = { text: string; pick?: Delivery | null };
 function replyDraftText(draft: ReplyDraft | undefined | null) {
   const text = draft?.text ?? '';
@@ -958,7 +964,8 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
   const [draft, updateDraft] = useState<ReplyDraft>(() => getDraft<ReplyDraft>(draftKey) ?? { text: '' });
   const text = answerTarget ? draft.text : replyDraftText(draft);
   const setText = (value: string) => updateDraft({ text: value });
-  const [busy, setBusy] = useState(false);
+  // Shared by every box of this thread in this window: one opened again knows that its text is still going out.
+  const { busy } = useSending(draftKey), unanswered = useUnanswered(draftKey);
   const shortcut = useRef(new QueuedShortcut());
   const revision = useRef(0);
   const mounted = useRef(true);
@@ -1001,23 +1008,32 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
   const ok = !scheduleError && !otherEngine && !problem && !!(c.body || c.mode || modelTag || c.skills.length || images.images.length) && !(branch && !content);
 
   const send = async (body: string, attempt?: NonNullable<typeof scheduledAttempt.current>):Promise<({task_id:string;shared_pending?:boolean}&MessageReceipt)|null> => {
-    setBusy(true);
     try { return attempt ? await api.scheduleReply(task.id, body, attempt.at, attempt.operation, attempt.session) : await api.send(task.id, body); }
     catch (e) {
       if (e instanceof SharedPending) return {task_id:task.id,shared_pending:true};
       onError(e instanceof Error ? e.message : String(e)); return null;
     }
-    finally { setBusy(false); }
   };
+  /** One request of this thread at a time. Without an answer the box is freed, as the reply may never have arrived. */
+  const once = (work: () => Promise<void>) => sendWithin(draftKey, REPLY_WAIT_MS, work, done => {
+    // The next press must send, not wait for this request.
+    shortcut.current.reset();
+    markUnanswered(draftKey, done);
+    onError('응답이 없습니다. 이미 전송됐을 수 있으니 스레드를 확인해 주세요.');
+  });
   const promote = async (target: QueuedTarget | null) => {
     if (!target) return;
-    setBusy(true);
-    try {
-      await api.sendQueuedNow(target.taskId, target.queuedId);
-    } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
+    await sendWithin(draftKey, REPLY_WAIT_MS, async () => {
+      try { await api.sendQueuedNow(target.taskId, target.queuedId); }
+      catch (e) { onError(e instanceof Error ? e.message : String(e)); }
+    }, () => onError('바로 보내기의 응답이 없습니다. 대기열을 확인해 주세요.'));
   };
-  const answerBusy = useRef(false);
+  /** Empties what was sent, unless it changed since. A box opened again meanwhile has to be told. */
+  const clearSent = (unchanged: number, submitted: unknown) => {
+    if (revision.current !== unchanged) return;
+    if (mounted.current) { setDraft(draftKey, null, { empty: true }); scheduledAttempt.current = undefined; setText(''); }
+    else if (getDraft(draftKey) === submitted) setSharedDraft(draftKey, null, { empty: true });
+  };
   const lastImageSet = useRef('');
   const submit = async (fromShortcut = false) => {
     const attached = draftImages(draftKey);
@@ -1028,21 +1044,18 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
       onError('첨부 이미지는 이 허브의 에이전트 지시에만 보낼 수 있습니다'); return;
     }
     if (answerTarget) {
-      if (busy || answerBusy.current || !text.trim() || schedule || c.problem) return;
-      answerBusy.current = true; setBusy(true); shortcut.current.reset();
+      if (isSending(draftKey) || !text.trim() || schedule || c.problem) return;
+      shortcut.current.reset();
       const unchanged = revision.current, submitted = getDraft(draftKey);
-      try {
-        await submitAnswer(answerTarget, text);
-        if (revision.current === unchanged && (mounted.current || getDraft(draftKey) === submitted)) {
-          setDraft(draftKey, null, { empty: true }); setText('');
-        }
-      } catch (e) { onError(e instanceof Error ? e.message : String(e)); }
-      finally { answerBusy.current = false; setBusy(false); }
+      await once(async () => {
+        try { await submitAnswer(answerTarget, text); clearSent(unchanged, submitted); }
+        catch (e) { onError(e instanceof Error ? e.message : String(e)); }
+      });
       return;
     }
     if (task.source === 'external') return;
     if (fromShortcut && shortcut.current.active) { await promote(shortcut.current.repeat()); return; }
-    if (!ok || busy) return;
+    if (!ok || isSending(draftKey)) return;
     shortcut.current.reset();
     const reservation = schedule && parseScheduledReply(text);
     if (reservation && "error" in reservation) { refreshSchedule(n => n + 1); onError(reservation.error); return; }
@@ -1058,22 +1071,20 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     const submittedDraft = getDraft(draftKey);
     if (!reservation) onSend?.();
     const attempt = reservation ? scheduledAttempt.current ??= { at: scheduleTime(reservation), operation: workspaceOperationId(), session: task.reply_session_id } : undefined;
-    const r = reservation ? await send(withImages(reservation.text,attached), attempt) : await send(withImages(text,attached));
-    if (!r) { if (request !== null) shortcut.current.finish(request); return; }
-    removeImages(draftKey,attached.map(image => image.id));
-    // A second window may add an image without blurring this editor. Only a
-    // genuinely empty remainder can repeat the previous queue shortcut.
-    const remaining = draftImages(draftKey);
-    if (remaining.length) edited();
-    lastImageSet.current = remaining.map(image => image.id).join(',');
-    // A closed box can clear its own draft, but must not erase one written after re-entering it.
-    if (!remaining.length && revision.current === unchanged && (mounted.current || getDraft(draftKey) === submittedDraft)) {
-      setDraft(draftKey, null, { empty: true });
-      scheduledAttempt.current = undefined;
-      setText('');
-    }
-
-    if (request !== null) await promote(shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined));
+    let next: QueuedTarget | null = null;
+    await once(async () => {
+      const r = await send(withImages(reservation ? reservation.text : text, attached), attempt);
+      if (!r) { if (request !== null) shortcut.current.finish(request); return; }
+      removeImages(draftKey,attached.map(image => image.id));
+      // A second window may add an image without blurring this editor. Only a
+      // genuinely empty remainder can repeat the previous queue shortcut.
+      const remaining = draftImages(draftKey);
+      if (remaining.length) edited();
+      lastImageSet.current = remaining.map(image => image.id).join(',');
+      if (!remaining.length) clearSent(unchanged, submittedDraft);
+      if (request !== null) next = shortcut.current.finish(request, r.task_id === task.id ? r.queued_id : undefined);
+    });
+    await promote(next);
   };
 
   /** Takes a queued message out of the queue into the box, above anything already typed there. */
@@ -1099,6 +1110,7 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
     ?? (otherEngine ? `이 작업은 ${name}로 진행 중입니다. 엔진은 새 작업에서만 고를 수 있습니다.`
       : problem ? `${problem}.`
       : branch && !content ? `#${delivery}로 맡길 지시를 함께 쓰세요.` : null);
+  const resend = unanswered && !busy && (text.trim() || images.images.length) && !warning;
   const waitingCount = task.queued?.filter(q => !q.scheduled_at).length ?? 0;
 
   return (
@@ -1140,6 +1152,7 @@ export function ReplyBox({ task, stopShortcutActive, projects, tasks, inputRef, 
         submitDisabled={busy || images.blocked || (!!images.images.length && (!!answerTarget || !!splitId(task.id)[0] || !!task.runner_id?.startsWith('remote-'))) || (answerTarget ? !text.trim() || !!schedule || !!c.problem : task.source === 'external' || !ok)}
         onSendClick={() => void submit()} onStop={!answerTarget && task.source !== 'external' && running ? () => void api.interrupt(task.id).catch(e => onError(e.message)) : undefined}>
         {scheduled && !warning && <div className="reply-note" role="status">{scheduled.adjusted && '예정 시각이 지나 지금 한 번 전송하고 원래 주기로 이어갑니다. '}{scheduled.repeat ? '↻ '+repeatLabel(scheduled.repeat,scheduled.at,scheduled.adjusted?schedule?.previewAt:undefined)+' · 첫 전송 ' : '예약 '}{scheduled.immediate||scheduled.adjusted?'지금':scheduledTime.format(new Date(scheduled.at))}</div>}
+        {resend && <div className="reply-note warn" role="status">앞서 보낸 글의 응답이 없습니다. 이미 전송됐을 수 있으니 스레드를 확인한 뒤 다시 보내 주세요.</div>}
         {warning && <div className="reply-note warn">{warning}</div>}
       </ReplyComposer>
     </div>

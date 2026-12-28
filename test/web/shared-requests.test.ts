@@ -126,3 +126,17 @@ test('보내는 동안에는 같은 입력란에서 다시 보내지 않고, 실
   await assert.rejects(sendOnce('a',()=>{throw Error('시작 전 실패');}),/시작 전/);
   assert.equal(isSending('a'),false);
 });
+
+test('응답이 오래 없으면 풀어 주되, 늦은 응답이 올 때까지 이미 보냈을 수 있음을 남긴다',async()=>{
+  const {isSending,sendWithin,markUnanswered}=await import('../../web/src/sending.ts');
+  const late:Promise<void>[]=[],keep=(done:Promise<void>)=>{late.push(done);};
+  await sendWithin('w',50,async()=>{},keep);assert.equal(late.length,0);assert.equal(isSending('w'),false);
+  let answer=()=>{},ended=false;
+  await sendWithin('w',5,()=>new Promise<void>(resolve=>{answer=resolve;}).then(()=>{ended=true;}),done=>{markUnanswered('w',done);keep(done);});
+  assert.equal(isSending('w'),false);assert.equal(late.length,1);assert.equal(ended,false);
+  // Sent again: an answer to the first one does not free the second.
+  let second=()=>{};
+  const again=sendWithin('w',1000,()=>new Promise<void>(resolve=>{second=resolve;}),keep);
+  answer();await late[0];assert.equal(ended,true);assert.equal(isSending('w'),true);
+  second();await again;assert.equal(isSending('w'),false);
+});
