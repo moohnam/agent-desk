@@ -387,6 +387,7 @@ test('새 작업 창의 공개 범위는 닫거나 대상을 바꿔도 넓어지
 });
 
 test('엔진 목록이 늦게 와도 새 작업 창의 자리가 바뀌지 않는다',{timeout:60_000},async t=>{
+  engine(t,`answer('끝났습니다');`); // Its models are what the places are kept for; CI has no engine installed.
   const d=await desk(t,f=>f.run(f.me,'질문','기존 답변'));hello(d);
   const page=await d.open({...column(d),'agent-desk.drafts.v1':{drawer:{value:'@공유 새 글',at:Date.now()}}}),held=[];
   await page.setRequestInterception(true);
