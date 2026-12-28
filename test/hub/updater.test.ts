@@ -18,6 +18,7 @@ import { ConnectorBroker } from '../../hub/src/connector-broker.ts';
 import type { Connectors } from '../../hub/src/connectors.ts';
 import type { HubToRunner, RunnerToHub } from '../../shared/protocol.ts';
 import { readUpdateConfig, UpdateWorker, validateUpdateConfig, writePrivateJson, type UpdateConfig } from '../../hub/src/updater.ts';
+import { freePort } from './free-port.ts';
 
 test('maintenance control refreshes only an active owned lease and expires abandoned leases', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-control-')), socket = join(dir, 'ctl.sock');
@@ -103,9 +104,7 @@ await registerRuntimeControl({role:'shared',ready:()=>true,blockers:()=>existsSy
   const commit = (version: string) => { writeFileSync(join(source, 'hub/src/runner/shared.ts'), runtime(version)); git('add', '.'); git('commit', '-m', version); return git('rev-parse', 'HEAD'); };
   const v1 = commit('one');
   const portProbe = createServer();
-  await new Promise<void>(resolve => portProbe.listen(0, '127.0.0.1', resolve));
-  const port = (portProbe.address() as { port: number }).port;
-  await new Promise<void>(resolve => portProbe.close(() => resolve()));
+  const port = await freePort();
   const config: UpdateConfig = { version: 1, enabled: true, source, ref: 'main', deploymentDir: deploy, dataDir: data, roles: ['shared'], environment: { AGENT_DESK_SHARED_PORT: String(port) }, intervalMs: 1000 };
   writeFileSync(join(data, 'agent-desk.db'), '원본 DB 유지'); writeFileSync(join(data, 'instructions.md'), '사용자 지침 유지');
   let worker = new UpdateWorker(config); worker.claim();
@@ -219,10 +218,7 @@ await registerRuntimeControl({role:'shared',ready:()=>true,blockers:()=>[],stop:
     return git('rev-parse', 'HEAD');
   };
   const firstCommit = commit(runtime('first'), 'first');
-  const probe = createServer();
-  await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
-  const port = (probe.address() as {port: number}).port;
-  await new Promise<void>(resolve => probe.close(() => resolve()));
+  const port = await freePort();
   const config: UpdateConfig = {version: 1, enabled: true, source, ref: 'main', deploymentDir: deploy, dataDir: data,
     roles: ['shared'], environment: {AGENT_DESK_SHARED_PORT: String(port)}, intervalMs: 300_000};
   const configPath = join(dir, 'update.json'); writePrivateJson(configPath, config);
@@ -836,7 +832,6 @@ test('cancellation during the first lease renewal prevents the first runtime sto
 
 test('an expired remaining lease restores only the role already stopped and never starts the candidate', async () => {
   const f = prepareGuardFixture(), source = f.config.source, previousPath = process.env.PATH;
-  const ports = [createServer(), createServer()];
   const starts = join(f.data, 'starts.log'), fault = join(f.data, 'expire-after-hub-stop');
   const git = (...args: string[]) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   mkdirSync(join(source,'shared'),{recursive:true});
@@ -864,9 +859,7 @@ await registerRuntimeControl({role,ready:()=>true,blockers:()=>[],stop:()=>{
   }
   let worker: UpdateWorker | undefined;
   try {
-    await Promise.all(ports.map(port => new Promise<void>(resolve => port.listen(0, '127.0.0.1', resolve))));
-    const [daemonPort, hubPort] = ports.map(port => String((port.address() as { port: number }).port));
-    await Promise.all(ports.map(port => new Promise<void>(resolve => port.close(() => resolve()))));
+    const daemonPort = String(await freePort()), hubPort = String(await freePort());
     f.fakeNpm('process.exit(0)');
     process.env.PATH = f.bin + ':' + previousPath;
     worker = new UpdateWorker({ ...f.config, roles: ['daemon', 'hub'], environment: { HOST: '127.0.0.1', PORT: hubPort, RUNNER_PORT: daemonPort } });
@@ -895,7 +888,6 @@ await registerRuntimeControl({role,ready:()=>true,blockers:()=>[],stop:()=>{
       if (worker) for (const { runtime } of await worker.status()) if (runtime) process.kill(runtime.pid, 'SIGTERM');
     } finally {
       worker?.close();
-      for (const port of ports) if (port.listening) await new Promise<void>(resolve => port.close(() => resolve()));
       process.env.PATH = previousPath;
       rmSync(f.dir, { recursive: true, force: true });
     }
@@ -984,10 +976,7 @@ appendFileSync(join(dirname(process.env.AGENT_DESK_DB),'starts.txt'),'one\\n');
 await registerRuntimeControl({role:'shared',ready:()=>true,blockers:()=>[],stop:()=>process.exit(0)});`;
   const commit = (message: string, body: string) => { writeFileSync(join(source, 'hub/src/runner/shared.ts'), body); git('add', '.'); git('commit', '-m', message); return git('rev-parse', 'HEAD'); };
   const v1 = commit('one', runtime);
-  const portProbe = createServer();
-  await new Promise<void>(resolve => portProbe.listen(0, '127.0.0.1', resolve));
-  const port = (portProbe.address() as { port: number }).port;
-  await new Promise<void>(resolve => portProbe.close(() => resolve()));
+  const port = await freePort();
   const config: UpdateConfig = { version: 1, enabled: true, source, ref: 'main', deploymentDir: deploy, dataDir: data, roles: ['shared'], environment: { AGENT_DESK_SHARED_PORT: String(port) }, intervalMs: 1000 };
   writeFileSync(join(data, 'agent-desk.db'), '원본 DB 유지');
   const worker = new UpdateWorker(config); worker.claim();
