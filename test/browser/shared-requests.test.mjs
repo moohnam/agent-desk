@@ -4,7 +4,7 @@ import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {other,until} from '../hub/collaboration-fixture.ts';
-import {all,columns,desk,engine,shot} from './shared-desk.mjs';
+import {all,columns,desk,engine,shot,writes} from './shared-desk.mjs';
 import {chooseSelect} from './select-control.mjs';
 
 // Requests to shared threads from the desk's own reply box and new work drawer.
@@ -45,12 +45,10 @@ const runs=async(page,wanted)=>{
   await page.click(toggle);assert.equal(await open(),false);
 };
 const enabled=(page,at)=>page.waitForFunction(at=>document.querySelector(at)&&!document.querySelector(at).disabled,{polling:100},at);
-const writes=(page,on,at=right)=>page.waitForFunction((at,on)=>{const e=document.querySelector(at);return e?.getAttribute('aria-pressed')===String(on)&&e.innerText===(on?'쓰기':'읽기 전용');},{polling:100},at,on)
-  .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.outerHTML,at)}, 기대 ${on?'쓰기':'읽기 전용'}`));
 /** Resizes, and waits for the reply box of that layout: the thread is made anew on the way between a PC and a phone. */
-const resize=async(page,width,height)=>{
+const resize=async(page,width,height,at=box)=>{
   await page.setViewport({width,height});
-  await page.waitForFunction((at,width)=>{const r=document.querySelector(at)?.getBoundingClientRect();return r?.width>0&&r.height>0&&r.left>=0&&r.right<=width;},{polling:100},(width<=760?'.deck.phone ':'.thread-split ')+box,width);
+  await page.waitForFunction((at,width)=>{const r=document.querySelector(at)?.getBoundingClientRect();return r?.width>0&&r.height>0&&r.left>=0&&r.right<=width;},{polling:100},(width<=760?'.deck.phone ':'.thread-split ')+at,width);
 };
 const value=(page,at=box)=>page.$eval(at,e=>e.value);
 const turns=d=>d.farDb.prepare('SELECT thread,author,writing,state,text FROM turns ORDER BY seq').all();
@@ -67,7 +65,7 @@ test('답장은 언제나 읽기 전용에서 시작하고, 권한 버튼은 글
   // What an earlier version kept here cannot make a request write.
   const page=await d.open({...column(d),'agent-desk.sharedChoices.v1':{[d.id(d.thread)]:{write_epoch:0,at:Date.now()}}}),sent=requests(page);
   await openThread(page,'첫 답변');
-  await writes(page,false);
+  await writes(page,false,right);
   assert.equal(await page.$('.thread .shared-reply select'),null);
   await runs(page,'Claude · Opus 9');assert.equal(await page.$('.thread .shared-audience'),null);assert.equal(await page.$eval(box,e=>e.placeholder),'');
   await write(page,'그냥 봐 주세요');await enabled(page,send);
@@ -78,53 +76,53 @@ test('답장은 언제나 읽기 전용에서 시작하고, 권한 버튼은 글
   assert.deepEqual([sent[0].body.shown_write,sent[0].body.write,sent[0].body.write_epoch],[false,undefined,undefined]);
   // `#write` is for this request only.
   await write(page,'#write 고쳐 주세요');
-  await writes(page,true);await enabled(page,send);
+  await writes(page,true,right);await enabled(page,send);
   await page.click(send);
   await until(()=>turns(d).at(-1).text.includes('고쳐 주세요')&&turns(d).at(-1).state==='done');
   assert.deepEqual([sent[1].body.shown_write,sent[1].body.write],[true,undefined]);
   assert.equal(turns(d).at(-1).writing,1);
-  await writes(page,false);
+  await writes(page,false,right);
   // The button writes the tag and takes it out, and leaves the caret by the same letter.
   await write(page,'가나 #write 는 글');
   await page.$eval(box,e=>e.setSelectionRange(1,1));
   const caret=()=>page.$eval(box,e=>[e.selectionStart,e.selectionEnd,e===document.activeElement]);
-  await page.click(right);await writes(page,true);
+  await page.click(right);await writes(page,true,right);
   assert.equal(await value(page),'#write 가나 #write 는 글');assert.deepEqual(await caret(),[8,8,true]);
   await page.waitForSelector('.toast',{hidden:true});await shot(page,'reply-write');
-  await page.click(right);await writes(page,false);
+  await page.click(right);await writes(page,false,right);
   assert.equal(await value(page),'가나 #write 는 글');assert.deepEqual(await caret(),[1,1,true]);
   // It is undone as typing is, and works from the keyboard, where it stays on the button.
-  await page.click(right);await writes(page,true);
-  await page.evaluate(()=>document.execCommand('undo'));await writes(page,false);assert.equal(await value(page),'가나 #write 는 글');
-  await page.focus(right);await page.keyboard.press('Space');await writes(page,true);
+  await page.click(right);await writes(page,true,right);
+  await page.evaluate(()=>document.execCommand('undo'));await writes(page,false,right);assert.equal(await value(page),'가나 #write 는 글');
+  await page.focus(right);await page.keyboard.press('Space');await writes(page,true,right);
   assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('shared-right')),true);
-  await page.keyboard.press('Enter');await writes(page,false);
+  await page.keyboard.press('Enter');await writes(page,false,right);
   // Letters still being composed are kept.
   const cdp=await page.createCDPSession();
   await write(page,'');await cdp.send('Input.imeSetComposition',{text:'한',selectionStart:1,selectionEnd:1});
-  await page.click(right);await writes(page,true);assert.equal(await value(page),'#write 한');
+  await page.click(right);await writes(page,true,right);assert.equal(await value(page),'#write 한');
   // Empty, it can be asked for first, but is not sent alone.
-  await write(page,'');await writes(page,false);await page.click(right);await writes(page,true);
+  await write(page,'');await writes(page,false,right);await page.click(right);await writes(page,true,right);
   assert.equal(await value(page),'#write ');assert.equal(await page.$eval(send,e=>e.disabled),true);
   // It is only in the text: another thread has its own, and a reload keeps it with the text.
   await page.keyboard.type('남은 글');
-  await openThread(page,'둘째 답변');await writes(page,false);
+  await openThread(page,'둘째 답변');await writes(page,false,right);
   await page.reload({waitUntil:'domcontentloaded'});
-  await openThread(page,'첫 답변');await writes(page,true);assert.equal(await value(page),'#write 남은 글');
+  await openThread(page,'첫 답변');await writes(page,true,right);assert.equal(await value(page),'#write 남은 글');
   // A viewer cannot turn it on, and hears why; what was typed can be taken out.
   role(d,'Viewer');
   await shows(page,'.thread .shared-reply','Viewer는 쓰기를 요청할 수 없습니다');
   assert.equal(await page.$eval(send,e=>e.disabled),true);
-  await page.click(right);await writes(page,false);assert.equal(await value(page),'남은 글');
+  await page.click(right);await writes(page,false,right);assert.equal(await value(page),'남은 글');
   assert.equal(await page.$eval(right,e=>e.getAttribute('aria-disabled')),'true');
-  await page.click(right);await shows(page,'.toast','뷰어는 쓰기를 요청할 수 없습니다');await writes(page,false);
+  await page.click(right);await shows(page,'.toast','뷰어는 쓰기를 요청할 수 없습니다');await writes(page,false,right);
   await shot(page,'reply-viewer');
   d.s.change(other,d.project,d.me.id,'민지','Editor');
-  await page.waitForFunction(at=>!document.querySelector(at).hasAttribute('aria-disabled'),{polling:100},right);await writes(page,false);
+  await page.waitForFunction(at=>!document.querySelector(at).hasAttribute('aria-disabled'),{polling:100},right);await writes(page,false,right);
   // On a phone the new work drawer covers the thread until it is closed.
   await resize(page,390,844);await page.click('button[aria-label="새 작업"]');
-  await page.waitForFunction(at=>{const e=document.querySelector(at),r=e?.getBoundingClientRect();return r&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;},{polling:100},right);
-  await page.click(right);await writes(page,true);await page.waitForSelector('.toast',{hidden:true});await shot(page,'reply-write-phone');
+  await page.waitForFunction(at=>{const e=document.querySelector(at),r=e?.getBoundingClientRect();return r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));},{polling:100},right);
+  await page.click(right);await writes(page,true,right);await page.waitForSelector('.toast',{hidden:true});await shot(page,'reply-write-phone');
   assert.deepEqual(d.errors,[]);
 });
 
@@ -138,10 +136,10 @@ test('Vim 입력에서도 권한 버튼이 글과 커서를 지킨다',{timeout:
   await page.keyboard.press('Enter');await page.waitForSelector(vim,{visible:true});
   const line=()=>page.$eval(vim,e=>e.innerText.trimEnd());
   await page.click(vim);await page.keyboard.type('abc');
-  await page.click(right);await writes(page,true);assert.equal(await line(),'#write abc');
+  await page.click(right);await writes(page,true,right);assert.equal(await line(),'#write abc');
   await page.keyboard.type('d');assert.equal(await line(),'#write abcd');
-  await page.keyboard.press('Escape');await page.click(right);await writes(page,false);assert.equal(await line(),'abcd');
-  await page.keyboard.press('u');await writes(page,true);assert.equal(await line(),'#write abcd');
+  await page.keyboard.press('Escape');await page.click(right);await writes(page,false,right);assert.equal(await line(),'abcd');
+  await page.keyboard.press('u');await writes(page,true,right);assert.equal(await line(),'#write abcd');
   assert.deepEqual(d.errors,[]);
 });
 
@@ -160,7 +158,7 @@ test('태그만 쓴 입력은 보내지 않을 뿐 문제로 알리지 않는다
   await page.click('.thread .thread-details-toggle');assert.equal(asked,0);
   const tall=await height();assert.equal(await name(),'대화 입력');await shot(page,'quiet-empty');
   for(const text of ['#write ','#haiku ','#high ','#write #haiku #low ']){
-    await write(page,text);await writes(page,text.startsWith('#write'));
+    await write(page,text);await writes(page,text.startsWith('#write'),right);
     for(const key of ['Enter','Meta+Enter']){if(key==='Enter')await page.keyboard.press('Enter');else{await page.keyboard.down('Meta');await page.keyboard.press('Enter');await page.keyboard.up('Meta');}}
     assert.deepEqual((await notes()).filter(x=>x.includes('입력하세요')),[],text);assert.equal(await page.$('.thread .shared-reply [role=alert]'),null,text);
     assert.equal(await page.$eval(send,e=>e.disabled),true,text);
@@ -197,6 +195,67 @@ test('태그만 쓴 입력은 보내지 않을 뿐 문제로 알리지 않는다
   assert.equal(sent.length,0);assert.deepEqual(d.errors,[]);
 });
 
+test('읽기와 쓰기 아이콘은 개인 작업의 첨부 버튼과 같은 자리에 같은 크기로 있다',{timeout:90_000},async t=>{
+  engine(t,`answer('끝났습니다');`);
+  const d=await desk(t,f=>f.run(f.me,'질문','답변'));hello(d);
+  const page=await d.open(column(d)),field='.thread .inline-reply [data-desk-input], .thread .inline-reply textarea';
+  const open=async(col,text)=>{
+    const post=()=>page.evaluate((col,text)=>{const e=[...document.querySelectorAll(`section[data-col="${col}"] article`)].find(e=>e.innerText.includes(text));e?.click();return !!e;},col,text);
+    await until(post);await page.keyboard.press('Enter');
+    await page.waitForFunction((shared,field)=>!!document.querySelector('.thread .shared-reply')===shared&&document.querySelector(field),{polling:100},col==='shared',field);
+    if(await page.evaluate(()=>localStorage.getItem('agent-desk.editor-mode'))==='vim')await page.waitForSelector('.thread .inline-reply .cm-content');
+  };
+  /** Where the button is in the box, how it is drawn, and where the text starts. */
+  const placed=(at='.thread .inline-reply',text=field)=>page.evaluate((root,field)=>{
+    const box=document.querySelector(root),b=box.querySelector('.attach'),svg=b.querySelector('svg'),at=b.getBoundingClientRect(),of=box.getBoundingClientRect(),icon=svg.getBoundingClientRect(),{strokeWidth}=getComputedStyle(svg);
+    const input=document.querySelector(field),line=input.querySelector('.cm-line')??input;
+    const px=n=>Math.round(n*100)/100;
+    return {left:px(at.left-of.left),bottom:px(of.bottom-at.bottom),width:px(at.width),height:px(at.height),icon:[px(icon.width),px(icon.height),px(icon.left-at.left),px(icon.top-at.top),strokeWidth],box:px(of.height),text:[getComputedStyle(line).paddingLeft,getComputedStyle(line).paddingRight]};
+  },at,text);
+  const type=async text=>{
+    await page.focus(field);
+    for(const [i,line] of text.split('\n').entries()){if(i){await page.keyboard.down('Shift');await page.keyboard.press('Enter');await page.keyboard.up('Shift');}await page.keyboard.type(line);}
+  };
+  const clear=async()=>{await page.focus(field);await page.keyboard.down('Meta');await page.keyboard.press('a',{commands:['SelectAll']});await page.keyboard.up('Meta');await page.keyboard.press('Backspace');};
+  const look=async(name,mode)=>{
+    const seen={};
+    for(const [size,width,height] of [['wide',1400,900],['phone',390,844]]){
+      await resize(page,width,height,'.thread .inline-reply');
+      if(name==='write'){
+        await page.click(right);await writes(page,true,right);
+        assert.equal(...await page.$eval(right,e=>{const probe=document.body.appendChild(document.createElement('i'));probe.style.color='var(--warn)';const warn=getComputedStyle(probe).color;probe.remove();return [getComputedStyle(e).color,warn];}));
+      }
+      seen[size+' empty']=await placed();await shot(page,`icon-${mode}-${name}-${size}`);
+      await type('한 줄\n두 줄');await page.waitForSelector('.thread .cmp-field.multiline');
+      seen[size+' lines']=await placed();await shot(page,`icon-${mode}-${name}-${size}-lines`);
+      await clear();await page.waitForSelector('.thread .cmp-field:not(.multiline)');
+    }
+    await resize(page,1400,900,'.thread .inline-reply');
+    return seen;
+  };
+  // The new work drawer has it where it attaches files, too.
+  await page.waitForSelector('.compose textarea');
+  for(const [size,width,height] of [['wide',1400,900],['phone',390,844]]){
+    await page.setViewport({width,height});
+    const drawer=async(text,name)=>{await write(page,text,'.compose textarea');await page.waitForSelector(`.compose .cmp-field > ${name}`);await shot(page,`icon-drawer-${size}-${name.replace(/\W+/g,'')}`);return placed('.compose .cmp-field','.compose textarea');};
+    const own=await drawer('@로컬 할 일','.attach:not(.shared-right)');
+    assert.deepEqual(await drawer('@공유 할 일','.shared-right[aria-pressed=false]'),own,size);
+    assert.deepEqual(await drawer('@공유 #write 할 일','.shared-right[aria-pressed=true]'),own,size);
+  }
+  await write(page,'','.compose textarea');await page.setViewport({width:1400,height:900});
+  // It would cover the thread on a phone. It stays closed.
+  await page.waitForSelector('.compose button[aria-label="닫기"]');await page.click('.compose button[aria-label="닫기"]');
+  for(const mode of ['plain','vim']){
+    await page.setViewport({width:1400,height:900});
+    await page.evaluate(mode=>localStorage.setItem('agent-desk.editor-mode',mode),mode);await page.reload({waitUntil:'domcontentloaded'});
+    await open('all','로컬 질문');const own=await look('own',mode);
+    await open('shared','답변');await writes(page,false,right);
+    assert.deepEqual(await look('read',mode),own,mode);
+    assert.deepEqual(await look('write',mode),own,mode);
+  }
+  assert.deepEqual(d.errors,[]);
+});
+
 test('태그로 고른 엔진과 강도는 그 스레드의 다음 요청에 이어진다',{timeout:90_000},async t=>{
   engine(t,`answer('끝났습니다');`);
   let second;
@@ -211,7 +270,7 @@ test('태그로 고른 엔진과 강도는 그 스레드의 다음 요청에 이
   await runs(page,'Claude · Haiku 9 · low');
   await say('#write 고쳐 주세요');assert.deepEqual(last(),{engine:'claude',model:'claude-haiku-9',effort:'low',writing:1});
   await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
-  await runs(page,'Claude · Haiku 9 · low');await writes(page,false);
+  await runs(page,'Claude · Haiku 9 · low');await writes(page,false,right);
   await openThread(page,'둘째 답변');await runs(page,'Claude · Opus 9');
   assert.equal(sent.length,3);assert.deepEqual(d.errors,[]);
 });
@@ -248,7 +307,7 @@ test('보내지 못한 요청은 같은 ID로 다시 보내고, 권한이 바뀐
   await shot(page,'reply-refused');
   await new Promise(resolve=>setTimeout(resolve,1500));
   assert.equal(turns(d).length,before);
-  assert.equal(await page.$eval(box,e=>e.value),'#write 쓰기로 보낼 글');await writes(page,true);
+  assert.equal(await page.$eval(box,e=>e.value),'#write 쓰기로 보낼 글');await writes(page,true,right);
   // Sent again by the user, it is still the same request.
   await page.click(send);
   await until(()=>turns(d).length===before+1);
@@ -279,7 +338,7 @@ test('다시 보낸 요청이 그사이 취소됐으면 보냈다고 하지 않�
   await until(()=>turns(d).at(-1).state==='cancelled');
   await shows(page,'.thread .shared-reply','Viewer는 쓰기를 요청할 수 없습니다');
   d.s.change(other,d.project,d.me.id,'민지','Editor');
-  await writes(page,true);await enabled(page,send);
+  await writes(page,true,right);await enabled(page,send);
   const before=turns(d).length;
   await page.click(send);
   await shows(page,'.thread .shared-reply','취소됐습니다');
@@ -660,7 +719,7 @@ test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내
   await page.waitForSelector(input,{visible:true});
   await write(page,'@공유 새로 정리해 주세요',input);
   await shows(page,'.compose','새 공유 스레드');await enabled(page,post);
-  await shows(page,'.compose .shared-right','읽기 전용');
+  await writes(page,false,'.compose .shared-right');
   await shows(page,'.compose','프로젝트 전체');
   await shot(page,'new-work');
   await chooseSelect(page,'.compose select[aria-label="공개 범위"]','selected');
@@ -676,7 +735,7 @@ test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내
     ['/tasks','selected',[other.id],undefined,true,'#write 새로 정리해 주세요']);
   await d.text(page,'새 스레드의 답변');
   assert.equal(turns(d).at(-1).writing,1);
-  await writes(page,false);
+  await writes(page,false,right);
   await page.evaluate(()=>document.activeElement?.blur());
   await page.keyboard.press('i');
   await page.waitForSelector(input,{visible:true});
@@ -687,7 +746,7 @@ test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내
   await until(()=>sent.length===2);
   assert.match(sent[1].path,/\/tasks\/.+\/messages$/);assert.equal(sent[1].body.shown_write,false);
   await page.waitForFunction(()=>document.querySelector('.thread')?.innerText.includes('이어서 봐 주세요'),{polling:100});
-  await writes(page,false);
+  await writes(page,false,right);
   // What a tag chose from the drawer stays with the thread, and the drawer that continues it goes by it.
   await runs(page,'Claude · Opus 9 · low');
   if(!await page.$(input)){await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});}

@@ -62,3 +62,7 @@ export function engine(t,script){
   t.after(()=>{process.env.PATH=PATH;rmSync(bin,{recursive:true,force:true});});
   return bin;
 }
+/** Whether the button in the input says that the request writes: a pencil, or else an eye. */
+export const writes=(page,on,at)=>page.waitForFunction((at,on)=>{const e=document.querySelector(at);
+  return e?.getAttribute('aria-pressed')===String(on)&&e.ariaLabel.endsWith(on?': 쓰기':': 읽기 전용')&&e.title.startsWith(on?'쓰기: ':'읽기 전용: ')&&!!e.querySelector(on?'.lucide-pencil':'.lucide-eye');},{polling:100},at,on)
+  .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.outerHTML,at)}, 기대 ${on?'쓰기':'읽기 전용'}`));

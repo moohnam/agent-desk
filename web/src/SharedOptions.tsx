@@ -1,4 +1,5 @@
 import type { RefObject } from 'react';
+import { Eye, Pencil } from 'lucide-react';
 import type { SharedProjectInfo } from '../../shared/collaboration.ts';
 import { editInput, type DeskInput } from './EditorInput.tsx';
 import { splitId } from './federation.ts';
@@ -10,18 +11,19 @@ import { writeTagEdit } from './writeTag.ts';
 export const VIEWER_READS = '뷰어는 쓰기를 요청할 수 없습니다';
 
 /**
- * What the request will really be allowed, beside the button that sends it. Pressing it writes `#write` at the
- * start of the text or takes it out: the text alone says what is asked for, so nothing else is kept or sent.
+ * What the request will really be allowed, where personal threads attach files: an eye reads, a pencil writes.
+ * Pressing it writes `#write` at the start of the text or takes it out: the text alone says what is asked for,
+ * so nothing else is kept or sent.
  */
 export function SharedRight({ plan, viewer, text, bodyOf, read, inputRef, onNotice }: {
   plan: SharedPlan; viewer: boolean; text: string; /** A text without where it goes; undefined when it no longer goes to the same place. */ bodyOf: (text: string) => string | undefined;
   read: (body: string) => SharedPlan; inputRef: RefObject<DeskInput | null>; onNotice: (message: string) => void;
 }) {
-  const denied = viewer && !plan.write;
-  return <button type="button" className="toggle shared-right" aria-label={`이 요청의 권한: ${plan.write ? '쓰기' : '읽기 전용'}`}
+  const denied = viewer && !plan.write, Icon = plan.write ? Pencil : Eye;
+  return <button type="button" className="attach shared-right" aria-label={`이 요청의 권한: ${plan.write ? '쓰기' : '읽기 전용'}`}
     aria-pressed={plan.write} aria-disabled={denied || undefined}
-    title={plan.write ? '이 요청에서만 파일 편집과 명령을 하나씩 승인한 뒤 실행합니다. 누르면 맨 앞의 #write를 뺍니다'
-      : denied ? VIEWER_READS : '프로젝트 파일을 읽고 답하기만 합니다. 누르거나 맨 앞에 #write를 쓰면 이 요청에만 쓰기를 허용합니다'}
+    title={plan.write ? '쓰기: 이 요청에서만 파일 편집과 명령을 하나씩 승인한 뒤 실행합니다. 누르면 맨 앞의 #write를 뺍니다'
+      : denied ? `읽기 전용: ${VIEWER_READS}` : '읽기 전용: 프로젝트 파일을 읽고 답하기만 합니다. 누르거나 맨 앞에 #write를 쓰면 이 요청에만 쓰기를 허용합니다'}
     onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
     onClick={e => {
       const input = inputRef.current, button = e.currentTarget;
@@ -32,7 +34,7 @@ export function SharedRight({ plan, viewer, text, bodyOf, read, inputRef, onNoti
       editInput(input, edit);
       // From the keyboard it stays on the button, which says what it is now.
       if (!e.detail) button.focus();
-    }}>{plan.write ? '쓰기' : '읽기 전용'}</button>;
+    }}><Icon aria-hidden="true" /></button>;
 }
 
 /** What the next request of a thread runs with, unless its tags say otherwise. The reply box reads the engines. */
