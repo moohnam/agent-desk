@@ -85,7 +85,8 @@ export class CodexCommands {
       this.report(c, { status: item.status === 'completed' && !item.exitCode ? 'completed' : 'failed', ...(output && { output: textTail(output) }),
         ...(item.exitCode != null && { summary: `종료 코드 ${item.exitCode}` }) });
     } else if (method === 'turn/completed') {
-      for (const c of running()) { c.over = true; c.finished = p.turn?.status === 'completed'; }
+      // A command from an earlier turn already knows how its own ended.
+      for (const c of [...running(), ...this.late.values()]) if (c.thread === p.threadId && !c.over) { c.over = true; c.finished = p.turn?.status === 'completed'; }
     } else if (method === 'thread/closed') {
       for (const c of running()) this.gone(c);
     }
@@ -105,13 +106,21 @@ export class CodexCommands {
     if (command.info) this.report(command, { status: 'ended', ...(command.output && { output: textTail(command.output) }) });
   }
 
-  /** The id of a command the app server lists: by its item when given, else the last one started with that process. */
+  /** The id of a command the app server lists: by its item when given, else of the last one seen with that process. */
   listedId(thread: string, process: string, item?: string) {
-    const c = item ? this.commands.get(`${thread}/${item}`) : [...this.commands.values()].findLast(c => c.thread === thread && c.process === process);
+    if (item) return commandId(thread, process, item);
+    const last = (from: Map<string, Command>) => [...from.values()].findLast(c => c.thread === thread && c.process === process);
+    const c = last(this.commands) ?? last(this.late);
     return c ? idOf(c) : commandId(thread, process);
   }
   /** The app server's list of running commands, by thread; `waiting` afterwards tells the ones not known to be in the background. */
   snapshot(listed: ReadonlySet<string>, root: string) {
+    // One taken for ended that is listed again still runs.
+    for (const [key, c] of [...this.late]) if (listed.has(idOf(c))) {
+      this.late.delete(key);
+      this.commands.set(key, c);
+      if (c.info) this.report(c, { status: 'running' });
+    }
     for (const c of [...this.commands.values()]) {
       if (!c.over && !c.info) continue;
       // A command that outlived its turn is not waited for; one no longer listed ended without a word.

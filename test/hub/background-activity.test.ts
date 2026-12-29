@@ -148,7 +148,7 @@ test('ordinary foreground commands keep restart protection but never become back
   }finally{f.monitor.stop();}
 });
 
-function commandFixture(){
+function commandFixture(named=true){
   let terminals:any[]=[];const out:BackgroundTask[][]=[],reports:SubagentInfo[]=[];
   const commands=new CodexCommands('s',m=>{if(m.type==='subagent')reports.push(m.subagent);},5);
   const monitor=new CodexActivity(async method=>method==='thread/list'?{data:[],nextCursor:null}
@@ -156,7 +156,7 @@ function commandFixture(){
     tasks=>out.push(tasks),60000,undefined,commands);
   const say=(method:string,p:object={},threadId='root')=>monitor.notification(method,{threadId,turnId:'t',...p});
   const command=(id:string,extra:object={})=>({item:{type:'commandExecution',id,processId:'p-'+id,command:`/bin/zsh -lc 'run ${id}'`,status:'inProgress',exitCode:null,...extra}});
-  return {monitor,reports,say,command,list:(...ids:string[])=>{terminals=ids.map(id=>({itemId:id,processId:'p-'+id,command:'run '+id}));},
+  return {monitor,reports,say,command,list:(...ids:string[])=>{terminals=ids.map(id=>({...(named&&{itemId:id}),processId:'p-'+id,command:'run '+id}));},
     refresh:async()=>{monitor.refresh();await flush();await flush();},last:()=>out.at(-1)!};
 }
 
@@ -257,5 +257,43 @@ test('Codex: a process number used again names another command',async()=>{
     assert.deepEqual(f.reports.filter(r=>!r.output||r.status!=='running').map(r=>[r.id,r.status]),
       [['command:child:7:one','running'],['command:child:7:one','completed'],['command:child:7:two','running']]);
     assert.deepEqual(f.last().filter(t=>t.id.startsWith('command:')).map(t=>t.id),['command:child:7:two']);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a later turn does not change how the turn of an earlier command ended',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    const end=(status:string)=>f.say('turn/completed',{turn:{status}}),done=(id:string)=>f.say('item/completed',f.command(id,{status:'failed',exitCode:3,aggregatedOutput:'FINAL'}));
+    f.say('item/started',f.command('cut'));end('interrupted');end('completed');done('cut');
+    assert.equal(f.reports.length,0);
+    f.say('item/started',f.command('kept'));end('completed');end('interrupted');done('kept');
+    assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status],['command:root:p-kept:kept','failed']);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a command listed again after it left the list is the same one, running again',async()=>{
+  for(const named of [true,false]){
+    const f=commandFixture(named);try{
+      f.monitor.start('root');await flush();
+      f.say('item/started',f.command('a'));f.say('item/commandExecution/terminalInteraction',{itemId:'a'});
+      f.list();await f.refresh();assert.equal(f.reports.at(-1)?.status,'ended');
+      f.list('a');await f.refresh();
+      assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status],['command:root:p-a:a','running']);
+      assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-a:a','shell']]);
+      f.say('item/completed',f.command('a',{status:'completed',exitCode:0,aggregatedOutput:'done'}));
+      assert.deepEqual([f.reports.at(-1)?.status,f.reports.at(-1)?.output],['completed','done']);
+    }finally{f.monitor.stop();}
+  }
+});
+
+test('Codex: commands pushed out by the limit keep their ids, and one still waited for is no background command',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    for(let i=0;i<=600;i++)f.say('item/started',f.command('c'+i)); // c0 is forgotten, c1 and later are kept as late.
+    f.list('c0','c1');await f.refresh();
+    assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-c0:c0','shell'],['command:root:p-c1:c1','tool']]);
+    assert.equal(f.reports.length,0);
+    f.say('turn/completed',{turn:{status:'completed'}});await flush();await f.refresh();
+    assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status],['command:root:p-c1:c1','running']);
   }finally{f.monitor.stop();}
 });
