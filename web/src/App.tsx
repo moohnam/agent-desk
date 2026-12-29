@@ -2484,6 +2484,7 @@ export function App() {
         <div className="runner-warn" role="alert">{hub.runnerProblem ? runnerGuidance[hub.runnerProblem] : '러너 연결이 끊겼습니다. 실행 중인 세션 상태를 확인할 수 없습니다.'} <button className="link" onClick={() => setSettingsOpen(true)}>설정 열기</button></div>
       )}
 
+      <div className="app-body">
       {!detached && <ApprovalQueue onError={setToast} items={queue} visibleCount={visibleQueue.length} tasks={hub.tasks} queueActive={queueActive} locationLabel={queueLocationLabel}
         decisionStates={queueDecisionStates} onAllow={a => allow(a, true)} onDeny={a => beginDeny(a, true)}
         onOpen={openQueueItem} onFocus={setQueueActive} />}
@@ -2568,6 +2569,7 @@ export function App() {
       </div>
 
       {toast && <div key={toast.at} className="toast" role="status">{toast.text}</div>}
+      </div>
       <FileAppPickerHost />
       {!detached && hub.local && !accessOpen && hub.access && <AccessRequests requests={hub.access.requests} onError={setToast} />}
 

@@ -33,7 +33,7 @@ export const CodePanel=memo(function CodePanel(props:CodePanelProps){
   useEffect(()=>{let alive=true;setFailure('');void active.ready.then(data=>{if(alive)setLoaded({id:active.id,data});},e=>{if(alive)setFailure(e.message);});return()=>{alive=false;};},[active]);
   useEffect(()=>()=>{requested?.opening.controller.abort();},[requested]);
   const recent=()=>setRequested({origin:props.opening.id,opening:startCodeOpening(props.taskId,undefined,undefined,true)});
-  if(loaded?.id!==active.id)return <aside className="code-panel" aria-label="코드뷰"><header><strong>코드뷰</strong><PaneSizeButton name="코드뷰" expanded={props.expanded} onExpand={props.onExpand}/><button aria-label="코드 창 닫기" onClick={props.onClose}><X size={16}/></button></header><p role="status">{failure||'마지막 작업 확인 중…'}</p>{failure&&<button onClick={recent}>다시 시도</button>}</aside>;
+  if(loaded?.id!==active.id)return <aside className="code-panel" aria-label="코드뷰"><header><strong>코드뷰</strong><PaneSizeButton name="코드뷰" expanded={props.expanded} onExpand={props.onExpand}/><button className="icon-btn" aria-label="코드 창 닫기" onClick={props.onClose}><X size={16}/></button></header><p role="status">{failure||'마지막 작업 확인 중…'}</p>{failure&&<button className="btn" onClick={recent}>다시 시도</button>}</aside>;
   return <LoadedCodePanel key={active.id} {...props} opening={active} initial={loaded.data} onRecent={recent} onChoose={(handle,id)=>setRequested({origin:props.opening.id,opening:startCodeOpening(props.taskId,undefined,{handle,id})})}/>;
 });
 const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expanded,onExpand,onClose,onDocument,onQuote,onSend,initial,onRecent,onChoose}:CodePanelProps&{initial:CodeViewResult;onRecent:()=>void;onChoose:(handle:string,id:string)=>void}) {
@@ -510,9 +510,9 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
     if(active){e.preventDefault();e.stopPropagation();clear();return;}
     // Otherwise let the desk close this panel through its existing close action.
   }}>
-    <header><strong>코드뷰</strong><button aria-label="최근 작업 열기" title={contextNotice} onClick={onRecent}>최근 작업</button><span className="code-task" title={title}>{title}</span><GithubCodeMenu taskId={taskId} onDocument={onDocument} pr={pr?.value??''} repositories={activityHandle?initial.opening?.prRepositories:undefined} refreshKey={prRefresh} outlet={outlet}/><button aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':browse?'현재 폴더와 선택한 파일 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={refreshCode}><RefreshCw size={16}/></button><PaneSizeButton name="코드뷰" expanded={expanded} onExpand={onExpand}/><button aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
-    {openingWarning&&<p className="code-opening-warning" role={openingReason?'alert':'status'}><span title={openingWarning}>{openingWarning}</span>{openingReason&&<button onClick={()=>{setWorktree(null);setDirectory('');selectLocal('','','',true);}}>작업 폴더 열기</button>}</p>}
-    {initial.opening?.mode==='ambiguous'&&activityHandle&&<div role="group" aria-label="최근 작업 폴더 선택"><p>여러 작업 폴더를 수정했습니다. 열 작업을 선택해 주세요.</p>{initial.opening.choices?.map(choice=><button key={choice.id} onClick={()=>onChoose(activityHandle,choice.id)}>{choice.label}</button>)}</div>}
+    <header><strong>코드뷰</strong><button className="icon-btn" aria-label="최근 작업 열기" title={contextNotice} onClick={onRecent}>최근 작업</button><span className="code-task" title={title}>{title}</span><GithubCodeMenu taskId={taskId} onDocument={onDocument} pr={pr?.value??''} repositories={activityHandle?initial.opening?.prRepositories:undefined} refreshKey={prRefresh} outlet={outlet}/><button className="icon-btn" aria-label="코드 새로고침" title={pr?'현재 PR 변경 내용 다시 읽기':browse?'현재 폴더와 선택한 파일 다시 읽기':'커밋·브랜치 목록과 현재 변경 다시 읽기'} disabled={!pr&&loading} onClick={refreshCode}><RefreshCw size={16}/></button><PaneSizeButton name="코드뷰" expanded={expanded} onExpand={onExpand}/><button className="icon-btn" aria-label="코드 창 닫기" onClick={onClose}><X size={16}/></button></header>
+    {openingWarning&&<p className="code-opening-warning" role={openingReason?'alert':'status'}><span title={openingWarning}>{openingWarning}</span>{openingReason&&<button className="btn" onClick={()=>{setWorktree(null);setDirectory('');selectLocal('','','',true);}}>작업 폴더 열기</button>}</p>}
+    {initial.opening?.mode==='ambiguous'&&activityHandle&&<div className="code-choices" role="group" aria-label="최근 작업 폴더 선택"><p>여러 작업 폴더를 수정했습니다. 열 작업을 선택해 주세요.</p>{initial.opening.choices?.map(choice=><button className="btn" key={choice.id} onClick={()=>onChoose(activityHandle,choice.id)}>{choice.label}</button>)}</div>}
     <div className="code-scope-bar">
       <CodeSourceButton repo={metadata?.githubRepo} local={choices} localHint={pickerError||(browse&&pickerRequested&&!metadata?'작업 폴더의 Git 정보 확인 중…':undefined)} onOpen={()=>setPickerRequested(true)} onPick={pickSource}
         label={pr?.label??(browse?'파일 탐색':directLink&&snapshot?.data.git===false?'파일 링크':target?branchLabel(target):commit?history.find(c=>c.id===commit)?.subject??commit.slice(0,8):'미커밋 변경')}/>
@@ -534,7 +534,7 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
     {pr?<section className={wrap?"code-pr-pane wrap":"code-pr-pane"} ref={setOutlet}/>:<>
     {pickerError&&!listError&&!openingReason&&<p role="alert">커밋·브랜치 목록 갱신 실패: {pickerError}</p>}
     {listError&&<p role="alert">목록 갱신 실패: {listError}{snapshot?' · 마지막으로 읽은 목록입니다.':''}</p>}
-    {(listError===REGISTERED_WORKTREE_UNAVAILABLE || (listError && worktree && !snapshot))&&<button onClick={()=>changeWorktree(null)}>세션 작업 폴더 보기</button>}
+    {(listError===REGISTERED_WORKTREE_UNAVAILABLE || (listError && worktree && !snapshot))&&<button className="btn" onClick={()=>changeWorktree(null)}>세션 작업 폴더 보기</button>}
     <div className="code-main">
       <nav className="code-files" aria-label={browse||folder?'작업 폴더 파일':'변경 파일'} ref={nav}>
         {folder?.path&&<button className="code-file" onClick={()=>openFolder(folder.path.split('/').slice(0,-1).join('/'))}>↑ 상위 폴더</button>}

@@ -48,7 +48,7 @@ export function TablePreview({text, separator}: {text:string; separator:','|'\t'
       <thead><tr>{heads.map((h,i)=><ChartHeader key={i} column={i} scope="col" style={{whiteSpace:'pre-wrap'}}>{h}</ChartHeader>)}</tr></thead>
       <tbody>{body.slice(current*size,(current+1)*size).map((row,j)=><tr key={j}>{heads.map((_,i)=><td key={i} style={{whiteSpace:'pre-wrap'}}>{row[i]}</td>)}</tr>)}</tbody>
     </table></div>
-    {last>0 && <nav aria-label="표 페이지"><button disabled={!current} onClick={()=>setPage(current-1)}>이전</button> {current+1} / {last+1} <button disabled={current===last} onClick={()=>setPage(current+1)}>다음</button></nav>}
+    {last>0 && <nav aria-label="표 페이지"><button className="btn" disabled={!current} onClick={()=>setPage(current-1)}>이전</button> {current+1} / {last+1} <button className="btn" disabled={current===last} onClick={()=>setPage(current+1)}>다음</button></nav>}
     </TableChart>
   </section>;
 }

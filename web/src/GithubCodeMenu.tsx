@@ -140,12 +140,12 @@ export function GithubCodeMenu({pr,repositories,refreshKey,outlet,taskId,onDocum
       <strong>GitHub 계정</strong>
       {accounts?.environmentToken && !accounts.accounts.some(a=>a.active) && <small>활성 계정을 확인할 수 없습니다. 허브 토큰 갱신이 필요합니다.</small>}
       {accounts && !accounts.environmentToken && !accounts.accounts.length && <small>로그인이 필요합니다.</small>}
-      {accounts?.accounts.map(a=><button key={a.login} disabled={busy||login?.pending||accounts.environmentToken||(a.valid&&a.active)} onClick={()=>void change(a.login,!a.valid)}>
+      {accounts?.accounts.map(a=><button className="btn" key={a.login} disabled={busy||login?.pending||accounts.environmentToken||(a.valid&&a.active)} onClick={()=>void change(a.login,!a.valid)}>
         {a.active?'✓ ':''}@{a.login}{!a.valid && (accounts.environmentToken?(a.active?' · 허브 토큰 갱신 필요':' · 인증 확인 필요'):' · 다시 인증…')}
       </button>)}
       {accounts?.accounts.some(a=>!a.valid) && !accounts.environmentToken && <small>인증이 만료되었거나 유효하지 않은 계정은 다시 인증해 주세요. GitHub에서 해당 계정을 선택해 주세요.</small>}
       <small>{accounts?.environmentToken?'허브 환경 변수로 인증 중입니다. 인증이 만료되면 GH_TOKEN 또는 GITHUB_TOKEN을 갱신한 뒤 허브를 다시 시작해 주세요.':'계정을 전환하면 이 허브의 터미널에도 적용됩니다.'}</small>
-      <button disabled={busy||login?.pending||accounts?.environmentToken} onClick={()=>void change()}>계정 추가…</button>
+      <button className="btn" disabled={busy||login?.pending||accounts?.environmentToken} onClick={()=>void change()}>계정 추가…</button>
       {reauthTarget.current && login?.pending && <p role="status">GitHub에서 @{reauthTarget.current} 계정을 선택해 주세요.</p>}
       {login?.pending && <p role="status">GitHub 인증 대기 중 {login.code && <>· <b>{login.code}</b> · <a href="https://github.com/login/device" target="_blank" rel="noreferrer">브라우저에서 인증</a></>}</p>}
       {reauthNotice && <p role="alert">{reauthNotice}</p>}
