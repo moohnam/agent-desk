@@ -162,15 +162,17 @@ test('태그만 쓴 입력은 보내지 않을 뿐 문제로 알리지 않는다
   await write(page,'가');assert.equal(await height(),empty);assert.equal(empty,tall);
   await write(page,'#write ');await page.keyboard.press('Escape');await shot(page,'quiet-write-phone');
   await write(page,'');
-  // The new work drawer says as little.
+  // The new work drawer says as little, also when asked to send.
+  const submit=async()=>{await page.keyboard.down('Meta');await page.keyboard.press('Enter');await page.keyboard.up('Meta');await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));};
   await page.setViewport({width:1400,height:900});await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('i');
   await page.waitForSelector(input,{visible:true});
   for(const text of ['@공유 ','@공유 #write ']){
     await write(page,text,input);await shows(page,'.compose','새 공유 스레드');await writes(page,text.includes('#write'),'.compose .shared-right');
     assert.equal((await page.$eval('.compose',e=>e.innerText)).includes('입력하세요'),false,text);assert.equal(await page.$eval(post,e=>e.disabled),true,text);
+    await submit();assert.equal(await page.$('.compose .error, .compose [role=alert]'),null,text);
   }
   await shot(page,'quiet-new-work');
-  await write(page,'@공유 #agy ',input);await shows(page,'.compose','사용할 수 없습니다');
+  await write(page,'@공유 #agy ',input);await shows(page,'.compose','사용할 수 없습니다');await submit();await shows(page,'.compose [role=alert]','사용할 수 없습니다');
   await write(page,'',input);
   // The Vim input shows the same hint under the same name.
   await page.evaluate(()=>localStorage.setItem('agent-desk.editor-mode','vim'));await page.reload({waitUntil:'domcontentloaded'});
