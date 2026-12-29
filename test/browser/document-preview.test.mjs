@@ -8,6 +8,8 @@ import puppeteer from 'puppeteer-core';
 import {DocumentPreviews} from '../../hub/src/document-previews.ts';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
+// A post shows its task's color once the task has arrived; before that its files cannot be opened.
+const READY='.group[style*="--pc"] ';
 const dist=resolve(import.meta.dirname,'../../web/dist');
 const html=`<!doctype html><link rel="stylesheet" href="assets/style.css"><div id="card">원문</div>
 <button id="increment" onclick="document.querySelector('#value').textContent=Number(document.querySelector('#value').textContent)+1">증가</button>
@@ -89,7 +91,7 @@ test('HTML scripts require risk approval, render directly and revoke on version 
   // Old raster-preview consent must not authorize code on this device.
   await page.evaluateOnNewDocument(()=>localStorage.setItem('agent-desk.document-script.v1:'+JSON.stringify(['t0','report.html']),'legacy-consent'));
   const open=async()=>{
-   await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+   await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
    await page.waitForSelector('.document-card iframe');
   };
@@ -138,7 +140,7 @@ test('HTML execution stops displaying offscreen and requires renewed consent aft
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
   await page.waitForSelector('.document-card iframe');
   await page.click('[aria-label="이 문서에서 JS 실행"]');await page.click('[aria-label="문서 JS 실행 확인"] .primary');
@@ -194,7 +196,7 @@ test('PDF renders selectable pages, zooms, searches and copies text; shared imag
   const page=await browser.newPage();page.setDefaultTimeout(8000);await page.setViewport({width:1440,height:1000});
   const requests=[];page.on('request',request=>requests.push(request.url()));
   await browser.defaultBrowserContext().overridePermissions(f.origin,['clipboard-read','clipboard-write']);
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.pdf'}})));
   await page.waitForFunction(()=>document.querySelector('.pdf-preview .textLayer')?.textContent.includes('First PDF page'));
   assert.equal(await page.$eval('.pdf-preview canvas',canvas=>canvas.width),400);
@@ -250,7 +252,7 @@ test('PDF reveals a search phrase across font changes and preserves the clipboar
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(8000);await page.setViewport({width:1440,height:1000});
   await browser.defaultBrowserContext().overridePermissions(f.origin,['clipboard-read','clipboard-write','clipboard-sanitized-write']);
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'drawing.pdf'}})));
   const copy='[aria-label="PDF 현재 페이지 텍스트 복사"]';
   await page.waitForSelector(copy);
@@ -280,7 +282,7 @@ test('text viewers retain invalid source, highlight JSON and format without chan
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
   const open=async href=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
   await open('data.json');await page.waitForSelector('.text-file-preview .hljs-number');
   assert.match(await page.$eval('.text-file-scroll',el=>el.textContent),/9007199254740993123/);
@@ -309,7 +311,7 @@ test('the entire row range is reachable for a multi-million-line text and empty 
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
   const open=href=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
   await open('many.txt');await page.waitForSelector('.text-file-line[data-line="1"]');
   await page.$eval('.text-file-scroll',el=>el.scrollTop=(el.scrollHeight-el.clientHeight)/2);
@@ -333,7 +335,7 @@ test('large log previews show original tail line numbers and prepend earlier pag
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'runtime.log'}})));
   await page.waitForSelector('.text-file-line[data-line="30000"]');
   const first=await page.$eval('.text-file-tools .small',el=>el.textContent);
@@ -353,7 +355,7 @@ test('PDF text selection follows page rotation and user units', {timeout:45_000}
   const page = await browser.newPage();
   await page.setViewport({width:1600, height:1200});
   await page.goto(f.origin, {waitUntil:'domcontentloaded'});
-  await page.waitForSelector('[data-post]');
+  await page.waitForSelector(READY+'[data-post]');
   for (const rotation of [0, 90, 180, 270]) {
    for (const userUnit of [1, 2]) {
     const href = `geometry-${rotation}-${userUnit}.pdf`;
@@ -386,7 +388,7 @@ test('CSV preview switches headers and pages without altering quoted data', {tim
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'sample.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');
@@ -412,7 +414,7 @@ test('CSV and Markdown tables share axis selection and preserve the original tab
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   for (const href of ['chart.csv','chart.md']) {
    await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
    const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.textContent.includes('그래프 보기')),{},href);
@@ -452,7 +454,7 @@ test('thirteen chart series have distinct colors that match their legends',async
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'palette.csv'}})));
   const toggle=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card button')].find(b=>b.textContent==='그래프 보기'));
   await toggle.evaluate(b=>b.click());
@@ -496,7 +498,7 @@ test('grouped values and numeric line coordinates match the source table', {time
  try {
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'measurements.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');
@@ -529,7 +531,7 @@ test('missing X cells keep numeric line spacing, and missing Y cells break the l
  try {
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'missing.csv'}})));
   const panel='section[aria-label="표 미리보기"]';
   await page.waitForSelector(panel+' tbody td');await selectChartAxes(await page.$(panel));
@@ -559,7 +561,7 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,timeout:45000});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'.post.assistant .body');
   const select=async(context,selector)=>context.$eval(selector,el=>{const range=document.createRange();range.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(range);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
   await select(page,'.post.assistant .body');await page.waitForSelector('.selection-actions');
   await page.click('.selection-actions .template-add');await page.waitForSelector('[aria-label="템플릿 이름"]');
@@ -611,7 +613,7 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   assert.equal(f.state.sends.at(-1).path,'/api/tasks/t0/messages');
   // Messages from the app window (rather than the mounted document frame) are ignored.
   await page.keyboard.press('Escape');await page.evaluate(()=>window.postMessage({type:'desk-document-selection',text:'forged',x:20,y:20},'*'));await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.$('.selection-actions'),null);
-  f.state.noteTask='t0';await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');await open('selection.md');await page.waitForSelector('.document-card .body.md');await select(page,'.document-card .body.md');await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.$('.selection-actions'),null,'notes never expose selection actions');
+  f.state.noteTask='t0';await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');await open('selection.md');await page.waitForSelector('.document-card .body.md');await select(page,'.document-card .body.md');await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.$('.selection-actions'),null,'notes never expose selection actions');
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();await f.close();}
 });
@@ -662,7 +664,7 @@ test('template dropdown scrolling preserves selection and permits choosing the l
  try {
  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
- await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+ await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'.post.assistant .body');
  await page.$eval('.post.assistant .body',el=>{const range=document.createRange();range.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(range);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
  await page.waitForSelector('.selection-actions');await page.click('.selection-actions .template-trigger');await page.waitForSelector('.template-options');
  const before=await page.$eval('.menu:has(.template-options)',e=>({height:e.clientHeight,scrollHeight:e.scrollHeight}));
@@ -690,7 +692,7 @@ test('Escape cancels pending selection', {timeout:45000}, async()=>{
  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
  await page.setRequestInterception(true);let delayed;let requestedResolve;const requested=new Promise(r=>requestedResolve=r);
  page.on('request',request=>{if(request.url().endsWith('/api/message-sources')){delayed=request;requestedResolve();}else void request.continue();});
- await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+ await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'.post.assistant .body');
  await page.$eval('.post.assistant .body',el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
  await requested;
  await page.keyboard.press('Escape');
@@ -706,7 +708,7 @@ test('Escape from HTML selection closes menu', {timeout:45000}, async()=>{
  try{
  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
- await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
+ await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'[data-post]');
  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
  await page.waitForSelector('.document-card iframe');const frame=await frameOf(page);await frame.waitForSelector('#card');
  await frame.waitForFunction(()=>document.readyState==='complete');await frame.click('#card');
@@ -724,7 +726,7 @@ test('모바일에서 문서를 닫은 뒤 고정창 버튼으로 다시 읽는�
  try{
  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
  const p=await browser.newPage();p.setDefaultTimeout(5000);await p.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
- await p.goto(f.origin);const link='[data-col="phone"] a.local-link';await p.waitForSelector(link);await p.tap(link);
+ await p.goto(f.origin);const link='[data-col="phone"] '+READY+'a.local-link';await p.waitForSelector(link);await p.tap(link);
  await p.waitForFunction(()=>[...document.querySelectorAll('.document-card h2')].some(e=>e.textContent==='모바일 문서 본문'));
  assert.equal(await p.$('[aria-label="고정창 전체 화면으로 확대"]'),null);
  await p.tap('[aria-label="고정한 글 창 닫기"]');
@@ -756,7 +758,7 @@ test('selection menu stays away from the pointer during repeated word selection'
   await page.setRequestInterception(true);
   page.on('request',request=>{if(!request.url().endsWith('/selection-background'))void request.continue();});
   for(const width of [1440,390]){
-   await page.setViewport({width,height:700});await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+   await page.setViewport({width,height:700});await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'.post.assistant .body');
    if(await page.$('.compose'))await page.click('.compose button[aria-label="닫기"]');
    await page.click('.post.assistant .body');await page.waitForSelector('.column.thread .post.assistant .body');
    const background=page.waitForRequest(request=>request.url().endsWith('/selection-background'));
@@ -802,7 +804,7 @@ test('delayed selection uses the current pointer and keeps expanded actions clea
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:700});
   await page.setRequestInterception(true);let delayed,requestedResolve;const requested=new Promise(r=>requestedResolve=r);
   page.on('request',request=>{if(request.url().endsWith('/api/message-sources')){delayed=request;requestedResolve();}else void request.continue();});
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'.post.assistant .body');
   await page.$eval('.post.assistant .body',el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:500,clientY:400}));});
   await requested;const point={x:800,y:675};await page.mouse.move(point.x,point.y);
   await delayed.respond({status:200,contentType:'application/json',body:JSON.stringify([{sourceId:'',workspaceId:'fixture'}])});
@@ -823,7 +825,7 @@ test('table headers toggle chart columns in Markdown, CSV and TSV without hiding
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   for(const href of ['headers.csv','headers.tsv','headers.md']){
    await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
    const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.querySelectorAll('thead th').length===3),{},href);
@@ -875,7 +877,7 @@ test('header series identity survives duplicate names, axis changes and large so
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'duplicate.csv'}})));
   const card=await page.waitForFunction(()=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent==='duplicate.csv'&&el.querySelectorAll('thead th').length===4));
   await selectChartAxes(card);
@@ -909,7 +911,7 @@ test('composite X axes follow header right clicks, ordering and axis moves acros
  f.state.texts['composite.md']='| 연도 | [분기](https://example.com/quarter) | 매출 | 이익 |\n| --- | --- | --- | --- |\n'+rows.map(r=>'| '+r.join(' | ')+' |').join('\n');
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
-  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  const page=await browser.newPage();await page.setViewport({width:1440,height:1000});await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   for(const href of ['composite.csv','composite.tsv','composite.md']){
    await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
    const card=await page.waitForFunction(href=>[...document.querySelectorAll('.document-card')].find(el=>el.querySelector('strong')?.textContent===href&&el.querySelectorAll('thead th').length===4),{},href);
@@ -955,7 +957,7 @@ test('long composite labels keep bounded ticks and complete accessible values',a
  f.state.texts['long-axis.csv']=`${'Column'.repeat(30)},분기,매출\n${long},1분기,10\n서울,2분기,20`;
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
-  const page=await browser.newPage();await page.setViewport({width:390,height:844});await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  const page=await browser.newPage();await page.setViewport({width:390,height:844});await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'long-axis.csv'}})));
   await page.waitForSelector('.document-card thead th');
   await selectChartAxes(await page.$('.document-card'),1,3);
@@ -973,7 +975,7 @@ test('Markdown native copy and selection-menu copy retain list numbering and lin
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body.md ol');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'.post.assistant .body.md ol');
   const expected='3. 첫 항목\n4. [문서](<https://example.com/docs>)\n  - 하위 항목';
   assert.equal(await page.$eval('.post.assistant .body.md',el=>{
    const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);
@@ -993,7 +995,7 @@ test('Markdown table boundaries and code-only whitespace survive native and menu
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body.md li pre code');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'.post.assistant .body.md li pre code');
   const select=selector=>page.$eval(selector,el=>{
    const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);
    const data=new DataTransfer(),event=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data});el.dispatchEvent(event);
@@ -1034,7 +1036,7 @@ test('unit-valued Y columns can be selected before or after X by clicking the he
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   for(const href of ['units.csv','units.md']){
    await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
    const card=await page.waitForFunction(h=>[...document.querySelectorAll('.document-card')].find(c=>c.querySelector('strong')?.textContent===h && c.querySelector('.chart-header')),{},href);
@@ -1080,7 +1082,7 @@ test('reading styles preview, follow chat, persist and sync without resetting do
   await page.setViewport({width:1440,height:960});
   await page.goto(f.origin);
   const chat='.thread [data-post] .reading-chat',doc='.document-card .reading-document';
-  await page.waitForSelector('[data-post] .body.md');
+  await page.waitForSelector(READY+'[data-post] .body.md');
   assert.equal(await page.$('[data-post] .reading-chat'),null);
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'read.md'}})));
   await page.waitForSelector('.document-card .reading-classic th');
@@ -1395,7 +1397,7 @@ test('pinned HTML fits its document on load and after width changes without relo
   f.state.html='<!doctype html><style>body{margin:0;height:1860px}@media(max-width:350px){body{height:2640px}}</style><div>긴 문서</div>';
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
   await page.waitForSelector('.document-card iframe');
   const frame=await frameOf(page);
@@ -1419,7 +1421,7 @@ test('pinned pane expands in place and restores the split on Escape', async()=>{
   f.state.html='<!doctype html><details><summary>내용</summary>본문</details>';
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'report.html'}})));
   await page.waitForSelector('.document-card iframe');
   const frame=await frameOf(page);
@@ -1487,7 +1489,7 @@ test('pinned documents follow content overflow and navigate in card order', asyn
   f.state.html='<!doctype html><details><summary>내용</summary><div style="height:1500px">끝</div></details><div style="position:absolute;top:490px">각주</div>';
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   const open=href=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
   await open('report.html');await page.waitForSelector('.document-card iframe');
   const frame=await frameOf(page);
@@ -1518,7 +1520,7 @@ test('archiving a nested Markdown link saves the target, not the pinned parent',
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);
   await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'docs/parent.md'}})));
   await page.locator('.document-card .md a.local-link').click({button:'right'});
   await Promise.all([
@@ -1536,7 +1538,7 @@ test('pinned card menus move, reveal and unpin the clicked item and preserve fil
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);
   await page.setViewport({width:1440,height:240});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href:'read.md'}})));
   const menu='[role=menu][aria-label="고정 항목"]',file='.document-card',post='.reference-card[data-reference]';
   const open=async(selector,popup=menu)=>{
@@ -1614,7 +1616,7 @@ test('pinned search spans static HTML, virtual text, paginated tables, Markdown 
   f.state.texts['rows.csv']='value,n\n'+ 'nothing,1\n'.repeat(123)+'Needle,2';
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(6000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('[data-post]');
+  await page.goto(f.origin);await page.waitForSelector(READY+'[data-post]');
   const chord=async mod=>{await page.keyboard.down(mod);await page.keyboard.press('KeyF');await page.keyboard.up(mod)};
   for(const href of ['report.html','notes.md','long.txt','rows.csv','sample.pdf']){
     await page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);

@@ -55,7 +55,11 @@ test('Claude account selection persists on reload; unsupported engines omit swit
   const menu=async()=>{await page.click('.thread-head [aria-label="컬럼 메뉴"]');await page.waitForSelector('.menu');};
   const current=name=>page.waitForFunction(name=>document.querySelector('.account-menu .item')?.textContent.includes(name),{},name);
   const choices=async()=>{await page.hover('.account-menu >button');await page.waitForSelector('.account-choices');};
-  const choose=name=>page.$$eval('.account-choices button', (bs,name)=>bs.find(b=>b.firstChild?.textContent===name).click(),name);
+  // Opening the menu reads the accounts again, and until then its choices are disabled and ignore a click.
+  const choose=name=>page.waitForFunction(name=>{
+   const button=[...document.querySelectorAll('.account-choices button:enabled')].find(b=>b.firstChild?.textContent===name);
+   button?.click();return !!button;
+  },{},name);
   await open();await page.waitForSelector('.thread-usage');await menu();await current('기존 CLI 로그인');
   await choices();
   assert.match(await page.$eval('.account-choices',e=>e.textContent),/한도 회복 예정:/);
