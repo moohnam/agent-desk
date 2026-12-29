@@ -24,7 +24,7 @@ const STATUS: Record<CodeViewResult['files'][number]['status'], [string, string]
 const branchLabel = (ref:string) => ref.startsWith('refs/remotes/')
   ? `${ref.slice('refs/remotes/'.length)} (원격 추적)`
   : `${ref.slice('refs/heads/'.length)} (로컬)`;
-type CodePanelProps={expanded?:boolean;onExpand?:()=>void;taskId:string;title:string;opening:ReturnType<typeof startCodeOpening>;onClose:()=>void;onDocument?:(href:string)=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>};
+type CodePanelProps={expanded?:boolean;onExpand?:()=>void;taskId:string;title:string;opening:ReturnType<typeof startCodeOpening>;onClose:()=>void;onDocument?:(href:string)=>void;onQuote?:(text:string)=>void;onSend?:(text:string)=>Promise<CodeSendResult|undefined>;onNotice?:(message:string)=>void};
 export const CodePanel=memo(function CodePanel(props:CodePanelProps){
   const [requested,setRequested]=useState<{origin:number;opening:ReturnType<typeof startCodeOpening>}>();
   const active=requested?.origin===props.opening.id?requested.opening:props.opening;
@@ -36,7 +36,7 @@ export const CodePanel=memo(function CodePanel(props:CodePanelProps){
   if(loaded?.id!==active.id)return <aside className="code-panel" aria-label="코드뷰"><header><strong>코드뷰</strong><PaneSizeButton name="코드뷰" expanded={props.expanded} onExpand={props.onExpand}/><button className="icon-btn" aria-label="코드 창 닫기" onClick={props.onClose}><X size={16}/></button></header><p role="status">{failure||'마지막 작업 확인 중…'}</p>{failure&&<button className="btn" onClick={recent}>다시 시도</button>}</aside>;
   return <LoadedCodePanel key={active.id} {...props} opening={active} initial={loaded.data} onRecent={recent} onChoose={(handle,id)=>setRequested({origin:props.opening.id,opening:startCodeOpening(props.taskId,undefined,{handle,id})})}/>;
 });
-const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expanded,onExpand,onClose,onDocument,onQuote,onSend,initial,onRecent,onChoose}:CodePanelProps&{initial:CodeViewResult;onRecent:()=>void;onChoose:(handle:string,id:string)=>void}) {
+const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expanded,onExpand,onClose,onDocument,onQuote,onSend,onNotice,initial,onRecent,onChoose}:CodePanelProps&{initial:CodeViewResult;onRecent:()=>void;onChoose:(handle:string,id:string)=>void}) {
   const [snapshot,setSnapshot]=useState<{data:CodeViewResult;revision:number;prefetched:boolean}>();
   const [browse,setBrowse]=useState(!opening.href&&(!initial.opening||initial.opening.mode==='folder'));
   const [directLink,setDirectLink]=useState(opening.href);
@@ -617,11 +617,11 @@ const LoadedCodePanel=memo(function LoadedCodePanel({taskId,title,opening,expand
             reveal(Math.max(0,Math.min(rows.length-1,Math.floor(rows.length*(e.clientY-box.top)/box.height))));
           }}>{marks}</div>}
         </div>
-        {/* Mounted while nothing is picked too, so the chosen template and sent state outlive a pick. */}
+        {/* Mounted while nothing is picked too, so the templates and sent state outlive a pick. */}
         {onQuote&&onSend&&<SelectionPopup withinPanel point={active?menuPoint:undefined}><CodeActions taskId={taskId} quote={active?selectedQuote():undefined} quoteWithoutSource={active?selectedQuote(false):undefined} anchor={active?.anchor} count={picked.length} range={`${file?fileName(file):''} ${pickedRange()}`.trim()}
-          onQuote={text=>{onQuote(text);setRange(undefined);}} onSend={onSend} onClear={clear}
+          onQuote={text=>{onQuote(text);setRange(undefined);}} onSend={onSend} onNotice={onNotice} onClear={clear}
           onCopy={control=>writeClipboardText(copySelection(),control)}/></SelectionPopup>}
-        {onQuote&&onSend&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 입력창에 인용하거나 바로 전송할 수 있습니다</p>}
+        {onQuote&&onSend&&pickable&&<p className="code-hint"><Quote size={13}/>{matchMedia('(pointer: coarse)').matches?'줄을 눌러 고르고 다른 줄을 눌러 범위를 늘리면':'줄을 드래그해 고르면'} 입력창에 인용하거나 템플릿과 함께 바로 전송할 수 있습니다</p>}
       </section>
     </div>
     </>}

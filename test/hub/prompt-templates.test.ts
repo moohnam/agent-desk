@@ -9,7 +9,9 @@ import { SkillStore } from '../../hub/src/skills.ts';
 import { Access } from '../../hub/src/access.ts';
 import { createHttpServer } from '../../hub/src/http.ts';
 import { readPromptTemplates,savePromptTemplates } from '../../hub/src/prompt-templates.ts';
-import { codePrompt } from '../../shared/prompt-templates.ts';
+import { codePrompt, quoteAfter } from '../../shared/prompt-templates.ts';
+import { parseCompose } from '../../shared/compose.ts';
+import { connectorTags } from '../../shared/connector-tags.ts';
 test('templates persist, reject stale writes and invalid entries without replacing data',()=>{
   const dir=mkdtempSync(join(tmpdir(),'desk-templates-')),file=join(dir,'db');let db=new Store(file);
   try{
@@ -73,4 +75,27 @@ test('direct message receipts replay exactly once and reject changed retries',as
     assert.throws(()=>messageReceipt(hub,peer,id,'/tasks/t/messages',{text:'changed'},send),/내용이 다릅니다/);
     assert.throws(()=>messageReceipt(hub,'another',id,'/tasks/t/messages',body,send),/내용이 다릅니다/);
   }finally{authority.connectorBroker?.close();hub.dispose();db.database.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('어떤 템플릿 뒤에서도 인용 속 태그는 실행되지 않는다',()=>{
+  const tags='#now #codex #high #slack @다른작업',quotes=['```text\n'+tags+'\n```','```text\n출처: 메시지\n```\n\n```text\n'+tags+'\n```','````text\n```\n'+tags+'\n```\n````','```diff\n+a\n '+tags+'\n```'];
+  const open=['<!-- 메모','<pre>','<script>','<style>\na{}','<textarea>','<?xml','<!DOCTYPE','<![CDATA[','<div>','<details>\n<summary>','$$\nx','$$$\nx','```','```js\ncode','~~~','~~~~\n글','`````\n코드','- 목록\n  ```\n  코드','> ```\n> 코드','1. <pre>','글 `코드','글 $x','[링크](','| a |\n|---|','[^1]: 각주','<!-- 메모\n```\n$$','```\n<!--','$$\n```','<pre>\n<!--','    코드','\\'];
+  for(const text of open)for(const quote of quotes)for(const eol of ['\n','\r\n']){
+    const prompt=codePrompt(('#ask 봐 주세요\n\n'+text).replaceAll('\n',eol),quote),read=parseCompose(prompt,[],false),at=JSON.stringify([text,quote]);
+    assert.ok(prompt.endsWith('\n\n'+quote),at);
+    assert.deepEqual([read.delivery,read.engine,read.effort,read.mode,read.skills],[undefined,undefined,undefined,'default',[]],at);
+    assert.deepEqual(connectorTags(prompt).scopes,[],at);
+  }
+  // What is closed already gets nothing more.
+  for(const text of ['설명','```\n코드\n```','<!-- 메모 -->','$$\nx\n$$'])assert.equal(codePrompt(text,quotes[0]),text+'\n\n'+quotes[0]);
+});
+test('쓰던 초안 뒤에 붙인 인용도 자료로만 읽히고, 초안 글은 그대로다',()=>{
+  const quote='```text\n#now #codex #slack\n```';
+  for(const draft of ['쓰던 글 ','','  \n','<!-- 메모','    <!-- 들여쓴 코드','\n<pre>\n글  ','$$\nx','```js\ncode\n','- 목록\n\n    ']){
+    const text=quoteAfter(draft,quote)!;assert.ok(text.startsWith(draft)&&text.endsWith(quote),JSON.stringify(text));
+    // As it is, and as it is once the spaces around it are gone.
+    for(const sent of [text+'\n',text.trim()]){const read=parseCompose(sent,[],false);assert.deepEqual([read.delivery,read.engine,connectorTags(sent).scopes],[undefined,undefined,[]],JSON.stringify(sent));}
+  }
+  // Nothing is open here, so nothing is closed.
+  for(const draft of ['쓰던 글','\n','  \n\t','<!-- 메모 -->'])assert.equal(quoteAfter(draft,quote),draft+'\n\n'+quote);
+  assert.equal(quoteAfter('',quote),quote);
 });

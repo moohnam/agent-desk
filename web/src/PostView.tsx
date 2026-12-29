@@ -28,7 +28,7 @@ import { NoteEditor } from './Note.tsx';
 import { NotePreview } from './NotePreview.tsx';
 import type { Approval, HubEvent, Post, Question, TaskView } from './types.ts';
 import type { NoteContext, Subagent } from '../../shared/api.ts';
-import { memberName, SHARED_LINKS, useSharedProject } from './sharedProjects.ts';
+import { memberName, SHARED_LINKS, sharedPostSource, useSharedProject } from './sharedProjects.ts';
 import type { LineReference, SharedEventInfo, SharedProjectInfo } from '../../shared/collaboration.ts';
 import { openSharedCode } from './sharedCode.ts';
 import { SubagentChips } from './subagents.tsx';
@@ -198,7 +198,8 @@ function PostViewInner(props: Props) {
   const cls = ['post', post.kind, inThread && !isNote && isThreadPrompt(post) && 'own-prompt', post.kind === 'user' && p.handoff === 'reset' && 'reset-start', props.picked !== undefined && 'pickable', props.picked && 'picked', up && 'chain-up', down && 'chain-down', selected && 'selected', flash && 'flash'];
 
   return (
-    <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId} data-selection-task={!isNote&&!shared&&post.kind==='assistant'?post.taskId:undefined} data-selection-event={post.id}
+    <article className={cls.filter(Boolean).join(' ')} data-post={post.id} data-col={props.colId} data-selection-task={!isNote&&(post.kind==='assistant'||shared&&post.kind==='user')?post.taskId:undefined}
+      data-selection-event={shared?undefined:post.id} data-selection-source={shared&&sharedPostSource(post.kind,shared,project)}
       onClick={(e) => {
         // In the thread a click is for reading and copying text: it neither selects the post nor
         // scrolls. j/k still move the selection there.

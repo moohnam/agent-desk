@@ -1,6 +1,11 @@
 import {useEffect,useState} from 'react';
 import type {CollaborationLink} from '../../shared/collaboration.ts';
 
+/** Why a request to a shared server got no answer: what the hub says to the user, never an error from inside with its addresses. */
+export function linkProblem(error:unknown){
+  const why=error instanceof Error?error.message:String(error);
+  return /[가-힣]/.test(why)&&!/\bE[A-Z]{4,}\b|socket hang up/.test(why)?why:'서버와 연결하지 못했습니다.';
+}
 export async function linkRequest<T>(id='',input?:Record<string,unknown>):Promise<T>{
   const response=await fetch('/api/collaboration'+(id?'/'+encodeURIComponent(id):''),{
     method:input?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(35000),
