@@ -9,12 +9,12 @@ import {all,columns,desk,engine,shot} from './shared-desk.mjs';
 // The selection menu in a shared thread, with a real hub: it only ever asks to read, and leaves the reply box alone.
 const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
 const box='.thread .shared-reply textarea',right='.thread .shared-right',menu='.selection-actions',trigger=menu+' .template-trigger';
-const TEMPLATES=[{id:'a',name:'검토',text:'검토해 주세요'},{id:'b',name:'고치기',text:'#write 고쳐 주세요'},{id:'c',name:'요약',text:'요약해 주세요'},{id:'d',name:'깊게',text:'#high 깊게 봐 주세요'},{id:'e',name:'얕게 고치기',text:'#write #low 고쳐 주세요'}];
+const TEMPLATES=[{id:'a',name:'검토',text:'검토해 주세요'},{id:'b',name:'고치기',text:'#write 고쳐 주세요'},{id:'c',name:'요약',text:'요약해 주세요'},{id:'d',name:'깊게',text:'#high 깊게 봐 주세요'},{id:'e',name:'얕게 고치기',text:'#write #low 고쳐 주세요'},{id:'f',name:'다른 엔진',text:'#codex 봐 주세요'},{id:'g',name:'다른 모델',text:'#haiku 봐 주세요'}];
 async function open(t,seed){
   engine(t,`answer('네, 확인했습니다');`);
   const d=await desk(t,seed);
   d.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex'],close:true,modelCatalogs:{
-    claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true}]},codex:{engine:'codex',...read,models:[]}}}});
+    claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true},{id:'claude-haiku-9',label:'Haiku 9',aliases:['haiku'],efforts:['low']}]},codex:{engine:'codex',...read,models:[{id:'gpt-6.1-sol',label:'Sol',efforts:['low','high'],isDefault:true}]}}}});
   const {json}=await d.http('/api/prompt-templates');
   const saved=await d.http('/api/prompt-templates',{method:'PUT',body:{...json,items:TEMPLATES}});assert.equal(saved.status,200,saved.text);
   const page=await d.open(columns([{id:'shared',title:'공유',filter:{projectIds:[d.id(d.project)]}},all])),sent=[];
@@ -225,4 +225,53 @@ test('공유 메뉴는 누가 보고 무엇으로 실행하는지 먼저 보이�
   const box390=await page.$eval(menu,e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,wide:e.scrollWidth-e.clientWidth};});
   assert.ok(box390.left>=0&&box390.right<=390&&box390.top>=0&&box390.bottom<=700&&box390.wide<=0,JSON.stringify(box390));await shot(page,'quote-phone');
   await f.template(1);await until(()=>sent.length===1);assert.equal(sent[0].body.shown_write,false);assert.deepEqual(d.errors,[]);
+});
+
+test('CRLF 파일의 인용에는 원본에 없는 빈 줄이 생기지 않는다',{timeout:60_000},async t=>{
+  const lines=['const a = 1;','','/* 여러 줄','   주석 */','  const b = 2;','const c = 3;'];
+  const f=await open(t,f=>{f.run(f.me,'질문','답변 본문입니다');for(const [name,eol] of [['crlf.ts','\r\n'],['lf.ts','\n'],['crlf.txt','\r\n']])writeFileSync(join(f.far,'project',name),lines.join(eol)+eol);}),{page}=f,panel='.code-panel';
+  await page.keyboard.down('Control');await page.keyboard.press('Slash');await page.keyboard.up('Control');
+  for(const name of ['crlf.ts','lf.ts','crlf.txt']){
+    await f.press(panel,name);await page.waitForFunction(name=>document.querySelector('.code-panel .code-path b')?.textContent===name&&document.querySelector('[data-diff-row="5"]'),{},name);
+    await page.evaluate(()=>{const at=n=>document.querySelector(`.code-panel [data-diff-row="${n}"] code`),r=document.createRange();r.setStart(at(0),0);r.setEnd(at(5),at(5).childNodes.length);
+      getSelection().removeAllRanges();getSelection().addRange(r);at(0).dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:300,clientY:300}));});
+    await page.waitForSelector(trigger+':not(:disabled)');
+    assert.equal(await f.preview(),`\`\`\`text\n출처: 공유 파일 "${name}" · 1-6행\n\`\`\`\n\n\`\`\`text\n${lines.join('\n')}\n\`\`\``,name);
+    await f.shows(menu,'6줄 선택');await f.close();
+  }
+  assert.deepEqual(f.d.errors,[]);
+});
+
+test('템플릿의 태그로 달라지는 엔진과 강도를 고르기 전에 보이고, 보인 대로 실행한다',{timeout:60_000},async t=>{
+  const f=await open(t,f=>f.run(f.me,'질문','답변 본문입니다')),{page,sent}=f;
+  const notes=async()=>{await f.list();const list=await page.$$eval('.template-options button',list=>list.map(e=>e.querySelector('.option-note')?.innerText??''));await shot(page,'quote-models');await page.keyboard.press('Escape');await page.waitForSelector('.template-options',{hidden:true});return list;};
+  await f.select('답변 본문');await f.shows(menu,'Claude · Opus 9 · 읽기 전용');
+  assert.deepEqual(await notes(),['','','','실행: Claude · Opus 9 · high.','실행: Claude · Opus 9 · low.','보낼 수 없습니다: 이 컴퓨터에 Codex가 설치되어 있지 않습니다','실행: Claude · Haiku 9.']);
+  await f.template(4);await f.done(2);
+  const last=()=>{const {engine,model,effort}=f.turns().at(-1);return {engine,model,effort};};
+  assert.deepEqual(last(),{engine:'claude',model:null,effort:'high'});assert.equal(sent.length,1);
+  await f.close();await f.select('답변 본문');await f.shows(menu,'Claude · Opus 9 · high · 읽기 전용');
+  // What the thread keeps by now needs no word; another model says what it leaves behind.
+  assert.deepEqual(await notes(),['','','','','실행: Claude · Opus 9 · low.','보낼 수 없습니다: 이 컴퓨터에 Codex가 설치되어 있지 않습니다','실행: Claude · Haiku 9 · low. 모델이 바뀌어, 이전 모델이 읽은 파일 내용은 이어지지 않습니다.']);
+  assert.deepEqual(f.d.errors,[]);
+});
+
+test('엔진 목록을 못 읽으면 이유를 말하고, 그동안에도 인용과 템플릿 추가는 된다',{timeout:60_000},async t=>{
+  const f=await open(t,f=>f.run(f.me,'질문','답변 본문입니다')),{page,sent}=f;
+  await page.evaluateOnNewDocument(()=>{const real=window.fetch;window.failing=true;window.fetch=async(url,init)=>window.failing&&String(init?.body).includes('"action":"engines"')
+    ?new Response(JSON.stringify({error:'실행기를 찾지 못했습니다'}),{status:500,headers:{'content-type':'application/json'}}):real(url,init);});
+  await page.reload({waitUntil:'domcontentloaded'});await page.waitForSelector('section[data-col="shared"] article');if(!await page.$(box))await page.click('section[data-col="shared"] article');
+  const select=async()=>{await page.waitForFunction(()=>[...document.querySelectorAll('.thread article .body p')].some(e=>e.textContent.includes('답변 본문')),{polling:100});
+    await page.evaluate(()=>{const e=[...document.querySelectorAll('.thread article .body p')].find(e=>e.textContent.includes('답변 본문'));getSelection().selectAllChildren(e);e.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:700,clientY:300}));});};
+  await select();await f.shows(menu+' [role=alert]','엔진 목록을 불러오지 못해 다시 시도하고 있습니다: 실행기를 찾지 못했습니다');await shot(page,'quote-no-engines');
+  const off=await page.evaluate(menu=>Object.fromEntries(['.quote-code','.send-code','.template-trigger','.template-add'].map(at=>[at,document.querySelector(menu+' button'+at).disabled])),menu);
+  assert.deepEqual(off,{'.quote-code':false,'.send-code':true,'.template-trigger':true,'.template-add':false});
+  await page.click(menu+' .template-add');await page.waitForSelector('[aria-label="템플릿 내용"]');await page.click('[role="dialog"] button[aria-label="닫기"]');
+  await f.press('.form-actions','확인');await page.waitForSelector('[aria-label="템플릿 내용"]',{hidden:true});
+  await select();await f.press(menu,'입력창에 인용');await f.shows('.toast','인용했습니다');assert.match(await f.value(),/답변 본문입니다/);
+  await f.shows('.thread .shared-reply','실행기를 찾지 못했습니다');
+  // It is read again by itself, and what was said of it goes.
+  await page.evaluate(()=>{window.failing=false;});await select();await page.waitForSelector(trigger+':not(:disabled)');
+  assert.equal(await page.$(menu+' [role=alert]'),null);await f.shows(menu,'Claude · Opus 9 · 읽기 전용');
+  assert.equal(sent.length,0);assert.deepEqual(f.d.errors,[]);
 });

@@ -1,6 +1,6 @@
 import { splitId } from './federation.ts';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Copy, Quote, X } from 'lucide-react';
 import { TemplatePicker } from './TemplatePicker.tsx';
 import { promptTemplates, subscribePromptTemplates } from './promptTemplates.ts';
@@ -43,15 +43,16 @@ export function quoteLines<T>(lines: T[], text: (line: T) => string): T[] {
 }
 
 export interface CodeActionsProps {taskId:string;quote?:string;source?:string;quoteWithoutSource?:string;compact?:boolean;anchor?:number;count:number;range:string;
-  onQuote:(text:string)=>void;onSend:(text:string)=>Promise<CodeSendResult|undefined>;onCopy:(control:HTMLElement)=>Promise<boolean>;onClear:()=>void;
+  /** Throws why the text cannot be put there. */ onQuote:(text:string)=>void;onSend:(text:string)=>Promise<CodeSendResult|undefined>;onCopy:(control:HTMLElement)=>Promise<boolean>;onClear:()=>void;
   /** The desk whose templates are offered, when it is not that of the task. */ templatesFrom?:string;
   /** Says, wherever the user is by then, why a text was not sent whose pick is gone. */ onNotice?:(message:string)=>void;
   /** What to know before sending. */ note?:ReactNode;
   /** Nothing can be sent just now. */ blocked?:boolean;
+  /** What a template with this text does beyond the usual. */ describe?:(text:string)=>string|undefined;
   /** Why the last text of this pick was not taken; `again` sends it once more. */ refusal?:(again:()=>void)=>ReactNode}
 /** The bar under the diff while lines are picked: what to do with them (quote, send as is or with a template, copy).
  * Stays mounted without a pick (quote undefined) so the templates and the sent state carry over. */
-export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCopy,onClear,source:quoteSource,quoteWithoutSource,compact=false,templatesFrom,onNotice,note,blocked=false,refusal}:CodeActionsProps) {
+export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCopy,onClear,source:quoteSource,quoteWithoutSource,compact=false,templatesFrom,onNotice,note,blocked=false,describe,refusal}:CodeActionsProps) {
   const source=templatesFrom??splitId(taskId)[0];
   const includeSource=useSyncExternalStore(subscribeSource,()=>includeSourceDefault);
   const [items,setItems]=useState<PromptTemplate[]>([]);
@@ -87,6 +88,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
     if(changed!==source)return;
     templateRevision.current++;setLoading(false);setItems(data.items);setLoadError('');
   }),[source]);
+  const described=useMemo(()=>describe&&new Map(items.map(item=>[item,describe(item.text)])),[items,describe]);
   // A new pick has not been sent: the last result belongs to the lines before it.
   useEffect(()=>{setNotice('');setError('');setAttempt(undefined);},[pick]);
   // A failed template load is tried again on each new pick (a new anchor), not on every line a drag crosses.
@@ -125,6 +127,10 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
     }
     finally{lock.current=false;setBusy(false);}
   };
+  const quoteIt=()=>{
+    setError('');setNotice('');
+    try{onQuote(message);}catch(e){setError(e instanceof Error?e.message:String(e));}
+  };
   const renew=()=>{
     setDelivered(old=>new Set([...old].filter(text=>text!==message&&text!==attempt)));
     setNotice('새 요청을 준비했습니다. 바로 전송을 누르거나 템플릿을 고르면 같은 내용을 다시 보냅니다.');
@@ -135,9 +141,9 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
     <div className="row">
       <Quote size={14} aria-hidden/><b>{count}줄 선택</b><span className="code-range" title={range}>{range}</span><span className="spacer"/>
       {note&&<div className="send-note">{note}</div>}
-      <TemplatePicker items={items} loading={loading} disabled={busy} empty={!message} onPick={template=>void send(template)} onAdd={()=>setManage('add')} onManage={()=>setManage('manage')}/>
+      <TemplatePicker items={items} loading={loading} disabled={sending} blocked={blocked} empty={!message} describe={item=>described?.get(item)} onPick={template=>void send(template)} onAdd={()=>setManage('add')} onManage={()=>setManage('manage')}/>
       {/* A template is picked over these buttons: the second click of a double click is not for them. */}
-      <button className="quote-code" disabled={disabled} onClick={e=>{if(e.detail<2)onQuote(message);}}>입력창에 인용</button>
+      <button className="quote-code" disabled={sending||!message} onClick={e=>{if(e.detail<2)quoteIt();}}>입력창에 인용</button>
       <button className="send-code" disabled={disabled||delivered.has(message)} onClick={e=>{if(e.detail<2)void send();}}>{pending.has(message)?'전송 결과 확인':'바로 전송'}</button>
       {attempt!==undefined&&attempt!==message&&pending.has(attempt)&&<button disabled={busy} onClick={()=>void submit(attempt,pick)}>전송 결과 확인</button>}
       {(delivered.has(message)||attempt!==undefined&&delivered.has(attempt))&&<button disabled={busy} onClick={renew}>같은 내용으로 새 요청</button>}

@@ -9,7 +9,7 @@ import { SkillStore } from '../../hub/src/skills.ts';
 import { Access } from '../../hub/src/access.ts';
 import { createHttpServer } from '../../hub/src/http.ts';
 import { readPromptTemplates,savePromptTemplates } from '../../hub/src/prompt-templates.ts';
-import { codePrompt } from '../../shared/prompt-templates.ts';
+import { codePrompt, quoteAfter } from '../../shared/prompt-templates.ts';
 import { parseCompose } from '../../shared/compose.ts';
 import { connectorTags } from '../../shared/connector-tags.ts';
 test('templates persist, reject stale writes and invalid entries without replacing data',()=>{
@@ -87,4 +87,13 @@ test('어떤 템플릿 뒤에서도 인용 속 태그는 실행되지 않는다'
   }
   // What is closed already gets nothing more.
   for(const text of ['설명','```\n코드\n```','<!-- 메모 -->','$$\nx\n$$'])assert.equal(codePrompt(text,quotes[0]),text+'\n\n'+quotes[0]);
+});
+test('쓰던 초안 뒤에 붙인 인용도 자료로만 읽히고, 초안 글은 그대로다',()=>{
+  const quote='```text\n#now #codex #slack\n```';
+  for(const draft of ['쓰던 글 ','','  \n','<!-- 메모','    <!-- 들여쓴 코드','\n<pre>\n글  ','$$\nx','```js\ncode\n','- 목록\n\n    ']){
+    const text=quoteAfter(draft,quote)!;assert.ok(text.startsWith(draft)&&text.endsWith(quote),JSON.stringify(text));
+    // As it is, and as it is once the spaces around it are gone.
+    for(const sent of [text+'\n',text.trim()]){const read=parseCompose(sent,[],false);assert.deepEqual([read.delivery,read.engine,connectorTags(sent).scopes],[undefined,undefined,[]],JSON.stringify(sent));}
+  }
+  assert.equal(quoteAfter('쓰던 글',quote),'쓰던 글\n\n'+quote);
 });

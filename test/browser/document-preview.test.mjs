@@ -738,6 +738,12 @@ test('picking a template sends the selection at once, and only a pick does',{tim
   await page.keyboard.press('Escape');await page.waitForSelector('.selection-actions',{hidden:true});answer();
   await page.waitForFunction(()=>document.querySelector('.toast')?.textContent.includes('앞서 선택한 내용을 보내지 못했습니다. 받지 않았습니다'));
   f.state.reply=undefined;assert.equal(sends.length,7);
+  // Quoted after a draft that left HTML open, the draft stays and the quote is still one.
+  await page.waitForSelector('.thread textarea',{visible:true});
+  await page.$eval('.thread textarea',e=>{e.focus();e.select();});await page.keyboard.press('Backspace');await page.keyboard.type('<!-- memo');
+  await select('.document-card .body.md');await page.waitForSelector(trigger+':not(:disabled)');await click('입력창에 인용');
+  await page.waitForFunction(()=>document.querySelector('.thread textarea').value.startsWith('<!-- memo\n-->\n\n```text\n'));
+  await page.waitForFunction(()=>document.querySelector('.toast')?.textContent.includes('닫는 줄을 인용 앞에 넣었습니다'));
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();await f.close();}
 });

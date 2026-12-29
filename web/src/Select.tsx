@@ -5,12 +5,12 @@ import { ContextMenu } from './ContextMenu.tsx';
 import { imeKey } from './keys.ts';
 import './select.css';
 
-type Option={value:string;label:string;description?:string;disabled:boolean};
+type Option={value:string;label:string;description?:string;/** Said whole, before the description. */note?:string;disabled:boolean};
 function optionsOf(children:ReactNode,disabled=false):Option[] {
   return Children.toArray(children).flatMap(child=>{
-    if(!isValidElement<{value?:string|number;children?:ReactNode;disabled?:boolean;label?:string;'data-description'?:string}>(child))return [];
+    if(!isValidElement<{value?:string|number;children?:ReactNode;disabled?:boolean;label?:string;'data-description'?:string;'data-note'?:string}>(child))return [];
     const p=child.props;
-    if(child.type==='option')return [{value:String(p.value??textOf(p.children)),label:p.label??textOf(p.children),description:p['data-description'],disabled:disabled||!!p.disabled}];
+    if(child.type==='option')return [{value:String(p.value??textOf(p.children)),label:p.label??textOf(p.children),description:p['data-description'],note:p['data-note'],disabled:disabled||!!p.disabled}];
     return optionsOf(p.children,disabled||!!p.disabled);
   });
 }
@@ -107,7 +107,7 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
         {canSearch&&<input ref={search} className="input select-search" aria-label={`${label} 검색`} role="combobox" aria-controls={listId} aria-expanded="true" aria-activedescendant={active?generated+'-'+indexes.get(active):undefined} value={query} onChange={e=>{setQuery(e.target.value);setAt('');}}/>}
         <div className={`select-options ${optionsClassName}`} id={listId} role="listbox" aria-label={label}>
           {found.map(o=><button key={o.value} id={generated+'-'+indexes.get(o)} type="button" role="option" data-value={o.value} aria-selected={o.value===selected} disabled={o.disabled} data-active={o.value===active?.value} onFocus={()=>setAt(o.value)} onClick={e=>{/* The second click of a double click on the trigger. */if(action===undefined||e.detail<2)choose(o.value);}}>
-            <span><b>{o.label}</b>{o.value===selected&&<Check size={14}/>}</span>{o.description&&<small>{o.description}</small>}
+            <span><b>{o.label}</b>{o.value===selected&&<Check size={14}/>}</span>{o.note&&<small className="option-note">{o.note}</small>}{o.description&&<small>{o.description}</small>}
           </button>)}
           {!found.length&&<p role="status" className="muted small">검색 결과가 없습니다.</p>}
         </div>

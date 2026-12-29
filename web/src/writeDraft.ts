@@ -23,6 +23,9 @@ export function writeDraft(request: string, draft: string, read: (text: string) 
   const tags = ['#write', ...ours.tags.filter(tag => !known.has(tag.toLowerCase())), ...theirs.tags.filter(tag => tag.toLowerCase() !== '#write')];
   const head = tags.join(' ') + (ours.gap || ' ') + ours.rest.trimEnd(), text = head + (theirs.rest.trim() ? '\n\n' + theirs.rest : '\n');
   const merged = read(text), alone = read([...theirs.tags, '글'].join(' '));
+  // What was wrong with the draft must not go away with its place: it would ask something else.
+  const own = theirs.rest.trim() ? b.problem : alone.problem;
+  if (own && own !== read('글').problem && merged.problem !== own) throw new Error(`입력란의 초안을 먼저 고친 뒤 템플릿을 다시 고르세요. ${own}`);
   if (!merged.write || merged.problem && !a.problem && !alone.problem)
     throw new Error(`템플릿과 입력란의 초안을 합칠 수 없습니다. ${merged.problem ?? '초안 맨 앞의 태그를 확인하세요'}`);
   return { text, caret: head.length };

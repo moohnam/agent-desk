@@ -19,6 +19,7 @@ import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
 import type { LineReference } from '../../shared/collaboration.ts';
 import { changeSharedDraft, dropLoneLines } from './sharedDraft.ts';
+import { quoteAfter } from '../../shared/prompt-templates.ts';
 import { onSharedCode, sharedCodeRequest, type SharedCodeRequest } from './sharedCode.ts';
 import { sendCode } from './codeSend.ts';
 import { CodePanelBoundary, DeferredCodePanel, DeferredSharedCodePanel } from './CodePanelBoundary.tsx';
@@ -90,6 +91,7 @@ import { setNotify, useDeskNotifications, useNotifyState } from './notify.ts';
 import { PANE_DEFAULT, PANE_MAX, PANE_MIN, ResizeHandle, SplitHandle } from './handles.tsx';
 
 /** Typing pauses this long before the search panel asks the hub again. */
+const QUOTE_CLOSED = '초안에 열려 있던 코드나 HTML을 닫는 줄을 인용 앞에 넣었습니다.';
 const SEARCH_DEBOUNCE_MS = 250;
 const VIEW_ICON = { custom: Columns3, project: Folder, task: ListTodo, status: LayoutDashboard };
 /** "작업별 컬럼으로 나누기" makes at most this many columns at once. */
@@ -2404,6 +2406,16 @@ export function App() {
     );
   };
 
+  /** Puts a quote after the draft of a thread, whose own text stays as it is; throws when it could not stay a quote there. */
+  const quoteIntoDraft = (id: string, quote: string) => {
+    const key = 'reply:' + id, draft = getDraft<{ text: string; pick?: string | null }>(key), before = draft?.text ?? '';
+    const quoted = quoteAfter(before, quote);
+    if (quoted === undefined) throw new Error('입력란의 초안에 닫히지 않은 HTML, 수식이나 코드가 있어 안전하게 인용할 수 없습니다. 초안을 고친 뒤 다시 인용하세요.');
+    const text = quoted + '\n';
+    // The line and the takeover of a shared reply stay with it.
+    if (hub.tasks.get(id)?.shared) changeSharedDraft(id, { text }); else setSharedDraft(key, { text, pick: draft?.pick ?? null }, { taskId: id, empty: false });
+    return { caret: text.length, closed: !!before && quoted !== `${before}\n\n${quote}` };
+  };
   const showDraft = (id: string, caret: number) => {
     openThread(id);
     // The code view may cover the reply box of a shared thread.
@@ -2416,12 +2428,9 @@ export function App() {
       <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
         shared={id=>{const task=hub.tasks.get(id);return task?.shared?task:undefined;}} onNotice={setToast}
         onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
-          const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
-          const text=(draft?.text?draft.text+'\n\n':'')+quote+'\n';
-          // The line and the takeover of a shared reply stay with it.
-          if(hub.tasks.get(id)?.shared)changeSharedDraft(id,{text});else setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:id,empty:false});
-          showDraft(id,text.length);
-          setToast('해당 스레드의 메시지 초안에 인용했습니다.');
+          const {caret,closed}=quoteIntoDraft(id,quote);
+          showDraft(id,caret);
+          setToast('해당 스레드의 메시지 초안에 인용했습니다.'+(closed?' '+QUOTE_CLOSED:''));
         }} onWrite={(id,{text,caret})=>{
           changeSharedDraft(id,{text});
           showDraft(id,caret);
@@ -2537,13 +2546,11 @@ export function App() {
             onDocument={href=>{closeCode();references.addFile(codeTask,href);}}
             onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}} onNotice={setToast}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{
-              const key='reply:'+codeTask;
-              const draft=getDraft<{text:string;pick?:string|null}>(key);
-              const text=(draft?.text ? draft.text+'\n\n' : '')+quote+'\n';
-              setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:codeTask,empty:false});
+              const {caret,closed}=quoteIntoDraft(codeTask,quote);
+              if(closed)setToast(QUOTE_CLOSED);
               if(documentOverlay)closeCode();
               if(paneExpanded)setExpandedPane(null);
-              requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
+              requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(caret,caret);});
             }:undefined} />}
         </CodePanelBoundary>}
         {subagentsVisible && threadTaskView && <SubagentPanel expanded={paneExpanded} onExpand={togglePaneSize} key={threadTaskView.id} task={threadTaskView} subagents={subagents} reload={subagentReload}

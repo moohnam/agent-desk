@@ -1,6 +1,8 @@
 import {useEffect,useState} from 'react';
 import type {CollaborationLink} from '../../shared/collaboration.ts';
 
+/** Why a request to a shared server got no answer, in words for the user. */
+export const linkProblem=(error:unknown)=>error instanceof TypeError||error instanceof SyntaxError||(error as Error)?.name==='TimeoutError'?'서버와 연결하지 못했습니다.':error instanceof Error?error.message:String(error);
 export async function linkRequest<T>(id='',input?:Record<string,unknown>):Promise<T>{
   const response=await fetch('/api/collaboration'+(id?'/'+encodeURIComponent(id):''),{
     method:input?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(35000),

@@ -19,7 +19,8 @@ function codeLines(range:Range,file:Element) {
     const part=document.createRange();part.selectNodeContents(code);
     if(range.compareBoundaryPoints(Range.START_TO_START,part)>0)part.setStart(range.startContainer,range.startOffset);
     if(range.compareBoundaryPoints(Range.END_TO_END,part)<0)part.setEnd(range.endContainer,range.endOffset);
-    return [{line:Number(row.dataset.diffRow)+1,text:part.toString()}];
+    // The rest of a CRLF is no line of its own.
+    return [{line:Number(row.dataset.diffRow)+1,text:part.toString().replace(/[\r\n]+$/,'')}];
   });
   const picked=quoteLines(rows,row=>row.text);if(!picked.length)return;
   const from=picked[0].line,to=picked[picked.length-1].line;

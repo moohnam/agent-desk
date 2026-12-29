@@ -62,7 +62,7 @@ function newestClaude(models: CatalogModel[], family: string): CatalogModel | un
 
 /** Reads a request by the hub's own rules, for what the page shows and sends. */
 export function sharedPlan(text: string, choice: SharedChoice, project: Pick<SharedProjectInfo, 'role'>, known: {
-  engines?: SharedEngines; modelTags?: Readonly<Record<string, ModelName>>; lists?: readonly ModelCatalogs[]; skills?: Iterable<string>;
+  engines?: SharedEngines; modelTags?: Readonly<Record<string, ModelName>>; lists?: readonly ModelCatalogs[]; skills?: Iterable<string>; /** Why the engines are not known yet. */ failed?: string;
 }): SharedPlan {
   const find = (engine: CollaborationEngine) => known.engines?.engines.find(o => o.engine === engine);
   const chosen = choice.engine ?? SHARED_ENGINES.find(e => find(e)?.available) ?? SHARED_ENGINES[0];
@@ -92,7 +92,7 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   const row = catalog.models.find(m => model === undefined ? m.isDefault : m.id === model);
   const modelName = row?.label ?? (model === undefined ? '기본 모델' : modelLabel(model as ModelName));
   const shownEffort = effort ?? (model === undefined ? row?.defaultEffort : undefined);
-  const problem = !known.engines ? '이 컴퓨터에서 쓸 수 있는 엔진을 확인하고 있습니다'
+  const problem = !known.engines ? known.failed ? `엔진 목록을 불러오지 못해 다시 시도하고 있습니다: ${known.failed}` : '이 컴퓨터에서 쓸 수 있는 엔진을 확인하고 있습니다'
     : read.problem ?? modelProblem(engine, read) ?? unfit ?? (option && !option.available ? option.reason : undefined)
     ?? (unlisted && known.engines.engineChoice ? catalog.models.length ? `${ENGINE_LABEL[engine]} 모델 목록에 ${modelName} 모델이 없습니다. 다른 모델을 고르세요`
       : `${ENGINE_LABEL[engine]} 모델 목록을 확인하고 있습니다. 잠시 뒤 다시 시도하세요` : undefined)

@@ -4,7 +4,7 @@ import hljs from 'highlight.js/lib/common';
 import type { DirectoryPage } from '../../shared/collaboration.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { language } from './codeLanguage.ts';
-import { linkRequest } from './collaborationLinks.ts';
+import { linkProblem as problem, linkRequest } from './collaborationLinks.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { splitId } from './federation.ts';
 import { imeKey, latinKey, paneToggle } from './keys.ts';
@@ -16,7 +16,6 @@ import type { TaskView } from './types.ts';
 interface Source { path: string; text: string; revision: string }
 const PAGE = 200;
 const parent = (path: string) => path.split('/').slice(0, -1).join('/');
-const problem = (error: unknown) => error instanceof TypeError || (error as Error)?.name === 'TimeoutError' ? '서버와 연결하지 못했습니다.' : error instanceof Error ? error.message : String(error);
 /** The server no longer lets this member read it. */
 const refused = (error: unknown) => [401, 403, 404].includes((error as { status?: number })?.status ?? 0);
 
