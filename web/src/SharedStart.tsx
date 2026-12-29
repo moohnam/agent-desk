@@ -59,7 +59,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
       : audience ? { label: '공개', value: audience } : { label: '공개', value: '볼 멤버를 고르세요', tone: 'bad' },
     { label: '실행', value: `${plan.runs} · 이 컴퓨터에서 실행` },
     { label: '권한', value: plan.write ? '쓰기 · 편집과 명령은 하나씩 승인' : info.role === 'Viewer' ? '읽기 전용' : '읽기 전용 · 수정하려면 게시 버튼 옆에서 쓰기로 전환', tone: plan.write ? 'warn' : undefined },
-    plan.problem ? { label: '할 일', value: plan.problem, tone: 'bad' } : { label: '할 일', value: plan.asks },
+    ...(plan.fault ? [{ label: '할 일', value: plan.fault, tone: 'bad' as const }] : plan.problem ? [] : [{ label: '할 일', value: plan.asks }]),
   ];
   const controls = <div className="shared-start">
     {!task && <div className="shared-options"><Select aria-label="공개 범위" className="input" disabled={sender.busy} value={visibility} onChange={e => limit({ visibility: e.target.value as ThreadVisibility })}>
@@ -91,5 +91,5 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     keepSharedPlan(receipt.task_id, plan);
     return receipt;
   };
-  return { ok: rows.every(r => r.tone !== 'bad'), rows, controls, right: { plan, viewer: info.role === 'Viewer', bodyOf, read: (body: string) => sharedPlan(body, choice, info, known) }, sender, busy: sender.busy, send, edited: sender.edited };
+  return { ok: !plan.problem && rows.every(r => r.tone !== 'bad'), rows, controls, right: { plan, viewer: info.role === 'Viewer', bodyOf, read: (body: string) => sharedPlan(body, choice, info, known) }, sender, busy: sender.busy, send, edited: sender.edited };
 }

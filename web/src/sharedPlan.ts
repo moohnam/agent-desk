@@ -41,7 +41,10 @@ export interface SharedPlan {
   keep?: Pick<SharedChoice, 'engine' | 'model' | 'effort'>;
   /** The model differs from that of my last request here. */
   changed: boolean;
+  /** Why it is not sent. */
   problem?: string;
+  /** The same, except that nothing is asked yet: that is no mistake to point out. */
+  fault?: string;
   body: Omit<SharedMessageInput, 'write' | 'write_epoch'> & { shown_write: boolean };
 }
 
@@ -69,7 +72,8 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   // Without the desk's own lists, the tags the hub will read come from the models it can run.
   const modelTags = known.lists?.some(l => SHARED_ENGINES.some(e => l[e]?.updatedAt)) ? known.modelTags
     : { ...catalogModelTags([Object.fromEntries(SHARED_ENGINES.map(e => [e, catalogOf(e, find(e)?.models ?? [])]))], known.skills), ...known.modelTags };
-  const read = readSharedRequest(text, { write: false, role: project.role, engines: SHARED_ENGINES, modelTags, skills: known.skills });
+  const options = { write: false, role: project.role, engines: SHARED_ENGINES, modelTags, skills: known.skills };
+  const read = readSharedRequest(text, options), asks = requestText(read.text), blank = !asks.trim();
   // Another engine leaves behind what was chosen for the first one. Pi has its model and effort in the settings
   // only, and a server that keeps no model or effort yet gets none.
   const kept: SharedChoice = chosen !== 'pi' && known.engines?.engineChoice ? choice : {};
@@ -92,8 +96,9 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   const row = catalog.models.find(m => model === undefined ? m.isDefault : m.id === model);
   const modelName = row?.label ?? (model === undefined ? '기본 모델' : modelLabel(model as ModelName));
   const shownEffort = effort ?? (model === undefined ? row?.defaultEffort : undefined);
-  const problem = !known.engines ? known.failed ? `엔진 목록을 불러오지 못해 다시 시도하고 있습니다: ${known.failed}` : '이 컴퓨터에서 쓸 수 있는 엔진을 확인하고 있습니다'
-    : read.problem ?? modelProblem(engine, read) ?? unfit ?? (option && !option.available ? option.reason : undefined)
+  // Tags alone are judged as if something followed them.
+  const fault = !known.engines ? known.failed ? `엔진 목록을 불러오지 못해 다시 시도하고 있습니다: ${known.failed}` : '이 컴퓨터에서 쓸 수 있는 엔진을 확인하고 있습니다'
+    : (blank ? readSharedRequest(`${text} 글`, options) : read).problem ?? modelProblem(engine, read) ?? unfit ?? (option && !option.available ? option.reason : undefined)
     ?? (unlisted && known.engines.engineChoice ? catalog.models.length ? `${ENGINE_LABEL[engine]} 모델 목록에 ${modelName} 모델이 없습니다. 다른 모델을 고르세요`
       : `${ENGINE_LABEL[engine]} 모델 목록을 확인하고 있습니다. 잠시 뒤 다시 시도하세요` : undefined)
     ?? (engine === 'pi' && !row ? '설정 → 에이전트 실행에서 Pi 모델을 고르세요' : undefined);
@@ -101,12 +106,12 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   const told = read.model && id || read.effort && effort !== wanted;
   // The hub trims a text that starts with spaces, but not code after a tag.
   const untagged = /^\s/.test(read.text) ? `#${engine}\n\n${read.text}` : read.text;
-  return { write: read.write, named: { engine: read.engine, model: read.model, effort: read.effort }, asks: requestText(read.text), engine, model, effort,
+  return { write: read.write, named: { engine: read.engine, model: read.model, effort: read.effort }, asks, engine, model, effort,
     runs: [ENGINE_LABEL[engine], modelName, shownEffort].filter(Boolean).join(' · '),
     ...((read.engine || read.model || read.effort) && { keep: { engine, model: named, effort: wanted } }),
     // Earlier versions kept the short name of what ran.
     changed: !!choice.last && (choice.last.engine !== engine || (idOf(choice.last.model) ?? choice.last.model) !== model),
-    problem,
+    problem: fault ?? read.problem, fault,
     body: { text: told ? untagged : text, engine: told ? engine : chosen,
       ...((told || engine === chosen && !read.model) && { ...(model && { model }), ...(effort && { effort }) }), shown_write: read.write } };
 }
