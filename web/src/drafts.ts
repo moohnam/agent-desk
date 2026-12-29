@@ -1,6 +1,5 @@
 import { workspaceKey } from './workspace.ts';
 import type { ThreadVisibility } from '../../shared/collaboration.ts';
-import type { SharedChoice } from './sharedPlan.ts';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 /**
@@ -14,7 +13,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
  */
 export interface Draft<T = unknown> { taskId?: string; value: T; at: number; shared?: SharedStart }
 /** What was chosen beside a new shared thread's text: one record with the text, so neither outlives the other. */
-export interface SharedStart { audience?: Audience; /** Good only `for` that project or folder. Stored without the right to write. */ chosen?: { for: string; choice: SharedChoice } }
+export interface SharedStart { audience?: Audience }
 export interface Audience { visibility: ThreadVisibility; users: string[] }
 
 const KEY = workspaceKey('agent-desk.drafts.v1');

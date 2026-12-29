@@ -31,3 +31,9 @@ export function sharedTarget(text: string, { projects, tasks, target, sources, a
   const task = tasks.find(t => t.project_id === project.id && t.seq === mention.no);
   return task ? { project, task, body } : { problem: `@${project.name}#${mention.no} 스레드가 없습니다` };
 }
+
+/** The text without its target, while it still goes to the same one. */
+export function sharedBody(text: string, { project, task }: Omit<SharedTarget, 'body'>): string | undefined {
+  const { mention, text: body } = parseComposeTarget(text);
+  return mention && !mention.path && mention.no === task?.seq && mention.name.toLowerCase() === project.name.toLowerCase() && !parseNoteCompose(text) ? body : undefined;
+}

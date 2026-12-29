@@ -43,11 +43,10 @@ test('서버 폴더로 시작한 작업은 일반 스레드로 열리고, 응답
   // Chosen narrower before: not widened without asking, as a folder's project is open to its members.
   await write(page,'@공유 비밀 이야기');await shows(page,'.compose','새 공유 스레드');
   await chooseSelect(page,'.compose select[aria-label="공개 범위"]','private');
-  await write(page,'@보고서:shared-host:~/quick **작업 시작**');
+  await write(page,'@보고서:shared-host:~/quick #claude-opus-9 **작업 시작**');
   await shows(page,'.compose','공개 범위를 프로젝트 전체로 바꾸세요');assert.equal(await page.$eval(post,e=>e.disabled),true);
   await chooseSelect(page,'.compose select[aria-label="공개 범위"]','project');
   await shows(page,'.compose','이 허브에서만 사용하는 프로젝트 별칭');
-  await chooseSelect(page,'.compose select[aria-label="모델"]','claude-opus-9');
   await enabled(page,post);await shot(page,'folder-start');await phone(page,'folder-start-phone');
   await page.click(post);
   await shows(page,'.thread','폴더를 확인했습니다');await usual(page);

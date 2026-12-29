@@ -9,8 +9,8 @@ const kept = new Map<string, SharedEngines>();
 const EVERY = 60_000, RETRY = 5_000;
 
 /** The hub reads tags with the models of its own computer, so those of remote runners are left out. */
-export const sharedModelTags = (runners: RunnerModelCatalog[], skills: string[]) =>
-  catalogModelTags(runners.filter(r => !r.runnerId.startsWith('remote-')).map(r => r.catalogs), skills);
+const ownLists = (runners: RunnerModelCatalog[]) => runners.filter(r => !r.runnerId.startsWith('remote-')).map(r => r.catalogs);
+export const sharedModelTags = (runners: RunnerModelCatalog[], skills: string[]) => catalogModelTags(ownLists(runners), skills);
 
 /** What this computer can run a shared request with, and the tags the hub will read in one. */
 export function useSharedEngines(source: string | undefined) {
@@ -30,7 +30,8 @@ export function useSharedEngines(source: string | undefined) {
   }, [source, round]);
   const names = useMemo(() => skills.map(s => s.name), [skills]);
   const modelTags = useMemo(() => sharedModelTags(catalogs.runners, names), [catalogs.runners, names]);
+  const lists = useMemo(() => ownLists(catalogs.runners), [catalogs.runners]);
   const { refresh: refreshCatalogs } = catalogs;
   const refresh = useCallback(() => { setRound(n => n + 1); refreshCatalogs(); void refreshSkills(); }, [refreshCatalogs]);
-  return { engines: source ? kept.get(source) : undefined, modelTags, skills: names, refresh };
+  return { engines: source ? kept.get(source) : undefined, modelTags, lists, skills: names, refresh };
 }

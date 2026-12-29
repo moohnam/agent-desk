@@ -40,8 +40,8 @@ import { toolSummary } from './format.ts';
 import { QueuedShortcut, type QueuedTarget } from './queuedShortcut.ts';
 import { SHARED_TAGS } from './sharedPlan.ts';
 import { sharedModelTags } from './sharedEngines.ts';
-import { SharedRefusal } from './SharedOptions.tsx';
-import { mergeStart, storedStart, useSharedStart } from './SharedStart.tsx';
+import { SharedRefusal, SharedRight } from './SharedOptions.tsx';
+import { useSharedStart } from './SharedStart.tsx';
 import { sharedTarget } from './sharedTarget.ts';
 import type { Approval, Project, Settings, Skill, TaskView } from './types.ts';
 
@@ -701,7 +701,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   useDraftSync<string>('drawer-target',v=>{revision.current++;setTarget(v??'auto');});
   // Unsent text stays while the drawer is closed and across reloads (drafts.ts).
   const [text, setText] = useState(() => getDraft<string>('drawer') ?? '');
-  // Kept and dropped with the text: what is still unsent is never open to more people than chosen for it, nor sent to another engine.
+  // Kept and dropped with the text: what is still unsent is never open to more people than chosen for it.
   const [forShared, setForShared] = useState(() => getDraftShared('drawer'));
   const revision = useRef(0);
   const mounted = useRef(true);
@@ -709,9 +709,9 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
   latestAttachment.current = noteAttachment;
   const editText = (value: string) => { revision.current++; sharedStart.edited(); setText(value); };
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setDraft('drawer', text, { empty: !text.trim() && (forShared?.audience?.visibility ?? 'project') === 'project', shared: storedStart(forShared) }); }, [text, forShared]);
+  useEffect(() => { setDraft('drawer', text, { empty: !text.trim() && (forShared?.audience?.visibility ?? 'project') === 'project', shared: forShared }); }, [text, forShared]);
   // A window of an earlier version saves the text alone: that chose nothing.
-  useDraftSync<string>('drawer', (v, next) => { editText(v ?? ''); setForShared(was => next ? mergeStart(was, next) : v ? was : undefined); });
+  useDraftSync<string>('drawer', (v, next) => { editText(v ?? ''); setForShared(was => next ?? (v ? was : undefined)); });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sending = useRef(false);
@@ -729,7 +729,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
     [location, text, allProjects, allTasks, source, sources, availableSources]);
   const toShared = sharing && 'project' in sharing ? sharing : undefined;
   // A folder of a shared server, whether or not its project is here.
-  const folder = link && location && { link, path: location.path, alias: location.explicitName, body: location.message };
+  const folder = link && location && { link, address: location.address, path: location.path, alias: location.explicitName, body: location.message };
   const sharedStart = useSharedStart(toShared, sources, folder, forShared, (next: SharedStart) => { revision.current++; setForShared(next); });
   let selectedSource='';
   try{selectedSource=composeSource(composeText,allProjects,source);}catch{/* submit explains ambiguity */}
@@ -844,7 +844,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
             {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
           </Select></div>}
           <span className="spacer" />
-          {sharedStart.right}
+          {sharedStart.right && <SharedRight {...sharedStart.right} text={editorText(text)} inputRef={inputRef} onNotice={onNotice} />}
           <button className="btn primary" disabled={!hint.ok || busy || fileUploads.uploading || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
           <SubmitShortcut className="cmp-shortcut" />
         </div>
@@ -867,6 +867,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
           {ENGINES.map((e) => <Fragment key={e}><code>#{e}</code><span>새 작업을 {ENGINE_INFO[e].tagLabel}로{e === DEFAULT_ENGINE ? ' (기본)' : ''}</span></Fragment>)}
           {ENGINES.map((e) => <Fragment key={e}><code>{modelTagsOf(e)}</code><span>{modelHelpOf(e)} (작업에 유지)</span></Fragment>)}
           <code>#low … #max</code><span>effort 고르기 (작업에 유지, {effortNote()})</span>
+          <code>#write</code><span>공유 프로젝트에서 이 요청에만 쓰기 허용 (맨 앞에 쓰거나 버튼으로 전환)</span>
           <code>#스킬이름</code><span>데스크 스킬을 이 메시지에만 사용</span>
           <code>#repeat</code><span>반복 예약 · {'{now+1h}'} 지금부터 매시간 · {'{09:00+1d}'} 다음 9시부터 매일</span>
           <code>#later</code><span>실행 중이면 현재 턴이 끝난 뒤 전송 · 스레드 입력창에서 #later {'{+2m}'}로 전송 예약</span>
@@ -887,10 +888,10 @@ export function SubmitShortcut({ className }: { className?: string }) {
   </span>;
 }
 
-export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시지도 취소', submitHint, submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, ...input }:
+export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시지도 취소', submitHint, submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, beforeSend, ...input }:
   Omit<Parameters<typeof ComposeField>[0], 'mentions' | 'rows' | 'completionSlot'> & {
     submitHint?: ReactNode; submitLabel: string; stopTitle?: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
-    stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode; attachments?: ReactNode;
+    stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode; attachments?: ReactNode; beforeSend?: ReactNode;
   }) {
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const fileUploads = useFileUploadBlock();
@@ -901,6 +902,7 @@ export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시�
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {submitHint && !input.value && <span className="send-hint" onMouseDown={e => e.preventDefault()} onClick={() => input.inputRef.current?.focus()}>{submitHint}</span>}
+      {beforeSend}
       {onStop && <button ref={stopRef} className="btn stop-btn" title={stopTitle} aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
       <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}</button>
       {!input.inlineReply && <SubmitShortcut />}
