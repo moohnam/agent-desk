@@ -30,7 +30,7 @@ import { createFeedLayout, createModelLookup } from './feedDerivations.ts';
 import { ANSWER_COMPOSE, ANSWER_START, ANSWER_SENT } from './answerComposer.tsx';
 import { FileAppPickerHost } from './FileAppPicker.tsx';
 import { DOCUMENT_OPEN, CODE_OPEN, projectConfigLink, isCodeLink, isDocumentLink } from './documentLinks.ts';
-import { compareEvents, discoverSources, endedSources, requestOrigin, scopeId, sharedSource, splitId, UNKNOWN_ORIGIN } from './federation.ts';
+import { compareEvents, discoverSources, endedSources, missingTaskName, requestOrigin, scopeId, sharedSource, splitId, UNKNOWN_ORIGIN } from './federation.ts';
 import { sharedProblem, sharedUnavailable } from './sharedProjects.ts';
 import { ArrowRight, ArrowUp, Bell, BellOff, Columns3, Folder, Keyboard, LayoutDashboard, ListTodo, Network, Plus, Puzzle, Search, Smartphone, SquarePen } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -1124,8 +1124,8 @@ export function App() {
   const openFileInPane = (taskId:string,href:string) => {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
-    // Posts can be on screen before the tasks arrive: the file opens once they do.
-    if (!task) { if (!hub.initialStateLoaded) setPendingFile({taskId,href}); return; }
+    // Posts can be on screen before the tasks arrive. Opening it later would take over whatever the user went on to.
+    if (!task) { setToast(removed(taskId) ? `${missingTaskName(taskId)}입니다.` : '작업 정보를 아직 불러오지 못했습니다. 잠시 뒤 다시 눌러 주세요.'); return; }
     if (task.shared) { setToast(sharedUnavailable('파일 열기를')); return; }
     if (windows && detached?.taskId !== taskId && window.__AGENT_DESK_DETACHED_TASKS__?.includes(taskId)) {
       void windows.detach({taskId, fileHref:href}).catch(fail);
