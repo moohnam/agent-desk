@@ -969,6 +969,23 @@ test('PR 포커스 재조회는 선택 파일과 펼친 줄 및 스크롤을 유
 });
 
 
+test('작업 목록보다 먼저 보인 글의 파일 링크를 눌러도 목록이 오면 코드 뷰가 열린다', {timeout:30_000}, async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  let held=[];
+  await page.setRequestInterception(true);
+  page.on('request',req=>{if(held&&new URL(req.url()).pathname==='/api/state')held.push(req);else void req.continue();});
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await page.locator('a.local-link::-p-text(소스 열기)').click();
+  assert.ok(held.length,'작업 목록은 아직 오지 않았다');
+  assert.equal(await page.$('[aria-label="변경 기준"]'),null);
+  const requests=held;held=null;for(const req of requests)void req.continue();
+  await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
+ }finally{await browser?.close();await f.close();}
+});
+
 for(const scenario of ['인증 만료','조회 실패','외부 계정 전환','명시적 계정 전환','PR 전환']) test(`PR 재조회에서 ${scenario} 시 이전 diff를 제거한다`, {timeout:30_000}, async()=>{
  const f=await fixture();let browser;
  try{

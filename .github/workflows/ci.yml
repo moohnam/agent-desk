@@ -50,6 +50,10 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build
         run: npm run build
+      # A new machine reads Chrome from a slow disk the first time. That wait belongs here, not in the first tests' limits.
+      - name: Start Chrome once
+        run: node test/start-chrome.mjs
+        timeout-minutes: 5
       - name: Browser regression tests
         run: npm run test:browser -- --test-shard=${{ matrix.shard }}
 

@@ -1124,7 +1124,8 @@ export function App() {
   const openFileInPane = (taskId:string,href:string) => {
     if(taskId!==threadTask&&guardPermission(()=>openFileInPane(taskId,href)))return;
     const task=hub.tasks.get(taskId);
-    if (!task) return;
+    // Posts can be on screen before the tasks arrive: the file opens once they do.
+    if (!task) { if (!hub.initialStateLoaded) setPendingFile({taskId,href}); return; }
     if (task.shared) { setToast(sharedUnavailable('파일 열기를')); return; }
     if (windows && detached?.taskId !== taskId && window.__AGENT_DESK_DETACHED_TASKS__?.includes(taskId)) {
       void windows.detach({taskId, fileHref:href}).catch(fail);
