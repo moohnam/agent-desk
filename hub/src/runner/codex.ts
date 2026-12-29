@@ -22,6 +22,7 @@ import { catalogModel, catalogProblem, catalogEffort } from '../../../shared/mod
 import { runnerModelCatalogs, readCodexModels } from './model-catalog.ts';
 import { CodexSubagents } from './codex-subagents.ts';
 import { CodexActivity } from './codex-activity.ts';
+import { CodexCommands } from './codex-commands.ts';
 import { ASK_USER, type Answers, type RunnerEvent } from '../../../shared/protocol.ts';
 
 const CODEX_BIN = config.codexBin;
@@ -135,7 +136,8 @@ export const startCodex: StartEngine = (opts) => {
     write({ id, method, params });
   });
   const subagents = opts.subagents ? new CodexSubagents(sessionId,(method,p)=>request(method,p,5000),emit) : undefined;
-  const activity = new CodexActivity((method,params)=>request(method,params,5000),tasks=>emit({type:'background',sessionId,tasks}),5000,(t,root)=>subagents?.discover(t,root));
+  const activity = new CodexActivity((method,params)=>request(method,params,5000),tasks=>emit({type:'background',sessionId,tasks}),5000,(t,root)=>subagents?.discover(t,root),
+    opts.subagents ? new CodexCommands(sessionId,emit) : undefined);
   const respond = (id: Id, result: Json) => write({ id, result });
 
   // Writing after the process went raises EPIPE here; 'exit' reports the end.

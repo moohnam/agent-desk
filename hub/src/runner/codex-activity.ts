@@ -1,4 +1,5 @@
 import type { BackgroundTask } from '../../../shared/protocol.ts';
+import { commandId, type CodexCommands } from './codex-commands.ts';
 
 type Json = any;
 type Request = (method:string, params:Json) => Promise<Json>;
@@ -19,10 +20,11 @@ export class CodexActivity {
   private emit:(tasks:BackgroundTask[])=>void;
   private interval:number;
   private onChild?: (thread:Json, root:string)=>void;
-  constructor(request:Request, emit:(tasks:BackgroundTask[])=>void, interval=5000, onChild?: (thread:Json, root:string)=>void) {this.request=request;this.emit=emit;this.interval=interval;this.onChild=onChild;}
+  private commands?:CodexCommands;
+  constructor(request:Request, emit:(tasks:BackgroundTask[])=>void, interval=5000, onChild?: (thread:Json, root:string)=>void, commands?:CodexCommands) {this.request=request;this.emit=emit;this.interval=interval;this.onChild=onChild;this.commands=commands;}
 
   start(root:string) { this.root=root; this.refresh(); }
-  stop() { this.closed=true; clearTimeout(this.timer); this.tasks.clear(); this.owners.clear(); }
+  stop() { this.closed=true; this.commands?.stop(); clearTimeout(this.timer); this.tasks.clear(); this.owners.clear(); }
   private publish() {
     if(this.closed)return;
     const tasks=[...this.tasks.values()], next=JSON.stringify(tasks);
@@ -34,6 +36,7 @@ export class CodexActivity {
   notification(method:string,p:Json) {
     if(this.closed||!this.root)return;
     const owned=(id:string)=>id===this.root||this.owners.has(id);
+    if(owned(p.threadId))this.commands?.notification(method,p,this.root);
     if(method==='thread/started'){
       const t=p.thread;
       const parent=t?.parentThreadId??t?.source?.subAgent?.thread_spawn?.parent_thread_id;
@@ -66,7 +69,7 @@ export class CodexActivity {
         if(item.kind==='started'||item.kind==='interacted')this.active(`agent:${item.agentThreadId}`,item.agentPath||'서브 에이전트');
         else this.tasks.delete(`agent:${item.agentThreadId}`);
       }else if(item?.type==='commandExecution'){
-        const id=`command:${p.threadId}:${item.processId??item.id}`;
+        const id=commandId(p.threadId,item.processId??item.id);
         if(item.processId&&item.status==='completed'&&item.exitCode==null)this.active(id,item.command||'백그라운드 명령','shell');
         else if(item.status==='inProgress')this.active(id,item.command||'실행 중인 도구','tool');
         else this.tasks.delete(id);
@@ -108,7 +111,7 @@ export class CodexActivity {
         if(!result?.thread)throw Error('하위 스레드 조회 실패');
         children.push(result.thread);
       }
-      const owners=new Set<string>();const next=new Map<string,BackgroundTask>();
+      const owners=new Set<string>();const next=new Map<string,BackgroundTask>(),shells=new Map<string,string>();
       for(const t of children){
         if(typeof t.id!=='string')throw Error('하위 스레드 응답 오류');
         if(!['active','idle','notLoaded','systemError'].includes(t.status?.type))throw Error('하위 스레드 상태 응답 오류');
@@ -120,14 +123,16 @@ export class CodexActivity {
         const terminals=await this.pages('thread/backgroundTerminals/list',{threadId:id});
         for(const t of terminals){
           if(typeof t.processId!=='string')throw Error('백그라운드 명령 응답 오류');
-          const key=`command:${id}:${t.processId}`;
-          next.set(key,{id:key,type:'shell',backgroundEvidence:'native',description:String(t.command||'백그라운드 명령').slice(0,500)});
+          shells.set(commandId(id,t.processId),String(t.command||'백그라운드 명령').slice(0,500));
         }
       }
       if(this.closed)return;
       // A response captured before a live event must never erase the newer work.
       if(revision!==this.revision){this.again=true;return;}
       for(const t of children)this.onChild?.(t,this.root);
+      this.commands?.snapshot(new Set(shells.keys()),this.root);
+      // The list holds commands the turn still waits for too: those only guard a restart.
+      for(const [id,description] of shells)next.set(id,this.commands?.waiting(id)?{id,type:'tool',description}:{id,type:'shell',backgroundEvidence:'native',description});
       this.tasks=next;this.owners=owners;this.failures=0;
     })().catch(()=>{
       this.failures=Math.min(this.failures+1,4);

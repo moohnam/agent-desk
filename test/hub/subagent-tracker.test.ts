@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { subagentTracker } from '../../hub/src/runner/claude.ts';
+import { OutputWatch, textTail } from '../../hub/src/runner/command-output.ts';
 import { Store } from '../../hub/src/db.ts';
 import { Subagents } from '../../hub/src/subagents.ts';
 import { checkHubToRunner, checkRunnerToHub, type RunnerToHub } from '../../shared/protocol.ts';
@@ -96,6 +97,77 @@ test('a background command is recorded with its command and the end of its outpu
   assert.equal(last.subagent.command, 'npm test');
   assert.equal(last.subagent.status, 'completed');
   assert.ok(last.subagent.output?.endsWith('done\n') && last.subagent.output.length <= 4002);
+});
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const commandReports = (out: RunnerToHub[], id: string) => out.flatMap(m => m.type === 'subagent' && m.subagent.id === id ? [m.subagent] : []);
+const startCommand = (id: string, call: string, parent?: string) => sdk({ type: 'system', subtype: 'task_started', task_id: id, tool_use_id: call, description: id, task_type: 'local_bash', is_backgrounded: true, ...(parent && { parent_task_id: parent }) });
+const located = (id: string, call: string, path: string) => sdk({ type: 'user', parent_tool_use_id: null, tool_use_result: { backgroundTaskId: id, backgroundOutputPath: path },
+  message: { content: [{ type: 'tool_result', tool_use_id: call, content: 'started' }] } });
+
+test('a running command reports the end of its output only when it changed, and never again once it ended', async (t) => {
+  const out: RunnerToHub[] = [];
+  const track = subagentTracker('s', (m) => out.push(m), [], undefined, undefined, 5);
+  t.after(() => track.stop());
+  const file = join(mkdtempSync(join(tmpdir(), 'desk-output-')), 'b1.output');
+  track(startCommand('b1', 'c1'));
+  track(located('b1', 'c1', file)); // Not written yet.
+  await wait(20);
+  assert.equal(commandReports(out, 'b1').length, 1);
+  writeFileSync(file, 'one\n');
+  await t.waitFor(() => assert.equal(commandReports(out, 'b1').at(-1)?.output, 'one\n'));
+  await wait(40);
+  assert.equal(commandReports(out, 'b1').length, 2, 'unchanged output is not reported again');
+  appendFileSync(file, 'x'.repeat(6000) + 'two\n');
+  await t.waitFor(() => assert.ok(commandReports(out, 'b1').at(-1)?.output?.endsWith('two\n')));
+  assert.ok(commandReports(out, 'b1').at(-1)!.output!.length <= 4002);
+  track(sdk({ type: 'system', subtype: 'task_updated', task_id: 'b1', patch: { status: 'failed' } }));
+  appendFileSync(file, 'late');
+  await wait(40);
+  const last = commandReports(out, 'b1').at(-1)!;
+  assert.equal(last.status, 'failed');
+  assert.ok(last.output?.endsWith('two\n'), 'what was seen last stays until the final output is read');
+  for (const m of out) assert.equal(typeof checkRunnerToHub(m), 'object');
+});
+
+test("a subagent's command is followed from the path the CLI gives in text, and only for its own call", async (t) => {
+  const out: RunnerToHub[] = [];
+  let live = true;
+  const track = subagentTracker('s', (m) => out.push(m), [], undefined, () => live, 5);
+  t.after(() => track.stop());
+  const dir = join(mkdtempSync(join(tmpdir(), 'desk-output-')), 'tasks');
+  mkdirSync(dir);
+  for (const id of ['b1', 'b2', 'b3']) writeFileSync(join(dir, `${id}.output`), id);
+  const said = (id: string, call: string, file = id) => sdk({ type: 'user', parent_tool_use_id: 'agent-call', message: { content: [{ type: 'tool_result', tool_use_id: call,
+    content: `Command running in background with ID: ${id}. Output is being written to: ${join(dir, `${file}.output`)}. You will be notified.` }] } });
+  track(startCommand('b1', 'c1', 'a1')); track(said('b1', 'c1'));
+  track(startCommand('b2', 'c2', 'a1')); track(said('b2', 'other'));
+  track(said('b3', 'c3')); track(startCommand('b3', 'c3', 'a1')); // Either order.
+  await t.waitFor(() => assert.ok(commandReports(out, 'b1').at(-1)?.output === 'b1' && commandReports(out, 'b3').at(-1)?.output === 'b3'));
+  assert.equal(commandReports(out, 'b2').at(-1)?.output, undefined);
+  live = false; // Another process took the session over: it reports how the command ends.
+  const reported = out.length;
+  writeFileSync(join(dir, 'b1.output'), 'changed since');
+  await wait(40);
+  assert.equal(out.length, reported);
+});
+
+test('many commands printing at once are reported a few at a time, each in its turn', async (t) => {
+  const seen: string[] = [];
+  let n = 0;
+  const watch = new OutputWatch((id) => seen.push(id), 200);
+  t.after(() => watch.stop());
+  for (let i = 0; i < 12; i++) watch.watch(`c${i}`, () => `line ${n++}`);
+  await t.waitFor(() => assert.ok(seen.length >= 4), { interval: 5 });
+  assert.equal(seen.length, 4);
+  await t.waitFor(() => assert.ok(seen.length >= 12));
+  assert.equal(new Set(seen.slice(0, 12)).size, 12);
+  watch.stop();
+  const stopped = seen.length;
+  await wait(250);
+  assert.equal(seen.length, stopped);
+  assert.equal(textTail('가'.repeat(3000)).includes('\uFFFD'), false);
+  assert.equal(textTail('short'), 'short');
 });
 
 test('a long output is cut at a character, and a handed-back answer is the result', async (t) => {

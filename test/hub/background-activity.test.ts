@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {CodexActivity} from '../../hub/src/runner/codex-activity.ts';
+import {CodexCommands} from '../../hub/src/runner/codex-commands.ts';
 import {AgyActivity} from '../../hub/src/runner/agy-activity.ts';
 import {Runner} from '../../hub/src/runner/runner.ts';
 import {sessionBlockers} from '../../hub/src/runtime-control.ts';
 import {inBackground,statusLabel,stalledMinutes,taskRunning} from '../../web/src/format.ts';
-import type {BackgroundTask,RunnerToHub} from '../../shared/protocol.ts';
+import type {BackgroundTask,RunnerToHub,SubagentInfo} from '../../shared/protocol.ts';
 import type {TaskView} from '../../web/src/types.ts';
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -144,5 +145,72 @@ test('ordinary foreground commands keep restart protection but never become back
     f.set([],[{processId:'bg',command:'background'}]);f.monitor.refresh();await flush();
     assert.equal(f.last().filter(t=>t.type==='shell').length,1,'snapshot keeps the same process identity');
     f.set([]);f.monitor.refresh();await flush();assert.equal(f.last().filter(t=>t.type==='shell').length,0);
+  }finally{f.monitor.stop();}
+});
+
+function commandFixture(){
+  let terminals:any[]=[];const out:BackgroundTask[][]=[],reports:SubagentInfo[]=[];
+  const commands=new CodexCommands('s',m=>{if(m.type==='subagent')reports.push(m.subagent);},5);
+  const monitor=new CodexActivity(async method=>method==='thread/list'?{data:[],nextCursor:null}
+    :method==='thread/read'?{thread:{id:'child',status:{type:'active'}}}:{data:terminals,nextCursor:null},
+    tasks=>out.push(tasks),60000,undefined,commands);
+  const say=(method:string,p:object={},threadId='root')=>monitor.notification(method,{threadId,turnId:'t',...p});
+  const command=(id:string,extra:object={})=>({item:{type:'commandExecution',id,processId:'p-'+id,command:`/bin/zsh -lc 'run ${id}'`,status:'inProgress',exitCode:null,...extra}});
+  return {monitor,reports,say,command,list:(...ids:string[])=>{terminals=ids.map(id=>({itemId:id,processId:'p-'+id,command:'run '+id}));},
+    refresh:async()=>{monitor.refresh();await flush();await flush();},last:()=>out.at(-1)!};
+}
+
+test('Codex: a listed command the turn waits for is no background command, before or after it ends',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('fg'));f.list('fg');await f.refresh();
+    assert.deepEqual(f.last().map(t=>t.type),['tool'],'it only guards a restart');
+    f.say('item/commandExecution/outputDelta',{itemId:'fg',delta:'text'});
+    // One finished response and no later one: the call may still be waited for.
+    f.say('thread/tokenUsage/updated');await f.refresh();
+    f.say('item/completed',f.command('fg',{status:'completed',exitCode:0,aggregatedOutput:'text'}));
+    f.say('turn/completed');f.list();await f.refresh();
+    assert.deepEqual(f.reports,[]);assert.ok(f.last().every(t=>t.type==='status'));
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a background command is reported with its output as it runs and how it ended',async t=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('bg'));f.list('bg');
+    f.say('thread/tokenUsage/updated');f.say('item/started',{item:{type:'agentMessage',id:'m'}});
+    assert.equal(f.reports.length,1);
+    assert.deepEqual([f.reports[0].id,f.reports[0].status,f.reports[0].background,f.reports[0].toolUseId,f.reports[0].command],['command:root:p-bg','running',true,'bg','run bg']);
+    await f.refresh();assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-bg','shell']]);
+    f.say('item/commandExecution/outputDelta',{itemId:'bg',delta:'하나\n'});
+    await t.waitFor(()=>assert.equal(f.reports.at(-1)?.output,'하나\n'));
+    const count=f.reports.length;await new Promise(r=>setTimeout(r,30));assert.equal(f.reports.length,count,'no change, no report');
+    f.say('item/completed',f.command('bg',{status:'failed',exitCode:3,aggregatedOutput:'하나\n둘\n'}));
+    assert.deepEqual([f.reports.at(-1)?.status,f.reports.at(-1)?.output,f.reports.at(-1)?.summary],['failed','하나\n둘\n','종료 코드 3']);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a command that outlives its turn is in the background, and one that leaves the list unannounced has ended',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('bg'));f.list('bg');await f.refresh();
+    assert.equal(f.reports.length,0);
+    f.say('item/commandExecution/outputDelta',{itemId:'bg',delta:'x'.repeat(20000)+'end'});
+    f.say('turn/completed');await flush();await f.refresh();
+    assert.equal(f.reports.at(-1)?.status,'running');assert.equal(f.last()[0].type,'shell');
+    f.list();await f.refresh();
+    assert.equal(f.reports.at(-1)?.status,'ended');
+    assert.ok(f.reports.at(-1)!.output!.endsWith('end')&&f.reports.at(-1)!.output!.length<=4002);
+  }finally{f.monitor.stop();}
+});
+
+test("Codex: a subagent's command names the subagent, and a stranger's is not reported",async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('thread/started',{thread:{id:'child',parentThreadId:'root',status:{type:'active'}}});
+    for(const thread of ['child','stranger']){
+      f.say('item/started',f.command('c'),thread);f.say('item/commandExecution/terminalInteraction',{itemId:'c',stdin:''},thread);
+    }
+    assert.deepEqual(f.reports.map(r=>[r.id,r.parentId,r.toolUseId]),[['command:child:p-c','agent:child',undefined]]);
   }finally{f.monitor.stop();}
 });

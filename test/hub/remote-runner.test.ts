@@ -1075,6 +1075,20 @@ test('a reply written while the remote hub is away keeps one place; what was off
   } finally {journal.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('what a running command prints while the remote hub is away keeps one place, before how it ended',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'desk-remote-command-')),journal=new RemoteJournal(join(dir,'runner.db'));
+  try {
+    const say=(id:string,status:'running'|'completed',output?:string,type='local_bash')=>journal.emit({type:'subagent',sessionId:'s',subagent:{id,type,description:id,status,background:true,toolUseId:'call-'+id,output}});
+    const held=()=>journal.events().map(e=>e.value.type==='subagent'?[e.value.subagent.id,e.value.subagent.status,e.value.subagent.output]:e.value.type);
+    say('a','running');say('a','running','1');say('b','running','x');say('a','running','2');say('a','running','3');say('a','completed','4');
+    assert.deepEqual(held(),[['a','running',undefined],['a','running','3'],['b','running','x'],['a','completed','4']]);
+    say('b','running','y');say('b','running','z');
+    assert.deepEqual(held().slice(3),[['a','completed','4'],['b','running','z']],'what was offered never changes');
+    say('agent','running','p','local_agent');say('agent','running','q','local_agent');assert.equal(held().length,7,'only commands');
+    journal.acknowledge(7,7);say('b','running','later');assert.deepEqual(held(),[['b','running','later']]);
+  } finally {journal.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 test('a remote reply cut short by lost exchanges reaches the hub whole and once',()=>{
   const t=setup();
   try {

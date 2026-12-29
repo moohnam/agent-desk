@@ -9,10 +9,10 @@ import {ClaudeStartup} from './claude-startup.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
 import { randomUUID } from 'node:crypto';
-import { open } from 'node:fs/promises';
 import { query, type PermissionResult, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { modelReference, type ModelName, type Effort } from '../../../shared/compose.ts';
 import { clipResult, type StartEngine } from './engine.ts';
+import { fileTail, OutputWatch, outputTail } from './command-output.ts';
 import { ReplyStream } from './reply-stream.ts';
 import { deskInstructions } from './instructions.ts';
 import { steeringSkillText } from './skill-input.ts';
@@ -78,23 +78,9 @@ function resultText(content: unknown, clipped=true): string {
   return clipped?clipResult(text):text;
 }
 
-/** The end of a background command's output kept with its record. */
-const OUTPUT_MAX = 4000;
 const COMMAND_MAX = 2000;
-/** The last `OUTPUT_MAX` bytes of the file a background command wrote its output to. */
-async function outputTail(path: string): Promise<string | undefined> {
-  const file = await open(path, 'r');
-  try {
-    const { size } = await file.stat();
-    const length = Math.min(size, OUTPUT_MAX);
-    const buffer = Buffer.alloc(length);
-    await file.read(buffer, 0, length, size - length);
-    // Cut at a character, not inside one: skip the continuation bytes of a character begun before the tail.
-    let start = 0;
-    if (size > length) while (start < length && (buffer[start] & 0xc0) === 0x80) start++;
-    return (size > length ? '…\n' : '') + buffer.subarray(start).toString('utf8');
-  } finally { await file.close(); }
-}
+/** Where the CLI says a subagent's background command writes its output: that message carries no structured result. */
+const OUTPUT_PATH = /Output is being written to: (\/[^\n]*\/tasks\/([\w-]+)\.output)(?=\.?(?:\s|$))/;
 
 /** How often a running subagent's progress is reported, at most. */
 const PROGRESS_MS = 2000;
@@ -118,8 +104,10 @@ const fit = (event: SubagentEvent): SubagentEvent => {
  * Follows the subagents (and background commands) a session starts and reports what they are told,
  * say and do. A subagent's messages carry the id of the Agent tool call that started it, even when a
  * follow-up (SendMessage) resumes it; `task_started` ties that call to the task.
+ * `live`: whether this process still speaks for the session; a running command's output is reported only then.
  */
-export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>[0]['emit'], links: {id:string;toolUseId:string;info?:SubagentInfo}[] = [], answers = new Map<string,{call:string;text:string}>()) {
+export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>[0]['emit'], links: {id:string;toolUseId:string;info?:SubagentInfo}[] = [], answers = new Map<string,{call:string;text:string}>(),
+  live: () => boolean = () => true, watchMs?: number) {
   const known = new Map<string, SubagentInfo>(links.map(link => [link.id, link.info
     ? { ...link.info, id:link.id, toolUseId:link.toolUseId }
     : { id:link.id, toolUseId:link.toolUseId, type:'unknown', description:'재개된 작업 '+link.id, status:'unknown',
@@ -142,6 +130,31 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
       if (commands.size > 200) commands.delete(commands.keys().next().value!);
     }
   };
+  // Where each background command writes its output, by task, and the call that said so.
+  const files = new Map<string, { path: string; call: string }>();
+  const watch = new OutputWatch((id, output) => {
+    if (!live()) watch.stop();
+    else if (known.get(id)?.status === 'running') update(id, { output });
+  }, watchMs);
+  const follow = (info: SubagentInfo) => {
+    const file = files.get(info.id);
+    if (info.type !== 'local_bash' || info.status !== 'running' || !info.background) { watch.unwatch(info.id); if (info.status !== 'running') files.delete(info.id); }
+    else if (file && file.call === info.toolUseId) watch.watch(info.id, fileTail(file.path));
+  };
+  const locate = (m: SDKMessage) => {
+    if (m.type !== 'user' || !Array.isArray(m.message.content)) return;
+    const said = m.tool_use_result as { backgroundTaskId?: unknown; backgroundOutputPath?: unknown } | undefined;
+    for (const block of m.message.content) {
+      if (typeof block !== 'object' || block.type !== 'tool_result') continue;
+      const text = said || !m.parent_tool_use_id ? undefined : OUTPUT_PATH.exec(resultText(block.content));
+      const id = text ? text[2] : said?.backgroundTaskId, path = text ? text[1] : said?.backgroundOutputPath;
+      if (typeof id !== 'string' || typeof path !== 'string') continue;
+      files.set(id, { path, call: block.tool_use_id });
+      if (files.size > 200) files.delete(files.keys().next().value!);
+      const info = known.get(id);
+      if (info) follow(info);
+    }
+  };
   // Each run (a follow-up starts another) has its id; frames of an earlier run that come late are dropped.
   const runs = new Map<string, string>();
   const generations = new Map<string, number>();
@@ -152,6 +165,7 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
     known.set(info.id, info);
     reported.set(info.id, Date.now());
     emit({ type: 'subagent', sessionId, subagent: info });
+    follow(info);
   };
   // Apply the same result tracking when replaying events buffered before task_started.
   const send = (subagentId: string, event: SubagentEvent) => {
@@ -176,8 +190,9 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
     return [];
   };
   /** Whether `m` was a subagent's (handled here) rather than the main conversation's. */
-  return (m: SDKMessage): boolean => {
+  const track = (m: SDKMessage): boolean => {
     remember(m);
+    locate(m);
     if ((m.type === 'assistant' || m.type === 'user') && m.parent_tool_use_id) {
       const id = byToolUse.get(m.parent_tool_use_id);
       const events = eventsOf(m);
@@ -242,6 +257,7 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
     } else return false;
     return true;
   };
+  return Object.assign(track, { stop: () => watch.stop() });
 }
 
 export const startClaude: StartEngine = (opts) => {
@@ -358,7 +374,7 @@ export const startClaude: StartEngine = (opts) => {
     if (message.type==='subagent') commands.remember(message.subagent);
     if (message.type==='subagent_event' && message.event.kind==='user') commands.instruction(message.subagentId,message.event.text);
     emit(message);
-  }, opts.subagentLinks,commands.answers) : undefined;
+  }, opts.subagentLinks,commands.answers,()=>!closing && !commands.draining) : undefined;
   const forkParents=new Map<string,string>();
   // The main conversation's text block being written. Its whole message follows and replaces it.
   const reply = new ReplyStream(event => emit({ type: 'event', sessionId, event }), opts.assistantStreaming);
@@ -516,7 +532,7 @@ export const startClaude: StartEngine = (opts) => {
       if (commands.draining) { commands.lost(); return; }
       if (closing) emit({ type: 'closed', sessionId });
       else emit({ type: 'closed', sessionId, error: err instanceof Error ? err.message : String(err) });
-    }
+    } finally { subagents?.stop(); }
   })();
 
   let firstPrompt=true;
