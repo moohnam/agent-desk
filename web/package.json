@@ -20,7 +20,7 @@
     "@codemirror/view": "6.44.5",
     "@replit/codemirror-vim": "6.4.0",
     "highlight.js": "11.13.0",
-    "katex": "0.18.10",
+    "katex": "0.19.4",
     "lucide-react": "1.96.0",
     "mermaid": "12.2.0",
     "parse5": "8.1.1",
