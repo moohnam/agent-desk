@@ -47,6 +47,11 @@ const runs=async(page,wanted)=>{
 const enabled=(page,at)=>page.waitForFunction(at=>document.querySelector(at)&&!document.querySelector(at).disabled,{polling:100},at);
 const writes=(page,on,at=right)=>page.waitForFunction((at,on)=>{const e=document.querySelector(at);return e?.getAttribute('aria-pressed')===String(on)&&e.innerText===(on?'쓰기':'읽기 전용');},{polling:100},at,on)
   .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.outerHTML,at)}, 기대 ${on?'쓰기':'읽기 전용'}`));
+/** Resizes, and waits for the reply box of that layout: the thread is made anew on the way between a PC and a phone. */
+const resize=async(page,width,height)=>{
+  await page.setViewport({width,height});
+  await page.waitForFunction((at,width)=>{const r=document.querySelector(at)?.getBoundingClientRect();return r?.width>0&&r.height>0&&r.left>=0&&r.right<=width;},{polling:100},(width<=760?'.deck.phone ':'.thread-split ')+box,width);
+};
 const value=(page,at=box)=>page.$eval(at,e=>e.value);
 const turns=d=>d.farDb.prepare('SELECT thread,author,writing,state,text FROM turns ORDER BY seq').all();
 const role=(d,value)=>{
@@ -117,7 +122,7 @@ test('답장은 언제나 읽기 전용에서 시작하고, 권한 버튼은 글
   d.s.change(other,d.project,d.me.id,'민지','Editor');
   await page.waitForFunction(at=>!document.querySelector(at).hasAttribute('aria-disabled'),{polling:100},right);await writes(page,false);
   // On a phone the new work drawer covers the thread until it is closed.
-  await page.setViewport({width:390,height:844});await page.click('button[aria-label="새 작업"]');
+  await resize(page,390,844);await page.click('button[aria-label="새 작업"]');
   await page.waitForFunction(at=>{const e=document.querySelector(at),r=e?.getBoundingClientRect();return r&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;},{polling:100},right);
   await page.click(right);await writes(page,true);await page.waitForSelector('.toast',{hidden:true});await shot(page,'reply-write-phone');
   assert.deepEqual(d.errors,[]);
@@ -165,15 +170,14 @@ test('태그만 쓴 입력은 보내지 않을 뿐 문제로 알리지 않는다
   await write(page,'#agy ');await shows(page,'.thread .shared-reply [role=alert]','사용할 수 없습니다');
   await write(page,'#write #auto ');await shows(page,'.thread .shared-reply [role=alert]','하나씩 승인');
   // On a phone the empty box is as high as with text.
-  await write(page,'');await page.setViewport({width:390,height:844});
-  await page.waitForFunction(at=>document.querySelector(at)?.getBoundingClientRect().right<=390,{polling:100},box);
+  await write(page,'');await resize(page,390,844);
   const empty=await height();await page.evaluate(()=>document.activeElement?.blur());await shot(page,'quiet-empty-phone');
   await write(page,'가');assert.equal(await height(),empty);assert.equal(empty,tall);
   await write(page,'#write ');await page.keyboard.press('Escape');await shot(page,'quiet-write-phone');
   await write(page,'');
   // The new work drawer says as little, also when asked to send.
   const submit=async()=>{await page.keyboard.down('Meta');await page.keyboard.press('Enter');await page.keyboard.up('Meta');await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));};
-  await page.setViewport({width:1400,height:900});await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('i');
+  await resize(page,1400,900);await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('i');
   await page.waitForSelector(input,{visible:true});
   for(const text of ['@공유 ','@공유 #write ']){
     await write(page,text,input);await shows(page,'.compose','새 공유 스레드');await writes(page,text.includes('#write'),'.compose .shared-right');
