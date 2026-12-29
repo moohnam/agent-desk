@@ -731,6 +731,13 @@ test('picking a template sends the selection at once, and only a pick does',{tim
   await page.waitForFunction(()=>document.querySelector('.selection-actions pre')?.textContent.includes('둘째'));
   f.state.reply=undefined;release();await page.waitForSelector('.selection-actions .send-code:not(:disabled)');
   assert.equal(await page.$('.selection-actions [role="status"]'),null);assert.match(sends.at(-1).text,/첫째/);assert.equal(sends.length,6);
+  // Refused once the menu is closed: said where the user can see it, and not in the menu of the next selection.
+  let answer;f.state.reply=()=>new Promise(r=>{answer=()=>r({status:409,body:{error:'받지 않았습니다'}});});
+  await list();await page.click(option(2));await page.waitForFunction(()=>document.querySelector('.selection-actions .send-code').disabled);
+  while(!answer)await new Promise(r=>setTimeout(r,20));
+  await page.keyboard.press('Escape');await page.waitForSelector('.selection-actions',{hidden:true});answer();
+  await page.waitForFunction(()=>document.querySelector('.toast')?.textContent.includes('앞서 선택한 내용을 보내지 못했습니다. 받지 않았습니다'));
+  f.state.reply=undefined;assert.equal(sends.length,7);
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();await f.close();}
 });

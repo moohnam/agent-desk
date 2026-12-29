@@ -9,7 +9,7 @@ import {all,columns,desk,engine,shot} from './shared-desk.mjs';
 // The selection menu in a shared thread, with a real hub: it only ever asks to read, and leaves the reply box alone.
 const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
 const box='.thread .shared-reply textarea',right='.thread .shared-right',menu='.selection-actions',trigger=menu+' .template-trigger';
-const TEMPLATES=[{id:'a',name:'검토',text:'검토해 주세요'},{id:'b',name:'고치기',text:'#write 고쳐 주세요'},{id:'c',name:'요약',text:'요약해 주세요'},{id:'d',name:'깊게',text:'#high 깊게 봐 주세요'}];
+const TEMPLATES=[{id:'a',name:'검토',text:'검토해 주세요'},{id:'b',name:'고치기',text:'#write 고쳐 주세요'},{id:'c',name:'요약',text:'요약해 주세요'},{id:'d',name:'깊게',text:'#high 깊게 봐 주세요'},{id:'e',name:'얕게 고치기',text:'#write #low 고쳐 주세요'}];
 async function open(t,seed){
   engine(t,`answer('네, 확인했습니다');`);
   const d=await desk(t,seed);
@@ -81,6 +81,13 @@ test('공유 글은 읽기 전용으로만 바로 보내고, 쓰기 템플릿은
   await page.$eval(box,e=>e.select());await page.keyboard.press('Backspace');await page.keyboard.type('다른 글');
   await f.select('답변 본문');await f.press(menu,'입력창에 인용');await f.shows('.toast','인용했습니다');
   assert.equal(await f.value(),'다른 글\n\n'+quote+'\n');await f.shows(right,'읽기 전용');
+  // Tags at the start of the draft go to the start of the request; two that differ are for the user to settle.
+  await page.$eval(box,e=>e.select());await page.keyboard.press('Backspace');await page.keyboard.type('#high 쓰던 글');
+  // The box is smaller now, and the posts scroll into the room it left, which closes a menu.
+  await page.evaluate(()=>new Promise(r=>setTimeout(r,300)));
+  await f.select('답변 본문');await f.template(5);await f.shows(menu+' [role=alert]','서로 다른 추론 강도를 고릅니다');assert.equal(await f.value(),'#high 쓰던 글');
+  await f.template(2);await page.waitForSelector(menu,{hidden:true});await f.shows(right,'쓰기');
+  assert.equal(await f.value(),'#write #high 고쳐 주세요\n\n'+quote+'\n\n쓰던 글');
   assert.equal(sent.length,3);assert.deepEqual(d.errors,[]);
 });
 
@@ -174,4 +181,48 @@ test('공유 코드뷰에서 끌어 고른 줄도 같은 메뉴로 보내고, �
   await drag();await f.press(menu,'입력창에 인용');await f.shows('.toast','인용했습니다');
   assert.equal(await f.value(),plain+'\n');await f.shows('.shared-line','src/app.ts · 3행');
   assert.equal(sent.length,1);assert.deepEqual(d.errors,[]);
+});
+
+test('공유 코드뷰의 메뉴를 닫는 클릭과 더블클릭은 붙인 줄을 바꾸지 않고, 인용에는 코드만 들어간다',{timeout:60_000},async t=>{
+  const f=await open(t,f=>{f.run(f.me,'질문','답변 본문입니다');mkdirSync(join(f.far,'project'),{recursive:true});writeFileSync(join(f.far,'project','long.ts'),Array.from({length:230},(_,i)=>i===197?'':`const value${i+1} = ${i+1};`).join('\n'));}),{d,page}=f,panel='.code-panel',row=n=>`${panel} [data-diff-row="${n-1}"]`;
+  await page.keyboard.down('Control');await page.keyboard.press('Slash');await page.keyboard.up('Control');
+  await f.press(panel,'long.ts');await f.shows(panel,'const value1 = 1;');
+  const at=(n,x=3)=>page.$eval(row(n)+' code',(e,x)=>{const g=document.createRange();g.selectNodeContents(e);const r=g.getBoundingClientRect();return [r.x+x,r.y+r.height/2];},x);
+  await page.mouse.click(...await at(3));await f.shows('.shared-line','long.ts · 3행');
+  const drag=async()=>{await page.evaluate(()=>getSelection().removeAllRanges());await page.mouse.move(...await at(1));await page.mouse.down();await page.mouse.move(...await at(2,60),{steps:5});await page.mouse.up();await page.waitForSelector(trigger+':not(:disabled)');};
+  const clear=(n,x)=>at(n,x).then(p=>page.evaluate(([x,y])=>!!document.elementFromPoint(x,y).closest('.code-line'),p));
+  await drag();assert.equal(await clear(35),true);
+  await page.mouse.click(...await at(35));await page.waitForSelector(menu,{hidden:true});await f.shows('.shared-line','long.ts · 3행');
+  // The next click is an ordinary one again, and a double click takes a word without the line.
+  await new Promise(r=>setTimeout(r,600));await page.mouse.click(...await at(5));await f.shows('.shared-line','long.ts · 5행');
+  await new Promise(r=>setTimeout(r,600));await page.mouse.click(...await at(30),{count:2});await page.waitForSelector(trigger+':not(:disabled)');
+  assert.match(await f.preview(),/^```text\n출처: 공유 파일 "long.ts" · 30행\n```\n\n```text\nconst\n```$/);await f.shows('.shared-line','long.ts · 5행');
+  await f.close();
+  // To the end of what is shown, over the button there.
+  await page.evaluate(row=>{const more=document.querySelector('.code-diff .code-more'),r=document.createRange();r.setStart(document.querySelector(row).querySelector('code'),0);r.setEnd(more.firstChild,more.firstChild.length);
+    getSelection().removeAllRanges();getSelection().addRange(r);document.querySelector(row).dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:300,clientY:300}));},row(197));
+  await page.waitForSelector(trigger+':not(:disabled)');
+  assert.equal(await f.preview(),'```text\n출처: 공유 파일 "long.ts" · 197-200행\n```\n\n```text\nconst value197 = 197;\n\nconst value199 = 199;\nconst value200 = 200;\n```');
+  assert.equal(f.sent.length,0);assert.deepEqual(d.errors,[]);
+});
+
+test('공유 메뉴는 누가 보고 무엇으로 실행하는지 먼저 보이고, 엔진을 알 때까지 보내지 않는다',{timeout:60_000},async t=>{
+  const f=await open(t,f=>f.run(f.me,'질문','답변 본문입니다')),{d,page,sent}=f;
+  await page.evaluateOnNewDocument(()=>{const real=window.fetch;window.fetch=async(url,init)=>{if(String(init?.body).includes('"action":"engines"'))await new Promise(r=>{(window.held??=[]).push(r);});return real(url,init);};});
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.waitForSelector('section[data-col="shared"] article');if(!await page.$(box))await page.click('section[data-col="shared"] article');
+  await page.waitForFunction(()=>[...document.querySelectorAll('.thread article .body p')].some(e=>e.textContent.includes('답변 본문')),{polling:100});
+  await page.evaluate(()=>{const e=[...document.querySelectorAll('.thread article .body p')].find(e=>e.textContent.includes('답변 본문'));getSelection().selectAllChildren(e);e.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:700,clientY:300}));});
+  await f.shows(menu,'실행 모델 확인 중');await page.waitForFunction(()=>window.held);
+  assert.ok(await page.$$eval(trigger+','+menu+' .send-code',list=>list.length&&list.every(e=>e.disabled)));
+  await page.evaluate(()=>window.held.splice(0).forEach(go=>go()));
+  await page.waitForSelector(trigger+':not(:disabled)');await f.shows(menu,'프로젝트 전체에 공개 · Claude · Opus 9 · 읽기 전용');
+  assert.equal(await page.$(menu+' [role=alert]'),null);await f.close();
+  // On a phone all of it is inside the screen, also low on it.
+  await page.setViewport({width:390,height:700});await page.waitForSelector(box,{visible:true});await page.evaluate(()=>new Promise(r=>setTimeout(r,500)));
+  await page.evaluate(()=>{const e=[...document.querySelectorAll('.thread article .body p')].find(e=>e.textContent.includes('답변 본문'));getSelection().selectAllChildren(e);e.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:380,clientY:420}));});
+  await page.waitForSelector(trigger+':not(:disabled)');
+  const box390=await page.$eval(menu,e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,wide:e.scrollWidth-e.clientWidth};});
+  assert.ok(box390.left>=0&&box390.right<=390&&box390.top>=0&&box390.bottom<=700&&box390.wide<=0,JSON.stringify(box390));await shot(page,'quote-phone');
+  await f.template(1);await until(()=>sent.length===1);assert.equal(sent[0].body.shown_write,false);assert.deepEqual(d.errors,[]);
 });

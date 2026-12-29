@@ -45,11 +45,13 @@ export function quoteLines<T>(lines: T[], text: (line: T) => string): T[] {
 export interface CodeActionsProps {taskId:string;quote?:string;source?:string;quoteWithoutSource?:string;compact?:boolean;anchor?:number;count:number;range:string;
   onQuote:(text:string)=>void;onSend:(text:string)=>Promise<CodeSendResult|undefined>;onCopy:(control:HTMLElement)=>Promise<boolean>;onClear:()=>void;
   /** The desk whose templates are offered, when it is not that of the task. */ templatesFrom?:string;
-  /** A request of this task is still on its way. */ blocked?:boolean;
+  /** Says, wherever the user is by then, why a text was not sent whose pick is gone. */ onNotice?:(message:string)=>void;
+  /** What to know before sending. */ note?:ReactNode;
+  /** Nothing can be sent just now. */ blocked?:boolean;
   /** Why the last text of this pick was not taken; `again` sends it once more. */ refusal?:(again:()=>void)=>ReactNode}
 /** The bar under the diff while lines are picked: what to do with them (quote, send as is or with a template, copy).
  * Stays mounted without a pick (quote undefined) so the templates and the sent state carry over. */
-export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCopy,onClear,source:quoteSource,quoteWithoutSource,compact=false,templatesFrom,blocked=false,refusal}:CodeActionsProps) {
+export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCopy,onClear,source:quoteSource,quoteWithoutSource,compact=false,templatesFrom,onNotice,note,blocked=false,refusal}:CodeActionsProps) {
   const source=templatesFrom??splitId(taskId)[0];
   const includeSource=useSyncExternalStore(subscribeSource,()=>includeSourceDefault);
   const [items,setItems]=useState<PromptTemplate[]>([]);
@@ -71,6 +73,8 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
   const [attempt,setAttempt]=useState<string>();
   const pick=JSON.stringify([anchor,quoteSource,quote]),currentPick=useRef(pick);
   currentPick.current=pick;
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   // Templates load when the panel opens and after the manager saves.
   useEffect(()=>{
     const controller=new AbortController(),revision=++templateRevision.current;setLoading(true);setLoadError('');
@@ -95,8 +99,10 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
   const disabled=busy||!message;
   const send=async(template?:PromptTemplate)=>{
     if(disabled||lock.current)return;
-    const submitted=codePrompt(template?.text??'',message),from=pick;
-    setAttempt(submitted);setError('');setNotice('');
+    let submitted;
+    setError('');setNotice('');
+    try{submitted=codePrompt(template?.text??'',message);}catch(e){setAttempt(undefined);setError(e instanceof Error?e.message:String(e));return;}
+    const from=pick;setAttempt(submitted);
     if(delivered.has(submitted)){setNotice('이미 보낸 내용입니다. 다시 보내려면 ‘같은 내용으로 새 요청’을 누르세요.');return;}
     await submit(submitted,from,!!template);
   };
@@ -113,7 +119,10 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
       if(currentPick.current===from)setNotice([result?.existing&&result.notice ? '' : result?.shared_pending ? '공유 러너 전달 대기열에 접수했습니다. 연결이 돌아오면 전송 결과를 확인해 주세요.'
         : result?.queued_id ? '메시지 대기열에 넣었습니다. 보낼 수 있을 때 전달합니다.'
         : '전송했습니다. 기존 메시지 초안은 유지됩니다.',result?.notice].filter(Boolean).join(' '));
-    } catch (e) {mark(setPending,false);if(currentPick.current===from)setError(e instanceof Error?e.message:String(e));}
+    } catch (e) {
+      const why=e instanceof Error?e.message:String(e);mark(setPending,false);
+      if(mounted.current&&currentPick.current===from)setError(why);else onNotice?.(`앞서 선택한 내용을 보내지 못했습니다. ${why}`);
+    }
     finally{lock.current=false;setBusy(false);}
   };
   const renew=()=>{
@@ -125,6 +134,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
   return <div className={`code-actions${compact?' compact':''}`} role="region" aria-label="선택한 줄" tabIndex={-1} ref={bar} onKeyDown={e=>{if(compact&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&e.key!=='Escape')e.stopPropagation();}}>
     <div className="row">
       <Quote size={14} aria-hidden/><b>{count}줄 선택</b><span className="code-range" title={range}>{range}</span><span className="spacer"/>
+      {note&&<div className="send-note">{note}</div>}
       <TemplatePicker items={items} loading={loading} disabled={busy} empty={!message} onPick={template=>void send(template)} onAdd={()=>setManage('add')} onManage={()=>setManage('manage')}/>
       {/* A template is picked over these buttons: the second click of a double click is not for them. */}
       <button className="quote-code" disabled={disabled} onClick={e=>{if(e.detail<2)onQuote(message);}}>입력창에 인용</button>

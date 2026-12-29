@@ -18,7 +18,7 @@ import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
 import type { LineReference } from '../../shared/collaboration.ts';
-import { changeSharedDraft, dropLoneLines, getSharedDraft } from './sharedDraft.ts';
+import { changeSharedDraft, dropLoneLines } from './sharedDraft.ts';
 import { onSharedCode, sharedCodeRequest, type SharedCodeRequest } from './sharedCode.ts';
 import { sendCode } from './codeSend.ts';
 import { CodePanelBoundary, DeferredCodePanel, DeferredSharedCodePanel } from './CodePanelBoundary.tsx';
@@ -2422,11 +2422,9 @@ export function App() {
           if(hub.tasks.get(id)?.shared)changeSharedDraft(id,{text});else setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:id,empty:false});
           showDraft(id,text.length);
           setToast('해당 스레드의 메시지 초안에 인용했습니다.');
-        }} onWrite={(id,request)=>{
-          // Only at the very start does `#write` ask to write, so what was there comes after it.
-          const draft=getSharedDraft(id).text;
-          changeSharedDraft(id,{text:request+'\n'+(draft.trim()?'\n'+draft:'')});
-          showDraft(id,request.length);
+        }} onWrite={(id,{text,caret})=>{
+          changeSharedDraft(id,{text});
+          showDraft(id,caret);
           setToast('쓰기를 요청하는 템플릿이라 보내지 않고 입력란에 넣었습니다. 권한을 확인하고 전송하세요.');
         }}/>
 
@@ -2537,7 +2535,7 @@ export function App() {
             onReply={() => { if (documentOverlay) closeCode(); if (paneExpanded) setExpandedPane(null); requestAnimationFrame(() => replyRef.current?.focus()); }} />
           : <DeferredCodePanel expanded={paneExpanded} onExpand={canReference ? togglePaneSize : undefined} key={`${codeTask}:${codeRequest.id}`} taskId={codeTask} opening={codeRequest} title={hub.tasks.get(codeTask)?.title??'작업'} onClose={closeFilePane}
             onDocument={href=>{closeCode();references.addFile(codeTask,href);}}
-            onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}}
+            onSend={async text=>{onThreadSend();return sendCode(codeTask,text);}} onNotice={setToast}
             onQuote={threadTaskView && threadTaskView.source!=='external' && threadTaskView.kind!=='note' && !handoff?.open ? quote=>{
               const key='reply:'+codeTask;
               const draft=getDraft<{text:string;pick?:string|null}>(key);

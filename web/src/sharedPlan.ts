@@ -2,7 +2,7 @@ import { requestText } from '../../shared/collaboration.ts';
 import type { CollaborationEngine, SharedEngines, SharedMessageInput, SharedProjectInfo, SharedTaskInfo } from '../../shared/collaboration.ts';
 import { catalogModelName, EFFORT_TAGS, ENGINE_LABEL, ENGINE_MODELS, MODEL_TAGS, modelLabel, modelProblem, modelReference, TAG_HELP, type Effort, type ModelName } from '../../shared/compose.ts';
 import { catalogEffort, catalogModel, catalogModelTags, catalogProblem, type CatalogModel, type EngineModelCatalog, type ModelCatalogs } from '../../shared/model-catalog.ts';
-import { readSharedRequest } from '../../shared/shared-request.ts';
+import { readSharedRequest, type SharedRequest } from '../../shared/shared-request.ts';
 
 /** The engines a shared request can name; Antigravity cannot turn off personal MCP servers. */
 export const SHARED_ENGINES: CollaborationEngine[] = ['claude', 'codex', 'pi'];
@@ -31,6 +31,8 @@ export interface SharedPlan {
   /** Its ID, whatever name it was chosen by. */
   model?: string;
   effort?: string;
+  /** What its tags name. */
+  named: Pick<SharedRequest, 'engine' | 'model' | 'effort'>;
   /** What is asked, without its tags. */
   asks: string;
   /** What it runs with, in words. */
@@ -99,7 +101,7 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   const told = read.model && id || read.effort && effort !== wanted;
   // The hub trims a text that starts with spaces, but not code after a tag.
   const untagged = /^\s/.test(read.text) ? `#${engine}\n\n${read.text}` : read.text;
-  return { write: read.write, asks: requestText(read.text), engine, model, effort,
+  return { write: read.write, named: { engine: read.engine, model: read.model, effort: read.effort }, asks: requestText(read.text), engine, model, effort,
     runs: [ENGINE_LABEL[engine], modelName, shownEffort].filter(Boolean).join(' · '),
     ...((read.engine || read.model || read.effort) && { keep: { engine, model: named, effort: wanted } }),
     // Earlier versions kept the short name of what ran.
