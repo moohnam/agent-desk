@@ -41,8 +41,18 @@ async function open(t,seed){
       .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.innerText,at)}, 기대 ${wanted}`)),
     preview:()=>page.$eval(menu+' pre',e=>e.textContent),
     value:()=>page.$eval(box,e=>e.value),
-    // A post that comes in may have scrolled it away: then Escape would be for the thread.
-    close:async()=>{await until(()=>f.turns().every(r=>r.state==='done'||r.author!==d.me.id||r.state==='cancelled'));await page.evaluate(()=>document.querySelector('.selection-actions [aria-label="선택 해제"]')?.click());await page.waitForSelector(menu,{hidden:true});},
+    /** Answers reach the page after the server has them, and scroll the thread, which closes a menu: all are there and it is still. */
+    settled:async()=>{
+      await until(()=>f.turns().every(r=>r.state==='done'||r.author!==d.me.id||r.state==='cancelled'));
+      const answers=f.turns().filter(r=>r.state==='done').length;
+      await page.waitForFunction(answers=>document.querySelectorAll('.thread article.assistant').length===answers,{polling:100},answers);
+      await page.evaluate(async()=>{
+        const feed=document.querySelector('.thread .thread-feed')??document.querySelector('.thread-feed'),at=()=>[feed.scrollTop,feed.scrollHeight,feed.clientHeight].join();
+        for(let was=at(),still=0;still<10;){await new Promise(requestAnimationFrame);const now=at();still=now===was?still+1:0;was=now;}
+      });
+    },
+    // Escape would be for the thread once the menu has gone by itself.
+    close:async()=>{await f.settled();await page.evaluate(()=>document.querySelector('.selection-actions [aria-label="선택 해제"]')?.click());await page.waitForSelector(menu,{hidden:true});},
   };
   await page.waitForFunction(()=>document.querySelector('section[data-col="shared"] article'),{polling:100});
   await page.evaluate(()=>document.querySelector('aside.compose .cmp-head button[aria-label="닫기"]')?.click());
@@ -140,11 +150,11 @@ test('응답을 잃은 공유 전송은 한 번만 실행하고, 안내는 고�
   });
   const saying=text=>f.turns().filter(r=>r.text.startsWith(text)).length,ids=()=>new Set(sent.map(r=>r.operation)).size;
   await page.focus(box);await page.keyboard.type('쓰던 글');
-  await f.select('첫째');await f.template(1);await f.shows(menu+' [role=alert]','한 번만 실행합니다');await shot(page,'quote-unsure');
+  await f.select('첫째');await f.template(1);await f.shows(menu+' [role=alert]','한 번만 실행합니다');await shot(page,'quote-unsure');await f.settled();
   await f.template(1);await f.shows(menu+' [role=status]','다시 보내지 않았습니다');
   assert.equal(saying('검토해'),1);assert.equal(ids(),1);
   // Lost again, and then another template: it may not go as another request until the user says so.
-  lose=2;await f.template(3);await f.shows(menu+' [role=alert]','한 번만 실행합니다');
+  lose=2;await f.template(3);await f.shows(menu+' [role=alert]','한 번만 실행합니다');await f.settled();
   await f.template(4);await f.shows(menu+' [role=alert]','이미 접수됐습니다');
   assert.equal(saying('깊게'),0);assert.equal(saying('요약해'),1);assert.equal(ids(),2);
   await f.press(menu,'새 요청으로 보내기');await until(()=>saying('깊게')===1);
@@ -258,12 +268,14 @@ test('템플릿의 태그로 달라지는 엔진과 강도를 고르기 전에 �
 
 test('엔진 목록을 못 읽으면 이유를 말하고, 그동안에도 인용과 템플릿 추가는 된다',{timeout:60_000},async t=>{
   const f=await open(t,f=>f.run(f.me,'질문','답변 본문입니다')),{page,sent}=f;
-  await page.evaluateOnNewDocument(()=>{const real=window.fetch;window.failing=true;window.fetch=async(url,init)=>window.failing&&String(init?.body).includes('"action":"engines"')
-    ?new Response(JSON.stringify({error:'실행기를 찾지 못했습니다'}),{status:500,headers:{'content-type':'application/json'}}):real(url,init);});
+  await page.evaluateOnNewDocument(()=>{const real=window.fetch;window.failing='connect ENOENT /tmp/example/rpc';window.fetch=async(url,init)=>window.failing&&String(init?.body).includes('"action":"engines"')
+    ?new Response(JSON.stringify({error:window.failing}),{status:500,headers:{'content-type':'application/json'}}):real(url,init);});
   await page.reload({waitUntil:'domcontentloaded'});await page.waitForSelector('section[data-col="shared"] article');if(!await page.$(box))await page.click('section[data-col="shared"] article');
   const select=async()=>{await page.waitForFunction(()=>[...document.querySelectorAll('.thread article .body p')].some(e=>e.textContent.includes('답변 본문')),{polling:100});
     await page.evaluate(()=>{const e=[...document.querySelectorAll('.thread article .body p')].find(e=>e.textContent.includes('답변 본문'));getSelection().selectAllChildren(e);e.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:700,clientY:300}));});};
-  await select();await f.shows(menu+' [role=alert]','엔진 목록을 불러오지 못해 다시 시도하고 있습니다: 실행기를 찾지 못했습니다');await shot(page,'quote-no-engines');
+  // An error from inside is not for the user; what the hub says to them is.
+  await select();await f.shows(menu+' [role=alert]','다시 시도하고 있습니다: 서버와 연결하지 못했습니다.');assert.equal(await page.evaluate(()=>/ENOENT|\/tmp/.test(document.body.innerText)),false);
+  await page.evaluate(()=>{window.failing='실행기를 찾지 못했습니다';});await f.shows(menu+' [role=alert]','엔진 목록을 불러오지 못해 다시 시도하고 있습니다: 실행기를 찾지 못했습니다');await shot(page,'quote-no-engines');
   const off=await page.evaluate(menu=>Object.fromEntries(['.quote-code','.send-code','.template-trigger','.template-add'].map(at=>[at,document.querySelector(menu+' button'+at).disabled])),menu);
   assert.deepEqual(off,{'.quote-code':false,'.send-code':true,'.template-trigger':true,'.template-add':false});
   await page.click(menu+' .template-add');await page.waitForSelector('[aria-label="템플릿 내용"]');await page.click('[role="dialog"] button[aria-label="닫기"]');
@@ -271,7 +283,7 @@ test('엔진 목록을 못 읽으면 이유를 말하고, 그동안에도 인용
   await select();await f.press(menu,'입력창에 인용');await f.shows('.toast','인용했습니다');assert.match(await f.value(),/답변 본문입니다/);
   await f.shows('.thread .shared-reply','실행기를 찾지 못했습니다');
   // It is read again by itself, and what was said of it goes.
-  await page.evaluate(()=>{window.failing=false;});await select();await page.waitForSelector(trigger+':not(:disabled)');
+  await page.evaluate(()=>{window.failing='';});await select();await page.waitForSelector(trigger+':not(:disabled)');
   assert.equal(await page.$(menu+' [role=alert]'),null);await f.shows(menu,'Claude · Opus 9 · 읽기 전용');
   assert.equal(sent.length,0);assert.deepEqual(f.d.errors,[]);
 });

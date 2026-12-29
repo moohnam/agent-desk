@@ -14,6 +14,8 @@ function closers(text: string) {
  */
 export function quoteAfter(text: string, quote: string): string | undefined {
   if (!text) return quote;
+  // Blank lines leave nothing open.
+  if (!text.trim()) return `${text}\n\n${quote}`;
   const inert = codeMask(normalizeTagInput(quote)).trimEnd();
   // Spaces around a message may go on its way, and with them the indent that made its start code.
   const safe = (prompt: string) => [prompt, prompt.trim()].every(sent => codeMask(normalizeTagInput(sent)).trimEnd().endsWith('\n\n' + inert));

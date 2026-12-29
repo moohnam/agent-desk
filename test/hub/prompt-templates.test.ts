@@ -95,5 +95,7 @@ test('쓰던 초안 뒤에 붙인 인용도 자료로만 읽히고, 초안 글�
     // As it is, and as it is once the spaces around it are gone.
     for(const sent of [text+'\n',text.trim()]){const read=parseCompose(sent,[],false);assert.deepEqual([read.delivery,read.engine,connectorTags(sent).scopes],[undefined,undefined,[]],JSON.stringify(sent));}
   }
-  assert.equal(quoteAfter('쓰던 글',quote),'쓰던 글\n\n'+quote);
+  // Nothing is open here, so nothing is closed.
+  for(const draft of ['쓰던 글','\n','  \n\t','<!-- 메모 -->'])assert.equal(quoteAfter(draft,quote),draft+'\n\n'+quote);
+  assert.equal(quoteAfter('',quote),quote);
 });

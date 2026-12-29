@@ -90,8 +90,8 @@ import { Help } from './Help.tsx';
 import { setNotify, useDeskNotifications, useNotifyState } from './notify.ts';
 import { PANE_DEFAULT, PANE_MAX, PANE_MIN, ResizeHandle, SplitHandle } from './handles.tsx';
 
-/** Typing pauses this long before the search panel asks the hub again. */
 const QUOTE_CLOSED = '초안에 열려 있던 코드나 HTML을 닫는 줄을 인용 앞에 넣었습니다.';
+/** Typing pauses this long before the search panel asks the hub again. */
 const SEARCH_DEBOUNCE_MS = 250;
 const VIEW_ICON = { custom: Columns3, project: Folder, task: ListTodo, status: LayoutDashboard };
 /** "작업별 컬럼으로 나누기" makes at most this many columns at once. */
