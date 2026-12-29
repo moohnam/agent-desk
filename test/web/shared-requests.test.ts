@@ -72,9 +72,10 @@ test('이어받은 강도는 새 모델이 지원하는 가장 가까운 값으�
   const high={engine:'claude',effort:'high'};
   assert.equal(at('#haiku 봐',high).effort,'low');assert.equal(at('#claude-haiku-9 봐',high).effort,'low');
   assert.equal(at('#nova 봐',high).effort,undefined);assert.equal(at('#opus 봐',high).effort,'high');
-  // Kept by an earlier request, with no tag now: what runs is kept instead.
-  const old=at('#write 봐',{...high,model:'haiku'});assert.deepEqual([old.effort,old.keep],['low',{engine:'claude',model:'haiku',effort:'low'}]);
-  const none=at('봐',{...high,model:'claude-nova-9'});assert.deepEqual([none.effort,none.keep],[undefined,{engine:'claude',model:'claude-nova-9',effort:undefined}]);
+  // What was chosen stays, as in the desk's own threads: another model may support it again.
+  assert.equal(at('#haiku 봐',high).keep!.effort,'high');
+  const old=at('#write 봐',{...high,model:'haiku'});assert.deepEqual([old.effort,old.keep],['low',undefined]);
+  const none=at('봐',{...high,model:'claude-nova-9'});assert.deepEqual([none.effort,none.keep],[undefined,undefined]);
   assert.equal(at('봐',{engine:'claude',effort:'xhigh'}).effort,'high');
   // A tag of this text: near enough for a family, refused for an exact model, as in the desk's own threads.
   assert.equal(at('#write #haiku #high 봐 #low',{}).effort,'low');assert.equal(at('#high\n\n    코드',{model:'haiku'}).effort,'low');
@@ -114,7 +115,19 @@ test('자동 완성에 나오는 모델 태그는 모두 화면에 보인 모델
     assert.equal(first.keep!.model,tag);
     const next=passes('봐',{...first.keep,last:{engine:first.engine,model:first.model}},w);
     assert.deepEqual([next.model,next.effort,next.changed,next.keep],[first.model,first.effort,false,undefined],tag);
-    if(lists.length)assert.match(first.model!,/-(9|6\.1-\w+)$/,tag);
+    assert.match(first.model!,/-(9|6\.1-\w+)$/,tag);
+  }
+  // Before the desk's lists are there, the newest of a family runs, in whatever order they come.
+  const ids=['claude-opus-4-20250514','claude-opus-4-9','claude-opus-4-10-20260101','claude-opus-4-5-20251101'];
+  const rows=ids.map(id=>({id,label:id,efforts:id.includes('4-10')?['low','high']:['low']}));
+  const early={engines:{engineChoice:true,engines:[{engine:'claude',label:'',available:true,modelShared:true,models:rows}]}} as never;
+  const soon=sharedPlan('봐',{engine:'claude',model:'opus',effort:'high'},editor,early);
+  assert.deepEqual([soon.model,soon.effort,soon.keep],['claude-opus-4-10-20260101','high',undefined]);
+  // Code after a tag keeps its indent, whether the tag is taken out for its model or for its effort.
+  const code='\n\n    if x:\n        y()';
+  for(const [text,choice] of [['#opus',{}],['#sol',{}],['#opus #write',{}],['#max',{engine:'claude',model:'haiku'}],['#opus #max',{}],['#low',{}]] as const){
+    const x=passes(text+code,choice,now),hub=readSharedRequest(x.body.text,{write:false,role:'Editor',engines:['codex','claude','pi']});
+    assert.equal(hub.text,(x.write?'#write\n\n':'')+code.slice(2),text);
   }
   // A newer model of the family is followed, and said to be another; what an earlier version kept is not.
   const later=world([...codex,...codexCatalog([row('gpt-7-sol')])]),kept={engine:'codex',model:'sol'};

@@ -35,7 +35,7 @@ export interface SharedPlan {
   asks: string;
   /** What it runs with, in words. */
   runs: string;
-  /** What the thread keeps from then on, when a tag names an engine, model or effort, or the effort kept had to change. */
+  /** What the thread keeps from then on, when a tag names an engine, model or effort: as chosen, though a model may run with another effort. */
   keep?: Pick<SharedChoice, 'engine' | 'model' | 'effort'>;
   /** The model differs from that of my last request here. */
   changed: boolean;
@@ -49,6 +49,13 @@ function catalogOf(engine: CollaborationEngine, rows: SharedEngines['engines'][n
   // A model that has just appeared is in the desk's lists first. Which one is the default is only in the rows.
   const added = own.filter(m => !ids.has(m.id) && ids.add(m.id)).map(({ isDefault: _, ...m }) => m);
   return { engine, checkedAt: '', updatedAt: 'read', models: [...rows.map(m => ({ ...m, aliases: own.find(o => o.id === m.id)?.aliases }) as CatalogModel), ...added] };
+}
+
+/** A Claude family's newest model, for when its short name is not known: the models' order says nothing. */
+function newestClaude(models: CatalogModel[], family: string): CatalogModel | undefined {
+  const version = (id: string) => id.replace(/\[.*$/, '').replace(/-\d{8}$/, '');
+  return models.filter(m => new RegExp(`^claude-${family}(?:-|$)`).test(m.id))
+    .sort((a, b) => version(b.id).localeCompare(version(a.id), 'en', { numeric: true }))[0];
 }
 
 /** Reads a request by the hub's own rules, for what the page shows and sends. */
@@ -73,7 +80,8 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   const family = (name: string | undefined) => (MODEL_TAGS as string[]).includes(name ?? '');
   const refer = (name: string) => family(name) ? name as ModelName : catalogModelName(engine, name);
   const idOf = (name: string | undefined) => name === undefined ? undefined
-    : (catalog.models.find(m => m.id === name || m.aliases?.includes(name)) ?? catalogModel(catalog, refer(name)))?.id;
+    : (catalog.models.find(m => m.id === name || m.aliases?.includes(name))
+      ?? (engine === 'claude' && family(name) ? newestClaude(catalog.models, name) : undefined) ?? catalogModel(catalog, refer(name)))?.id;
   const id = idOf(named), model = id ?? named, exact = id === undefined ? undefined : catalogModelName(engine, id);
   // A model nobody lists is left as it is.
   const unlisted = named !== undefined && !id;
@@ -89,13 +97,15 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
     ?? (engine === 'pi' && !row ? '설정 → 에이전트 실행에서 Pi 모델을 고르세요' : undefined);
   // What a tag stands for goes beside the text, without the tags.
   const told = read.model && id || read.effort && effort !== wanted;
+  // The hub trims a text that starts with spaces, but not code after a tag.
+  const untagged = /^\s/.test(read.text) ? `#${engine}\n\n${read.text}` : read.text;
   return { write: read.write, asks: requestText(read.text), engine, model, effort,
     runs: [ENGINE_LABEL[engine], modelName, shownEffort].filter(Boolean).join(' · '),
-    ...((read.engine || read.model || read.effort || effort !== wanted) && { keep: { engine, model: named, effort } }),
+    ...((read.engine || read.model || read.effort) && { keep: { engine, model: named, effort: wanted } }),
     // Earlier versions kept the short name of what ran.
     changed: !!choice.last && (choice.last.engine !== engine || (idOf(choice.last.model) ?? choice.last.model) !== model),
     problem,
-    body: { text: told ? read.text : text, engine: told ? engine : chosen,
+    body: { text: told ? untagged : text, engine: told ? engine : chosen,
       ...((told || engine === chosen && !read.model) && { ...(model && { model }), ...(effort && { effort }) }), shown_write: read.write } };
 }
 
