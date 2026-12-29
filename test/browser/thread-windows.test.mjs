@@ -174,7 +174,7 @@ test('분리 창에서 파일은 해당 스레드 창에, 승인 대기열과 �
     await child.waitForFunction(() => document.querySelector('.document-card')?.textContent.includes('분리된 창의 문서 본문'));
     assert.equal(await main.$('.thread'), null);
     assert.equal(await optionO(child), false);
-    await child.click('[aria-label="고정한 글 창 닫기"]');
+    await child.click('.pinned-pane:not(.reading-hidden) [aria-label="고정한 글 창 닫기"]');
     await child.keyboard.press('a');
     await main.bringToFront();
     await main.waitForFunction(() => document.querySelector('.toast')?.textContent === '응답 대기가 없습니다.');
