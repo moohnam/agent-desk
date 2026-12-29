@@ -1241,11 +1241,6 @@ textarea.input { resize: none; }
 .inline-reply .cmp-field:not(.multiline) :is(textarea.input,.vim-host > .cm-editor) {
   min-height:0; height:calc(1lh + 2px); padding-block:0;
 }
-/* The hint of a shared thread stays on one line and is cut with an ellipsis. */
-.shared-reply .input:placeholder-shown { text-overflow:ellipsis; }
-.shared-reply .input::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.shared-reply .cm-content:has(.cm-placeholder) { min-width:0; }
-.shared-reply .cm-placeholder { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
 .inline-reply .completion-slot { position:absolute; inset:0 0 auto; }
 .inline-reply .completion-slot > .ac, .inline-reply .cmp-field > .ac { top:auto; bottom:calc(100% + 8px); transform:none; margin:0; }

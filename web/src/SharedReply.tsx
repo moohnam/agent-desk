@@ -14,14 +14,14 @@ import { keepSharedPlan, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
 import { SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
 import { isWaiting, myRunning, sharedPlan } from './sharedPlan.ts';
-import { memberName, sharedProblem, stopMine, useSharedProject, visibilityLabel } from './sharedProjects.ts';
+import { memberName, sharedProblem, stopMine, useSharedProject } from './sharedProjects.ts';
 import { openSharedCode } from './sharedCode.ts';
 import { useSharedSend } from './sharedSend.ts';
 import type { TaskView } from './types.ts';
 
 const STATE = { queued: '대기', confirm: '줄 확인 필요', running: '실행 중', stopping: '중단 중' } as Record<string, string>;
 
-/** The reply box of a shared thread: the same input, with who reads it and what runs it as its placeholder, and what it may do beside it. */
+/** The reply box of a shared thread: the same input, with what it may do beside it. The header tells who reads it and what runs it. */
 export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onBeforeResize, stopShortcutActive }: {
   task: TaskView; inputRef: RefObject<DeskInput | null>; onNotice: (message: string) => void; stopShortcutActive: boolean;
   onSend?: () => void; onEscape?: () => void; onBeforeResize?: () => (() => void) | undefined;
@@ -160,7 +160,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     {line && <div className="shared-line"><button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={() => openSharedCode(task.id, line)}>{line.path} · {line.line}행</button>
       <button type="button" className="icon-btn" aria-label="고른 줄 빼기" title="고른 줄 빼기" disabled={sender.busy} onClick={() => { sender.edited(); setSharedLine(task.id, undefined); }}><X size={13} /></button></div>}
     <ReplyComposer inlineReply shared value={text} onChange={edit} onSubmit={() => void submit()} onEscape={onEscape} inputRef={inputRef} onBeforeResize={onBeforeResize}
-      projects={[]} tasks={[]} placeholder={`${visibilityLabel(shared.access)}에 공개 · ${plan.runs}`} beforeSend={<SharedRight plan={plan} viewer={project.role === 'Viewer'} text={editorText(text)} bodyOf={text => text}
+      projects={[]} tasks={[]} placeholder="" beforeSend={<SharedRight plan={plan} viewer={project.role === 'Viewer'} text={editorText(text)} bodyOf={text => text}
         read={body => sharedPlan(body, choice, project, known)} inputRef={inputRef} onNotice={onNotice} />}
       submitHint={mine && stopShortcutActive && !editing ? `${sendKey} · 중단 s` : sendKey}
       submitLabel={takeover ? '중단하고 인수' : shared.requests.length && content ? '대기' : '전송'} submitDisabled={!ready || sender.busy} onSendClick={() => void submit()}

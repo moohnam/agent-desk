@@ -36,9 +36,14 @@ const write=async(page,text,at=box)=>{
 };
 const shows=(page,at,wanted)=>page.waitForFunction((at,wanted)=>document.querySelector(at)?.innerText.includes(wanted),{polling:100},at,wanted)
   .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.innerText,at)}, 기대 ${wanted}`));
-/** The empty box says who reads what is sent and what runs it. */
-const hints=(page,wanted)=>page.waitForFunction((at,wanted)=>document.querySelector(at)?.placeholder===wanted,{polling:100},box,wanted)
-  .catch(async()=>assert.fail(`${await page.$eval(box,e=>e.placeholder)}, 기대 ${wanted}`));
+/** What the next request runs with is in the details of the header, and only there. */
+const runs=async(page,wanted)=>{
+  const toggle='.thread .thread-details-toggle',open=()=>page.$eval(toggle,e=>e.getAttribute('aria-expanded')==='true');
+  if(!await open())await page.click(toggle);
+  await page.waitForFunction(wanted=>[...document.querySelectorAll('.thread .thread-head .meta > span')].some(e=>e.innerText===wanted),{polling:100},wanted)
+    .catch(async()=>assert.fail(`${await page.$eval('.thread .thread-head .meta',e=>e.innerText)}, 기대 ${wanted}`));
+  await page.click(toggle);assert.equal(await open(),false);
+};
 const enabled=(page,at)=>page.waitForFunction(at=>document.querySelector(at)&&!document.querySelector(at).disabled,{polling:100},at);
 const writes=(page,on,at=right)=>page.waitForFunction((at,on)=>{const e=document.querySelector(at);return e?.getAttribute('aria-pressed')===String(on)&&e.innerText===(on?'쓰기':'읽기 전용');},{polling:100},at,on)
   .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.outerHTML,at)}, 기대 ${on?'쓰기':'읽기 전용'}`));
@@ -59,7 +64,7 @@ test('답장은 언제나 읽기 전용에서 시작하고, 권한 버튼은 글
   await openThread(page,'첫 답변');
   await writes(page,false);
   assert.equal(await page.$('.thread .shared-reply select'),null);
-  await hints(page,'프로젝트 전체에 공개 · Claude · Opus 9');assert.equal(await page.$('.thread .shared-audience'),null);
+  await runs(page,'Claude · Opus 9');assert.equal(await page.$('.thread .shared-audience'),null);assert.equal(await page.$eval(box,e=>e.placeholder),'');
   await write(page,'그냥 봐 주세요');await enabled(page,send);
   await shot(page,'reply-read');
   await page.click(send);
@@ -139,11 +144,15 @@ test('태그만 쓴 입력은 보내지 않을 뿐 문제로 알리지 않는다
   engine(t,`answer('끝났습니다');`);
   const d=await desk(t,f=>f.run(f.me,'질문','답변'));hello(d);
   const page=await d.open(column(d)),sent=requests(page),input='.compose textarea',post='.compose .cmp-actions .btn.primary';
-  await openThread(page,'답변');await hints(page,'프로젝트 전체에 공개 · Claude · Opus 9');
+  await openThread(page,'답변');await runs(page,'Claude · Opus 9');
   // The new work drawer would cover the thread on a phone.
   await page.click('.compose button[aria-label="닫기"]');
   const notes=()=>page.$$eval('.thread .shared-reply .reply-note',list=>list.map(e=>e.innerText));
   const name=(at=box)=>page.$eval(at,e=>e.getAttribute('aria-label')),height=()=>page.$eval('.thread .shared-reply .inline-reply',e=>e.offsetHeight);
+  // Opening the details reads nothing more: the reply box has read the engines.
+  let asked=0;page.on('request',r=>{if(r.postData()?.includes('"action":"engines"'))asked++;});
+  await page.click('.thread .thread-details-toggle');await shows(page,'.thread .thread-head .meta','Claude · Opus 9');await shot(page,'quiet-details');
+  await page.click('.thread .thread-details-toggle');assert.equal(asked,0);
   const tall=await height();assert.equal(await name(),'대화 입력');await shot(page,'quiet-empty');
   for(const text of ['#write ','#haiku ','#high ','#write #haiku #low ']){
     await write(page,text);await writes(page,text.startsWith('#write'));
@@ -155,7 +164,7 @@ test('태그만 쓴 입력은 보내지 않을 뿐 문제로 알리지 않는다
   // What is wrong with the tags themselves is still told.
   await write(page,'#agy ');await shows(page,'.thread .shared-reply [role=alert]','사용할 수 없습니다');
   await write(page,'#write #auto ');await shows(page,'.thread .shared-reply [role=alert]','하나씩 승인');
-  // On a phone the hint is cut, not wrapped, and the box is as high as with text.
+  // On a phone the empty box is as high as with text.
   await write(page,'');await page.setViewport({width:390,height:844});
   await page.waitForFunction(at=>document.querySelector(at)?.getBoundingClientRect().right<=390,{polling:100},box);
   const empty=await height();await page.evaluate(()=>document.activeElement?.blur());await shot(page,'quiet-empty-phone');
@@ -174,17 +183,13 @@ test('태그만 쓴 입력은 보내지 않을 뿐 문제로 알리지 않는다
   await shot(page,'quiet-new-work');
   await write(page,'@공유 #agy ',input);await shows(page,'.compose','사용할 수 없습니다');await submit();await shows(page,'.compose [role=alert]','사용할 수 없습니다');
   await write(page,'',input);
-  // The Vim input shows the same hint under the same name.
+  // The Vim input is as empty and has the same name.
   await page.evaluate(()=>localStorage.setItem('agent-desk.editor-mode','vim'));await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>[...document.querySelectorAll('section[data-col="shared"] article')].some(e=>e.innerText.includes('답변')),{polling:100});
   await page.evaluate(()=>[...document.querySelectorAll('section[data-col="shared"] article')].find(e=>e.innerText.includes('답변')).click());
   await page.keyboard.press('Enter');
   const vim='.thread .shared-reply .cm-content';await page.waitForSelector(vim,{visible:true});
-  await shows(page,vim+' .cm-placeholder','프로젝트 전체에 공개 · Claude · Opus 9');assert.equal(await name(vim),'대화 입력');
-  if(await page.$('.compose button[aria-label="닫기"]'))await page.click('.compose button[aria-label="닫기"]');
-  await page.setViewport({width:390,height:844});await page.waitForFunction(at=>document.querySelector(at)?.getBoundingClientRect().right<=390,{polling:100},vim);
-  assert.equal(await page.$eval(vim+' .cm-line',e=>e.offsetHeight<30),true);
-  assert.equal(await page.$eval(vim+' .cm-placeholder',e=>e.getBoundingClientRect().right<=e.closest('.cm-scroller').getBoundingClientRect().right),true,'말줄임표까지 보인다');await shot(page,'quiet-vim-phone');
+  assert.equal(await page.$(vim+' .cm-placeholder'),null);assert.equal(await name(vim),'대화 입력');
   assert.equal(sent.length,0);assert.deepEqual(d.errors,[]);
 });
 
@@ -194,16 +199,16 @@ test('태그로 고른 엔진과 강도는 그 스레드의 다음 요청에 이
   const d=await desk(t,f=>{f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);});hello(d);
   const page=await d.open(column(d)),sent=requests(page);
   await openThread(page,'첫 답변');
-  await hints(page,'프로젝트 전체에 공개 · Claude · Opus 9');
+  await runs(page,'Claude · Opus 9');
   const last=()=>({...d.farDb.prepare('SELECT engine,model,effort,writing FROM turns ORDER BY seq DESC').get()});
   const say=async text=>{const before=turns(d).length;await write(page,text);await enabled(page,send);await page.click(send);await until(()=>turns(d).length===before+1&&turns(d).at(-1).state==='done');};
   await say('#low 봐 주세요');assert.deepEqual(last(),{engine:'claude',model:null,effort:'low',writing:0});
   await say('#haiku 봐 주세요');assert.deepEqual(last(),{engine:'claude',model:'claude-haiku-9',effort:'low',writing:0},'모델만 바꾸면 강도는 남는다');
-  await hints(page,'프로젝트 전체에 공개 · Claude · Haiku 9 · low');
+  await runs(page,'Claude · Haiku 9 · low');
   await say('#write 고쳐 주세요');assert.deepEqual(last(),{engine:'claude',model:'claude-haiku-9',effort:'low',writing:1});
   await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
-  await hints(page,'프로젝트 전체에 공개 · Claude · Haiku 9 · low');await writes(page,false);
-  await openThread(page,'둘째 답변');await hints(page,'프로젝트 전체에 공개 · Claude · Opus 9');
+  await runs(page,'Claude · Haiku 9 · low');await writes(page,false);
+  await openThread(page,'둘째 답변');await runs(page,'Claude · Opus 9');
   assert.equal(sent.length,3);assert.deepEqual(d.errors,[]);
 });
 
@@ -680,7 +685,7 @@ test('새 작업 창은 이름이 분명할 때만 공유 프로젝트로 보내
   await page.waitForFunction(()=>document.querySelector('.thread')?.innerText.includes('이어서 봐 주세요'),{polling:100});
   await writes(page,false);
   // What a tag chose from the drawer stays with the thread, and the drawer that continues it goes by it.
-  await hints(page,'프로젝트 전체에 공개 · Claude · Opus 9 · low');
+  await runs(page,'Claude · Opus 9 · low');
   if(!await page.$(input)){await page.evaluate(()=>document.activeElement?.blur());await page.keyboard.press('i');await page.waitForSelector(input,{visible:true});}
   await write(page,'@공유#1 다시 이어서',input);
   await shows(page,'.compose','이어가기');await shows(page,'.compose','Opus 9 · low · 이 컴퓨터에서 실행');

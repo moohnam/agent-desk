@@ -456,7 +456,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
         addImages(images);
       } catch (error) { setPasteError(error instanceof Error ? error.message : String(error)); }
     }}>
-      <EditorInput id={id} inputRef={inputRef} value={value} rows={rows} placeholder={placeholder} label={inlineReply ? !shared && placeholder || '대화 입력' : undefined}
+      <EditorInput id={id} inputRef={inputRef} value={value} rows={rows} placeholder={placeholder} label={inlineReply ? placeholder || '대화 입력' : undefined}
         onChange={(text, position) => { onChange(text); if (pasteError) setPasteError(''); setCaret(position); setDismissed(false); }}
         onSelect={position => { if (!pendingSelection.current) setCaret(position); }} onMode={setInsert}
         onBlur={() => { setPreview(null); setDismissed(true); onBlur?.(); }} onFocus={() => setDismissed(false)}
