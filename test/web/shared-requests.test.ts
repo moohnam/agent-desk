@@ -28,6 +28,13 @@ test('쓰기는 글 맨 앞의 #write로만 되고, 이 기기에 남은 예전 
   for(const text of ['본문 속 #write 는 글이다','    #write 코드','`#write` 고쳐','> #write 고쳐'])assert.equal(plan(text).write,false,text);
 });
 
+test('태그만 쓴 요청은 보내지 못하지만, 잘못된 것이 있을 때만 이유를 알린다',()=>{
+  for(const text of ['','#write','#write ','#haiku #high ','#write\n']){const x=plan(text);assert.ok(x.problem,text);assert.equal(x.fault,undefined,text);}
+  for(const [text,why] of [['#agy ',/사용할 수 없습니다/],['#codex ',/없음/],['#write #auto',/하나씩 승인/]] as const){const x=plan(text);assert.match(x.fault!,why);assert.equal(x.problem,x.fault);}
+  assert.match(plan('#write ',{},viewer).fault!,/Viewer/);
+  assert.equal(plan('봐 주세요').problem,undefined);assert.equal(plan('봐 주세요',{engine:'codex'}).fault,'없음');
+});
+
 /** The hub's rules for what the page sends, from `adapter.ts`. */
 const asHub=({body}:ReturnType<typeof plan>)=>{
   const read=readSharedRequest(body.text,{write:false,role:'Editor',engines:['codex','claude','pi']});

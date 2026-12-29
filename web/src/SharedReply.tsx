@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
-import { Users, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { inheritedRequests, LINE_CHANGED, type InheritedRequest, type LineReference, type ProjectState } from '../../shared/collaboration.ts';
 import { ENGINE_LABEL } from '../../shared/compose.ts';
 import { api } from './api.ts';
@@ -14,14 +14,14 @@ import { keepSharedPlan, useSharedChoice } from './sharedChoice.ts';
 import { useSharedEngines } from './sharedEngines.ts';
 import { SharedPlanNotes, SharedRefusal, SharedRight } from './SharedOptions.tsx';
 import { isWaiting, myRunning, sharedPlan } from './sharedPlan.ts';
-import { memberName, sharedProblem, stopMine, useSharedProject, visibilityLabel } from './sharedProjects.ts';
+import { memberName, sharedProblem, stopMine, useSharedProject } from './sharedProjects.ts';
 import { openSharedCode } from './sharedCode.ts';
 import { useSharedSend } from './sharedSend.ts';
 import type { TaskView } from './types.ts';
 
 const STATE = { queued: '대기', confirm: '줄 확인 필요', running: '실행 중', stopping: '중단 중' } as Record<string, string>;
 
-/** The reply box of a shared thread: the same input, with who reads it and what it may do beside it. */
+/** The reply box of a shared thread: the same input, with what it may do beside it. The header tells who reads it and what runs it. */
 export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onBeforeResize, stopShortcutActive }: {
   task: TaskView; inputRef: RefObject<DeskInput | null>; onNotice: (message: string) => void; stopShortcutActive: boolean;
   onSend?: () => void; onEscape?: () => void; onBeforeResize?: () => (() => void) | undefined;
@@ -159,8 +159,6 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     </section>}
     {line && <div className="shared-line"><button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={() => openSharedCode(task.id, line)}>{line.path} · {line.line}행</button>
       <button type="button" className="icon-btn" aria-label="고른 줄 빼기" title="고른 줄 빼기" disabled={sender.busy} onClick={() => { sender.edited(); setSharedLine(task.id, undefined); }}><X size={13} /></button></div>}
-    <div className="shared-audience"><Users aria-hidden="true" /><span title="보내는 글과 결과를 볼 수 있는 사람">{source?.name} · {task.project_name} · {visibilityLabel(shared.access)}에 공개</span>
-      <span title="이 요청을 실행할 엔진과 모델입니다. #codex, #opus, #high 같은 태그로 바꾸면 이 스레드에 유지됩니다">· {plan.runs}</span></div>
     <ReplyComposer inlineReply shared value={text} onChange={edit} onSubmit={() => void submit()} onEscape={onEscape} inputRef={inputRef} onBeforeResize={onBeforeResize}
       projects={[]} tasks={[]} placeholder="" beforeSend={<SharedRight plan={plan} viewer={project.role === 'Viewer'} text={editorText(text)} bodyOf={text => text}
         read={body => sharedPlan(body, choice, project, known)} inputRef={inputRef} onNotice={onNotice} />}
@@ -168,7 +166,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
       submitLabel={takeover ? '중단하고 인수' : shared.requests.length && content ? '대기' : '전송'} submitDisabled={!ready || sender.busy} onSendClick={() => void submit()}
       stopTitle="내 요청 중단 (s)" onStop={mine ? () => void stopMine(task).then(onNotice, fail) : undefined}>
       {offline && <div className="reply-note warn" role="status">{offline}. 연결되면 보낼 수 있습니다.</div>}
-      {content && plan.problem && <div className="reply-note warn" role="alert">{plan.problem}</div>}
+      {content && plan.fault && <div className="reply-note warn" role="alert">{plan.fault}</div>}
       {dropped && content && <div className="reply-note warn" role="alert">파일이 바뀌어 고른 줄({dropped.path} · {dropped.line}행)이 빠졌습니다.{' '}
         <button type="button" className="link" onClick={() => openSharedCode(task.id, dropped)}>줄 다시 고르기</button>{' '}
         <button type="button" className="link" disabled={!sendable || sender.busy} onClick={() => void submit(true)}>줄 없이 보내기</button></div>}

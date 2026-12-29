@@ -831,7 +831,7 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
         {sharedProjects}
         {sharedStart.controls}
         <Preview ok={hint.ok} rows={hint.rows} />
-        {showMissingInput && !hint.ok && <p className="error" role="alert">
+        {showMissingInput && !hint.ok && hint.rows.some(row => row.tone === 'bad') && <p className="error" role="alert">
           {hint.rows.filter(row => row.tone === 'bad').map(row => `${row.label}: ${row.value}`).join(' · ')}
         </p>}
         {sharedStart.sender && <SharedRefusal sender={sharedStart.sender} disabled={!hint.ok || busy} onRenew={() => void submit()} />}
