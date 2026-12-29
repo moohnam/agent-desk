@@ -75,7 +75,9 @@ async function fixture(t,{shared=false,text='[코드](a.ts:12) [표](sheet.xlsx)
  await new Promise(done=>server.listen(0,'127.0.0.1',done));origin=`http://127.0.0.1:${server.address().port}`;
  const context=await browser.createBrowserContext(),page=await context.newPage();page.setDefaultTimeout(5000);
  t.after(async()=>{await context.close();server.closeAllConnections();await new Promise(done=>server.close(done));});
- await page.setViewport({width:1440,height:1000});await page.goto(origin);await page.waitForSelector('[data-post]');
+ await page.setViewport({width:1440,height:1000});await page.goto(origin);
+ // A post shows its task's color once the task has arrived; before that its files cannot be opened.
+ await page.waitForSelector('.group[style*="--pc"] [data-post]');
  const menu='[role=menu][aria-label="파일 링크"]';
  const items=()=>page.$$eval(menu+' [role=menuitem]',nodes=>nodes.map(node=>(node.querySelector('span')??node).textContent+(node.disabled?' ✕':'')));
  return {state,page,menu,items,origin,

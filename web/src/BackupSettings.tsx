@@ -66,8 +66,8 @@ export function BackupSettings() {
       </select></label>}
       <p className="muted small">새 암호는 12자 이상으로 정하고 따로 보관하세요. 잊어버리면 복구할 수 없습니다. 한 사본은 최대 128 MiB입니다.</p>
       <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-        <button type="button" disabled={busy||!folder||!password} onClick={()=>void act('unlock')}>기존 백업 열기</button>
-        <button type="button" disabled={busy||!folder||password.length<12} onClick={()=>void act('create')}>첫 백업 만들기</button>
+        <button type="button" className="btn" disabled={busy||!folder||!password} onClick={()=>void act('unlock')}>기존 백업 열기</button>
+        <button type="button" className="btn" disabled={busy||!folder||password.length<12} onClick={()=>void act('create')}>첫 백업 만들기</button>
       </div>
     </> : <>
       <span className="muted small" style={{overflowWrap:'anywhere'}}>{state.folder}</span>
@@ -85,8 +85,8 @@ export function BackupSettings() {
         <input type="checkbox" checked={state.auto} disabled={busy} onChange={()=>void act('auto')}/>
       </label> : <span className="muted small">다른 허브의 백업은 열람만 가능합니다.</span>}
       <div style={{display:'flex',gap:8}}>
-        {state.owned && <button type="button" disabled={busy} onClick={()=>void act('save')}>지금 백업</button>}
-        <button type="button" disabled={busy} onClick={()=>void act('lock')}>잠그기</button>
+        {state.owned && <button type="button" className="btn" disabled={busy} onClick={()=>void act('save')}>지금 백업</button>}
+        <button type="button" className="btn" disabled={busy} onClick={()=>void act('lock')}>잠그기</button>
       </div>
     </>}
     <div role="status">{busy?'처리 중…':message || state?.failure}</div>

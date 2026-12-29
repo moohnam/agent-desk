@@ -57,13 +57,13 @@ export function PromptTemplates({onClose,onSaved,source='',createNew=false}:{sou
       <label>템플릿 목록<Select aria-label="관리할 템플릿" value={selected} disabled={busy} onChange={e=>setSelected(e.target.value)}>
         <option value="">템플릿 선택</option>{items.map(item=><option key={item.id} value={item.id}>{item.name||'새 템플릿'}</option>)}
       </Select></label>
-      <button disabled={busy||!!pendingSave||!saved||items.length>=100} onClick={()=>{const id=workspaceOperationId();setItems([...items,{id,name:'새 템플릿',text:''}]);setSelected(id);}}>템플릿 추가</button>
+      <button className="btn" disabled={busy||!!pendingSave||!saved||items.length>=100} onClick={()=>{const id=workspaceOperationId();setItems([...items,{id,name:'새 템플릿',text:''}]);setSelected(id);}}>템플릿 추가</button>
       {current&&<>
         <label>이름<input aria-label="템플릿 이름" className="input" maxLength={100} value={current.name} disabled={busy||!!pendingSave} onChange={e=>change('name',e.target.value)}/></label>
         <label>내용<textarea aria-label="템플릿 내용" className="input" rows={10} maxLength={16000} value={current.text} disabled={busy||!!pendingSave} onChange={e=>change('text',e.target.value)}/></label>
-        <button disabled={busy||!!pendingSave} onClick={async()=>{if(await confirm('이 템플릿을 삭제할까요?')){setItems(items.filter(item=>item.id!==selected));setSelected('');}}}>템플릿 삭제</button>
+        <button className="btn" disabled={busy||!!pendingSave} onClick={async()=>{if(await confirm('이 템플릿을 삭제할까요?')){setItems(items.filter(item=>item.id!==selected));setSelected('');}}}>템플릿 삭제</button>
       </>}
-      <div className="row"><button disabled={busy||!dirty} onClick={()=>void save()}>{pendingSave?'저장 결과 확인':'템플릿 저장'}</button><button disabled={busy||!!pendingSave} onClick={async()=>{if(!dirty||await confirm('저장하지 않은 변경을 버리고 다시 불러올까요?'))setReload(n=>n+1);}}>최신 목록 다시 불러오기</button></div>
+      <div className="row"><button className="btn" disabled={busy||!dirty} onClick={()=>void save()}>{pendingSave?'저장 결과 확인':'템플릿 저장'}</button><button className="btn" disabled={busy||!!pendingSave} onClick={async()=>{if(!dirty||await confirm('저장하지 않은 변경을 버리고 다시 불러올까요?'))setReload(n=>n+1);}}>최신 목록 다시 불러오기</button></div>
     </div>
   </SettingsEditor></>;
 }
