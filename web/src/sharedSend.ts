@@ -51,6 +51,8 @@ function refuse(key: string, refusal?: Refusal) {
   listeners.forEach(fn => fn());
 }
 
+export const sharedRefusal = (key: string) => refusals.get(key)?.text;
+
 /** Sends one shared request at a time. A refusal is shown and never sent again by itself. */
 export function useSharedSend(key: string, refresh: () => void, taskId?: string) {
   const { busy, send: once } = useSending(key), refusal = useSyncExternalStore(subscribe, () => refusals.get(key) ?? NONE);

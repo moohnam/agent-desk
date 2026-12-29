@@ -5,27 +5,28 @@ import { ContextMenu } from './ContextMenu.tsx';
 import { imeKey } from './keys.ts';
 import './select.css';
 
-type Option={value:string;label:string;description?:string;disabled:boolean};
+type Option={value:string;label:string;description?:string;/** Said whole, before the description. */note?:string;disabled:boolean};
 function optionsOf(children:ReactNode,disabled=false):Option[] {
   return Children.toArray(children).flatMap(child=>{
-    if(!isValidElement<{value?:string|number;children?:ReactNode;disabled?:boolean;label?:string;'data-description'?:string}>(child))return [];
+    if(!isValidElement<{value?:string|number;children?:ReactNode;disabled?:boolean;label?:string;'data-description'?:string;'data-note'?:string}>(child))return [];
     const p=child.props;
-    if(child.type==='option')return [{value:String(p.value??textOf(p.children)),label:p.label??textOf(p.children),description:p['data-description'],disabled:disabled||!!p.disabled}];
+    if(child.type==='option')return [{value:String(p.value??textOf(p.children)),label:p.label??textOf(p.children),description:p['data-description'],note:p['data-note'],disabled:disabled||!!p.disabled}];
     return optionsOf(p.children,disabled||!!p.disabled);
   });
 }
 function textOf(node:ReactNode):string {return Children.toArray(node).map(child=>isValidElement<{children?:ReactNode}>(child)?textOf(child.props.children):String(child)).join('');}
 
-type Props=SelectHTMLAttributes<HTMLSelectElement>&{notifyReselect?:boolean;onValueChange?:(value:string)=>void;searchable?:boolean;icon?:ReactNode;footer?:ReactNode;optionsClassName?:string};
+type Props=SelectHTMLAttributes<HTMLSelectElement>&{notifyReselect?:boolean;onValueChange?:(value:string)=>void;searchable?:boolean;icon?:ReactNode;footer?:ReactNode;optionsClassName?:string;
+  /** What picking an option does, shown instead of a value: nothing stays picked, and only a click or Enter on an option picks. */action?:string};
 /** A single-value picker that forwards selections through onChange or onValueChange. */
-export function Select({children,className='',autoFocus,id,searchable,icon,footer,optionsClassName='',onValueChange,notifyReselect,...props}:Props) {
+export function Select({children,className='',autoFocus,id,searchable,icon,footer,optionsClassName='',onValueChange,notifyReselect,action,...props}:Props) {
   const generated=useId(),listId=generated+'-list',valueId=generated+'-value';
   const typed=useRef({text:'',time:0});
   const native=useRef<HTMLSelectElement>(null),trigger=useRef<HTMLButtonElement>(null),menu=useRef<HTMLDivElement>(null),search=useRef<HTMLInputElement>(null);
   const [position,setPosition]=useState<{x:number;y:number;width:number;portal:HTMLElement;search:boolean}>();
   const [height,setHeight]=useState<number>();
   const [query,setQuery]=useState(''),[at,setAt]=useState(''),[label,setLabel]=useState('');
-  const options=optionsOf(children),selected=String(props.value??props.defaultValue??options[0]?.value??'');
+  const options=optionsOf(children),selected=action!==undefined?'':String(props.value??props.defaultValue??options[0]?.value??'');
   const indexes=new Map(options.map((option,index)=>[option,index]));
   const canSearch=position?.search??(searchable??options.length>8);
   const found=options.filter(o=>(o.label+' '+(o.description??'')).normalize('NFC').toLocaleLowerCase().includes(query.normalize('NFC').toLocaleLowerCase()));
@@ -50,7 +51,7 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
   };
   const choose=(value:string)=>{
     const option=options.find(o=>o.value===value);if(!option||option.disabled||native.current?.matches(':disabled'))return;
-    if(value===selected&&!notifyReselect){close(true);return;}
+    if(value===selected&&!notifyReselect&&action===undefined){close(true);return;}
     if(onValueChange)onValueChange(value);
     else if(native.current){native.current.value=value;native.current.dispatchEvent(new Event('change',{bubbles:true}));}
     close(true);
@@ -76,13 +77,15 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
   };
   return <span className="select-control">
     <button ref={trigger} id={id} type="button" data-desk-select autoFocus={autoFocus} disabled={props.disabled} className={`select-trigger ${className}`} aria-label={label||props['aria-label']} aria-describedby={[valueId,props['aria-describedby']].filter(Boolean).join(' ')} aria-haspopup="listbox" aria-expanded={!!position} aria-controls={position?listId:undefined} title={props.title}
-      onClick={open} onFocus={()=>{typed.current={text:'',time:0};}} onKeyDown={e=>{if(imeKey(e.nativeEvent))return;if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();e.stopPropagation();open();}else findByTyping(e,true);}}>
-      {icon}<span id={valueId}>{options.find(o=>o.value===selected)?.label??selected}</span><ChevronDown size={14}/>
+      onClick={open} onFocus={()=>{typed.current={text:'',time:0};}} onKeyDown={e=>{if(imeKey(e.nativeEvent))return;if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();e.stopPropagation();open();}else if(action===undefined)findByTyping(e,true);}}>
+      {icon}<span id={valueId}>{action??options.find(o=>o.value===selected)?.label??selected}</span><ChevronDown size={14}/>
     </button>
     <select {...props} className={className} id={id?id+'-native':undefined} ref={native} hidden aria-hidden="true" tabIndex={-1} onChange={props.onChange}>{children}</select>
     {position&&createPortal(<ContextMenu x={position.x} y={position.y} width={position.width} height={Math.min(360,height??360,innerHeight-16)} label={label||'선택'} rootRef={menu} anchorRef={trigger} role="presentation" navigation={false} onClose={close}>
       <div className="select-popup" onKeyDown={e=>{
         if(imeKey(e.nativeEvent)){e.stopPropagation();return;}
+        // The key that opened the list may still be held down.
+        if(action!==undefined&&e.repeat&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.stopPropagation();return;}
         if(findByTyping(e,false))return;
         if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
           if((e.key==='Home'||e.key==='End')&&e.target===search.current)return;
@@ -103,8 +106,8 @@ export function Select({children,className='',autoFocus,id,searchable,icon,foote
       }}>
         {canSearch&&<input ref={search} className="input select-search" aria-label={`${label} 검색`} role="combobox" aria-controls={listId} aria-expanded="true" aria-activedescendant={active?generated+'-'+indexes.get(active):undefined} value={query} onChange={e=>{setQuery(e.target.value);setAt('');}}/>}
         <div className={`select-options ${optionsClassName}`} id={listId} role="listbox" aria-label={label}>
-          {found.map(o=><button key={o.value} id={generated+'-'+indexes.get(o)} type="button" role="option" data-value={o.value} aria-selected={o.value===selected} disabled={o.disabled} data-active={o.value===active?.value} onFocus={()=>setAt(o.value)} onClick={()=>choose(o.value)}>
-            <span><b>{o.label}</b>{o.value===selected&&<Check size={14}/>}</span>{o.description&&<small>{o.description}</small>}
+          {found.map(o=><button key={o.value} id={generated+'-'+indexes.get(o)} type="button" role="option" data-value={o.value} aria-selected={o.value===selected} disabled={o.disabled} data-active={o.value===active?.value} onFocus={()=>setAt(o.value)} onClick={e=>{/* The second click of a double click on the trigger. */if(action===undefined||e.detail<2)choose(o.value);}}>
+            <span><b>{o.label}</b>{o.value===selected&&<Check size={14}/>}</span>{o.note&&<small className="option-note">{o.note}</small>}{o.description&&<small>{o.description}</small>}
           </button>)}
           {!found.length&&<p role="status" className="muted small">검색 결과가 없습니다.</p>}
         </div>

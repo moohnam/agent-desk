@@ -12,7 +12,7 @@ import { api } from './api.ts';
 import { Markdown } from './Markdown.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { referenceEvents, referenceOrder, type ReferenceEntry } from './threadReferences.ts';
-import { memberName, SHARED_LINKS, useSharedProject } from './sharedProjects.ts';
+import { memberName, SHARED_LINKS, sharedPostSource, useSharedProject } from './sharedProjects.ts';
 import type { HubEvent, TaskView } from './types.ts';
 
 function ReferenceAuthor({event,task,onError}: {event: HubEvent; task: TaskView; onError: (message: string) => void}) {
@@ -34,12 +34,13 @@ const ReferenceCard = memo(function ReferenceCard({ event, task, onError }: {
   event: HubEvent; task: TaskView; onError: (message: string) => void;
 }) {
   const reading = useReadingClass('document');
-  const p = event.payload;
+  const p = event.payload, project = useSharedProject(p.shared && task.project_id);
   const markdown = event.kind === 'assistant' || event.kind === 'update' || event.kind === 'user';
   const open = useMemo(() => openLink(task.id, onError), [task.id, onError]);
   return <>
     {markdown
-      ? <div className={'body md ' + reading} data-selection-task={task.kind!=='note'&&!p.shared&&event.kind==='assistant'?task.id:undefined} data-selection-event={event.id}><Markdown sections text={String(p.text ?? '')} emoji={!p.request} mentions={event.kind === 'user'} linkPolicy={p.shared && SHARED_LINKS} taskId={task.id} onLocalLink={open} onNotice={onError} /></div>
+      ? <div className={'body md ' + reading} data-selection-task={task.kind!=='note'&&(event.kind==='assistant'||p.shared&&event.kind==='user')?task.id:undefined}
+          data-selection-event={p.shared?undefined:event.id} data-selection-source={p.shared&&sharedPostSource(event.kind,p.shared,project)}><Markdown sections text={String(p.text ?? '')} emoji={!p.request} mentions={event.kind === 'user'} linkPolicy={p.shared && SHARED_LINKS} taskId={task.id} onLocalLink={open} onNotice={onError} /></div>
       : event.kind === 'approval'
         ? <><strong>{p.toolName}</strong><pre>{JSON.stringify(p.input, null, 2)}</pre></>
         : <div className="body">{String(p.text ?? p.detail?.message ?? '')}</div>}

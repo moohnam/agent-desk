@@ -43,9 +43,10 @@ export function SharedRefusal({ sender, disabled, onRenew }: {
 }
 
 /** What is easy to miss about how this request will run. */
+export const planNotes = (plan: SharedPlan): string[] => [
+  ...(plan.engine === 'pi' ? ['Pi의 모델과 추론 강도는 설정의 값을 쓰며 멤버에게 보이지 않습니다.'] : []),
+  ...(plan.changed ? ['모델이 바뀌어, 이전 모델이 읽은 파일 내용은 이어지지 않습니다.'] : []),
+];
 export function SharedPlanNotes({ plan }: { plan: SharedPlan }) {
-  return <>
-    {plan.engine === 'pi' && <div className="reply-note">Pi의 모델과 추론 강도는 설정의 값을 쓰며 멤버에게 보이지 않습니다.</div>}
-    {plan.changed && <div className="reply-note">모델이 바뀌어, 이전 모델이 읽은 파일 내용은 이어지지 않습니다.</div>}
-  </>;
+  return <>{planNotes(plan).map(note => <div className="reply-note" key={note}>{note}</div>)}</>;
 }

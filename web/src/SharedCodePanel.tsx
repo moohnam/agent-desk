@@ -4,19 +4,18 @@ import hljs from 'highlight.js/lib/common';
 import type { DirectoryPage } from '../../shared/collaboration.ts';
 import { CodeFileDivider } from './CodeFileDivider.tsx';
 import { language } from './codeLanguage.ts';
-import { linkRequest } from './collaborationLinks.ts';
+import { linkProblem as problem, linkRequest } from './collaborationLinks.ts';
 import { setDiffWrap, useDiffWrap } from './diffWrap.ts';
 import { splitId } from './federation.ts';
 import { imeKey, latinKey, paneToggle } from './keys.ts';
 import { PaneSizeButton } from './PaneSizeButton.tsx';
 import type { SharedCodeRequest } from './sharedCode.ts';
-import { dropSharedLine, getSharedDraft, getSharedLine, setSharedLine, useSharedDraft } from './sharedDraft.ts';
+import { changeSharedDraft, dropSharedLine, getSharedDraft, getSharedLine, setSharedLine, useSharedDraft, type SharedDraft } from './sharedDraft.ts';
 import type { TaskView } from './types.ts';
 
 interface Source { path: string; text: string; revision: string }
 const PAGE = 200;
 const parent = (path: string) => path.split('/').slice(0, -1).join('/');
-const problem = (error: unknown) => error instanceof TypeError || (error as Error)?.name === 'TimeoutError' ? '서버와 연결하지 못했습니다.' : error instanceof Error ? error.message : String(error);
 /** The server no longer lets this member read it. */
 const refused = (error: unknown) => [401, 403, 404].includes((error as { status?: number })?.status ?? 0);
 
@@ -118,6 +117,24 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
     if (!file || missing) return;
     setNotice(''); setSharedLine(task.id, { path: file.path, line: index + 1, revision: file.revision });
   };
+  /** The click under way only closes the menu of a selection. */
+  const closing = useRef(false);
+  /** What the first click of a double click changed. */
+  const before = useRef<Pick<SharedDraft, 'line' | 'dropped'> & { picked: SharedDraft['line'] }>(undefined);
+  const clicked = (index: number, detail: number) => {
+    // From the keyboard no press came before.
+    if (detail && closing.current) { before.current = undefined; return; }
+    if (window.getSelection()?.isCollapsed === false) {
+      const was = before.current;
+      // It chose a word, not the line.
+      if (detail === 2 && was && was.picked === getSharedLine(task.id)) changeSharedDraft(task.id, { line: was.line, dropped: was.dropped });
+      before.current = undefined;
+      return;
+    }
+    const { line, dropped } = getSharedDraft(task.id);
+    pick(index);
+    before.current = { line, dropped, picked: getSharedLine(task.id) };
+  };
   const [cursor, setCursor] = useState(0);
   const stop = cursor < Math.min(limit, rows.length) ? cursor : 0;
   const move = (index: number) => {
@@ -142,6 +159,8 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
       if (!paneToggle(event) && (event.target !== event.currentTarget || !help)) event.stopPropagation();
       return;
     }
+    // The menu of a selection closes first, and the line stays.
+    if (document.querySelector('.selection-actions')) return;
     // A picked line is let go before the panel closes, as in the code view of other threads.
     if (!event.defaultPrevented && !event.repeat && picked >= 0) {
       event.preventDefault(); event.stopPropagation(); setSharedLine(task.id, undefined);
@@ -178,12 +197,14 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
         {reading && !file && <p role="status">파일을 불러오는 중…</p>}
         {missing && <p role="status">파일이 없습니다. 지워졌거나 이름이 바뀌었을 수 있습니다.</p>}
         {!missing && linked >= 0 && request.revision && file?.revision !== request.revision && <p role="status">글에서 가리킨 뒤 파일이 바뀌었습니다. 줄 위치가 다를 수 있습니다.</p>}
-        <div className="code-diff-area"><div className={wrap ? 'code-diff wrap' : 'code-diff'} ref={scroll} tabIndex={0} aria-label="파일 원문">
+        <div className="code-diff-area"><div className={wrap ? 'code-diff wrap' : 'code-diff'} ref={scroll} tabIndex={0} aria-label="파일 원문"
+          onPointerDownCapture={() => { closing.current = !!document.querySelector('.selection-actions'); }}
+          data-selection-task={rows.length ? task.id : undefined} data-selection-source={`공유 파일 ${JSON.stringify(path)}`}>
           {!path && <p>목록에서 읽을 파일을 선택해 주세요.</p>}
           {rows.slice(0, limit).map((text, index) => {
             const html = highlight(index);
             return <div key={index} data-diff-row={index} className={`code-line context${index === linked ? ' linked-line' : ''}${index === picked ? ' quoted' : ''}`}
-              onClick={() => { if (window.getSelection()?.isCollapsed !== false) pick(index); }}>
+              onClick={event => clicked(index, event.detail)}>
               <span className="code-number">{index + 1}</span>
               <button type="button" className="code-sign" aria-label={`원문 ${index + 1}번째 줄 선택`} aria-pressed={index === picked} tabIndex={index === stop ? 0 : -1} onFocus={() => setCursor(index)}
                 onKeyDown={event => { if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.altKey && !event.metaKey && !event.ctrlKey) { event.preventDefault(); move(index + (event.key === 'ArrowDown' ? 1 : -1)); } }} />
@@ -193,7 +214,7 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
         </div></div>
         {rows.length > 0 && <p className="code-hint"><Quote size={13} />{picked >= 0
           ? <>{picked + 1}행을 답장에 붙였습니다. <button type="button" className="link" onClick={onReply}>답장 쓰기</button></>
-          : '줄을 누르면 답장에 그 줄을 붙여 물을 수 있습니다'}</p>}
+          : '줄을 누르면 답장에 그 줄을 붙이고, 글자를 끌어 고르면 인용하거나 바로 전송할 수 있습니다'}</p>}
       </section>
     </div>
   </aside>;

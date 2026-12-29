@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CodeActions, quoteLines } from './CodeActions.tsx';
+import { SharedCodeActions } from './SharedCodeActions.tsx';
+import type { TaskView } from './types.ts';
 import { messageLink } from './messageLinks.ts';
 import type { CodeSendResult } from './codeSend.ts';
 import { writeClipboardText as copyText } from './clipboard.ts';
@@ -10,7 +12,21 @@ import { SelectionPopup } from './SelectionPopup.tsx';
 
 type Pick={taskId:string;text:string;source:string;quote:string;x:number;y:number;key:number;copyText?:string};
 const element=(node:Node|null)=>node instanceof Element?node:node?.parentElement;
-export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(task:string)=>boolean;title:(task:string)=>string;onQuote:(task:string,text:string)=>void;onSend:(task:string,text:string)=>Promise<CodeSendResult|undefined>}) {
+/** What the selection covers of a file shown by lines: the code alone, and where it is. */
+function codeLines(range:Range,file:Element) {
+  const rows=[...file.querySelectorAll<HTMLElement>('[data-diff-row]')].flatMap(row=>{
+    const code=row.querySelector('code');if(!code||!range.intersectsNode(code))return [];
+    const part=document.createRange();part.selectNodeContents(code);
+    if(range.compareBoundaryPoints(Range.START_TO_START,part)>0)part.setStart(range.startContainer,range.startOffset);
+    if(range.compareBoundaryPoints(Range.END_TO_END,part)<0)part.setEnd(range.endContainer,range.endOffset);
+    // The rest of a CRLF is no line of its own.
+    return [{line:Number(row.dataset.diffRow)+1,text:part.toString().replace(/[\r\n]+$/,'')}];
+  });
+  const picked=quoteLines(rows,row=>row.text);if(!picked.length)return;
+  const from=picked[0].line,to=picked[picked.length-1].line;
+  return {text:picked.map(row=>row.text.trim()?row.text:'').join('\n'),place:` · ${from===to?from:from+'-'+to}행`};
+}
+export function SelectionActions({canSelect,title,shared,onQuote,onWrite,onNotice,onSend}:{/** The task, when it is a shared thread. */ shared:(task:string)=>TaskView|undefined;/** What a shared thread sends only from its reply box. */ onWrite:(task:string,draft:{text:string;caret:number})=>void;onNotice:(message:string)=>void;canSelect:(task:string)=>boolean;title:(task:string)=>string;onQuote:(task:string,text:string)=>void;onSend:(task:string,text:string)=>Promise<CodeSendResult|undefined>}) {
   const [pick,setPick]=useState<Pick>();const [visible,setVisible]=useState(false);const generation=useRef(0);
   const pointerPosition=useRef<{x:number;y:number}|undefined>(undefined);
   const latest=useRef({canSelect,title});latest.current={canSelect,title};
@@ -31,13 +47,14 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
       const selection=getSelection();if(!selection||selection.isCollapsed)return;
       const first=element(selection.anchorNode),last=element(selection.focusNode),container=first?.closest<HTMLElement>('[data-selection-task]');
       if(!first||!container||last?.closest('[data-selection-task]')!==container||first?.closest('input,textarea,[contenteditable=true]'))return;
-      const body=first.closest('.body,.textLayer');if(!body||!body.contains(selection.focusNode))return;
-      const rect=selection.getRangeAt(0).getBoundingClientRect();
+      const body=first.closest('.body,.textLayer,.code-diff');if(!body||!body.contains(selection.focusNode))return;
+      const range=selection.getRangeAt(0),rect=range.getBoundingClientRect();
+      const code=body.matches('.code-diff')?codeLines(range,body):undefined;if(body.matches('.code-diff')&&!code)return;
       const page=first.closest<HTMLElement>('[data-pdf-page]')?.dataset.pdfPage;
-      void capture(selection.toString(),container.dataset.selectionTask!,container.dataset.selectionSource+(page?' · '+page+'쪽':''),point?.x??rect.left,point?.y??rect.bottom,container.dataset.selectionEvent?Number(container.dataset.selectionEvent):undefined,!!point,markdownSelectionText(selection));
+      void capture(code?.text??selection.toString(),container.dataset.selectionTask!,container.dataset.selectionSource+(page?' · '+page+'쪽':'')+(code?.place??''),point?.x??rect.left,point?.y??rect.bottom,container.dataset.selectionEvent?Number(container.dataset.selectionEvent):undefined,!!point,code?undefined:markdownSelectionText(selection));
     };
     const trackPointer=(e:PointerEvent)=>{pointerPosition.current={x:e.clientX,y:e.clientY};};
-    const pointer=(e:PointerEvent)=>{trackPointer(e);if(e.button===0&&e.target instanceof Element&&e.target.closest('[data-selection-task]')&&e.target.closest('.body,.textLayer')&&!e.target.closest('button,input,textarea,select,[contenteditable=true]'))select(pointerPosition.current);};
+    const pointer=(e:PointerEvent)=>{trackPointer(e);if(e.button===0&&e.target instanceof Element&&e.target.closest('[data-selection-task]')&&e.target.closest('.body,.textLayer,.code-diff')&&!e.target.closest('button,input,textarea,select,[contenteditable=true]'))select(pointerPosition.current);};
     const keyboard=(e:KeyboardEvent)=>{if(e.shiftKey&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))select();};
     const frame=(e:MessageEvent)=>{
       const data=e.data;if(!data||!['desk-document-selection','desk-document-selection-clear'].includes(data.type))return;
@@ -65,8 +82,11 @@ export function SelectionActions({canSelect,title,onQuote,onSend}:{canSelect:(ta
     return()=>{document.removeEventListener('pointerdown',close);window.removeEventListener('resize',close);document.removeEventListener('scroll',close,true);document.removeEventListener('keydown',key);};
   },[pick?.key,visible]);
   if(!pick||!canSelect(pick.taskId))return null;
+  const task=shared(pick.taskId);
+  const actions={quote:visible?pick.quote:undefined,source:pick.source,anchor:pick.key,count:pick.text.split('\n').length,range:title(pick.taskId),compact:true,onNotice,
+    onQuote:(text:string)=>{onQuote(pick.taskId,text);setVisible(false);},onCopy:(control:HTMLElement)=>copyText(pick.copyText??pick.text,control),onClear:()=>setVisible(false)};
   return createPortal(<SelectionPopup point={visible?pick:undefined}>
-    <CodeActions key={pick.taskId} taskId={pick.taskId} quote={visible?pick.quote:undefined} source={pick.source} anchor={pick.key} count={pick.text.split('\n').length} range={title(pick.taskId)} compact
-      onQuote={text=>{onQuote(pick.taskId,text);setVisible(false);}} onSend={text=>onSend(pick.taskId,text)} onCopy={control=>copyText(pick.copyText??pick.text,control)} onClear={()=>setVisible(false)}/>
+    {task?<SharedCodeActions key={pick.taskId} {...actions} task={task} onWrite={draft=>{onWrite(pick.taskId,draft);setVisible(false);}}/>
+      :<CodeActions key={pick.taskId} {...actions} taskId={pick.taskId} onSend={text=>onSend(pick.taskId,text)}/>}
   </SelectionPopup>,document.body);
 }

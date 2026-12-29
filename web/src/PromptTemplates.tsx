@@ -6,7 +6,7 @@ import { promptTemplates } from './promptTemplates.ts';
 import { workspaceOperationId } from './api.ts';
 import { SharedPending } from './workspace.ts';
 import type { PromptTemplates as Templates } from '../../shared/prompt-templates.ts';
-export function PromptTemplates({onClose,onSaved,source='',createNew=false}:{source?:string;onClose:()=>void;onSaved?:(data:Templates,selected:string)=>void;createNew?:boolean}) {
+export function PromptTemplates({onClose,onSaved,source='',createNew=false}:{source?:string;onClose:()=>void;onSaved?:(data:Templates)=>void;createNew?:boolean}) {
   const { confirm, confirmation } = useConfirm();
   const [saved,setSaved]=useState<Templates>();
   const [items,setItems]=useState<Templates['items']>([]);
@@ -37,7 +37,7 @@ export function PromptTemplates({onClose,onSaved,source='',createNew=false}:{sou
     const operation = pendingSave ?? workspaceOperationId();
     try {
       const data = await promptTemplates({revision:saved.revision,items},undefined,source,operation);
-      setSaved(data);setItems(data.items);setPendingSave(undefined);setNotice('템플릿을 저장했습니다.');onSaved?.(data,selected);
+      setSaved(data);setItems(data.items);setPendingSave(undefined);setNotice('템플릿을 저장했습니다.');onSaved?.(data);
     } catch (e) {
       if (e instanceof SharedPending) {
         setPendingSave(operation);

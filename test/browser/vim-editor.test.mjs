@@ -1379,7 +1379,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.waitForSelector('[aria-label="비교 대상 선택"]',{hidden:true});
       assert.ok(await page.$('.code-panel'),'first Escape closes the comparison picker only');
       await closed();
-      await open();await page.click('.code-line.add');await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
+      await open();await page.click('.code-line.add');await page.click('[aria-label="템플릿으로 전송"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[role="dialog"]');
       await page.waitForFunction(()=>document.querySelector('button[aria-label="관리할 템플릿"]')?.disabled===false);
       await page.keyboard.press('Escape');
@@ -1439,14 +1439,12 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await page.keyboard.down('Shift');for(let i=0;i<3;i++)await page.keyboard.press('ArrowDown');await page.keyboard.up('Shift');
       assert.equal(await page.$$eval('.code-line.quoted',n=>n.length),4,'keyboard picks a range');
       assert.match(await page.$eval('.code-actions .code-range',e=>e.textContent),/ 3–4$/,'the range uses one side of the numbers');
-      await page.waitForSelector('[aria-label="코드 프롬프트 템플릿"]:not(:disabled)');
-      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.$$eval('.template-options button',buttons=>buttons.find(b=>b.textContent.includes('리뷰')).click());
+      await page.waitForSelector('[aria-label="템플릿으로 전송"]:not(:disabled)');
       await page.click('.code-actions [aria-label="선택 해제"]');
       assert.equal(await page.$('.code-actions'),null);
       await page.keyboard.press('n');
       await page.waitForFunction(()=>document.querySelector('.code-hunks small').textContent==='헝크 2 / 2');
       await page.click('.code-line.add');
-      assert.ok((await page.$eval('[aria-label="코드 프롬프트 템플릿"]',e=>e.textContent)).includes('리뷰'),'the template survives a new pick');
       assert.equal(templateReads,1,'templates are read once, not on every pick');
       await page.click('.code-hunks small');await page.keyboard.press('Escape');
       assert.equal(await page.$('.code-line.quoted'),null,'Escape after a click on plain panel text lets the pick go');
@@ -1749,7 +1747,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
 
     for (const width of [1440,390]) await t.test(`code templates manage, preview, send and preserve drafts (${width})`, () => withPage(async page => {
       await page.setViewport({width,height:900});
-      let templates={revision:'initial',items:[]},sendStatus=width===390?202:409,pendingTemplate=width===390;
+      let templates={revision:'initial',items:[]},sendStatus=width===390?202:409,pendingTemplate=width===390,queued;
       const sends=[],templateOperations=[];
       await page.setRequestInterception(true);
       page.on('request',request=>{
@@ -1771,7 +1769,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
         if(path.endsWith('/messages')&&request.method()==='POST'){
           sends.push({...JSON.parse(request.postData()),operation:request.headers()['x-desk-operation-id']});
           if(sendStatus===202)return respond({shared_pending:true},202);
-          return sendStatus===200?respond({task_id:'t0'}):respond({error:'send failed'},sendStatus);
+          return sendStatus===200?respond({task_id:'t0',...(queued&&{queued_id:queued})}):respond({error:'send failed'},sendStatus);
         }
         void request.continue();
       });
@@ -1780,7 +1778,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       await openWorkingDiff(page);
       await page.waitForSelector('.code-line.add');
       await page.click('.code-line.delete',{offset:{x:5,y:8}});await page.keyboard.down('Shift');await page.click('.code-line.add',{offset:{x:5,y:8}});await page.keyboard.up('Shift');
-      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
+      await page.click('[aria-label="템플릿으로 전송"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForFunction(()=>!Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>b.textContent==='템플릿 추가')?.disabled);
       await clickText('[role="dialog"] button','템플릿 추가');
       await page.$eval('[aria-label="템플릿 이름"]',node=>{node.select();});await page.type('[aria-label="템플릿 이름"]','코드 검토');
@@ -1797,42 +1795,52 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'최신 목록 다시 불러오기');
       await page.keyboard.press('Escape');
       await page.waitForSelector('[role="dialog"]',{hidden:true});
-      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.$$eval('.template-options button',buttons=>buttons.find(b=>b.textContent.includes('코드 검토')).click());
+      const openTemplates=async()=>{await page.waitForSelector('[aria-label="템플릿으로 전송"]:not(:disabled)');await page.click('[aria-label="템플릿으로 전송"]');await page.waitForSelector('.template-options');};
+      const sendTemplate=async()=>{await openTemplates();await page.$$eval('.template-options button',buttons=>buttons.find(b=>b.textContent.includes('코드 검토')).click());};
+      const said=(role,text)=>page.waitForFunction((role,text)=>document.querySelector(`.code-actions [role="${role}"]`)?.textContent.includes(text),{},role,text);
       await page.click('.code-actions summary');
       const preview=await page.$eval('[aria-label="코드 전송 내용"]',node=>node.textContent);
-      assert.ok(preview.startsWith('이 코드의 문제와 수정안을 설명해주세요.\n\n'));
       assert.ok(preview.includes('-old();\n+newCode();'));assert.ok(preview.includes('이전 1 / 이후 1'));
-      await clickText('.code-actions button','바로 전송');
+      await openTemplates();
+      if(process.env.TEMPLATE_SCREENSHOTS)await page.screenshot({path:`${process.env.TEMPLATE_SCREENSHOTS}/code-open-${width}.png`});
+      await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowUp');await page.keyboard.press('Escape');await page.waitForSelector('.template-options',{hidden:true});
+      assert.equal(sends.length,0,'saving a template, opening the list and moving in it send nothing');
+      await sendTemplate();
       if(width===390){
-        await page.waitForFunction(()=>document.querySelector('.code-actions [role="status"]')?.textContent.includes('전달 대기열'));
+        await said('status','전달 대기열');
         sendStatus=409;
         await clickText('.code-actions button','전송 결과 확인');
       }
-      await page.waitForFunction(()=>document.querySelector('.code-actions [role="alert"]')?.textContent.includes('send failed'));
+      await said('alert','send failed');
       if(width===390)assert.equal(sends[0].operation,sends[1].operation,'check the receipt using the accepted operation ID');
       const rejected=sends.at(-1);
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안');
-      assert.equal(sends[0].text,preview);
+      assert.equal(sends[0].text,'이 코드의 문제와 수정안을 설명해주세요.\n\n'+preview);
       assert.equal(sends[0].code_review,true);
       sendStatus=500;
-      await clickText('.code-actions button','바로 전송');
-      await page.waitForFunction(()=>document.querySelector('.code-actions [role="alert"]')?.textContent.includes('send failed'));
+      await sendTemplate();await said('alert','send failed');
       const uncertain=sends.at(-1);
       assert.notEqual(rejected.operation,uncertain.operation,'a final rejection gets a new operation ID');
       sendStatus=200;
-      await page.focus('.code-actions .send-code');await page.keyboard.press('Enter');
-      await page.waitForFunction(()=>document.querySelector('.code-actions [role="status"]')?.textContent.includes('전송했습니다'));
-      // The send button disables itself once sent; focus stays in the panel so Escape lets the pick go first.
+      await openTemplates();await page.keyboard.press('Enter');await said('status','전송했습니다');
+      if(process.env.TEMPLATE_SCREENSHOTS)await page.screenshot({path:`${process.env.TEMPLATE_SCREENSHOTS}/code-sent-${width}.png`});
+      // Focus stays in the panel so Escape lets the pick go first.
       await page.waitForFunction(()=>document.activeElement?.closest('.code-actions'));
-      await clickText('.code-actions button','바로 전송');
+      await sendTemplate();await said('status','이미 보낸 내용입니다');
       assert.equal(sends.length,width===390?4:3,'same selection cannot be submitted twice after success');
       assert.equal(uncertain.operation,sends.at(-1).operation,'an uncertain result keeps its operation ID');
+      await clickText('.code-actions button','같은 내용으로 새 요청');queued='q1';
+      await sendTemplate();await said('status','메시지 대기열에 넣었습니다');
+      assert.equal(sends.at(-1).text,uncertain.text);assert.notEqual(sends.at(-1).operation,uncertain.operation);
+      // Without a template it is another message, which is sent as before.
+      queued=undefined;await page.focus('.code-actions .send-code');await page.keyboard.press('Enter');await said('status','전송했습니다');
+      assert.equal(sends.at(-1).text,preview);
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안');
       await page.click('.quote-code');
       assert.equal(await page.$eval('.reply-box textarea',node=>node.value),'기존 초안\n\n'+preview+'\n');
       if(width===390)await openWorkingDiff(page);
       await page.waitForSelector('.code-line.add');await page.click('.code-line.add',{offset:{x:5,y:8}});
-      await page.click('[aria-label="코드 프롬프트 템플릿"]');await page.click('[aria-label="템플릿 관리"]');
+      await page.click('[aria-label="템플릿으로 전송"]');await page.click('[aria-label="템플릿 관리"]');
       await page.waitForSelector('[aria-label="템플릿 내용"]');
       assert.equal(await page.$eval('[aria-label="템플릿 내용"]',node=>node.value),'이 코드의 문제와 수정안을 설명해주세요.');
       await clickText('[role="dialog"] button','템플릿 삭제');

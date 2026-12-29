@@ -2,7 +2,7 @@ import { requestText } from '../../shared/collaboration.ts';
 import type { CollaborationEngine, SharedEngines, SharedMessageInput, SharedProjectInfo, SharedTaskInfo } from '../../shared/collaboration.ts';
 import { catalogModelName, EFFORT_TAGS, ENGINE_LABEL, ENGINE_MODELS, MODEL_TAGS, modelLabel, modelProblem, modelReference, TAG_HELP, type Effort, type ModelName } from '../../shared/compose.ts';
 import { catalogEffort, catalogModel, catalogModelTags, catalogProblem, type CatalogModel, type EngineModelCatalog, type ModelCatalogs } from '../../shared/model-catalog.ts';
-import { readSharedRequest } from '../../shared/shared-request.ts';
+import { readSharedRequest, type SharedRequest } from '../../shared/shared-request.ts';
 
 /** The engines a shared request can name; Antigravity cannot turn off personal MCP servers. */
 export const SHARED_ENGINES: CollaborationEngine[] = ['claude', 'codex', 'pi'];
@@ -31,6 +31,8 @@ export interface SharedPlan {
   /** Its ID, whatever name it was chosen by. */
   model?: string;
   effort?: string;
+  /** What its tags name. */
+  named: Pick<SharedRequest, 'engine' | 'model' | 'effort'>;
   /** What is asked, without its tags. */
   asks: string;
   /** What it runs with, in words. */
@@ -60,7 +62,7 @@ function newestClaude(models: CatalogModel[], family: string): CatalogModel | un
 
 /** Reads a request by the hub's own rules, for what the page shows and sends. */
 export function sharedPlan(text: string, choice: SharedChoice, project: Pick<SharedProjectInfo, 'role'>, known: {
-  engines?: SharedEngines; modelTags?: Readonly<Record<string, ModelName>>; lists?: readonly ModelCatalogs[]; skills?: Iterable<string>;
+  engines?: SharedEngines; modelTags?: Readonly<Record<string, ModelName>>; lists?: readonly ModelCatalogs[]; skills?: Iterable<string>; /** Why the engines are not known yet. */ failed?: string;
 }): SharedPlan {
   const find = (engine: CollaborationEngine) => known.engines?.engines.find(o => o.engine === engine);
   const chosen = choice.engine ?? SHARED_ENGINES.find(e => find(e)?.available) ?? SHARED_ENGINES[0];
@@ -90,7 +92,7 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   const row = catalog.models.find(m => model === undefined ? m.isDefault : m.id === model);
   const modelName = row?.label ?? (model === undefined ? '기본 모델' : modelLabel(model as ModelName));
   const shownEffort = effort ?? (model === undefined ? row?.defaultEffort : undefined);
-  const problem = !known.engines ? '이 컴퓨터에서 쓸 수 있는 엔진을 확인하고 있습니다'
+  const problem = !known.engines ? known.failed ? `엔진 목록을 불러오지 못해 다시 시도하고 있습니다: ${known.failed}` : '이 컴퓨터에서 쓸 수 있는 엔진을 확인하고 있습니다'
     : read.problem ?? modelProblem(engine, read) ?? unfit ?? (option && !option.available ? option.reason : undefined)
     ?? (unlisted && known.engines.engineChoice ? catalog.models.length ? `${ENGINE_LABEL[engine]} 모델 목록에 ${modelName} 모델이 없습니다. 다른 모델을 고르세요`
       : `${ENGINE_LABEL[engine]} 모델 목록을 확인하고 있습니다. 잠시 뒤 다시 시도하세요` : undefined)
@@ -99,7 +101,7 @@ export function sharedPlan(text: string, choice: SharedChoice, project: Pick<Sha
   const told = read.model && id || read.effort && effort !== wanted;
   // The hub trims a text that starts with spaces, but not code after a tag.
   const untagged = /^\s/.test(read.text) ? `#${engine}\n\n${read.text}` : read.text;
-  return { write: read.write, asks: requestText(read.text), engine, model, effort,
+  return { write: read.write, named: { engine: read.engine, model: read.model, effort: read.effort }, asks: requestText(read.text), engine, model, effort,
     runs: [ENGINE_LABEL[engine], modelName, shownEffort].filter(Boolean).join(' · '),
     ...((read.engine || read.model || read.effort) && { keep: { engine, model: named, effort: wanted } }),
     // Earlier versions kept the short name of what ran.

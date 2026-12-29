@@ -19,3 +19,4 @@
 
 :root[data-theme="light"] :is(.ac .opt.on,.finder-list>li.on){background:var(--accent);color:var(--accent-text)}
 :root[data-theme="light"] .finder-list>li.on :is(.t b,.s){color:inherit}
+.select-options small.option-note{display:block;color:var(--text)}

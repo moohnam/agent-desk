@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SharedEngines } from '../../shared/collaboration.ts';
 import { catalogModelTags, type RunnerModelCatalog } from '../../shared/model-catalog.ts';
-import { linkRequest } from './collaborationLinks.ts';
+import { linkProblem, linkRequest } from './collaborationLinks.ts';
 import { useModelCatalogs } from './modelCatalogs.ts';
 import { refreshSkills, useSkills } from './skills.ts';
 
@@ -15,6 +15,8 @@ export const sharedModelTags = (runners: RunnerModelCatalog[], skills: string[])
 /** What this computer can run a shared request with, and the tags the hub will read in one. */
 export function useSharedEngines(source: string | undefined) {
   const [, changed] = useState(0), [round, setRound] = useState(0);
+  /** Why the last try failed; it is tried again by itself. */
+  const [failed, setFailed] = useState<{ source: string; why: string }>();
   const catalogs = useModelCatalogs(), skills = useSkills();
   useEffect(() => {
     if (!source) return;
@@ -22,9 +24,10 @@ export function useSharedEngines(source: string | undefined) {
     const read = () => void linkRequest<SharedEngines>(source, { action: 'engines' }).then(value => {
       if (!Array.isArray(value?.engines)) throw Error('엔진 목록을 확인하지 못했습니다');
       kept.set(source, value);
+      if (alive) setFailed(undefined);
       // A model list that is still being read comes soon.
       return value.engines.some(e => e.available && value.engineChoice && !e.models.length) ? RETRY : EVERY;
-    }).catch(() => RETRY).then(wait => { if (alive) { changed(n => n + 1); timer = setTimeout(read, wait); } });
+    }).catch(error => { if (alive) setFailed({ source, why: linkProblem(error) }); return RETRY; }).then(wait => { if (alive) { changed(n => n + 1); timer = setTimeout(read, wait); } });
     read();
     return () => { alive = false; clearTimeout(timer); };
   }, [source, round]);
@@ -33,5 +36,6 @@ export function useSharedEngines(source: string | undefined) {
   const lists = useMemo(() => ownLists(catalogs.runners), [catalogs.runners]);
   const { refresh: refreshCatalogs } = catalogs;
   const refresh = useCallback(() => { setRound(n => n + 1); refreshCatalogs(); void refreshSkills(); }, [refreshCatalogs]);
-  return { engines: source ? kept.get(source) : undefined, modelTags, lists, skills: names, refresh };
+  return { engines: source ? kept.get(source) : undefined, modelTags, lists, skills: names, refresh,
+    failed: failed && failed.source === source ? failed.why : undefined };
 }
