@@ -66,7 +66,7 @@ async function fixture(message){
     if(url.pathname==="/api/updates")body={...body,targets:[]};
     if(url.pathname==='/api/removals')body=[];
     if(url.pathname==='/api/prompt-templates'){if(req.method==='PUT')state.templates={...input,revision:'saved'};body=state.templates;}
-    if(url.pathname.endsWith('/messages')){state.sends.push({path:url.pathname,...input});body={task_id:url.pathname.split('/')[3]};}
+    if(url.pathname.endsWith('/messages')){state.sends.push({path:url.pathname,operation:req.headers['x-desk-operation-id'],...input});body={task_id:url.pathname.split('/')[3]};const reply=await state.reply?.();if(reply){res.writeHead(reply.status??200,{'content-type':'application/json'});res.end(JSON.stringify({...body,...reply.body}));return;}}
     if(url.pathname==='/api/message-sources')body=[{sourceId:'',workspaceId:'fixture'}];
     res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(body));return;
    }
@@ -566,7 +566,7 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   await page.type('[aria-label="템플릿 이름"]','선택 내용 검토');await page.type('[aria-label="템플릿 내용"]','선택한 내용을 검토해주세요.');
   await page.$$eval('[role="dialog"] button',bs=>bs.find(b=>b.textContent==='템플릿 저장').click());
   await page.waitForSelector('[role="dialog"]',{hidden:true});
-  assert.match(await page.$eval('.selection-actions .template-trigger',e=>e.textContent),/선택 내용 검토/);
+  assert.equal(await page.$eval('.selection-actions .template-trigger',e=>e.textContent),'템플릿으로 전송');assert.equal(f.state.sends.length,0,'saving a template sends nothing');
   if(process.env.SELECTION_SCREENSHOTS){await page.click('.selection-actions .template-trigger');await page.screenshot({path:'tmp/selection-review/menu-desktop.png'});await page.keyboard.press('Escape');}
   const sourceToggle='.selection-actions .quote-source input';
   assert.equal(await page.$eval(sourceToggle,e=>e.closest('details:not([open])')===null),true);
@@ -578,7 +578,7 @@ test('selection actions share templates across message, Markdown, PDF and isolat
   assert.ok(await aligned());
   await page.click('.selection-actions summary');
   assert.ok(await aligned());
-  const first=await page.$eval('.selection-actions pre',e=>e.textContent);assert.match(first,/선택한 내용을 검토/);assert.match(first,/출처:/);
+  const first=await page.$eval('.selection-actions pre',e=>e.textContent);assert.match(first,/출처:/);
   await page.click('.selection-actions .quote-source input');assert.doesNotMatch(await page.$eval('.selection-actions pre',e=>e.textContent),/출처:/);
   assert.equal(await page.$eval('.selection-actions details',e=>e.open),true);
   assert.ok(await aligned());
@@ -672,14 +672,64 @@ test('template dropdown scrolling preserves selection and permits choosing the l
  const after=await page.evaluate(()=>({selection:!!document.querySelector('.selection-actions'),templates:!!document.querySelector('.template-options')}));
  assert.ok(before.scrollHeight>before.height);
  assert.deepEqual(after,{selection:true,templates:true});
- await page.$eval('.template-options button:nth-child(31)',e=>e.scrollIntoView({block:'nearest'}));
- await page.click('.template-options button:nth-child(31)');
- assert.match(await page.$eval('.selection-actions .template-trigger',e=>e.textContent),/템플릿 29/);
- await page.click('.selection-actions .send-code');
+ await page.$eval('.template-options button:nth-child(30)',e=>e.scrollIntoView({block:'nearest'}));
+ await page.click('.template-options button:nth-child(30)');
  await page.waitForFunction(()=>document.querySelector('.selection-actions [role="status"]')?.textContent.includes('전송했습니다'));
  assert.match(f.state.sends[0].text,/검토 29/);
  await page.evaluate(()=>document.dispatchEvent(new Event('scroll')));
  await page.waitForSelector('.selection-actions',{hidden:true});
+ }finally{await browser?.close();await f.close();}
+});
+
+test('picking a template sends the selection at once, and only a pick does',{timeout:60000},async()=>{
+ const f=await fixture();let browser;
+ f.state.templates.items=[{id:'a',name:'검토',text:'검토해 주세요'},{id:'b',name:'요약',text:'요약해 주세요'}];
+ f.state.texts['one.md']='첫째 문서';f.state.texts['two.md']='둘째 문서';
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('.post.assistant .body');
+  const {sends}=f.state,trigger='.selection-actions .template-trigger',option=n=>`.template-options button:nth-child(${n})`;
+  const select=selector=>page.$eval(selector,el=>{getSelection().selectAllChildren(el);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
+  const shot=async name=>{if(process.env.TEMPLATE_SCREENSHOTS)await page.screenshot({path:`${process.env.TEMPLATE_SCREENSHOTS}/${name}.png`});};
+  const said=(role,text)=>page.waitForFunction((role,text)=>document.querySelector(`.selection-actions [role="${role}"]`)?.textContent.includes(text),{},role,text);
+  const list=async()=>{await page.waitForSelector(trigger+':not(:disabled)');await page.click(trigger);await page.waitForSelector(option(1));};
+  const click=text=>page.$$eval('.selection-actions button',(nodes,text)=>nodes.find(e=>e.textContent===text).click(),text);
+  await select('.post.assistant .body');await page.waitForSelector(trigger+':not(:disabled)');
+  // Nothing here is a pick.
+  await list();await shot('text-open');await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowUp');await page.keyboard.press('Escape');await page.waitForSelector(option(1),{hidden:true});
+  await page.focus(trigger);await page.$eval(trigger,e=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'검',bubbles:true,cancelable:true})));await list();await page.click('.template-manage');await page.waitForSelector('[aria-label="템플릿 내용"]');
+  await page.type('[aria-label="템플릿 내용"]','자세히 ');await page.$$eval('[role="dialog"] button',bs=>bs.find(b=>b.textContent==='템플릿 저장').click());
+  await page.waitForFunction(()=>document.querySelector('[role="dialog"]').textContent.includes('템플릿을 저장했습니다.'));await page.click('[role="dialog"] button[aria-label="닫기"]');await page.waitForSelector('[role="dialog"]',{hidden:true});
+  await select('.post.assistant .body');await page.waitForSelector(trigger+':not(:disabled)');
+  await page.click('.selection-actions .quote-source input');await page.click('.selection-actions .quote-source input');
+  assert.equal(sends.length,0);
+  const plain=await page.$eval('.selection-actions pre',e=>e.textContent);assert.match(plain,/출처:/);
+  // A double click sends once, though the buttons under the list are back before its second click.
+  await list();const at=await page.$eval(option(1),e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];});
+  await page.mouse.click(...at,{count:2});await said('status','전송했습니다');await shot('text-sent');
+  assert.deepEqual(sends.map(s=>s.text),['자세히 검토해 주세요\n\n'+plain]);
+  await list();await page.click(option(1));await said('status','이미 보낸 내용입니다');assert.equal(sends.length,1);
+  await click('같은 내용으로 새 요청');await said('status','새 요청을 준비했습니다');assert.equal(sends.length,1);
+  f.state.reply=()=>({body:{queued_id:'q1'}});await list();await page.click(option(1));await said('status','메시지 대기열에 넣었습니다');await shot('text-queued');
+  assert.equal(sends.length,2);assert.equal(sends[1].text,sends[0].text);assert.notEqual(sends[1].operation,sends[0].operation);
+  // Refused: the same template can be picked again. Accepted by a remote desk: its result can be asked for.
+  f.state.reply=()=>({status:409,body:{error:'보내지 못했습니다'}});await list();await page.click(option(2));await said('alert','보내지 못했습니다');
+  f.state.reply=()=>({status:202,body:{shared_pending:true}});await list();await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');await said('status','전달 대기열');
+  assert.equal(sends.length,4);assert.equal(sends[3].text,'요약해 주세요\n\n'+plain);
+  f.state.reply=undefined;await click('전송 결과 확인');await said('status','전송했습니다');assert.equal(sends[4].operation,sends[3].operation);assert.equal(sends[4].text,sends[3].text);
+  // Another selection while it is on its way: that text went, and its result is not said of the new one.
+  await page.keyboard.press('Escape');await page.waitForSelector('.selection-actions',{hidden:true});
+  const open=href=>page.evaluate(href=>window.dispatchEvent(new CustomEvent('desk-document-open',{detail:{taskId:'t0',href}})),href);
+  await open('one.md');await page.waitForFunction(()=>document.querySelector('.document-card .body.md')?.textContent.includes('첫째'));await select('.document-card .body.md');
+  let release;f.state.reply=()=>new Promise(r=>{release=()=>r(undefined);});
+  await list();await page.click(option(1));await page.waitForFunction(()=>document.querySelector('.selection-actions .send-code').disabled);
+  await open('two.md');await page.waitForFunction(()=>document.querySelector('.thread-references').textContent.includes('둘째'));
+  await page.$$eval('.document-card .body.md',nodes=>{const el=nodes.find(e=>e.textContent.includes('둘째'));getSelection().selectAllChildren(el);el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0}));});
+  await page.waitForFunction(()=>document.querySelector('.selection-actions pre')?.textContent.includes('둘째'));
+  f.state.reply=undefined;release();await page.waitForSelector('.selection-actions .send-code:not(:disabled)');
+  assert.equal(await page.$('.selection-actions [role="status"]'),null);assert.match(sends.at(-1).text,/첫째/);assert.equal(sends.length,6);
+  assert.deepEqual(errors,[]);
  }finally{await browser?.close();await f.close();}
 });
 
