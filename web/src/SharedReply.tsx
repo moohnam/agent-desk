@@ -152,7 +152,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
         : inherited?.error && inherited.seq === takeover.seq ? <p role="alert">이어받을 요청을 불러오지 못했습니다. {inherited.error}{' '}
           <button type="button" className="link" disabled={!!offline} onClick={() => setInherited(undefined)}>다시 확인</button></p>
         : <p role="status">이어받을 요청을 확인하고 있습니다…</p>}
-      <p>위의 남은 작업과 아래에 쓰는 새 요청을 내 계정과 권한으로 함께 처리합니다. 파일 수정이나 명령까지 맡기려면 전송 버튼 옆에서 쓰기로 바꾸세요.</p>
+      <p>위의 남은 작업과 아래에 쓰는 새 요청을 내 계정과 권한으로 함께 처리합니다.{!plan.write && project.role !== 'Viewer' && ' 파일 수정이나 명령까지 맡기려면 입력란의 눈 아이콘을 눌러 쓰기로 바꾸세요.'}</p>
       <p>인수 요청은 대기열 끝에 들어갑니다. 다른 멤버의 대기 요청이 있으면 그 요청이 먼저 실행될 수 있습니다.</p>
       {maybe && !sender.refused && <p role="alert">앞서 보낸 인수 요청이 이미 접수됐을 수 있습니다. 스레드에서 확인하세요.</p>}
       {lost && <p role="alert">{lost}</p>}
@@ -160,7 +160,7 @@ export function SharedReplyBox({ task, inputRef, onNotice, onSend, onEscape, onB
     {line && <div className="shared-line"><button type="button" className="link" title="코드뷰에서 이 줄 열기" onClick={() => openSharedCode(task.id, line)}>{line.path} · {line.line}행</button>
       <button type="button" className="icon-btn" aria-label="고른 줄 빼기" title="고른 줄 빼기" disabled={sender.busy} onClick={() => { sender.edited(); setSharedLine(task.id, undefined); }}><X size={13} /></button></div>}
     <ReplyComposer inlineReply shared value={text} onChange={edit} onSubmit={() => void submit()} onEscape={onEscape} inputRef={inputRef} onBeforeResize={onBeforeResize}
-      projects={[]} tasks={[]} placeholder="" beforeSend={<SharedRight plan={plan} viewer={project.role === 'Viewer'} text={editorText(text)} bodyOf={text => text}
+      projects={[]} tasks={[]} placeholder="" sharedRight={<SharedRight plan={plan} viewer={project.role === 'Viewer'} text={editorText(text)} bodyOf={text => text}
         read={body => sharedPlan(body, choice, project, known)} inputRef={inputRef} onNotice={onNotice} />}
       submitHint={mine && stopShortcutActive && !editing ? `${sendKey} · 중단 s` : sendKey}
       submitLabel={takeover ? '중단하고 인수' : shared.requests.length && content ? '대기' : '전송'} submitDisabled={!ready || sender.busy} onSendClick={() => void submit()}

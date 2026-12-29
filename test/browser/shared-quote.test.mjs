@@ -4,7 +4,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {other,until} from '../hub/collaboration-fixture.ts';
-import {all,columns,desk,engine,shot} from './shared-desk.mjs';
+import {all,columns,desk,engine,shot,writes} from './shared-desk.mjs';
 
 // The selection menu in a shared thread, with a real hub: it only ever asks to read, and leaves the reply box alone.
 const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
@@ -85,18 +85,18 @@ test('공유 글은 읽기 전용으로만 바로 보내고, 쓰기 템플릿은
   const quote=await f.preview();
   // Writing is asked for in the box only, where it shows.
   await f.template(2);await page.waitForSelector(menu,{hidden:true});
-  await f.shows('.toast','입력란에 넣었습니다');await f.shows(right,'쓰기');
+  await f.shows('.toast','입력란에 넣었습니다');await writes(page,true,right);
   assert.equal(await f.value(),'#write 고쳐 주세요\n\n'+quote+'\n\n쓰던 글');assert.equal(sent.length,3);
   await page.waitForFunction(at=>document.activeElement===document.querySelector(at),{polling:100,timeout:3000},box).catch(async()=>assert.fail('초점: '+await page.evaluate(()=>document.activeElement.outerHTML.slice(0,200))));await shot(page,'quote-write');
   await page.$eval(box,e=>e.select());await page.keyboard.press('Backspace');await page.keyboard.type('다른 글');
   await f.select('답변 본문');await f.press(menu,'입력창에 인용');await f.shows('.toast','인용했습니다');
-  assert.equal(await f.value(),'다른 글\n\n'+quote+'\n');await f.shows(right,'읽기 전용');
+  assert.equal(await f.value(),'다른 글\n\n'+quote+'\n');await writes(page,false,right);
   // Tags at the start of the draft go to the start of the request; two that differ are for the user to settle.
   await page.$eval(box,e=>e.select());await page.keyboard.press('Backspace');await page.keyboard.type('#high 쓰던 글');
   // The box is smaller now, and the posts scroll into the room it left, which closes a menu.
   await page.evaluate(()=>new Promise(r=>setTimeout(r,300)));
   await f.select('답변 본문');await f.template(5);await f.shows(menu+' [role=alert]','서로 다른 추론 강도를 고릅니다');assert.equal(await f.value(),'#high 쓰던 글');
-  await f.template(2);await page.waitForSelector(menu,{hidden:true});await f.shows(right,'쓰기');
+  await f.template(2);await page.waitForSelector(menu,{hidden:true});await writes(page,true,right);
   assert.equal(await f.value(),'#write #high 고쳐 주세요\n\n'+quote+'\n\n쓰던 글');
   assert.equal(sent.length,3);assert.deepEqual(d.errors,[]);
 });

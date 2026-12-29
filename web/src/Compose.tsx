@@ -240,9 +240,11 @@ export function ResizableEditor({ inputRef, rows: defaultRows, resizeFrom = 'top
  * A textarea with @project / #tag completion. Scales to many projects: the list is filtered by
  * what is typed (name or path), ranked by recent activity, and scrolls.
  */
-export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, inlineReply = false, compactMeasure, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange, shared }: {
+export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlur, inputRef, projects, tasks, mentions, placeholder, rows, source='', runnerId, completionTask, completionProject, resizeFrom = 'top', onBeforeResize, emojiEnabled = true, inlineReply = false, compactMeasure, completionSlot, imageDraft, imageDisabled, onImageEdit, onFileUploadingChange, shared, sharedRight }: {
   /** The text goes to a shared server: only its tags complete, and nothing of this computer is attached. */
   shared?: boolean;
+  /** Stands where files are attached otherwise. */
+  sharedRight?: ReactNode;
   value: string; onChange: (v: string) => void; onSubmit: (queuedShortcut?: boolean) => void;
   /** Esc with no list open; by default it is handled by the containing view. */
   onEscape?: () => void;
@@ -499,7 +501,7 @@ export function ComposeField({ value: draft, onChange, onSubmit, onEscape, onBlu
           if (e.key === 'Escape' && mode.leave && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); }
         }} />
       {pasteError && <div className="upload-note warn" role="alert">{pasteError}</div>}
-      {(!app || inlineReply) && !shared && (
+      {shared ? sharedRight : (!app || inlineReply) && (
         <>
           <button type="button" className="attach" title={imageDraft ? "파일 첨부: 이미지는 첨부 목록에, 일반 파일은 경로로 넣습니다" : "파일 첨부: 허브에 올리고 경로를 넣습니다"}
             aria-label="파일 첨부" onClick={() => picker.current?.click()}><Paperclip aria-hidden="true" /></button>
@@ -818,7 +820,8 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
       <div className="cmp-body">
 
         <div className="drawer-editor">
-          <ComposeField shared={!!toShared || !!folder} imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || (!!location && !location.explicitName) || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
+          <ComposeField shared={!!toShared || !!folder} sharedRight={sharedStart.right && <SharedRight {...sharedStart.right} text={editorText(text)} inputRef={inputRef} onNotice={onNotice} />}
+            imageDraft="drawer" onImageEdit={() => { revision.current++; }} imageDisabled={busy || (!!location && !location.explicitName) || !!hint.noteOnly || !!hint.createsNote} value={text} onChange={editText} onSubmit={submit} onEscape={onClose} inputRef={inputRef} rows={10} resizeFrom="bottom"
             projects={projects} tasks={tasks} mentions="route" source={selectedSource} emojiEnabled={!hint.noteOnly && !hint.createsNote} onFileUploadingChange={fileUploads.changed}
             placeholder={noteAttachment ? '@프로젝트 지시 또는 @프로젝트#작업번호 지시'
               : '@프로젝트 할 일\n새 프로젝트는 @이름:/경로 · 원격은 @이름:서버:~/경로 할 일\n워크스페이스는 사용자@서버:~/경로 할 일'} />
@@ -844,7 +847,6 @@ export function ComposeDrawer({ sharedProjects, projects: allProjects, tasks: al
             {sources.map(s=><option key={s.id} value={s.id}>{s.name} · 공유</option>)}
           </Select></div>}
           <span className="spacer" />
-          {sharedStart.right && <SharedRight {...sharedStart.right} text={editorText(text)} inputRef={inputRef} onNotice={onNotice} />}
           <button className="btn primary" disabled={!hint.ok || busy || fileUploads.uploading || images.blocked || (!!images.images.length && (!!selectedSource || !!hint.noteOnly || !!hint.createsNote))} onClick={submit}>{hint.createsNote ? '메모 만들기' : '게시'}</button>
           <SubmitShortcut className="cmp-shortcut" />
         </div>
@@ -888,10 +890,10 @@ export function SubmitShortcut({ className }: { className?: string }) {
   </span>;
 }
 
-export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시지도 취소', submitHint, submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, beforeSend, ...input }:
+export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시지도 취소', submitHint, submitLabel, submitDisabled, onSendClick, onStop, stopRef, children, attachments, ...input }:
   Omit<Parameters<typeof ComposeField>[0], 'mentions' | 'rows' | 'completionSlot'> & {
     submitHint?: ReactNode; submitLabel: string; stopTitle?: string; submitDisabled: boolean; onSendClick: () => void; onStop?: () => void;
-    stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode; attachments?: ReactNode; beforeSend?: ReactNode;
+    stopRef?: RefObject<HTMLButtonElement | null>; children?: ReactNode; attachments?: ReactNode;
   }) {
   const [completionSlot,setCompletionSlot] = useState<HTMLDivElement | null>(null);
   const fileUploads = useFileUploadBlock();
@@ -902,7 +904,6 @@ export function ReplyComposer({ stopTitle = '중단 (s) · 대기 중인 메시�
       {attachments}
       <div className="spacer completion-slot" ref={setCompletionSlot} />
       {submitHint && !input.value && <span className="send-hint" onMouseDown={e => e.preventDefault()} onClick={() => input.inputRef.current?.focus()}>{submitHint}</span>}
-      {beforeSend}
       {onStop && <button ref={stopRef} className="btn stop-btn" title={stopTitle} aria-label="중단" aria-keyshortcuts="s" onClick={onStop}><Square aria-hidden="true" />{!input.inlineReply && <kbd>s</kbd>}</button>}
       <button className="btn primary" title={input.inlineReply && submitLabel === '대기' ? '대기열에 추가' : submitLabel} aria-label={submitLabel} disabled={submitDisabled || fileUploads.uploading} onClick={() => { if (!fileUploads.blocked()) onSendClick(); }}>{SubmitIcon ? <SubmitIcon aria-hidden="true" /> : submitLabel}</button>
       {!input.inlineReply && <SubmitShortcut />}

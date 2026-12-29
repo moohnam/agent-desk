@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {other,until} from '../hub/collaboration-fixture.ts';
-import {all,columns,desk,engine,shot} from './shared-desk.mjs';
+import {all,columns,desk,engine,shot,writes} from './shared-desk.mjs';
 import {chooseSelect} from './select-control.mjs';
 
 // Members, access, forks and takeovers from the desk's own thread and project menus.
@@ -49,14 +49,15 @@ test('인수는 내용을 확인한 뒤 보내고, 쓰기는 글 맨 앞의 #wri
   await shows(page,'.shared-takeover','동료가 하던 작업');
   await shows(page,'.shared-takeover','대기열 끝에 들어갑니다');
   assert.equal(d.s.state(d.me,d.project,d.thread).turns.at(-1).state,'running','확인하는 동안에는 멈추지 않는다');
-  await shows(page,right,'읽기 전용');
+  // How to let it write is told while it only reads, to one who may.
+  await writes(page,false,right);await shows(page,'.shared-takeover','눈 아이콘을 눌러');
   await press(page,'.shared-takeover','인수 취소');
-  await press(page,'.thread .queued','인수…');await shows(page,right,'읽기 전용');
+  await press(page,'.thread .queued','인수…');await writes(page,false,right);
   await page.focus(box);await page.keyboard.type('마저 해 주세요');
   await shot(page,'takeover');
   // The right to take over ends while the page is open.
   d.s.change(d.me,d.project,other.id,'','Owner');d.s.change(other,d.project,d.me.id,'','Viewer');
-  await shows(page,'.shared-takeover','뷰어는 작업을 인수할 수 없습니다');
+  await shows(page,'.shared-takeover','뷰어는 작업을 인수할 수 없습니다');await shows(page,'.shared-takeover','눈 아이콘을 눌러',false);
   assert.equal(await page.$eval('.thread .shared-reply .btn.primary',e=>e.disabled),true);
   d.s.change(other,d.project,d.me.id,'','Editor');
   await shows(page,'.shared-takeover','뷰어는',false);
@@ -67,14 +68,14 @@ test('인수는 내용을 확인한 뒤 보내고, 쓰기는 글 맨 앞의 #wri
   d.s.stopped(other,seq,lease);
   await d.text(page,'이어서 끝냈습니다');
   // Then one with writing, which ends with that request.
-  await shows(page,right,'읽기 전용');
+  await writes(page,false,right);
   const next=d.s.submit(other,d.project,{thread:d.thread,key:randomUUID(),engine:'claude',text:'또 다른 작업'}),claim=d.s.claim(other,d.project,d.thread,0,next.seq);
   await press(page,'.thread .queued','인수…');await shows(page,'.shared-takeover','또 다른 작업');
-  await page.click(right);await shows(page,right,'쓰기');
+  await page.click(right);await writes(page,true,right);await shows(page,'.shared-takeover','눈 아이콘을 눌러',false);
   await page.keyboard.type('고쳐 주세요');assert.equal(await page.$eval(box,e=>e.value),'#write 고쳐 주세요');
   await press(page,'.thread .shared-reply','중단하고 인수');
   await until(()=>d.s.state(d.me,d.project,d.thread).turns.at(-1).write===true);
-  await shows(page,right,'읽기 전용');
+  await writes(page,false,right);
   d.s.stopped(other,next.seq,claim.lease);
   // One that ends while it is looked at is not taken over.
   await until(()=>d.s.state(d.me,d.project,d.thread).turns.at(-1).state==='done');
@@ -261,11 +262,11 @@ test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사
   await press(page,'.thread .queued','인수…');await shows(page,'.shared-takeover','동료의 비밀 작업');
   await page.click(right);await page.keyboard.type('마저 해 주세요');
   const kept=async()=>{
-    await shows(page,'.shared-takeover','동료의 비밀 작업');await shows(page,right,'쓰기');
+    await shows(page,'.shared-takeover','동료의 비밀 작업');await writes(page,true,right);
     assert.equal(await page.$eval(box,e=>e.value),'#write 마저 해 주세요');
     await page.waitForFunction(at=>document.querySelector(at)?.innerText.includes('중단하고 인수')&&!document.querySelector(at).disabled,{polling:100},reply+' .btn.primary');
   };
-  await shows(twin,'.shared-takeover','동료의 비밀 작업');await shows(twin,right,'쓰기');
+  await shows(twin,'.shared-takeover','동료의 비밀 작업');await writes(twin,true,right);
   await twin.waitForFunction((box,wanted)=>document.querySelector(box)?.value===wanted,{polling:100},box,'#write 마저 해 주세요');
   await twin.close();
   await openThread(page,'둘째 답변');
@@ -279,12 +280,12 @@ test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사
   d.s.finish(other,work.seq,work.lease,'먼저 끝냈습니다');
   await openThread(page,'첫 답변');
   await shows(page,'.shared-takeover','인수할 실행이 이미 끝났습니다');
-  await shows(page,right,'쓰기');
+  await writes(page,true,right);
   assert.equal(await page.$eval(reply+' .btn.primary',e=>e.disabled),true);
   await shot(page,'takeover-ended');
   // Only the user makes it an ordinary reply, with the right shown beside it.
   await press(page,'.shared-takeover','인수 취소');
-  await shows(page,right,'쓰기');
+  await writes(page,true,right);
   assert.equal(await page.$eval(box,e=>e.value),'#write 마저 해 주세요');
   assert.deepEqual(d.errors,[]);
 });
@@ -314,16 +315,16 @@ test('인수를 보내는 동안 이어 쓴 글은 일반 답장으로 남고, �
     await page.waitForSelector('.toast',{hidden:true});
     held();
     await page.waitForSelector('.shared-takeover',{hidden:true});
-    await shows(page,'.toast','남은 글은 일반 답장입니다');await shows(page,right,'읽기 전용');
+    await shows(page,'.toast','남은 글은 일반 답장입니다');await writes(page,false,right);
     assert.equal(await page.$eval(box,e=>e.value),'이어받기 그리고 더');
     assert.equal(d.s.state(d.me,d.project,d.thread).turns.at(-1).takeover,work.seq);
     d.s.stopped(other,work.seq,work.lease);
     await until(()=>d.s.state(d.me,d.project,d.thread).turns.at(-1).state==='done');
   }
   await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
-  await shows(page,right,'읽기 전용');assert.equal(await page.$eval(box,e=>e.value),'이어받기 그리고 더');
+  await writes(page,false,right);assert.equal(await page.$eval(box,e=>e.value),'이어받기 그리고 더');
   await page.waitForFunction(at=>document.querySelector(at)&&!document.querySelector(at).disabled,{polling:100},reply+' .btn.primary');
-  await page.click(right);await shows(page,right,'쓰기');
+  await page.click(right);await writes(page,true,right);
   assert.equal(await page.$eval(box,e=>e.value),'#write 이어받기 그리고 더');
   assert.deepEqual(d.errors,[]);
 });

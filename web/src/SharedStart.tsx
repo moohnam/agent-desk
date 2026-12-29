@@ -58,7 +58,7 @@ export function useSharedStart(target: SharedTarget | undefined, sources: Source
     narrower ? { label: '공개', value: `${tooNarrow ? '서버 폴더로 시작하면 프로젝트 전체에 공개됩니다. 공개 범위를 프로젝트 전체로 바꾸세요' : audience}. ${narrower.hint}`, action: narrower.action, ...(tooNarrow && { tone: 'bad' as const }) }
       : audience ? { label: '공개', value: audience } : { label: '공개', value: '볼 멤버를 고르세요', tone: 'bad' },
     { label: '실행', value: `${plan.runs} · 이 컴퓨터에서 실행` },
-    { label: '권한', value: plan.write ? '쓰기 · 편집과 명령은 하나씩 승인' : info.role === 'Viewer' ? '읽기 전용' : '읽기 전용 · 수정하려면 게시 버튼 옆에서 쓰기로 전환', tone: plan.write ? 'warn' : undefined },
+    { label: '권한', value: plan.write ? '쓰기 · 편집과 명령은 하나씩 승인' : info.role === 'Viewer' ? '읽기 전용' : '읽기 전용 · 수정하려면 입력란의 눈 아이콘을 눌러 쓰기로 전환', tone: plan.write ? 'warn' : undefined },
     ...(plan.fault ? [{ label: '할 일', value: plan.fault, tone: 'bad' as const }] : plan.problem ? [] : [{ label: '할 일', value: plan.asks }]),
   ];
   const controls = <div className="shared-start">
