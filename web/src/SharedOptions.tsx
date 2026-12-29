@@ -1,6 +1,10 @@
 import type { RefObject } from 'react';
+import type { SharedProjectInfo } from '../../shared/collaboration.ts';
 import { editInput, type DeskInput } from './EditorInput.tsx';
-import type { SharedPlan } from './sharedPlan.ts';
+import { splitId } from './federation.ts';
+import { useSharedChoice } from './sharedChoice.ts';
+import { useSharedEngines } from './sharedEngines.ts';
+import { sharedPlan, type SharedPlan } from './sharedPlan.ts';
 import { writeTagEdit } from './writeTag.ts';
 
 export const VIEWER_READS = '뷰어는 쓰기를 요청할 수 없습니다';
@@ -29,6 +33,13 @@ export function SharedRight({ plan, viewer, text, bodyOf, read, inputRef, onNoti
       // From the keyboard it stays on the button, which says what it is now.
       if (!e.detail) button.focus();
     }}>{plan.write ? '쓰기' : '읽기 전용'}</button>;
+}
+
+/** What the next request of a thread runs with, unless its tags say otherwise. The reply box reads the engines. */
+export function SharedRuns({ taskId, project }: { taskId: string; project: SharedProjectInfo }) {
+  const known = useSharedEngines(splitId(taskId)[0], false), choice = useSharedChoice(taskId);
+  if (!known.engines) return null;
+  return <span title="다음 요청을 실행할 엔진과 모델입니다. #codex, #opus, #high 같은 태그로 바꾸면 이 스레드에 유지됩니다">{sharedPlan('', choice, project, known).runs}</span>;
 }
 
 /** Why a request was not taken. When an earlier one may have been, only the user can say that the next is new. */

@@ -11,6 +11,7 @@ import { modelShort } from './projects.ts';
 import type { HubEvent, Project, TaskView } from './types.ts';
 import { DraftBadge, SharedBadge, StatusBadge, TerminalBadge } from './badges.tsx';
 import { api } from './api.ts';
+import { SharedRuns } from './SharedOptions.tsx';
 import { SharedPending } from './workspace.ts';
 import { sharedSource, splitId, subscribeSources } from './federation.ts';
 import { memberName, ROLE_LABEL, sharedProblem, visibilityLabel } from './sharedProjects.ts';
@@ -175,7 +176,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onCloseMe
             {project?.shared && <span>내 역할 {ROLE_LABEL[project.shared.role]}</span>}
             {shared.access && <span>작성자 {memberName(project?.shared, shared.access.creator)}</span>}
             {server && <span>공유 서버 {server.name}{serverProblem ? ` · ${serverProblem}` : ' · 연결됨'}</span>}
-            {task.engine && <span>{ENGINE_LABEL[engineOf(task.engine)]}</span>}
+            {detailsOpen && project?.shared && <SharedRuns taskId={task.id} project={project.shared} />}
           </>}
           {task && !isNote && !shared && <>
             <span title={`모델은 ${ENGINES.map((e) => `${modelTagsOf(e)}(${ENGINE_LABEL[e]})`).join(', ')}, effort는 #low … #max(${effortNote()}) 태그로 바꿉니다`}>
@@ -225,7 +226,7 @@ export function ThreadHead({ filter, phone, menuOpen, accountMenuSlot, onCloseMe
         {task && <StatusBadge iconOnly task={task} now={now} />}
         {draft && <DraftBadge iconOnly />}
         <button className="icon-btn thread-details-toggle phone-thread-action" type="button" ref={toggle}
-          aria-label="스레드 상세 정보" title={shared ? "공개 범위 · 내 역할 · 작성자 · 공유 서버" : "작업 경로 · 모델 · 승인 모드 · 러너"} aria-expanded={detailsOpen}
+          aria-label="스레드 상세 정보" title={shared ? "공개 범위 · 내 역할 · 작성자 · 공유 서버 · 모델" : "작업 경로 · 모델 · 승인 모드 · 러너"} aria-expanded={detailsOpen}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
           onClick={() => setExpanded(value => !value)}><ChevronDown /></button>
         {shared && (serverProblem || shared.failed || shared.problem) && <span className="thread-warning" title={serverProblem || (shared.failed ? '글을 불러오지 못했습니다' : shared.problem)}>!</span>}
