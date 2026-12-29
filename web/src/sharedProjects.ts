@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { SharedProjectInfo, ThreadAccess } from '../../shared/collaboration.ts';
+import type { SharedEventInfo, SharedProjectInfo, ThreadAccess } from '../../shared/collaboration.ts';
+import { ENGINE_LABEL } from '../../shared/compose.ts';
 import type { Source } from './federation.ts';
 import { api } from './api.ts';
 import { isWaiting, myRunning } from './sharedPlan.ts';
@@ -32,6 +33,13 @@ export async function stopMine(task: TaskView) {
 export function memberName(project: SharedProjectInfo | undefined, id: string) {
   if (id === project?.me) return '나';
   return project?.members.find(member => member.id === id)?.name ?? '이전 멤버';
+}
+
+/** Where a quoted post is from, in what every reader of its thread sees: no address, path or name of this computer. */
+export function sharedPostSource(kind: string, { seq, author, engine }: SharedEventInfo, project: SharedProjectInfo | undefined) {
+  // Others read it, so I am named as they know me.
+  const name = project?.members.find(member => member.id === author)?.name ?? '이전 멤버';
+  return kind === 'user' ? `공유 요청 #${seq} · ${name}` : `공유 요청 #${seq}의 답변${engine ? ' · ' + ENGINE_LABEL[engine] : ''}`;
 }
 
 /** Unsupported in shared threads: said where a key or a button would otherwise do nothing. */

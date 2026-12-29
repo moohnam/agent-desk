@@ -1,6 +1,6 @@
 import { splitId } from './federation.ts';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Copy, Quote, X } from 'lucide-react';
 import { TemplatePicker } from './TemplatePicker.tsx';
 import { promptTemplates, subscribePromptTemplates } from './promptTemplates.ts';
@@ -42,11 +42,15 @@ export function quoteLines<T>(lines: T[], text: (line: T) => string): T[] {
   return lines.slice(first, end);
 }
 
+export interface CodeActionsProps {taskId:string;quote?:string;source?:string;quoteWithoutSource?:string;compact?:boolean;anchor?:number;count:number;range:string;
+  onQuote:(text:string)=>void;onSend:(text:string)=>Promise<CodeSendResult|undefined>;onCopy:(control:HTMLElement)=>Promise<boolean>;onClear:()=>void;
+  /** The desk whose templates are offered, when it is not that of the task. */ templatesFrom?:string;
+  /** A request of this task is still on its way. */ blocked?:boolean;
+  /** Why the last text of this pick was not taken; `again` sends it once more. */ refusal?:(again:()=>void)=>ReactNode}
 /** The bar under the diff while lines are picked: what to do with them (quote, send as is or with a template, copy).
  * Stays mounted without a pick (quote undefined) so the templates and the sent state carry over. */
-export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCopy,onClear,source:quoteSource,quoteWithoutSource,compact=false}:{taskId:string;quote?:string;source?:string;quoteWithoutSource?:string;compact?:boolean;anchor?:number;count:number;range:string;
-  onQuote:(text:string)=>void;onSend:(text:string)=>Promise<CodeSendResult|undefined>;onCopy:(control:HTMLElement)=>Promise<boolean>;onClear:()=>void}) {
-  const [source]=splitId(taskId);
+export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCopy,onClear,source:quoteSource,quoteWithoutSource,compact=false,templatesFrom,blocked=false,refusal}:CodeActionsProps) {
+  const source=templatesFrom??splitId(taskId)[0];
   const includeSource=useSyncExternalStore(subscribeSource,()=>includeSourceDefault);
   const [items,setItems]=useState<PromptTemplate[]>([]);
   const [manage,setManage]=useState<'manage'|'add'|false>(false);
@@ -55,7 +59,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
   const [loadError,setLoadError]=useState('');
   const [notice,setNotice]=useState('');
   const [loading,setLoading]=useState(true);
-  const [busy,setBusy]=useState(false);
+  const [sending,setBusy]=useState(false),busy=sending||blocked;
   const lock=useRef(false);
   const templateRevision=useRef(0);
   const bar=useRef<HTMLDivElement>(null);
@@ -103,11 +107,12 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
     const mark=(set:typeof setPending,on:boolean)=>set(old=>{const next=new Set(old);if(on)next.add(submitted);else next.delete(submitted);return next;});
     try {
       const result = await onSend(submitted);
+      if (result?.unsent) return;
       mark(setPending,!!result?.shared_pending);
       if (!result?.shared_pending) mark(setDelivered,true);
-      if(currentPick.current===from)setNotice(result?.shared_pending ? '공유 러너 전달 대기열에 접수했습니다. 연결이 돌아오면 전송 결과를 확인해 주세요.'
+      if(currentPick.current===from)setNotice([result?.existing&&result.notice ? '' : result?.shared_pending ? '공유 러너 전달 대기열에 접수했습니다. 연결이 돌아오면 전송 결과를 확인해 주세요.'
         : result?.queued_id ? '메시지 대기열에 넣었습니다. 보낼 수 있을 때 전달합니다.'
-        : '전송했습니다. 기존 메시지 초안은 유지됩니다.');
+        : '전송했습니다. 기존 메시지 초안은 유지됩니다.',result?.notice].filter(Boolean).join(' '));
     } catch (e) {mark(setPending,false);if(currentPick.current===from)setError(e instanceof Error?e.message:String(e));}
     finally{lock.current=false;setBusy(false);}
   };
@@ -135,7 +140,7 @@ export function CodeActions({taskId,quote,anchor,count,range,onQuote,onSend,onCo
       {(quoteSource!==undefined||quoteWithoutSource!==undefined)&&<label className="quote-source"><input type="checkbox" checked={includeSource} onChange={e=>setIncludeSource(e.target.checked)}/>출처 포함</label>}
     </div>
     {/* Loading shows in the template box, not as its own line, so the buttons do not move under the pointer. */}
-    {loadError&&<p role="alert">템플릿을 불러오지 못했습니다: {loadError}</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {loadError&&<p role="alert">템플릿을 불러오지 못했습니다: {loadError}</p>}{error&&<p role="alert">{error}</p>}{attempt!==undefined&&refusal?.(()=>void submit(attempt,pick))}{notice&&<p role="status">{notice}</p>}
     {dialog}
   </div>;
 }

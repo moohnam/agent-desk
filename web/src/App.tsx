@@ -18,7 +18,7 @@ import { MESSAGE_OPEN, parseMessageLink, messageLink } from './messageLinks.ts';
 import { ThreadFrame, ThreadFeed } from './ThreadLayout.tsx';
 import { startCodeOpening } from './codeOpening.ts';
 import type { LineReference } from '../../shared/collaboration.ts';
-import { dropLoneLines } from './sharedDraft.ts';
+import { changeSharedDraft, dropLoneLines, getSharedDraft } from './sharedDraft.ts';
 import { onSharedCode, sharedCodeRequest, type SharedCodeRequest } from './sharedCode.ts';
 import { sendCode } from './codeSend.ts';
 import { CodePanelBoundary, DeferredCodePanel, DeferredSharedCodePanel } from './CodePanelBoundary.tsx';
@@ -2403,16 +2403,30 @@ export function App() {
     );
   };
 
+  const showDraft = (id: string, caret: number) => {
+    openThread(id);
+    // The code view may cover the reply box of a shared thread.
+    if (id === threadTask && codeRequest && 'shared' in codeRequest) { if (documentOverlay) closeCode(); if (paneExpanded) setExpandedPane(null); }
+    requestAnimationFrame(() => { const input = replyRef.current; input?.focus(); input?.setSelectionRange(caret, caret); });
+  };
+
   return (
     <RequestTasks value={hub.tasks}><RequestGrantOpener value={setGrantApprovalId}><AttachmentImageContext value={(image,fullscreen=false) => setAttachmentImage({image,fullscreen})}><div className={detached ? 'app detached-thread' : 'app'}>
-      <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&!task.shared&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
+      <SelectionActions canSelect={id=>{const task=hub.tasks.get(id);return !!task&&task.source!=='external'&&task.kind!=='note'&&!handoff?.open;}} title={id=>hub.tasks.get(id)?.title??'작업'}
+        shared={id=>{const task=hub.tasks.get(id);return task?.shared?task:undefined;}} onNotice={setToast}
         onSend={async(id,text)=>sendCode(id,text)} onQuote={(id,quote)=>{
           const key='reply:'+id,draft=getDraft<{text:string;pick?:string|null}>(key);
           const text=(draft?.text?draft.text+'\n\n':'')+quote+'\n';
-          setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:id,empty:false});
-          openThread(id);
-          requestAnimationFrame(()=>{const input=replyRef.current;input?.focus();input?.setSelectionRange(text.length,text.length);});
+          // The line and the takeover of a shared reply stay with it.
+          if(hub.tasks.get(id)?.shared)changeSharedDraft(id,{text});else setSharedDraft(key,{text,pick:draft?.pick??null},{taskId:id,empty:false});
+          showDraft(id,text.length);
           setToast('해당 스레드의 메시지 초안에 인용했습니다.');
+        }} onWrite={(id,request)=>{
+          // Only at the very start does `#write` ask to write, so what was there comes after it.
+          const draft=getSharedDraft(id).text;
+          changeSharedDraft(id,{text:request+'\n'+(draft.trim()?'\n'+draft:'')});
+          showDraft(id,request.length);
+          setToast('쓰기를 요청하는 템플릿이라 보내지 않고 입력란에 넣었습니다. 권한을 확인하고 전송하세요.');
         }}/>
 
       {!detached && <header className="topbar">

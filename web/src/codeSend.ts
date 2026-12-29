@@ -1,6 +1,6 @@
 import { api, CodeSendRejected, workspaceOperationId } from './api.ts';
 import { SharedPending } from './workspace.ts';
-export interface CodeSendResult { task_id?:string; queued_id?:string; shared_pending?:boolean }
+export interface CodeSendResult { task_id?:string; queued_id?:string; shared_pending?:boolean; /** Said after the usual words, or instead of them when it was not sent again. */ notice?:string; existing?:true; /** Nothing was sent, and why is shown elsewhere. */ unsent?:boolean }
 interface Attempt {taskId:string;text:string;id:string;result?:CodeSendResult;pending?:Promise<Attempt['result']>}
 const attempts:Attempt[]=[];
 try{const stored=JSON.parse(sessionStorage.getItem('agent-desk.code-sends')??'[]');if(Array.isArray(stored))for(const item of stored)if(typeof item.taskId==='string'&&typeof item.text==='string'&&typeof item.id==='string'&&(!item.result||item.result.shared_pending))attempts.push(item);}catch{}

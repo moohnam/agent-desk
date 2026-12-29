@@ -142,6 +142,8 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
       if (!paneToggle(event) && (event.target !== event.currentTarget || !help)) event.stopPropagation();
       return;
     }
+    // The menu of a selection closes first, and the line stays.
+    if (document.querySelector('.selection-actions')) return;
     // A picked line is let go before the panel closes, as in the code view of other threads.
     if (!event.defaultPrevented && !event.repeat && picked >= 0) {
       event.preventDefault(); event.stopPropagation(); setSharedLine(task.id, undefined);
@@ -178,7 +180,8 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
         {reading && !file && <p role="status">파일을 불러오는 중…</p>}
         {missing && <p role="status">파일이 없습니다. 지워졌거나 이름이 바뀌었을 수 있습니다.</p>}
         {!missing && linked >= 0 && request.revision && file?.revision !== request.revision && <p role="status">글에서 가리킨 뒤 파일이 바뀌었습니다. 줄 위치가 다를 수 있습니다.</p>}
-        <div className="code-diff-area"><div className={wrap ? 'code-diff wrap' : 'code-diff'} ref={scroll} tabIndex={0} aria-label="파일 원문">
+        <div className="code-diff-area"><div className={wrap ? 'code-diff wrap' : 'code-diff'} ref={scroll} tabIndex={0} aria-label="파일 원문"
+          data-selection-task={rows.length ? task.id : undefined} data-selection-source={`공유 파일 ${JSON.stringify(path)}`}>
           {!path && <p>목록에서 읽을 파일을 선택해 주세요.</p>}
           {rows.slice(0, limit).map((text, index) => {
             const html = highlight(index);
@@ -193,7 +196,7 @@ export function SharedCodePanel({ task, request, changed, expanded, onExpand, on
         </div></div>
         {rows.length > 0 && <p className="code-hint"><Quote size={13} />{picked >= 0
           ? <>{picked + 1}행을 답장에 붙였습니다. <button type="button" className="link" onClick={onReply}>답장 쓰기</button></>
-          : '줄을 누르면 답장에 그 줄을 붙여 물을 수 있습니다'}</p>}
+          : '줄을 누르면 답장에 그 줄을 붙이고, 글자를 끌어 고르면 인용하거나 바로 전송할 수 있습니다'}</p>}
       </section>
     </div>
   </aside>;

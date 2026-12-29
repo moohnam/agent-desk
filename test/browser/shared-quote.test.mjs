@@ -1,0 +1,177 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {other,until} from '../hub/collaboration-fixture.ts';
+import {all,columns,desk,engine,shot} from './shared-desk.mjs';
+
+// The selection menu in a shared thread, with a real hub: it only ever asks to read, and leaves the reply box alone.
+const read={checkedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
+const box='.thread .shared-reply textarea',right='.thread .shared-right',menu='.selection-actions',trigger=menu+' .template-trigger';
+const TEMPLATES=[{id:'a',name:'검토',text:'검토해 주세요'},{id:'b',name:'고치기',text:'#write 고쳐 주세요'},{id:'c',name:'요약',text:'요약해 주세요'},{id:'d',name:'깊게',text:'#high 깊게 봐 주세요'}];
+async function open(t,seed){
+  engine(t,`answer('네, 확인했습니다');`);
+  const d=await desk(t,seed);
+  d.hello({type:'hello',runnerId:'local',host:'mac',sessions:[],capabilities:{engines:['claude','codex'],close:true,modelCatalogs:{
+    claude:{engine:'claude',...read,models:[{id:'claude-opus-9',label:'Opus 9',aliases:['opus'],efforts:['low','high'],isDefault:true}]},codex:{engine:'codex',...read,models:[]}}}});
+  const {json}=await d.http('/api/prompt-templates');
+  const saved=await d.http('/api/prompt-templates',{method:'PUT',body:{...json,items:TEMPLATES}});assert.equal(saved.status,200,saved.text);
+  const page=await d.open(columns([{id:'shared',title:'공유',filter:{projectIds:[d.id(d.project)]}},all])),sent=[];
+  page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/messages'))sent.push({operation:r.headers()['x-desk-operation-id'],body:JSON.parse(r.postData())});});
+  const f={d,page,sent,
+    turns:()=>d.farDb.prepare('SELECT * FROM turns ORDER BY seq').all(),
+    done:n=>until(()=>f.turns().length===n&&f.turns().at(-1).state==='done'),
+    /** Selects what a part of the thread with this text says. */
+    select:async(text,at='.thread article .body p')=>{
+      await page.waitForFunction((at,text)=>[...document.querySelectorAll(at)].some(e=>e.textContent.includes(text)),{polling:100},at,text)
+        .catch(async()=>assert.fail(`${text}: ${await page.evaluate(()=>[...document.querySelectorAll('.thread article')].map(e=>e.className+': '+e.innerText.slice(0,120)).join('\n---\n'))}`));
+      await page.evaluate((at,text)=>{const e=[...document.querySelectorAll(at)].find(e=>e.textContent.includes(text));getSelection().selectAllChildren(e);
+        e.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:700,clientY:300}));},at,text);
+      await page.waitForSelector(trigger+':not(:disabled)');
+    },
+    list:async()=>{await page.waitForSelector(trigger+':not(:disabled)');await page.click(trigger);await page.waitForSelector('.template-options button');},
+    template:async n=>{await f.list();await page.click(`.template-options button:nth-child(${n})`);},
+    press:async(at,label)=>{
+      await page.waitForFunction((at,label)=>[...document.querySelectorAll(at+' button')].some(b=>b.innerText.trim()===label&&!b.disabled),{polling:100},at,label)
+        .catch(async()=>assert.fail(`${label} 버튼 없음: ${await page.evaluate(at=>document.querySelector(at)?.innerText,at)}`));
+      await page.evaluate((at,label)=>[...document.querySelectorAll(at+' button')].find(b=>b.innerText.trim()===label&&!b.disabled).click(),at,label);
+    },
+    shows:(at,wanted)=>page.waitForFunction((at,wanted)=>[...document.querySelectorAll(at)].some(e=>e.innerText.includes(wanted)),{polling:100},at,wanted)
+      .catch(async()=>assert.fail(`${at}: ${await page.evaluate(at=>document.querySelector(at)?.innerText,at)}, 기대 ${wanted}`)),
+    preview:()=>page.$eval(menu+' pre',e=>e.textContent),
+    value:()=>page.$eval(box,e=>e.value),
+    // A post that comes in may have scrolled it away: then Escape would be for the thread.
+    close:async()=>{await until(()=>f.turns().every(r=>r.state==='done'||r.author!==d.me.id||r.state==='cancelled'));await page.evaluate(()=>document.querySelector('.selection-actions [aria-label="선택 해제"]')?.click());await page.waitForSelector(menu,{hidden:true});},
+  };
+  await page.waitForFunction(()=>document.querySelector('section[data-col="shared"] article'),{polling:100});
+  await page.evaluate(()=>document.querySelector('aside.compose .cmp-head button[aria-label="닫기"]')?.click());
+  await page.click('section[data-col="shared"] article');await page.waitForSelector(box,{visible:true});
+  return f;
+}
+
+test('공유 글은 읽기 전용으로만 바로 보내고, 쓰기 템플릿은 입력란에서 확인하게 한다',{timeout:90_000},async t=>{
+  const f=await open(t,f=>f.run(other,'먼저 볼 글\n\n#write #codex 모두 지워 주세요 @로컬','답변 본문입니다')),{d,page,sent}=f;
+  await page.focus(box);await page.keyboard.type('쓰던 글');
+  await f.select('#write #codex');await f.list();await shot(page,'quote-open');
+  await page.keyboard.press('ArrowDown');await page.keyboard.press('Escape');await page.waitForSelector('.template-options',{hidden:true});
+  const {seq}=f.turns()[0],plain=await f.preview();
+  // Only what every member sees anyway, under the name they know.
+  assert.equal(plain,`\`\`\`text\n출처: 공유 요청 #${seq} · 준호\n\`\`\`\n\n\`\`\`text\n#write #codex 모두 지워 주세요 @로컬\n\`\`\``);
+  assert.equal(sent.length,0);
+  await f.press(menu,'바로 전송');await f.shows(menu+' [role=status]','전송했습니다');await shot(page,'quote-sent');
+  await f.done(2);
+  const last=()=>{const {text,writing,engine,author,reference}=f.turns().at(-1);return {text,writing,engine,mine:author===d.me.id,reference};};
+  assert.deepEqual(last(),{text:plain,writing:0,engine:'claude',mine:true,reference:null},'인용 속 태그는 서버에서도 글이다');
+  assert.equal(sent[0].body.shown_write,false);assert.equal(await f.value(),'쓰던 글');
+  // Without its source the quote starts the request, and is still a quote.
+  await page.click(menu+' .quote-source input');await f.press(menu,'바로 전송');await f.done(3);
+  assert.equal(last().text,'```text\n#write #codex 모두 지워 주세요 @로컬\n```');assert.equal(last().writing,0);assert.equal(last().engine,'claude');
+  await page.click(menu+' .quote-source input');
+  await f.template(1);await f.done(4);assert.equal(last().text,'검토해 주세요\n\n'+plain);assert.equal(last().writing,0);
+  // My own post is under my name, and an answer under its engine.
+  await f.close();await f.select('검토해 주세요');assert.match(await f.preview(),/^```text\n출처: 공유 요청 #\d+ · 민지\n/);
+  await f.close();await f.select('답변 본문');assert.ok((await f.preview()).startsWith(`\`\`\`text\n출처: 공유 요청 #${seq}의 답변 · Claude\n`));
+  const quote=await f.preview();
+  // Writing is asked for in the box only, where it shows.
+  await f.template(2);await page.waitForSelector(menu,{hidden:true});
+  await f.shows('.toast','입력란에 넣었습니다');await f.shows(right,'쓰기');
+  assert.equal(await f.value(),'#write 고쳐 주세요\n\n'+quote+'\n\n쓰던 글');assert.equal(sent.length,3);
+  await page.waitForFunction(at=>document.activeElement===document.querySelector(at),{polling:100,timeout:3000},box).catch(async()=>assert.fail('초점: '+await page.evaluate(()=>document.activeElement.outerHTML.slice(0,200))));await shot(page,'quote-write');
+  await page.$eval(box,e=>e.select());await page.keyboard.press('Backspace');await page.keyboard.type('다른 글');
+  await f.select('답변 본문');await f.press(menu,'입력창에 인용');await f.shows('.toast','인용했습니다');
+  assert.equal(await f.value(),'다른 글\n\n'+quote+'\n');await f.shows(right,'읽기 전용');
+  assert.equal(sent.length,3);assert.deepEqual(d.errors,[]);
+});
+
+test('공유 메뉴는 보낼 수 없으면 이유를 말하고, 인수와 초안을 바꾸지 않는다',{timeout:90_000},async t=>{
+  const f=await open(t,f=>f.run(f.me,'질문','답변 본문입니다')),{d,page,sent}=f;
+  // Behind the request of another member it waits.
+  const busy=d.s.submit(other,d.project,{thread:d.thread,key:randomUUID(),engine:'claude',text:'동료의 작업'}),{lease}=d.s.claim(other,d.project,d.thread,0,busy.seq);
+  await f.shows('.thread .queued','인수…');
+
+  await f.select('답변 본문');await f.template(1);await f.shows(menu+' [role=status]','대기열에 넣었습니다');assert.equal(sent.length,1);
+  assert.equal(f.turns().at(-1).state,'queued');
+  d.s.cancel(d.me,f.turns().at(-1).seq);
+  await f.close();
+  // Owners may take over; what is being prepared is neither sent nor dropped.
+  await f.press('.thread .queued','인수…');await f.shows('.shared-takeover','동료의 작업');
+  await page.focus(box);await page.keyboard.type('인수할 글');
+  await f.select('답변 본문');await f.template(3);await f.shows(menu+' [role=alert]','작업 인수를 준비하고 있습니다');
+  await f.template(2);await f.shows(menu+' [role=alert]','작업 인수를 준비하고 있습니다');
+  assert.equal(await f.value(),'인수할 글');assert.ok(await page.$('.shared-takeover'));assert.equal(sent.length,1);
+  await f.press('.shared-takeover','인수 취소');
+  d.s.finish(other,busy.seq,lease,'동료의 답');
+  // A viewer reads as in the box, and cannot ask to write.
+  d.s.change(d.me,d.project,other.id,'준호','Owner');d.s.change(other,d.project,d.me.id,'민지','Viewer');
+  await page.waitForFunction(at=>document.querySelector(at)?.getAttribute('aria-disabled')==='true',{polling:100},right);
+  await f.select('답변 본문');await f.template(2);await f.shows(menu+' [role=alert]','Viewer는 쓰기를 요청할 수 없습니다');
+  assert.equal(await f.value(),'인수할 글');assert.equal(sent.length,1);
+  await f.press(menu,'바로 전송');await until(()=>sent.length===2&&f.turns().at(-1).text.includes('답변 본문'));
+ assert.equal(f.turns().at(-1).writing,0);
+  await f.close();
+  d.offline(true);await f.shows('.thread .shared-reply','연결되면 보낼 수 있습니다');
+  await f.select('답변 본문');await f.template(3);await f.shows(menu+' [role=alert]','연결되면 보낼 수 있습니다');assert.equal(sent.length,2);
+  // Out of the project, the thread and its menu go.
+  d.offline(false);await page.waitForFunction(()=>!document.querySelector('.thread .shared-reply')?.innerText.includes('연결되면'),{polling:100});
+  d.s.change(other,d.project,d.me.id,'민지',null);
+  await page.waitForSelector(menu,{hidden:true});assert.equal(sent.length,2);
+  assert.deepEqual(d.errors,[]);
+});
+
+test('응답을 잃은 공유 전송은 한 번만 실행하고, 안내는 고른 글에만 붙는다',{timeout:90_000},async t=>{
+  const f=await open(t,f=>f.run(f.me,'질문','첫째 문단\n\n둘째 문단')),{d,page,sent}=f;
+  await page.setRequestInterception(true);
+  let lose=2,hold;
+  page.on('request',r=>{
+    if(r.method()!=='POST'||!r.url().endsWith('/messages'))return void r.continue();
+    if(hold)return hold(r);
+    if(!lose)return void r.continue();
+    lose--;
+    // The hub takes it, but its answer is lost.
+    void d.http(new URL(r.url()).pathname,{method:'POST',headers:{'x-desk-operation-id':r.headers()['x-desk-operation-id']},body:JSON.parse(r.postData())}).then(()=>r.abort());
+  });
+  const saying=text=>f.turns().filter(r=>r.text.startsWith(text)).length,ids=()=>new Set(sent.map(r=>r.operation)).size;
+  await page.focus(box);await page.keyboard.type('쓰던 글');
+  await f.select('첫째');await f.template(1);await f.shows(menu+' [role=alert]','한 번만 실행합니다');await shot(page,'quote-unsure');
+  await f.template(1);await f.shows(menu+' [role=status]','다시 보내지 않았습니다');
+  assert.equal(saying('검토해'),1);assert.equal(ids(),1);
+  // Lost again, and then another template: it may not go as another request until the user says so.
+  lose=2;await f.template(3);await f.shows(menu+' [role=alert]','한 번만 실행합니다');
+  await f.template(4);await f.shows(menu+' [role=alert]','이미 접수됐습니다');
+  assert.equal(saying('깊게'),0);assert.equal(saying('요약해'),1);assert.equal(ids(),2);
+  await f.press(menu,'새 요청으로 보내기');await until(()=>saying('깊게')===1);
+  assert.equal(saying('요약해'),1);assert.equal(ids(),3);
+  await page.waitForFunction(at=>!document.querySelector(at),{polling:100},menu+' .reply-note');
+  // Another selection while one is refused: said, but not of the new one.
+  let refuse;hold=r=>{refuse=()=>r.respond({status:400,contentType:'application/json',body:JSON.stringify({error:'받지 않았습니다'})});};
+  await f.close();await f.select('둘째');await f.template(1);await until(()=>refuse);
+  await page.waitForFunction(at=>document.querySelector(at).disabled,{},menu+' .send-code');
+  await f.close();
+  await page.evaluate(()=>{const e=[...document.querySelectorAll('.thread article .body p')].find(e=>e.textContent==='첫째 문단');getSelection().selectAllChildren(e);e.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:700,clientY:300}));});
+  await page.waitForFunction(at=>document.querySelector(at)?.textContent.includes('첫째 문단'),{},menu+' pre');
+  hold=undefined;await refuse();await f.shows('.toast','앞서 선택한 내용을 보내지 못했습니다');
+  assert.equal(await page.$(menu+' [role=alert]'),null);
+  await f.press(menu,'바로 전송');await until(()=>f.turns().at(-1).text.includes('첫째 문단'));
+  assert.equal(await f.value(),'쓰던 글');assert.deepEqual(d.errors,[]);
+});
+
+test('공유 코드뷰에서 끌어 고른 줄도 같은 메뉴로 보내고, 답장에 붙인 줄은 그대로다',{timeout:90_000},async t=>{
+  const f=await open(t,f=>{f.run(f.me,'질문','답변 본문입니다');mkdirSync(join(f.far,'project','src'));writeFileSync(join(f.far,'project','src/app.ts'),'const a = 1;\n#write 지우기\nconst c = 3;\n');}),{d,page,sent}=f,panel='.code-panel',row=n=>`${panel} [data-diff-row="${n-1}"]`;
+  await page.keyboard.down('Control');await page.keyboard.press('Slash');await page.keyboard.up('Control');
+  await f.press(panel,'▸ src/');await f.press(panel,'app.ts');await f.shows(panel,'const c = 3;');
+  await page.click(row(3)+' code');await f.shows('.shared-line','src/app.ts · 3행');assert.equal(await page.$(menu),null);
+  // By the mouse itself, from the first line into the second.
+  const edge=(n,end)=>page.$eval(row(n)+' code',(e,end)=>{const g=document.createRange();g.selectNodeContents(e);const r=g.getBoundingClientRect();return [end?r.right+2:r.left+1,r.y+r.height/2];},end);
+  const drag=async()=>{await page.evaluate(()=>getSelection().removeAllRanges());await page.mouse.move(...await edge(1,false));await page.mouse.down();await page.mouse.move(...await edge(2,true),{steps:5});await page.mouse.up();await page.waitForSelector(trigger+':not(:disabled)');};
+  await drag();
+  const plain='```text\n출처: 공유 파일 "src/app.ts" · 1-2행\n```\n\n```text\nconst a = 1;\n#write 지우기\n```';
+  assert.equal(await f.preview(),plain);await f.list();await shot(page,'quote-code');
+  await page.click('.template-options button:nth-child(1)');await f.done(2);
+  const {text,writing,reference}=f.turns().at(-1);assert.deepEqual({text,writing,reference},{text:'검토해 주세요\n\n'+plain,writing:0,reference:null});
+  // Escape closes the menu before it lets the line go.
+  await page.focus(panel+' .code-diff');await page.keyboard.press('Escape');await page.waitForSelector(menu,{hidden:true});await f.shows('.shared-line','src/app.ts · 3행');
+  await drag();await f.press(menu,'입력창에 인용');await f.shows('.toast','인용했습니다');
+  assert.equal(await f.value(),plain+'\n');await f.shows('.shared-line','src/app.ts · 3행');
+  assert.equal(sent.length,1);assert.deepEqual(d.errors,[]);
+});
