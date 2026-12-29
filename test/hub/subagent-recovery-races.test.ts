@@ -43,7 +43,7 @@ test('Claude persisted links survive actual hub and runner start-option forwardi
  first({type:'system',subtype:'task_progress',task_id:'agent:child',last_tool_name:'Read',usage:{total_tokens:314,tool_uses:2,duration_ms:4900}} as any);
  first({type:'system',subtype:'task_updated',task_id:'agent:child',patch:{is_backgrounded:true}} as any);
  const info=()=>JSON.parse((s.store.database.prepare('SELECT info_json FROM subagent WHERE id=?').get('agent:child') as any).info_json);
- const runner=new Runner('synthetic-runner',s.emit,{start:opts=>{
+ const runner=new Runner('synthetic-runner',s.emit,{receiptPath:':memory:',start:opts=>{
   links=opts.subagentLinks;tracker=subagentTracker(opts.sessionId,opts.emit,opts.subagentLinks);
   return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){}};
  }});

@@ -8,19 +8,24 @@ import { OUTPUT_MAX, OutputWatch, textTail } from './command-output.ts';
 type Json = any;
 interface Command {
   thread: string; item: string; process: string; text: string; output: string;
-  /** Its turn has ended. */
-  over: boolean;
-  /** Model responses finished in its turn since it started. */
-  responses: number;
+  /** Its turn has ended; `finished`: in the ordinary way, which waits for the commands it still needs. */
+  over: boolean; finished: boolean;
+  /** A model response has finished in its turn since it started. */
+  answered: boolean;
   /** What was reported, once it is known to run in the background. */
   info?: SubagentInfo;
 }
 
-export const commandId = (thread: string, process: string) => `command:${thread}:${process}`;
+/** A process number can come back for another command, so a command seen from its start also names its item. */
+export const commandId = (thread: string, process: string, item?: string) => `command:${thread}:${process}${item ? `:${item}` : ''}`;
+const idOf = (c: Command) => commandId(c.thread, c.process || c.item, c.item);
+/** Commands that left the list unannounced, kept in case word of their end comes late. */
+const LATE_MAX = 100;
 
 export class CodexCommands {
   /** Commands that have not finished, by thread and item. */
   private commands = new Map<string, Command>();
+  private late = new Map<string, Command>();
   private watch: OutputWatch;
   private sessionId: string;
   private emit: (m: RunnerToHub) => void;
@@ -31,7 +36,7 @@ export class CodexCommands {
       if (command?.info?.status === 'running') this.report(command, { output });
     }, interval);
   }
-  stop() { this.watch.stop(); this.commands.clear(); }
+  stop() { this.watch.stop(); this.commands.clear(); this.late.clear(); }
 
   private report(command: Command, patch: Partial<SubagentInfo>) {
     const info = command.info = { ...command.info!, ...patch };
@@ -41,7 +46,7 @@ export class CodexCommands {
   }
   private confirm(command: Command, root: string) {
     if (command.info || !command.process) return;
-    command.info = { id: commandId(command.thread, command.process), type: 'shell', description: (command.text || '백그라운드 명령').slice(0, 500),
+    command.info = { id: idOf(command), type: 'shell', description: (command.text || '백그라운드 명령').slice(0, 500),
       status: 'running', background: true, backgroundEvidence: 'native', ...(command.text && { command: command.text.slice(0, 2000) }),
       // A subagent's steps have ids of their own; the command names the subagent instead.
       ...(command.thread === root ? { toolUseId: command.item } : { parentId: `agent:${command.thread}` }) };
@@ -55,9 +60,10 @@ export class CodexCommands {
     if (method === 'item/started' && item?.type === 'commandExecution') this.start(p);
     else if (method === 'item/started' && (item?.type === 'agentMessage' || item?.type === 'reasoning')) {
       // The model writes again after a finished response only when that response's calls have returned.
-      for (const c of running()) if (c.responses) this.confirm(c, root);
+      for (const c of running()) if (c.answered) this.confirm(c, root);
     } else if (method === 'thread/tokenUsage/updated') {
-      for (const c of running()) if (++c.responses > 1) this.confirm(c, root);
+      // One response can report its usage more than once, so usage alone proves nothing.
+      for (const c of running()) c.answered = true;
     } else if (method === 'item/commandExecution/outputDelta') {
       const c = of(p.itemId);
       if (!c || typeof p.delta !== 'string') return;
@@ -70,41 +76,52 @@ export class CodexCommands {
     } else if (method === 'item/completed' && item?.type === 'commandExecution') {
       // Earlier app servers finish the call, without an exit code, when the command moves to the background.
       if (item.processId && item.status === 'completed' && item.exitCode == null) { this.confirm(of(item.id) ?? this.start(p), root); return; }
-      const c = of(item.id);
-      this.commands.delete(`${p.threadId}/${item.id}`);
-      if (!c?.info) return;
+      const key = `${p.threadId}/${item.id}`, c = this.commands.get(key) ?? this.late.get(key);
+      this.commands.delete(key); this.late.delete(key);
+      if (!c) return;
+      if (c.finished) this.confirm(c, root);
+      if (!c.info) return;
       const output = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput || c.output;
       this.report(c, { status: item.status === 'completed' && !item.exitCode ? 'completed' : 'failed', ...(output && { output: textTail(output) }),
         ...(item.exitCode != null && { summary: `종료 코드 ${item.exitCode}` }) });
     } else if (method === 'turn/completed') {
-      for (const c of running()) c.over = true;
+      for (const c of running()) { c.over = true; c.finished = p.turn?.status === 'completed'; }
     } else if (method === 'thread/closed') {
       for (const c of running()) this.gone(c);
     }
   }
   private start(p: Json): Command {
-    const command: Command = { thread: p.threadId, item: p.item.id, process: String(p.item.processId ?? ''), text: script(String(p.item.command ?? '')), output: '', over: false, responses: 0 };
+    const command: Command = { thread: p.threadId, item: p.item.id, process: String(p.item.processId ?? ''), text: script(String(p.item.command ?? '')), output: '', over: false, finished: false, answered: false };
     this.commands.set(`${command.thread}/${command.item}`, command);
     if (this.commands.size > 500) this.gone(this.commands.values().next().value!);
     return command;
   }
   private gone(command: Command) {
-    this.commands.delete(`${command.thread}/${command.item}`);
+    const key = `${command.thread}/${command.item}`;
+    this.commands.delete(key);
+    command.output = command.output.slice(-OUTPUT_MAX - 1);
+    this.late.set(key, command);
+    if (this.late.size > LATE_MAX) this.late.delete(this.late.keys().next().value!);
     if (command.info) this.report(command, { status: 'ended', ...(command.output && { output: textTail(command.output) }) });
   }
 
+  /** The id of a command the app server lists: by its item when given, else the last one started with that process. */
+  listedId(thread: string, process: string, item?: string) {
+    const c = item ? this.commands.get(`${thread}/${item}`) : [...this.commands.values()].findLast(c => c.thread === thread && c.process === process);
+    return c ? idOf(c) : commandId(thread, process);
+  }
   /** The app server's list of running commands, by thread; `waiting` afterwards tells the ones not known to be in the background. */
   snapshot(listed: ReadonlySet<string>, root: string) {
     for (const c of [...this.commands.values()]) {
       if (!c.over && !c.info) continue;
       // A command that outlived its turn is not waited for; one no longer listed ended without a word.
-      if (listed.has(commandId(c.thread, c.process))) this.confirm(c, root);
+      if (listed.has(idOf(c))) this.confirm(c, root);
       else this.gone(c);
     }
   }
   /** Whether the turn may still wait for the command; one it did not see start is taken as listed. */
   waiting(id: string) {
-    for (const c of this.commands.values()) if (!c.info && commandId(c.thread, c.process) === id) return true;
+    for (const c of this.commands.values()) if (!c.info && idOf(c) === id) return true;
     return false;
   }
 }

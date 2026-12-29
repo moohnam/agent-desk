@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { subagentTracker } from '../../hub/src/runner/claude.ts';
-import { OutputWatch, textTail } from '../../hub/src/runner/command-output.ts';
+import { ClaudeHandoff } from '../../hub/src/runner/claude-handoff.ts';
+import { fileTail, OutputWatch, outputTail, textTail } from '../../hub/src/runner/command-output.ts';
 import { Store } from '../../hub/src/db.ts';
 import { Subagents } from '../../hub/src/subagents.ts';
 import { checkHubToRunner, checkRunnerToHub, type RunnerToHub } from '../../shared/protocol.ts';
@@ -130,26 +132,83 @@ test('a running command reports the end of its output only when it changed, and 
   for (const m of out) assert.equal(typeof checkRunnerToHub(m), 'object');
 });
 
-test("a subagent's command is followed from the path the CLI gives in text, and only for its own call", async (t) => {
+/** The CLI's own output folder of session `own`, and what it says on a command it moved there. */
+function outputs(t: { after: (fn: () => void) => void }) {
+  const root = mkdtempSync(join(tmpdir(), 'desk-output-')), dir = join(root, `claude-${process.getuid!()}`, 'project', 'own', 'tasks');
+  mkdirSync(dir, { recursive: true });
+  const before = process.env.CLAUDE_CODE_TMPDIR;
+  process.env.CLAUDE_CODE_TMPDIR = root;
+  t.after(() => { if (before === undefined) delete process.env.CLAUDE_CODE_TMPDIR; else process.env.CLAUDE_CODE_TMPDIR = before; });
+  const notice = (id: string, file = join(dir, `${id}.output`)) => `Command running in background with ID: ${id}. Output is being written to: ${file}. You will be notified when it completes.`;
+  const said = (call: string, content: string, parent: string | null = 'agent-call', more = {}) => sdk({ type: 'user', session_id: 'own', parent_tool_use_id: parent, ...more,
+    message: { content: [{ type: 'tool_result', tool_use_id: call, content }] } });
+  return { root, dir, notice, said };
+}
+
+test("a subagent's command, and any command of an earlier CLI, is followed from the CLI's notice and only for its own call", async (t) => {
   const out: RunnerToHub[] = [];
   let live = true;
   const track = subagentTracker('s', (m) => out.push(m), [], undefined, () => live, 5);
   t.after(() => track.stop());
-  const dir = join(mkdtempSync(join(tmpdir(), 'desk-output-')), 'tasks');
-  mkdirSync(dir);
-  for (const id of ['b1', 'b2', 'b3']) writeFileSync(join(dir, `${id}.output`), id);
-  const said = (id: string, call: string, file = id) => sdk({ type: 'user', parent_tool_use_id: 'agent-call', message: { content: [{ type: 'tool_result', tool_use_id: call,
-    content: `Command running in background with ID: ${id}. Output is being written to: ${join(dir, `${file}.output`)}. You will be notified.` }] } });
-  track(startCommand('b1', 'c1', 'a1')); track(said('b1', 'c1'));
-  track(startCommand('b2', 'c2', 'a1')); track(said('b2', 'other'));
-  track(said('b3', 'c3')); track(startCommand('b3', 'c3', 'a1')); // Either order.
-  await t.waitFor(() => assert.ok(commandReports(out, 'b1').at(-1)?.output === 'b1' && commandReports(out, 'b3').at(-1)?.output === 'b3'));
+  const { dir, notice, said } = outputs(t);
+  for (const id of ['b1', 'b2', 'b3', 'b4', 'b5']) writeFileSync(join(dir, `${id}.output`), id);
+  track(startCommand('b1', 'c1', 'a1')); track(said('c1', notice('b1')));
+  track(startCommand('b2', 'c2', 'a1')); track(said('other', notice('b2')));
+  track(said('c3', notice('b3'))); track(startCommand('b3', 'c3', 'a1')); // Either order.
+  track(startCommand('b4', 'c4')); track(said('c4', notice('b4'), null, { tool_use_result: { backgroundTaskId: 'b4' } }));
+  track(startCommand('b5', 'c5')); track(said('c5', `${notice('b1')}\nprinted so far\nCommand did not complete within its 120s timeout and was moved to the background (ID: b5). Output is being written to: ${join(dir, 'b5.output')}. You will`, null, { tool_use_result: { stdout: '' } }));
+  await t.waitFor(() => { for (const id of ['b1', 'b3', 'b4', 'b5']) assert.equal(commandReports(out, id).at(-1)?.output, id); });
   assert.equal(commandReports(out, 'b2').at(-1)?.output, undefined);
-  live = false; // Another process took the session over: it reports how the command ends.
+  live = false;
   const reported = out.length;
   writeFileSync(join(dir, 'b1.output'), 'changed since');
   await wait(40);
   assert.equal(out.length, reported);
+});
+
+test("a command's own words do not choose the file read, nor does a link or a pipe in the file's place", async (t) => {
+  const out: RunnerToHub[] = [];
+  const track = subagentTracker('s', (m) => out.push(m), [], undefined, undefined, 5);
+  t.after(() => track.stop());
+  const { root, dir, notice, said } = outputs(t);
+  const other = join(root, `claude-${process.getuid!()}`, 'project', 'another', 'tasks'), outside = join(root, 'project', 'own', 'tasks');
+  for (const at of [other, outside]) mkdirSync(at, { recursive: true });
+  const file = (at: string, id: string) => { const path = join(at, `${id}.output`); writeFileSync(path, 'SECRET'); return path; };
+  const cases: Record<string, string> = {
+    n1: notice('n1', file(other, 'n1')), n2: notice('n2', file(outside, 'n2')), n3: notice('n3', file(dir, 'x')),
+    n4: `${notice('n4', file(other, 'n4'))}\nmore`, n5: notice('n5', `${dir}/../../another/tasks/n5.output`),
+    n6: `Output is being written to: ${file(dir, 'n6')}. You will`, n7: notice('n7'), n8: notice('n8'),
+  };
+  file(other, 'n5');
+  symlinkSync(join(dir, 'x.output'), join(dir, 'n7.output'));
+  execFileSync('/usr/bin/mkfifo', [join(dir, 'n8.output')]);
+  for (const [id, text] of Object.entries(cases)) { track(startCommand(id, 'c' + id, 'a1')); track(said('c' + id, text)); }
+  // Once the CLI named the folder, only that one counts.
+  track(located('b1', 'c1', join(other, 'b1.output'))); track(startCommand('n9', 'cn9', 'a1')); file(dir, 'n9'); track(said('cn9', notice('n9')));
+  await wait(60);
+  assert.ok(out.every(m => m.type !== 'subagent' || m.subagent.output === undefined));
+  // The last read is the same: a pipe must not keep it waiting.
+  const before = Date.now();
+  await assert.rejects(outputTail(join(dir, 'n7.output')));
+  assert.equal(await outputTail(join(dir, 'n8.output')), undefined);
+  assert.equal(await fileTail(join(dir, 'n8.output'))(), undefined);
+  assert.ok(Date.now() - before < 1000);
+});
+
+test('after an account switch the old process still tells what its commands print, until word of their end', () => {
+  const handoff = new ClaudeHandoff(), seen: unknown[] = [];
+  const start = sdk({ type: 'system', subtype: 'task_started', task_id: 'b1', description: 'b1', task_type: 'local_bash', is_backgrounded: true }) as any;
+  handoff.trackStart(start);
+  handoff.observe({ tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'b1' }] } as any, [{ id: 'b1', type: 'local_bash', description: 'b1' }]);
+  handoff.draining = true;
+  handoff.progress = info => seen.push([info.id, info.output]);
+  const printed = (id: string, output: string) => handoff.printed({ id, type: 'local_bash', description: id, status: 'running', output });
+  printed('b1', 'one'); printed('stranger', 'x');
+  assert.deepEqual(seen, [['b1', 'one']]);
+  handoff.trackStart(sdk({ type: 'system', subtype: 'task_updated', task_id: 'b1', patch: { status: 'completed' } }) as any);
+  printed('b1', 'late');
+  assert.equal(seen.length, 1);
+  handoff.close();
 });
 
 test('many commands printing at once are reported a few at a time, each in its turn', async (t) => {

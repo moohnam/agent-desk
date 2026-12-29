@@ -69,7 +69,7 @@ export class CodexActivity {
         if(item.kind==='started'||item.kind==='interacted')this.active(`agent:${item.agentThreadId}`,item.agentPath||'서브 에이전트');
         else this.tasks.delete(`agent:${item.agentThreadId}`);
       }else if(item?.type==='commandExecution'){
-        const id=commandId(p.threadId,item.processId??item.id);
+        const id=commandId(p.threadId,item.processId??item.id,this.commands&&item.id);
         if(item.processId&&item.status==='completed'&&item.exitCode==null)this.active(id,item.command||'백그라운드 명령','shell');
         else if(item.status==='inProgress')this.active(id,item.command||'실행 중인 도구','tool');
         else this.tasks.delete(id);
@@ -123,7 +123,7 @@ export class CodexActivity {
         const terminals=await this.pages('thread/backgroundTerminals/list',{threadId:id});
         for(const t of terminals){
           if(typeof t.processId!=='string')throw Error('백그라운드 명령 응답 오류');
-          shells.set(commandId(id,t.processId),String(t.command||'백그라운드 명령').slice(0,500));
+          shells.set(this.commands?.listedId(id,t.processId,typeof t.itemId==='string'?t.itemId:undefined)??commandId(id,t.processId),String(t.command||'백그라운드 명령').slice(0,500));
         }
       }
       if(this.closed)return;

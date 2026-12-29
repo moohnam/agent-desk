@@ -63,7 +63,7 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
       while (performance.now() < deadline) {
         await new Promise(requestAnimationFrame);
         const rows = [...f.querySelectorAll('[data-command]')];
-        const ready = rows.length && rows.every(row => row.textContent.includes('현재 출력:'));
+        const ready = rows.length && rows.every(row => /현재 출력:|출력 끝부분:/.test(row.textContent));
         const geometry = JSON.stringify([f.scrollTop, f.scrollHeight, f.clientHeight,
           ...rows.map(row => [row.dataset.command, row.offsetTop, row.offsetHeight])]);
         stable = ready && geometry === previous ? stable + 1 : 0;
@@ -146,16 +146,19 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     assert.match(await page.$eval('.subagent-panel .reference-head h2 span',e=>e.textContent),/^실행 중 300 · /,'the agent and the 299 commands still running');
     const newCommand={...list.at(-1),id:'b300',description:'새 명령',created_at:'2026-12-03T00:00:00Z'};send(newCommand);
     await page.waitForSelector(`${column} [data-command="s0/b300"]`);
-    const ended=list.find(s=>s.id==='b299');send({...ended,status:'completed'});
+    const ended=list.find(s=>s.id==='b299');send({...ended,background:false});
     await page.waitForSelector(`${column} [data-command="s0/b299"]`,{hidden:true});
+    // The card being read, and the opened one, end where they are and show how.
+    for(const id of [reading.key.slice(3),'b298'])send({...list.find(s=>s.id===id),status:'failed'});
+    await page.waitForFunction((column,keys)=>keys.every(key=>document.querySelector(`${column} [data-command="${key}"]`)?.textContent.includes('실패')),{},column,[reading.key,'s0/b298']);
     assert.ok(await page.$(`${column} [data-command="s0/b298"] .post.selected .activity.open`),'selection and expanded command survive live changes');
     await settleCommands();
     const offset=await page.$eval(feed,(e,key)=>e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,reading.key);
     assert.ok(Math.abs(offset-reading.offset)<2,`${reading.offset} -> ${offset}`);
-    // If every mounted command finishes, remaining active neighbours fill the
+    // If every mounted command turns out to be a foreground one, the remaining neighbours fill the
     // screen again; a larger viewport replenishes only its missing space.
     const mounted=await page.$$eval(cards,es=>es.map(e=>e.dataset.command));
-    for(const key of mounted){const row=key==='s0/b300'?newCommand:list.find(s=>`s0/${s.id}`===key);Object.assign(row,{status:'completed'});send(row);}
+    for(const key of mounted){const row=key==='s0/b300'?newCommand:list.find(s=>`s0/${s.id}`===key);Object.assign(row,{background:false});send(row);}
     await page.waitForFunction((selector,old)=>[...document.querySelectorAll(selector)].every(e=>!old.includes(e.dataset.command)),{},cards,mounted);
     const filled=selector=>{
       const e=document.querySelector(selector),rows=e?.querySelectorAll('[data-command]');
@@ -164,22 +167,22 @@ for (const tall of [false,true]) test(`background command cards mount a latest v
     await page.waitForFunction(filled,{},feed);
     await settleCommands();
     const afterEnd=(await page.$$(cards)).length;
-    assert.ok(afterEnd>1&&afterEnd<20,'finished visible window is replaced by a viewport, not all 290+ commands');
+    assert.ok(afterEnd>1&&afterEnd<20,'removed visible window is replaced by a viewport, not all 290+ commands');
     const growBy=await page.$eval(feed,f=>f.scrollHeight-f.clientHeight+200);
     await page.setViewport({width:1500,height:page.viewport().height+growBy});
     await page.waitForFunction(filled,{},feed);
     await settleCommands();
     assert.ok((await page.$$(cards)).length>afterEnd&&(await page.$$(cards)).length<20,'viewport growth mounts only the additional screen space');
-    // Read far above the latest screen, then finish exactly the top visible
+    // Read far above the latest screen, then remove exactly the top visible
     // card. A surviving neighbour must retain its position instead of jumping
-    // thousands of pixels to the newest active command.
+    // thousands of pixels to the newest command.
     for(let i=0;i<10;i++){
       const before=(await page.$$(cards)).length;
       await page.$$eval(`${column} button`,es=>es.find(e=>e.textContent==='이전 명령 더 보기').click());
       await page.waitForFunction((selector,n)=>document.querySelectorAll(selector).length>n,{},cards,before);
     }
     const removing=await readMiddle();
-    const anchorCommand=list.find(s=>`s0/${s.id}`===removing.key);Object.assign(anchorCommand,{status:'completed'});send(anchorCommand);
+    const anchorCommand=list.find(s=>`s0/${s.id}`===removing.key);Object.assign(anchorCommand,{background:false});send(anchorCommand);
     await page.waitForSelector(`${column} [data-command="${removing.key}"]`,{hidden:true});
     await settleCommands();
     const restored=await page.$eval(feed,(e,key)=>({offset:e.querySelector(`[data-command="${key}"]`).getBoundingClientRect().top-e.getBoundingClientRect().top,latestTop:Array.from(e.querySelectorAll('[data-command]')).at(-1).getBoundingClientRect().top,viewportBottom:e.getBoundingClientRect().bottom}),removing.next);

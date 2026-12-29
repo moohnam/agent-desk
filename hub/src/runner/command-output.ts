@@ -1,5 +1,6 @@
 // What a background command prints: its end, read again while it runs and reported only when it changed.
-import { open, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 
 /** The end of a background command's output kept with its record. */
 export const OUTPUT_MAX = 4000;
@@ -18,11 +19,15 @@ export function textTail(text: string): string {
   return tail(bytes.subarray(Math.max(0, bytes.length - OUTPUT_MAX)), cut);
 }
 
+// The CLI writes a command's output to a file of its own. The command can put something else in its place:
+// a link leads elsewhere, and a pipe would keep the read waiting.
+const READ = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
 /** The end of the file a background command wrote its output to. */
 export async function outputTail(path: string): Promise<string | undefined> {
-  const file = await open(path, 'r');
+  const file = await open(path, READ);
   try {
-    const { size } = await file.stat();
+    const info = await file.stat(), { size } = info;
+    if (!info.isFile()) return undefined;
     const length = Math.min(size, OUTPUT_MAX);
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await file.read(buffer, 0, length, size - length);
@@ -34,7 +39,7 @@ export async function outputTail(path: string): Promise<string | undefined> {
 export function fileTail(path: string): () => Promise<string | undefined> {
   let seen = '';
   return async () => {
-    const info = await stat(path);
+    const info = await lstat(path);
     const version = `${info.size} ${info.mtimeMs}`;
     if (!info.isFile() || version === seen) return undefined;
     const text = await outputTail(path);

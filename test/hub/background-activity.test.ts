@@ -116,7 +116,7 @@ test('polling can resume for late activity after a previous polling cycle became
 
 test('the same activity keeps UI running, blocks replacement and survives reconnect/idle reaping',async()=>{
   let emit!:(m:RunnerToHub)=>void;let closed=0;
-  const runner=new Runner('test',()=>{},{idleMs:20,start:opts=>{emit=opts.emit;return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){closed++;}};}});
+  const runner=new Runner('test',()=>{},{idleMs:20,receiptPath:':memory:',start:opts=>{emit=opts.emit;return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){closed++;}};}});
   runner.handle({type:'start',sessionId:'s',engine:'codex',cwd:'/tmp',prompt:'test',permissionMode:'default'});
   const activity=[{id:'child',type:'local_agent',description:'worker'}];
   emit({type:'background',sessionId:'s',tasks:activity});emit({type:'busy',sessionId:'s',busy:false});
@@ -180,8 +180,8 @@ test('Codex: a background command is reported with its output as it runs and how
     f.say('item/started',f.command('bg'));f.list('bg');
     f.say('thread/tokenUsage/updated');f.say('item/started',{item:{type:'agentMessage',id:'m'}});
     assert.equal(f.reports.length,1);
-    assert.deepEqual([f.reports[0].id,f.reports[0].status,f.reports[0].background,f.reports[0].toolUseId,f.reports[0].command],['command:root:p-bg','running',true,'bg','run bg']);
-    await f.refresh();assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-bg','shell']]);
+    assert.deepEqual([f.reports[0].id,f.reports[0].status,f.reports[0].background,f.reports[0].toolUseId,f.reports[0].command],['command:root:p-bg:bg','running',true,'bg','run bg']);
+    await f.refresh();assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-bg:bg','shell']]);
     f.say('item/commandExecution/outputDelta',{itemId:'bg',delta:'하나\n'});
     await t.waitFor(()=>assert.equal(f.reports.at(-1)?.output,'하나\n'));
     const count=f.reports.length;await new Promise(r=>setTimeout(r,30));assert.equal(f.reports.length,count,'no change, no report');
@@ -211,6 +211,51 @@ test("Codex: a subagent's command names the subagent, and a stranger's is not re
     for(const thread of ['child','stranger']){
       f.say('item/started',f.command('c'),thread);f.say('item/commandExecution/terminalInteraction',{itemId:'c',stdin:''},thread);
     }
-    assert.deepEqual(f.reports.map(r=>[r.id,r.parentId,r.toolUseId]),[['command:child:p-c','agent:child',undefined]]);
+    assert.deepEqual(f.reports.map(r=>[r.id,r.parentId,r.toolUseId]),[['command:child:p-c:c','agent:child',undefined]]);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: word of the end that comes after the command left the list still tells how it ended',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('a'));f.list('a');f.say('item/commandExecution/terminalInteraction',{itemId:'a'});
+    f.list();await f.refresh();assert.equal(f.reports.at(-1)?.status,'ended');
+    const failed=(id:string)=>f.command(id,{status:'failed',exitCode:3,aggregatedOutput:'FINAL'});
+    f.say('item/completed',failed('a'));
+    assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status,f.reports.at(-1)?.output,f.reports.at(-1)?.summary],['command:root:p-a:a','failed','FINAL','종료 코드 3']);
+    const count=f.reports.length;f.say('item/completed',failed('a'));assert.equal(f.reports.length,count,'once');
+    // Not proven before its turn ended: that it outlived the turn is the proof, with or without a list in between.
+    for(const listed of [true,false]){
+      const id='late'+listed;f.say('item/started',f.command(id));f.say('turn/completed',{turn:{status:'completed'}});
+      if(listed)await f.refresh();
+      f.say('item/completed',failed(id));
+      assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status,f.reports.at(-1)?.output],[`command:root:p-${id}:${id}`,'failed','FINAL']);
+    }
+    // An interrupted turn did not wait for its foreground command.
+    const before=f.reports.length;f.say('item/started',f.command('cut'));f.say('turn/completed',{turn:{status:'interrupted'}});await f.refresh();
+    f.say('item/completed',failed('cut'));assert.equal(f.reports.length,before);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: usage reported twice in one response proves nothing',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('fg'));f.say('thread/tokenUsage/updated');f.say('thread/tokenUsage/updated');
+    f.say('item/completed',f.command('fg',{status:'completed',exitCode:0,aggregatedOutput:'x'}));
+    assert.deepEqual(f.reports,[]);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a process number used again names another command',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('thread/started',{thread:{id:'child',parentThreadId:'root',status:{type:'active'}}});
+    for(const id of ['one','two']){
+      f.say('item/started',f.command(id,{processId:'7'}),'child');f.say('item/commandExecution/terminalInteraction',{itemId:id},'child');
+      if(id==='one')f.say('item/completed',f.command(id,{processId:'7',status:'completed',exitCode:0,aggregatedOutput:id}),'child');
+    }
+    assert.deepEqual(f.reports.filter(r=>!r.output||r.status!=='running').map(r=>[r.id,r.status]),
+      [['command:child:7:one','running'],['command:child:7:one','completed'],['command:child:7:two','running']]);
+    assert.deepEqual(f.last().filter(t=>t.id.startsWith('command:')).map(t=>t.id),['command:child:7:two']);
   }finally{f.monitor.stop();}
 });

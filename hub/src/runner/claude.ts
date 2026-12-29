@@ -9,6 +9,8 @@ import {ClaudeStartup} from './claude-startup.ts';
 import {catalogProblem,catalogEffort} from '../../../shared/model-catalog.ts';
 import {runnerModelCatalogs} from './model-catalog.ts';
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { query, type PermissionResult, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { modelReference, type ModelName, type Effort } from '../../../shared/compose.ts';
 import { clipResult, type StartEngine } from './engine.ts';
@@ -79,8 +81,19 @@ function resultText(content: unknown, clipped=true): string {
 }
 
 const COMMAND_MAX = 2000;
-/** Where the CLI says a subagent's background command writes its output: that message carries no structured result. */
-const OUTPUT_PATH = /Output is being written to: (\/[^\n]*\/tasks\/([\w-]+)\.output)(?=\.?(?:\s|$))/;
+/**
+ * The CLI's whole sentence on a background command and its output file, after what the command had printed.
+ * A subagent's messages, and those of earlier CLIs, say it only so. A command can print the same words, so
+ * what it names is read only if it is that command's own file in the session's output folder.
+ */
+const OUTPUT_NOTICE = /^Command (?:running in background with ID: ([\w-]+)|(?:did not complete within its [\w. ]{1,30} timeout and )?was moved to the background \(ID: ([\w-]+)\)[^\n]{0,200}?)\. Output is being written to: (\/[^\n]+?\.output)\.(?:\s|$)/gm;
+/** Whether `folder` is where the CLI keeps the outputs of this session's commands. */
+function outputFolder(folder: string, session: string) {
+  const parts = folder.split('/'), root = process.env.CLAUDE_CODE_TMPDIR || '/tmp';
+  if (!session || parts.includes('..') || parts.at(-1) !== 'tasks' || parts.at(-2) !== session) return false;
+  const base = parts.slice(0, -3).join('/'), own = `claude-${process.getuid?.()}`;
+  try { return base === join(root, own) || base === join(realpathSync(root), own); } catch { return false; }
+}
 
 /** How often a running subagent's progress is reported, at most. */
 const PROGRESS_MS = 2000;
@@ -132,6 +145,13 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
   };
   // Where each background command writes its output, by task, and the call that said so.
   const files = new Map<string, { path: string; call: string }>();
+  // The folder of those files, once the CLI itself named one.
+  let folder: string | undefined;
+  const trust = (id: unknown, path: unknown) => {
+    if (typeof id !== 'string' || typeof path !== 'string' || path !== join(dirname(path), `${id}.output`)) return false;
+    folder = dirname(path);
+    return true;
+  };
   const watch = new OutputWatch((id, output) => {
     if (!live()) watch.stop();
     else if (known.get(id)?.status === 'running') update(id, { output });
@@ -146,8 +166,15 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
     const said = m.tool_use_result as { backgroundTaskId?: unknown; backgroundOutputPath?: unknown } | undefined;
     for (const block of m.message.content) {
       if (typeof block !== 'object' || block.type !== 'tool_result') continue;
-      const text = said || !m.parent_tool_use_id ? undefined : OUTPUT_PATH.exec(resultText(block.content));
-      const id = text ? text[2] : said?.backgroundTaskId, path = text ? text[1] : said?.backgroundOutputPath;
+      let id = said?.backgroundTaskId, path = said?.backgroundOutputPath;
+      if (path !== undefined) { if (!trust(id, path)) continue; }
+      else {
+        const notice = [...resultText(block.content, false).matchAll(OUTPUT_NOTICE)].at(-1), named = notice?.[1] ?? notice?.[2];
+        if (!notice || id !== undefined && id !== named) continue;
+        id = named; path = notice[3];
+        const at = dirname(notice[3]);
+        if (notice[3] !== `${at}/${named}.output` || !(folder ? at === folder : outputFolder(at, m.session_id ?? ''))) continue;
+      }
       if (typeof id !== 'string' || typeof path !== 'string') continue;
       files.set(id, { path, call: block.tool_use_id });
       if (files.size > 200) files.delete(files.keys().next().value!);
@@ -251,6 +278,7 @@ export function subagentTracker(sessionId: string, emit: Parameters<StartEngine>
         ...(m.usage && { usage: { tokens: m.usage.total_tokens, toolUses: m.usage.tool_uses, durationMs: m.usage.duration_ms } }) });
       // A command's output stays in its file on this machine; its end goes with the record.
       if (known.get(m.task_id)?.type === 'local_bash' && m.output_file) {
+        trust(m.task_id, m.output_file);
         const generation = generations.get(m.task_id);
         void outputTail(m.output_file).then(output => { if (output && generations.get(m.task_id) === generation) update(m.task_id, { output }); }, () => {});
       }
@@ -371,10 +399,13 @@ export const startClaude: StartEngine = (opts) => {
 
   for (const link of opts.subagentLinks??[]) if (link.info) commands.remember(link.info);
   const subagents = opts.subagents ? subagentTracker(sessionId, message=>{
-    if (message.type==='subagent') commands.remember(message.subagent);
+    if (message.type==='subagent') {
+      commands.remember(message.subagent);
+      if (commands.draining && message.subagent.status==='running' && message.subagent.output) return commands.printed(message.subagent);
+    }
     if (message.type==='subagent_event' && message.event.kind==='user') commands.instruction(message.subagentId,message.event.text);
     emit(message);
-  }, opts.subagentLinks,commands.answers,()=>!closing && !commands.draining) : undefined;
+  }, opts.subagentLinks,commands.answers,()=>!closing) : undefined;
   const forkParents=new Map<string,string>();
   // The main conversation's text block being written. Its whole message follows and replaces it.
   const reply = new ReplyStream(event => emit({ type: 'event', sessionId, event }), opts.assistantStreaming);

@@ -48,11 +48,18 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, projectCo
 }) {
   const agents = useMemo(() => subagents.filter(s => !isCommand(s) && isActive(s)), [subagents]);
   const history = useMemo(() => subagents.filter(s => !isCommand(s) && !isActive(s)), [subagents]);
-  // The column opens at its end: the running commands, after those that ended in the order they did.
+  // The column opens at its end: the running commands, after those that ended in the order they did. While
+  // it is open a card keeps its place, so one that ends shows its result where it is being read.
+  const order = useRef({ task: task.id, keys: [] as string[] });
   const commands = useMemo(() => {
     const items = subagents.filter(isBackgroundCommand);
-    return [...items.filter(s => !isActive(s)).sort((a, b) => a.updated_at.localeCompare(b.updated_at)), ...items.filter(isActive)];
-  }, [subagents]);
+    const place = new Map(order.current.task === task.id ? order.current.keys.map((key, i) => [key, i]) : []);
+    const seen = (s: Subagent) => place.has(subagentKey(s));
+    const sorted = [...items.filter(seen).sort((a, b) => place.get(subagentKey(a))! - place.get(subagentKey(b))!),
+      ...items.filter(s => !seen(s) && !isActive(s)).sort((a, b) => a.updated_at.localeCompare(b.updated_at)), ...items.filter(s => !seen(s) && isActive(s))];
+    order.current = { task: task.id, keys: sorted.map(subagentKey) };
+    return sorted;
+  }, [subagents, task.id]);
   const byKey = useMemo(() => new Map(agents.map(s => [subagentKey(s), s])), [agents]);
   const columnOf = (key: string) => commands.some(s => subagentKey(s) === key) ? COMMANDS : history.some(s=>subagentKey(s)===key) ? HISTORY : key;
   const [historyFocus,setHistoryFocus]=useState<{key:string;n:number}>();
@@ -406,22 +413,22 @@ function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT
   const showCommands = seen || focused || !!reveal;
   const keys = commands.map(subagentKey);
   const [range, setRange] = useState(() => ({ first: keys.at(-1) ?? '', last: null as string | null }));
-  const active = new Set(commands.filter(isActive).map(subagentKey));
-  const previous = useRef({ keys, active });
+  const previous = useRef(keys);
   const started = useRef(false);
-  // Resolve boundaries that were removed, or moved among the finished ones as they ended, against
-  // their neighbours in the previous snapshot.
+  // Resolve removed boundaries against their neighbours in the previous snapshot.
   const locate = (key: string, dir: 1 | -1) => {
-    const old = previous.current, at = old.keys.indexOf(key), index = keys.indexOf(key);
-    const place = (k: string) => old.active.has(k) === active.has(k) ? keys.indexOf(k) : -1;
-    if (at < 0 || place(key) >= 0) return index >= 0 ? index : Math.max(0, keys.length - 1);
-    for (let i = at + dir; i >= 0 && i < old.keys.length; i += dir) {
-      const next = place(old.keys[i]); if (next >= 0) return next;
+    const index = keys.indexOf(key);
+    if (index >= 0) return index;
+    const old = previous.current, at = old.indexOf(key);
+    if (at >= 0) {
+      for (let i = at + dir; i >= 0 && i < old.length; i += dir) {
+        const next = keys.indexOf(old[i]); if (next >= 0) return next;
+      }
+      for (let i = at - dir; i >= 0 && i < old.length; i -= dir) {
+        const next = keys.indexOf(old[i]); if (next >= 0) return next;
+      }
     }
-    for (let i = at - dir; i >= 0 && i < old.keys.length; i -= dir) {
-      const next = place(old.keys[i]); if (next >= 0) return next;
-    }
-    return index >= 0 ? index : Math.max(0, keys.length - 1);
+    return Math.max(0, keys.length - 1);
   };
   const first = started.current ? locate(range.first, 1) : Math.max(0, keys.length - 1);
   const last = Math.max(first, range.last === null ? keys.length - 1 : locate(range.last, -1));
@@ -524,7 +531,7 @@ function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT
     // Normalize surviving keys before forgetting the previous snapshot.
     if (range.first !== keys[first] || range.last !== null && range.last !== keys[last])
       setRange({first: keys[first], last: range.last === null ? null : keys[last]});
-    previous.current = { keys, active };
+    previous.current = keys;
     fillViewport.current();
     if (pendingSelect.current) {
       f.querySelector(`[data-command="${CSS.escape(pendingSelect.current)}"]`)?.scrollIntoView({block: 'nearest'});
@@ -555,7 +562,7 @@ function CommandsColumn({ task, onError, commands, all, focused, width = DEFAULT
     return () => observer.disconnect();
   }, [showCommands, range.first, range.last, visible.length]);
   const starter = (s: Subagent) => s.parentId ? all.find(x => x.session_id === s.session_id && x.id === s.parentId) : undefined;
-  const running = active.size;
+  const running = commands.filter(isActive).length;
 
   return (
     <ThreadFrame ref={column} className={`sa-col ${running ? 'running' : 'done'}`} focused={focused} width={width}
