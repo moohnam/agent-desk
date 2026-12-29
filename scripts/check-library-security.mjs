@@ -6,13 +6,20 @@ import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
 const API='https://api.osv.dev/v1/',LIMIT_MS=50_000,BATCH=400,PARALLEL=8;
+const CRATES_IO=['registry+https://github.com/rust-lang/crates.io-index','sparse+https://index.crates.io/'];
 
 export function npmPackages(lock){
   return Object.entries(JSON.parse(lock).packages).filter(([path,p])=>path.includes('node_modules/')&&p.version&&!p.link)
     .map(([path,p])=>({ecosystem:'npm',name:p.name??path.split('node_modules/').pop(),version:p.version,dev:!!p.dev}));
 }
 export function rustPackages(lock){
-  return [...lock.matchAll(/name = "([^"]+)"\nversion = "([^"]+)"\nsource = "registry/g)].map(([,name,version])=>({ecosystem:'crates.io',name,version,dev:false}));
+  return lock.split('[[package]]').slice(1).flatMap(entry=>{
+    const field=key=>entry.match(new RegExp(`^${key} = "([^"]+)"$`,'m'))?.[1],name=field('name'),version=field('version'),source=field('source');
+    // Our own crate has no source. The database only knows crates.io, so anything from elsewhere would go unchecked.
+    if(!/^source\b/m.test(entry))return [];
+    if(!name||!version||!CRATES_IO.includes(source))throw Error(`crates.io에서 받지 않아 확인할 수 없는 Rust 패키지가 있습니다: ${name??'이름 없음'}`);
+    return [{ecosystem:'crates.io',name,version,dev:false}];
+  });
 }
 
 /** Known problems of `packages`, one per problem and version. Throws unless the database answered for every package. */
@@ -32,12 +39,14 @@ export async function check(packages,request=fetch,limitMs=LIMIT_MS){
   for(let i=0;i<all.length;i+=BATCH)batches.push(all.slice(i,i+BATCH));
   const found=[];
   await Promise.all(batches.map(async batch=>{
-    const {results}=await get('querybatch',{queries:batch.map(p=>({package:{ecosystem:p.ecosystem,name:p.name},version:p.version}))});
+    const {results,next_page_token}=await get('querybatch',{queries:batch.map(p=>({package:{ecosystem:p.ecosystem,name:p.name},version:p.version}))});
     if(!Array.isArray(results)||results.length!==batch.length)throw Error(`${batch.length}개를 물었는데 답이 ${results?.length??0}개입니다`);
+    if(next_page_token)throw Error('답이 여러 쪽으로 나뉘어 일부만 왔습니다');
     results.forEach((result,i)=>{
       // An empty object is "nothing known"; anything else unexpected must not read as that.
-      if(!result||typeof result!=='object'||result.vulns!==undefined&&!Array.isArray(result.vulns))throw Error(`${batch[i].name}의 답을 읽을 수 없습니다`);
-      if(result.next_page_token)throw Error(`${batch[i].name}의 답이 여러 쪽으로 나뉘어 일부만 왔습니다`);
+      if(result?.next_page_token)throw Error(`${batch[i].name}의 답이 여러 쪽으로 나뉘어 일부만 왔습니다`);
+      const empty=result&&typeof result==='object'&&!Array.isArray(result)&&!Object.keys(result).length;
+      if(!empty&&!Array.isArray(result?.vulns))throw Error(`${batch[i].name}의 답을 읽을 수 없습니다`);
       for(const {id} of result.vulns??[])found.push({p:batch[i],id});
     });
   }));
@@ -82,10 +91,12 @@ export function report({checked,problems}){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{
-    const ref=process.argv[2]??'origin/main',show=file=>execFileSync('git',['show',`${ref}:${file}`],{encoding:'utf8',maxBuffer:64e6});
+    const ref=process.argv[2]??'origin/main';
+    if(ref.startsWith('-'))throw Error('git ref는 -로 시작할 수 없습니다');
+    const show=file=>execFileSync('git',['show','--end-of-options',`${ref}:${file}`],{encoding:'utf8',maxBuffer:64e6});
     const npm=npmPackages(show('package-lock.json')),rust=rustPackages(show('desktop/src-tauri/Cargo.lock'));
     if(!npm.length||!rust.length)throw Error('잠금 파일에서 라이브러리를 찾지 못했습니다');
-    console.log(`${ref} ${execFileSync('git',['rev-parse','--short',ref],{encoding:'utf8'}).trim()}`);
+    console.log(`${ref} ${execFileSync('git',['rev-parse','--verify','--short','--end-of-options',ref],{encoding:'utf8'}).trim()}`);
     const result=await check([...npm,...rust]);
     console.log(report(result));
     process.exitCode=result.problems.length?1:0;
