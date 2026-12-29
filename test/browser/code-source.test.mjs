@@ -12,6 +12,8 @@ import {test} from 'node:test';
 import puppeteer from 'puppeteer-core';
 import {interactionData} from '../../perf-bench/interaction-data.mjs';
 
+// A post shows its task's color once the task has arrived; before that its files cannot be opened.
+const READY='.group[style*="--pc"] ';
 const dist=resolve(import.meta.dirname,'../../web/dist');
 async function fixture(deleted=false, browse=false, context, quoteSeparator){
  const project=await realpath(await mkdtemp(join(tmpdir(),'desk-code-menu-'))),sourceHref=project+'/a.ts#L350';
@@ -101,7 +103,7 @@ test('code links reveal a source line, preserve quoting and switch back to diff;
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
   await page.evaluateOnNewDocument(()=>{const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href.startsWith('blob:')){window.__sourceDownloaded=true;return;}return click.call(this);};});
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('[data-post]');
-  await page.waitForSelector('a.local-link');
+  await page.waitForSelector(READY+'a.local-link');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
   await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
   assert.equal(await page.$eval('.linked-line code',node=>node.textContent),'const value350 = 350;');
@@ -162,7 +164,7 @@ for(const separator of ['\n','\r','\r\n'])test('quote trims blank lines around c
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-  await (await page.waitForSelector('a.local-link')).click();
+  await (await page.waitForSelector(READY+'a.local-link')).click();
   await page.waitForSelector('.linked-line .code-sign');
   const pick=(n,extend)=>page.$eval('[data-diff-row="'+(n-1)+'"] .code-sign',(button,shiftKey)=>button.dispatchEvent(new MouseEvent('click',{shiftKey,bubbles:true})),extend);
   await pick(353,false);
@@ -193,7 +195,7 @@ test('quote preference follows other windows while closed after a failed storage
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-  await (await page.waitForSelector('a.local-link')).click();
+  await (await page.waitForSelector(READY+'a.local-link')).click();
   await page.waitForSelector('.linked-line .code-sign');
   await page.$eval('.linked-line .code-sign',node=>node.click());
   const toggle='.code-actions .quote-source input';
@@ -217,7 +219,7 @@ test('pinned posts and bare filename line links reveal the same source as the th
   const page=await browser.newPage();page.setDefaultTimeout(6000);await page.setViewport({width:1440,height:1000});
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});
   const post='[data-post="20"]';
-  await page.waitForSelector(post+' a.local-link');
+  await page.waitForSelector(READY+post+' a.local-link');
   await page.$eval(post,node=>node.click());
   const thread='.thread-content '+post;
   await page.waitForSelector(thread+' [aria-label="이 글 고정"]');
@@ -243,7 +245,7 @@ test('a link into a deleted file reveals and highlights the original line',async
  try {
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
   const page=await browser.newPage();await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('a.local-link');
+  await page.goto(f.origin);await page.waitForSelector(READY+'a.local-link');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(el=>el.textContent==='소스 열기').click());
   await page.waitForFunction(()=>document.querySelector('.linked-line code')?.textContent.includes('removed row 350')&&document.querySelector('[aria-label="파일 diff"]').scrollTop>0);
  } finally {await browser?.close();await f.close();}
@@ -275,7 +277,7 @@ test('GitHub 계정 전환과 창 복귀는 열린 PR을 현재 계정으로 다
       void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.waitForSelector('a.local-link');
+    await page.waitForSelector(READY+'a.local-link');
     await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
     await page.locator('[aria-label="변경 기준"]').click();
     const search=page.locator('[aria-label="비교 대상 검색"]');
@@ -313,7 +315,7 @@ test('늦게 도착한 PR 목록이 키보드로 선택한 커밋을 바꾸지 �
       else void req.continue();
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="변경 기준"]').click();
     await page.waitForSelector('[data-source="branch"]');
     const count=await page.$$eval('.code-source-results button',items=>items.findIndex(item=>item.dataset.source==='commit')-items.findIndex(item=>item.classList.contains('on')));
@@ -353,7 +355,7 @@ for(const failed of [false,true])test('계정 전환 '+(failed?'실패 후에도
     };
     const shows=text=>page.waitForFunction(v=>document.querySelector('[aria-label="PR 변경 내용"]')?.textContent===v,{},text);
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
     await pick(17);await shows('personal 17');
     await page.locator('[aria-label="코드 뷰 더 보기"]').click();
     await page.locator('.code-github button::-p-text(@work)').click();
@@ -399,7 +401,7 @@ test('만료된 계정을 다시 인증하면 메뉴를 닫아도 현재 PR과 �
       void req.respond({status,contentType:'application/json',body:JSON.stringify(body)});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="변경 기준"]').click();
     await page.locator('[aria-label="비교 대상 검색"]').fill('https://github.com/example/repo/pull/17');
     await page.keyboard.press('Enter');
@@ -449,7 +451,7 @@ test('만료된 계정 대신 다른 계정으로 로그인하면 복구 실패�
       void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="변경 기준"]').click();
     await page.locator('[data-source="pr"]').click();
     await page.waitForSelector('[aria-label="PR 변경 내용"]');
@@ -490,7 +492,7 @@ test('다시 인증 실패 후 자동으로 로그인을 반복하지 않는다'
       void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="코드 뷰 더 보기"]').click();
     await page.locator('.code-github button::-p-text(@work · 다시 인증…)').click();
     await page.waitForFunction(()=>document.querySelector('.code-github [role="alert"]')?.textContent.includes('다시 시도'));
@@ -518,7 +520,7 @@ test('환경 토큰 인증은 다시 로그인 대신 허브 환경 변수 갱�
       void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="코드 뷰 더 보기"]').click();
     await page.waitForFunction(()=>document.querySelector('.code-github section')?.textContent.includes('GH_TOKEN 또는 GITHUB_TOKEN을 갱신'));
     assert.deepEqual(await page.$$eval('.code-github button',buttons=>buttons.slice(0,2).map(b=>b.textContent)),['✓ @work · 허브 토큰 갱신 필요','@other · 인증 확인 필요']);
@@ -542,7 +544,7 @@ for(const focus of ['검색창','PR 버튼']) test(`목록에서 선택한 PR이
       void req.respond({status:200,contentType:'application/json',body:JSON.stringify({items:numbers.map(number=>({number,title:'비교'}))})});
     });
     await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-    await page.locator('a.local-link::-p-text(소스 열기)').click();
+    await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
     await page.locator('[aria-label="변경 기준"]').click();
     await page.locator('[aria-label="비교 대상 검색"]').fill('pr:');
     await page.waitForSelector('.on[data-value$="/17"]');
@@ -860,7 +862,7 @@ test('PR은 파일 목록과 줄 번호가 있는 diff로 표시한다',async()=
    if(path.endsWith('/diff'))body={diff:'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -8 +8 @@\n-old\n+new\ndiff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -2 +2 @@\n-before\n+after\n'};
    void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
   });
-  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('a.local-link');
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});await page.waitForSelector(READY+'a.local-link');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(a=>a.textContent==='소스 열기').click());
   await page.locator('[aria-label="변경 기준"]').click();await page.waitForSelector('[data-source="pr"]');
   await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
@@ -893,7 +895,7 @@ for(const scenario of ['기본 선택','삭제 후 대체 선택','빈 목록 �
    void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
   });
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-  await page.locator('a.local-link::-p-text(소스 열기)').click();
+  await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
   await page.locator('[aria-label="변경 기준"]').click();
   await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
   await page.waitForSelector('[aria-label="PR 변경 내용"]');
@@ -939,7 +941,7 @@ test('PR 포커스 재조회는 선택 파일과 펼친 줄 및 스크롤을 유
    void req.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
   });
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-  await page.locator('a.local-link::-p-text(소스 열기)').click();
+  await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
   await page.locator('[aria-label="변경 기준"]').click();
   await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
   await page.waitForSelector('[aria-label="PR 변경 내용"]');
@@ -969,6 +971,40 @@ test('PR 포커스 재조회는 선택 파일과 펼친 줄 및 스크롤을 유
 });
 
 
+for(const status of [200,500])test(`작업 정보가 오기 전에 파일 링크를 누르면 안내하고, 나중에 저절로 열지 않는다 (첫 목록 ${status})`, {timeout:30_000}, async()=>{
+ const f=await fixture();let browser;
+ try{
+  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
+  const page=await browser.newPage();page.setDefaultTimeout(5000);
+  let held=[],failing=false;
+  await page.setRequestInterception(true);
+  page.on('request',req=>{
+   if(new URL(req.url()).pathname!=='/api/state')return void req.continue();
+   if(held)held.push(req);
+   else if(failing)void req.respond({status,contentType:'application/json',body:'{"error":"잠시 실패"}'});
+   else void req.continue();
+  });
+  const click=()=>page.locator('a.local-link::-p-text(소스 열기)').click();
+  const told=()=>page.waitForFunction(()=>document.querySelector('.toast')?.textContent.includes('작업 정보를 아직 불러오지 못했습니다'));
+  const closed=async()=>assert.equal(await page.$('.thread, .code-panel'),null);
+  await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+  await click();await told();await closed();
+  assert.ok(held.length,'작업 목록은 아직 오지 않았다');
+  const requests=held;held=null;
+  if(status!==200){
+   failing=true;
+   const failed=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/state');
+   for(const req of requests)void req.respond({status,contentType:'application/json',body:'{"error":"잠시 실패"}'});
+   await failed;await page.waitForSelector('.toast',{hidden:true});
+   await click();await told();await closed();
+   failing=false;await page.reload({waitUntil:'domcontentloaded'});
+  }else for(const req of requests)void req.continue();
+  await page.waitForSelector(READY+'a.local-link');
+  await new Promise(done=>setTimeout(done,300));await closed();
+  await click();await page.waitForSelector('[aria-label="파일 원문"] .linked-line');
+ }finally{await browser?.close();await f.close();}
+});
+
 for(const scenario of ['인증 만료','조회 실패','외부 계정 전환','명시적 계정 전환','PR 전환']) test(`PR 재조회에서 ${scenario} 시 이전 diff를 제거한다`, {timeout:30_000}, async()=>{
  const f=await fixture();let browser;
  try{
@@ -989,7 +1025,7 @@ for(const scenario of ['인증 만료','조회 실패','외부 계정 전환','�
    void req.respond({status,contentType:'application/json',body:JSON.stringify(body)});
   });
   await page.goto(f.origin,{waitUntil:'domcontentloaded'});
-  await page.locator('a.local-link::-p-text(소스 열기)').click();
+  await page.locator(READY+'a.local-link::-p-text(소스 열기)').click();
   await page.locator('[aria-label="변경 기준"]').click();
   await page.locator('[aria-label="비교 대상 검색"]').fill('PR:');await page.keyboard.press('Enter');
   await page.waitForSelector('[aria-label="PR 변경 내용"]');
@@ -1145,7 +1181,7 @@ test('code selection menu follows keyboard and pointer selections without resizi
  try{
   browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true,args:['--disable-background-networking']});
   const page=await browser.newPage();page.setDefaultTimeout(5000);await page.setViewport({width:1440,height:1000});
-  await page.goto(f.origin);await page.waitForSelector('a.local-link');
+  await page.goto(f.origin);await page.waitForSelector(READY+'a.local-link');
   await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(link=>link.textContent==='소스 열기').click());
   await page.waitForSelector('.linked-line .code-sign');
   const height=await page.$eval('.code-diff',e=>e.clientHeight);
@@ -1187,7 +1223,7 @@ test('hidden quote preview does not consume Escape before clearing the selection
  const f=await fixture();let browser;
  try {
  browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'/usr/bin/google-chrome'),headless:true,pipe:true});
- const page=await browser.newPage();await page.setViewport({width:1440,height:1000});await page.goto(f.origin);await page.waitForSelector('a.local-link');
+ const page=await browser.newPage();await page.setViewport({width:1440,height:1000});await page.goto(f.origin);await page.waitForSelector(READY+'a.local-link');
  await page.evaluate(()=>[...document.querySelectorAll('a.local-link')].find(e=>e.textContent==='소스 열기').click());await page.waitForSelector('.linked-line .code-sign');
  await page.focus('.linked-line .code-sign');await page.keyboard.press('Enter');await page.waitForSelector('.code-view>.selection-actions',{visible:true});
  await page.click('.selection-actions summary');
