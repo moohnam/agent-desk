@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { getSharedDraft } from './sharedDraft.ts';
-import type { SharedChoice } from './sharedPlan.ts';
+import type { SharedChoice, SharedPlan } from './sharedPlan.ts';
 
-// What was chosen beside the send button of each shared thread, kept on this device only.
+// What tags chose in each shared thread, kept on this device only. Earlier versions also kept a choice to write here; nothing reads it.
 const KEY = 'agent-desk.sharedChoices.v1', KEEP = 300;
 type Stored = SharedChoice & { at: number };
 const NONE: SharedChoice = {};
@@ -34,5 +34,8 @@ export function setSharedChoice(taskId: string, change: Partial<SharedChoice>) {
   try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(choices))); unsaved.clear(); } catch { unsaved.add(taskId); }
   tell();
 }
+/** A request went out: what it chose stays with the thread. */
+export const keepSharedPlan = (taskId: string, { keep, engine, model }: SharedPlan) =>
+  setSharedChoice(taskId, { ...keep, last: { engine, ...(model !== undefined && { model }) } });
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const useSharedChoice = (taskId: string) => useSyncExternalStore(subscribe, () => getSharedChoice(taskId));
