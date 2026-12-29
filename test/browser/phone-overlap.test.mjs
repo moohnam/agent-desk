@@ -170,6 +170,24 @@ for (const [width, count] of [[390, 2], [700, 1]]) test(`폰의 상단 막대가
   assert.ok(toast.top >= bar.bottom && toast.left >= 0 && toast.right <= width);
 });
 
+test('창이 아주 낮아도 스크롤하면 첫 요청을 승인하거나 거절할 수 있고, 보통 높이에서는 목록만 스크롤한다', { timeout: 30000 }, async t => {
+  waiting = busy = 2;
+  const page = await open(t, phone(390, 340)), buttons = '.queue-row.detail .acts button';
+  assert.ok((await box(page, '.queue')).top >= (await box(page, '.topbar')).bottom);
+  assert.ok(await page.$eval('.queue', e => e.scrollHeight > e.clientHeight));
+  // As a finger would, not by script: what is cut off can be scrolled by script alone.
+  const queue = await box(page, '.queue');
+  await page.mouse.move(queue.left + 40, queue.top + 20); await page.mouse.wheel({ deltaY: 1000 });
+  await page.waitForFunction(() => { const e = document.querySelector('.queue'); return e.scrollTop > 0 && e.scrollTop + e.clientHeight >= e.scrollHeight - 1; });
+  assert.ok((await page.$$(buttons)).length >= 2); assert.deepEqual(await covered(page, buttons), []);
+  waiting = 24;
+  for (const height of [664, 844]) {
+    const usualHeight = await open(t, phone(390, height));
+    await usualHeight.waitForFunction(() => document.querySelectorAll('.queue-row').length === 24);
+    assert.deepEqual(await usualHeight.evaluate(() => ['.queue', '.queue-list'].map(s => { const e = document.querySelector(s); return e.scrollHeight > e.clientHeight; })), [false, true]);
+  }
+});
+
 test('폰의 채널 대화에서도 접힌 응답 대기가 입력란을 가리지 않고, 아래 안전 영역은 한 번만 비운다', { timeout: 30000 }, async t => {
   waiting = busy = 2;
   const page = await open(t, phone(390));
@@ -193,6 +211,11 @@ for (const theme of ['light', 'dark']) test(`넓은 화면의 응답 대기는 �
   await thread(page);
   const launcher = await box(page, '.queue-launcher');
   assert.deepEqual([launcher.left, launcher.bottom], [12, 788]);
+  waiting = 24;
+  const full = await open(t, { width: 1280, height: 800 }, theme);
+  await full.waitForFunction(() => document.querySelectorAll('.queue-row').length === 24);
+  const queue = await box(full, '.queue');
+  assert.deepEqual([queue.top, queue.bottom], [64, 788]);
   await page.click('[aria-label="코드뷰"]'); await page.waitForSelector('[aria-label="최근 작업 열기"]');
   await page.mouse.move(0, 0);
   const looks = await page.$$eval('.code-panel header button', all => all.map(e => { const s = getComputedStyle(e); return [s.borderTopWidth, s.backgroundColor, s.borderRadius, s.color].join(' '); }));
