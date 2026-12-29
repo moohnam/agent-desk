@@ -106,7 +106,7 @@ export interface SubagentInfo {
   parentId?: string;
   /** The tool call (Agent, Bash…) that started it, in the conversation of its parent. */
   toolUseId?: string;
-  /** A background command: the command it ran, and the end of what it printed once it ended. */
+  /** A background command: the command it ran, and the end of what it has printed. */
   command?: string;
   output?: string;
   usage?: { tokens: number; toolUses: number; durationMs: number };

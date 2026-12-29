@@ -162,6 +162,7 @@ export class RemoteJournal {
     let seq = reply === undefined ? 0 : this.replies.get(reply) ?? 0;
     if (seq > this.offered) this.db.prepare('UPDATE outbox SET payload=? WHERE seq=?').run(payload,seq);
     else seq = Number(this.db.prepare('INSERT INTO outbox (payload,created_at) VALUES (?,?)').run(payload,new Date().toISOString()).lastInsertRowid);
+    if (message.type === 'subagent' && reply !== undefined) this.replies.set(reply,seq);
     if (message.type === 'event' && message.event.kind === 'assistant') {
       if (reply !== undefined) { if (message.event.streamComplete) this.replies.delete(reply); else this.replies.set(reply,seq); }
       this.lastReply = seq;
@@ -182,5 +183,7 @@ export class RemoteJournal {
     this.db.exec('BEGIN IMMEDIATE');
     try { this.db.prepare('DELETE FROM outbox WHERE seq<=?').run(ack); this.set('eventAck',String(ack)); this.db.exec('COMMIT'); }
     catch(e) { this.db.exec('ROLLBACK'); throw e; }
+    // A command names no last report; what was delivered is not rewritten any more.
+    for (const [reply, seq] of this.replies) if (seq <= ack) this.replies.delete(reply);
   }
 }

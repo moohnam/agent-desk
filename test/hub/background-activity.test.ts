@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {CodexActivity} from '../../hub/src/runner/codex-activity.ts';
+import {CodexCommands} from '../../hub/src/runner/codex-commands.ts';
 import {AgyActivity} from '../../hub/src/runner/agy-activity.ts';
 import {Runner} from '../../hub/src/runner/runner.ts';
 import {sessionBlockers} from '../../hub/src/runtime-control.ts';
 import {inBackground,statusLabel,stalledMinutes,taskRunning} from '../../web/src/format.ts';
-import type {BackgroundTask,RunnerToHub} from '../../shared/protocol.ts';
+import type {BackgroundTask,RunnerToHub,SubagentInfo} from '../../shared/protocol.ts';
 import type {TaskView} from '../../web/src/types.ts';
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -115,7 +116,7 @@ test('polling can resume for late activity after a previous polling cycle became
 
 test('the same activity keeps UI running, blocks replacement and survives reconnect/idle reaping',async()=>{
   let emit!:(m:RunnerToHub)=>void;let closed=0;
-  const runner=new Runner('test',()=>{},{idleMs:20,start:opts=>{emit=opts.emit;return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){closed++;}};}});
+  const runner=new Runner('test',()=>{},{idleMs:20,receiptPath:':memory:',start:opts=>{emit=opts.emit;return {send(){},interrupt:async()=>{},setMode:async()=>{},setModel:async()=>{},resolveApproval(){},close(){closed++;}};}});
   runner.handle({type:'start',sessionId:'s',engine:'codex',cwd:'/tmp',prompt:'test',permissionMode:'default'});
   const activity=[{id:'child',type:'local_agent',description:'worker'}];
   emit({type:'background',sessionId:'s',tasks:activity});emit({type:'busy',sessionId:'s',busy:false});
@@ -144,5 +145,155 @@ test('ordinary foreground commands keep restart protection but never become back
     f.set([],[{processId:'bg',command:'background'}]);f.monitor.refresh();await flush();
     assert.equal(f.last().filter(t=>t.type==='shell').length,1,'snapshot keeps the same process identity');
     f.set([]);f.monitor.refresh();await flush();assert.equal(f.last().filter(t=>t.type==='shell').length,0);
+  }finally{f.monitor.stop();}
+});
+
+function commandFixture(named=true){
+  let terminals:any[]=[];const out:BackgroundTask[][]=[],reports:SubagentInfo[]=[];
+  const commands=new CodexCommands('s',m=>{if(m.type==='subagent')reports.push(m.subagent);},5);
+  const monitor=new CodexActivity(async method=>method==='thread/list'?{data:[],nextCursor:null}
+    :method==='thread/read'?{thread:{id:'child',status:{type:'active'}}}:{data:terminals,nextCursor:null},
+    tasks=>out.push(tasks),60000,undefined,commands);
+  const say=(method:string,p:object={},threadId='root')=>monitor.notification(method,{threadId,turnId:'t',...p});
+  const command=(id:string,extra:object={})=>({item:{type:'commandExecution',id,processId:'p-'+id,command:`/bin/zsh -lc 'run ${id}'`,status:'inProgress',exitCode:null,...extra}});
+  return {monitor,reports,say,command,list:(...ids:string[])=>{terminals=ids.map(id=>({...(named&&{itemId:id}),processId:'p-'+id,command:'run '+id}));},
+    refresh:async()=>{monitor.refresh();await flush();await flush();},last:()=>out.at(-1)!};
+}
+
+test('Codex: a listed command the turn waits for is no background command, before or after it ends',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('fg'));f.list('fg');await f.refresh();
+    assert.deepEqual(f.last().map(t=>t.type),['tool'],'it only guards a restart');
+    f.say('item/commandExecution/outputDelta',{itemId:'fg',delta:'text'});
+    // One finished response and no later one: the call may still be waited for.
+    f.say('thread/tokenUsage/updated');await f.refresh();
+    f.say('item/completed',f.command('fg',{status:'completed',exitCode:0,aggregatedOutput:'text'}));
+    f.say('turn/completed');f.list();await f.refresh();
+    assert.deepEqual(f.reports,[]);assert.ok(f.last().every(t=>t.type==='status'));
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a background command is reported with its output as it runs and how it ended',async t=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('bg'));f.list('bg');
+    f.say('thread/tokenUsage/updated');f.say('item/started',{item:{type:'agentMessage',id:'m'}});
+    assert.equal(f.reports.length,1);
+    assert.deepEqual([f.reports[0].id,f.reports[0].status,f.reports[0].background,f.reports[0].toolUseId,f.reports[0].command],['command:root:p-bg:bg','running',true,'bg','run bg']);
+    await f.refresh();assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-bg:bg','shell']]);
+    f.say('item/commandExecution/outputDelta',{itemId:'bg',delta:'하나\n'});
+    await t.waitFor(()=>assert.equal(f.reports.at(-1)?.output,'하나\n'));
+    const count=f.reports.length;await new Promise(r=>setTimeout(r,30));assert.equal(f.reports.length,count,'no change, no report');
+    f.say('item/completed',f.command('bg',{status:'failed',exitCode:3,aggregatedOutput:'하나\n둘\n'}));
+    assert.deepEqual([f.reports.at(-1)?.status,f.reports.at(-1)?.output,f.reports.at(-1)?.summary],['failed','하나\n둘\n','종료 코드 3']);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a command that outlives its turn is in the background, and one that leaves the list unannounced has ended',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('bg'));f.list('bg');await f.refresh();
+    assert.equal(f.reports.length,0);
+    f.say('item/commandExecution/outputDelta',{itemId:'bg',delta:'x'.repeat(20000)+'end'});
+    f.say('turn/completed');await flush();await f.refresh();
+    assert.equal(f.reports.at(-1)?.status,'running');assert.equal(f.last()[0].type,'shell');
+    f.list();await f.refresh();
+    assert.equal(f.reports.at(-1)?.status,'ended');
+    assert.ok(f.reports.at(-1)!.output!.endsWith('end')&&f.reports.at(-1)!.output!.length<=4002);
+  }finally{f.monitor.stop();}
+});
+
+test("Codex: a subagent's command names the subagent, and a stranger's is not reported",async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('thread/started',{thread:{id:'child',parentThreadId:'root',status:{type:'active'}}});
+    for(const thread of ['child','stranger']){
+      f.say('item/started',f.command('c'),thread);f.say('item/commandExecution/terminalInteraction',{itemId:'c',stdin:''},thread);
+    }
+    assert.deepEqual(f.reports.map(r=>[r.id,r.parentId,r.toolUseId]),[['command:child:p-c:c','agent:child',undefined]]);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: word of the end that comes after the command left the list still tells how it ended',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('a'));f.list('a');f.say('item/commandExecution/terminalInteraction',{itemId:'a'});
+    f.list();await f.refresh();assert.equal(f.reports.at(-1)?.status,'ended');
+    const failed=(id:string)=>f.command(id,{status:'failed',exitCode:3,aggregatedOutput:'FINAL'});
+    f.say('item/completed',failed('a'));
+    assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status,f.reports.at(-1)?.output,f.reports.at(-1)?.summary],['command:root:p-a:a','failed','FINAL','종료 코드 3']);
+    const count=f.reports.length;f.say('item/completed',failed('a'));assert.equal(f.reports.length,count,'once');
+    // Not proven before its turn ended: that it outlived the turn is the proof, with or without a list in between.
+    for(const listed of [true,false]){
+      const id='late'+listed;f.say('item/started',f.command(id));f.say('turn/completed',{turn:{status:'completed'}});
+      if(listed)await f.refresh();
+      f.say('item/completed',failed(id));
+      assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status,f.reports.at(-1)?.output],[`command:root:p-${id}:${id}`,'failed','FINAL']);
+    }
+    // An interrupted turn did not wait for its foreground command.
+    const before=f.reports.length;f.say('item/started',f.command('cut'));f.say('turn/completed',{turn:{status:'interrupted'}});await f.refresh();
+    f.say('item/completed',failed('cut'));assert.equal(f.reports.length,before);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: usage reported twice in one response proves nothing',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('item/started',f.command('fg'));f.say('thread/tokenUsage/updated');f.say('thread/tokenUsage/updated');
+    f.say('item/completed',f.command('fg',{status:'completed',exitCode:0,aggregatedOutput:'x'}));
+    assert.deepEqual(f.reports,[]);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a process number used again names another command',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    f.say('thread/started',{thread:{id:'child',parentThreadId:'root',status:{type:'active'}}});
+    for(const id of ['one','two']){
+      f.say('item/started',f.command(id,{processId:'7'}),'child');f.say('item/commandExecution/terminalInteraction',{itemId:id},'child');
+      if(id==='one')f.say('item/completed',f.command(id,{processId:'7',status:'completed',exitCode:0,aggregatedOutput:id}),'child');
+    }
+    assert.deepEqual(f.reports.filter(r=>!r.output||r.status!=='running').map(r=>[r.id,r.status]),
+      [['command:child:7:one','running'],['command:child:7:one','completed'],['command:child:7:two','running']]);
+    assert.deepEqual(f.last().filter(t=>t.id.startsWith('command:')).map(t=>t.id),['command:child:7:two']);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a later turn does not change how the turn of an earlier command ended',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    const end=(status:string)=>f.say('turn/completed',{turn:{status}}),done=(id:string)=>f.say('item/completed',f.command(id,{status:'failed',exitCode:3,aggregatedOutput:'FINAL'}));
+    f.say('item/started',f.command('cut'));end('interrupted');end('completed');done('cut');
+    assert.equal(f.reports.length,0);
+    f.say('item/started',f.command('kept'));end('completed');end('interrupted');done('kept');
+    assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status],['command:root:p-kept:kept','failed']);
+  }finally{f.monitor.stop();}
+});
+
+test('Codex: a command listed again after it left the list is the same one, running again',async()=>{
+  for(const named of [true,false]){
+    const f=commandFixture(named);try{
+      f.monitor.start('root');await flush();
+      f.say('item/started',f.command('a'));f.say('item/commandExecution/terminalInteraction',{itemId:'a'});
+      f.list();await f.refresh();assert.equal(f.reports.at(-1)?.status,'ended');
+      f.list('a');await f.refresh();
+      assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status],['command:root:p-a:a','running']);
+      assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-a:a','shell']]);
+      f.say('item/completed',f.command('a',{status:'completed',exitCode:0,aggregatedOutput:'done'}));
+      assert.deepEqual([f.reports.at(-1)?.status,f.reports.at(-1)?.output],['completed','done']);
+    }finally{f.monitor.stop();}
+  }
+});
+
+test('Codex: commands pushed out by the limit keep their ids, and one still waited for is no background command',async()=>{
+  const f=commandFixture();try{
+    f.monitor.start('root');await flush();
+    for(let i=0;i<=600;i++)f.say('item/started',f.command('c'+i)); // c0 is forgotten, c1 and later are kept as late.
+    f.list('c0','c1');await f.refresh();
+    assert.deepEqual(f.last().map(t=>[t.id,t.type]),[['command:root:p-c0:c0','shell'],['command:root:p-c1:c1','tool']]);
+    assert.equal(f.reports.length,0);
+    f.say('turn/completed',{turn:{status:'completed'}});await flush();await f.refresh();
+    assert.deepEqual([f.reports.at(-1)?.id,f.reports.at(-1)?.status],['command:root:p-c1:c1','running']);
   }finally{f.monitor.stop();}
 });

@@ -867,7 +867,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(older,1,'the known task total at scroll start prevents continuation');
     },false,'emacs'));
 
-    for(const width of [1440,390])await t.test(`subagent pane separates active commands from history (${width})`,()=>withPage(async page=>{
+    for(const width of [1440,390])await t.test(`subagent pane separates background commands from history (${width})`,()=>withPage(async page=>{
       let backgroundItem;
       await page.setViewport({width,height:900});await page.setRequestInterception(true);
       page.on('request',request=>{
@@ -884,7 +884,7 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
             {...base,id:'agent',toolUseId:'call-agent',type:'local_agent',description:'완료된 하위 작업',status:'ended',detailNote:'과거 전체 기록은 제공되지 않았습니다.'},
             backgroundItem,
             {...base,id:'legacy',type:'shell',detailed:false,description:'구버전 미확인 명령',status:'running'},
-            {...base,id:'old',toolUseId:'call-old',type:'shell',description:'기존 오분류 종료 명령',status:'completed'},
+            {...base,id:'old',toolUseId:'call-old',type:'shell',detailed:false,backgroundEvidence:'native',description:'기존 오분류 종료 명령',status:'completed'},
             {...base,id:'foreground',type:'local_bash',description:'전경 명령',status:'running',background:false},
           ])});
         }
@@ -949,7 +949,9 @@ test('Vim replies obey mode boundaries and keep IME composition separate', { tim
       assert.equal(await page.$('.sa-col [aria-label="컬럼 닫기"]'),null);
       assert.ok(!content.includes('기존 오분류 종료 명령'));assert.ok(!content.includes('전경 명령'));assert.ok(!content.includes('구버전 미확인 명령'));
       await page.evaluate(message=>fetch('/__fixture/subagent-message',{method:'POST',body:JSON.stringify(message)}),{type:'subagent',subagent:{...backgroundItem,status:'completed',updated_at:'2026-01-01T00:00:02Z'}});
-      await page.waitForFunction(()=>document.querySelectorAll('.thread .sa-chip').length===1 && !document.querySelector('.sa-command'));
+      await page.waitForFunction(()=>document.querySelector('.sa-command')?.textContent.includes('완료'));
+      assert.ok((await page.$eval('.sa-command',e=>e.textContent)).includes('보존된 명령 출력'));
+      assert.deepEqual(await page.$$eval('.thread .sa-chip',es=>es.map(e=>e.classList.contains('running'))),[false,false]);
       assert.ok((await page.$eval('.thread .sa-chip',e=>e.textContent)).includes('완료된 하위 작업'));
       assert.equal(await page.$('[aria-label="서브 에이전트 창"] span'),null);
       await page.click('.thread .sa-chip');

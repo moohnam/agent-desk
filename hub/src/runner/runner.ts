@@ -712,6 +712,9 @@ export class Runner {
           inherited.flush=()=>{
             if (this.sessions.get(cmd.sessionId)===entry) this.schedule(cmd.sessionId,entry);
           };
+          inherited.progress=info=>{
+            if (this.sessions.get(cmd.sessionId)===entry) this.emit({type:'subagent',sessionId:cmd.sessionId,subagent:info});
+          };
           inherited.update=result=>{
             if (this.sessions.get(cmd.sessionId)!==entry) return;
             if (result) this.emit({type:'subagent',sessionId:cmd.sessionId,subagent:result});

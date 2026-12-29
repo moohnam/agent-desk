@@ -199,12 +199,16 @@ export function subagentKind(s: Subagent): string {
   if (s.type === 'local_bash' || s.type === 'shell') return '명령';
   return s.agent ?? (s.type === 'local_agent' || s.type === 'agent' ? '서브 에이전트' : s.type);
 }
-/** A command record; only engine-confirmed active background commands appear in the pane. */
 export const isCommand = (s: Subagent) => subagentKind(s) === '명령';
-export const isCurrentCommand = (s: Subagent) => isCommand(s) && isActive(s) && s.background !== false
-  && (s.backgroundEvidence === 'native' || s.detailed && s.background === true);
-/** History stays available for agents; completed or unproven commands have no pane target. */
-export const hasSubagentPaneTarget = (s: Subagent) => !isCommand(s) || isCurrentCommand(s);
+/**
+ * A command known to run, or to have run, in the background: only these appear in the pane. A record
+ * that only an engine's list made says nothing once it has ended: the list holds foreground commands too.
+ */
+export const isBackgroundCommand = (s: Subagent) => isCommand(s) && s.background !== false
+  && (s.detailed && s.background === true || isActive(s) && s.backgroundEvidence === 'native');
+export const isCurrentCommand = (s: Subagent) => isActive(s) && isBackgroundCommand(s);
+/** Finished agents and background commands stay; other commands have no pane target. */
+export const hasSubagentPaneTarget = (s: Subagent) => !isCommand(s) || isBackgroundCommand(s);
 /** A runner snapshot also contains foreground guards and status placeholders. */
 export const backgroundRunningCount = (items: BackgroundTask[] = []) => items.filter(s => s.type !== 'tool' && s.type !== 'status'
   && (!['shell', 'local_bash'].includes(s.type) || s.backgroundEvidence === 'native')).length;

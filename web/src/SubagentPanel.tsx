@@ -2,12 +2,12 @@ import { PaneSizeButton } from './PaneSizeButton.tsx';
 import { ThreadFeed, ThreadFrame, ThreadHeader } from './ThreadLayout.tsx';
 // The subagent pane: in the place of the pinned posts and the code view, beside the thread. A column
 // for each of the task's subagents with what it was told, said and did, like a thread, and one column
-// of current background commands. Finished agents share a chronological history column.
+// of background commands, the running ones last. Finished agents share a chronological history column.
 
 import { Bot, PanelLeftClose } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { ENGINE_LABEL, engineOf } from '../../shared/compose.ts';
-import { elapsed, isActive, isCommand, isCurrentCommand, statusText, subagentKey, subagentKind, subagentMeta, subagentTitle, subagentTone, useSubagentBodies, useSubagentEvents, type Subagent } from './subagents.tsx';
+import { elapsed, isActive, isBackgroundCommand, isCommand, statusText, subagentKey, subagentKind, subagentMeta, subagentTitle, subagentTone, useSubagentBodies, useSubagentEvents, type Subagent } from './subagents.tsx';
 import { codexPromptNote, subagentHistoryPosts, subagentPosts, withSubagentAnswers } from './subagentHistory.ts';
 import { api } from './api.ts';
 import { buildPosts, mergeTaskEvents } from './posts.ts';
@@ -48,7 +48,18 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, projectCo
 }) {
   const agents = useMemo(() => subagents.filter(s => !isCommand(s) && isActive(s)), [subagents]);
   const history = useMemo(() => subagents.filter(s => !isCommand(s) && !isActive(s)), [subagents]);
-  const commands = useMemo(() => subagents.filter(isCurrentCommand), [subagents]);
+  // The column opens at its end: the running commands, after those that ended in the order they did. While
+  // it is open a card keeps its place, so one that ends shows its result where it is being read.
+  const order = useRef({ task: task.id, keys: [] as string[] });
+  const commands = useMemo(() => {
+    const items = subagents.filter(isBackgroundCommand);
+    const place = new Map(order.current.task === task.id ? order.current.keys.map((key, i) => [key, i]) : []);
+    const seen = (s: Subagent) => place.has(subagentKey(s));
+    const sorted = [...items.filter(seen).sort((a, b) => place.get(subagentKey(a))! - place.get(subagentKey(b))!),
+      ...items.filter(s => !seen(s) && !isActive(s)).sort((a, b) => a.updated_at.localeCompare(b.updated_at)), ...items.filter(s => !seen(s) && isActive(s))];
+    order.current = { task: task.id, keys: sorted.map(subagentKey) };
+    return sorted;
+  }, [subagents, task.id]);
   const byKey = useMemo(() => new Map(agents.map(s => [subagentKey(s), s])), [agents]);
   const columnOf = (key: string) => commands.some(s => subagentKey(s) === key) ? COMMANDS : history.some(s=>subagentKey(s)===key) ? HISTORY : key;
   const [historyFocus,setHistoryFocus]=useState<{key:string;n:number}>();
@@ -116,7 +127,7 @@ export function SubagentPanel({ task, subagents, reload, reveal, keys, projectCo
   }, [focus]);
 
   const visibleCount = subagents.filter(s=>!isCommand(s)).length + commands.length;
-  const running = agents.filter(isActive).length + commands.length;
+  const running = agents.length + commands.filter(isActive).length;
   const setHandle = (key: string) => (h: ColumnHandle | null) => { if (h) handles.current.set(key, h); else handles.current.delete(key); };
   const engine = ENGINE_LABEL[engineOf(task.engine ?? 'claude')] ?? task.engine;
 
@@ -589,9 +600,12 @@ function CommandCard({command:s,task,index,from,selected,expanded,onSelect,onTog
   const key=subagentKey(s);
   const post=useMemo(()=>{
     const command=s.command ?? (s.type==='shell' && s.description!==CODEX_UNNAMED?s.description:undefined);
-    const output=s.output??s.summary;
+    const active=isActive(s), output=s.output;
     const fence='`'.repeat(Math.max(3,...[...(output??'').matchAll(/`+/g)].map(m=>m[0].length+1)));
-    const text=s.description+(output?`\n\n현재 출력:\n\n${fence}\n${output}\n${fence}`:'');
+    const shown=s.body_deferred?'불러오는 중…'
+      :output?`${active?'현재 출력':'출력 끝부분'}:\n\n${fence}\n${output}\n${fence}`
+      :!s.detailed?'이 실행의 출력은 기록되지 않습니다.':active?'아직 받은 출력이 없습니다.':'저장된 출력이 없습니다.';
+    const text=[s.description,s.summary,s.detailNote,shown].filter(Boolean).join('\n\n');
     const event:HubEvent={id:-(index+1),task_id:task.id,session_id:s.session_id,ts:s.created_at,kind:'assistant',payload:{text}};
     const post=buildPosts([event])[0];
     if(command)post.activity.push({...event,kind:'tool',payload:{toolUseId:key,name:'Bash',input:{command}}});
@@ -599,8 +613,8 @@ function CommandCard({command:s,task,index,from,selected,expanded,onSelect,onTog
   },[s,task.id,index,key]);
   return <div data-command={key} className="sa-command">
     <PostView post={post} task={task} model={undefined} approval={undefined} colId="subagent-commands"
-      selected={selected} expanded={expanded} working={true} flash={false}
-      speaker={{name:'백그라운드 작업',avatar:'BG',tag:from?`${from} · 실행 중`:'실행 중'}}
+      selected={selected} expanded={expanded} working={isActive(s)} flash={false}
+      speaker={{name:'백그라운드 작업',avatar:'BG',tag:from?`${from} · ${statusText(s)}`:statusText(s)}}
       onSelect={onSelect} onToggle={onToggle} onAllow={()=>{}} onDeny={()=>{}} onError={onError}/>
   </div>;
 }

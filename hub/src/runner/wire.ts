@@ -53,8 +53,16 @@ export function isRunnerOutput(message: RunnerToHub): message is Extract<RunnerT
   return kind === 'assistant' || kind === 'tool' || kind === 'tool_result';
 }
 
-/** Names the reply a message carries while it is being written. Each later message of it has the whole text so far. */
+/**
+ * Names the reply a message carries while it is being written. Each later message of it has the whole text so far.
+ * So does each report of what a running command has printed: while the hub is away only the newest waits.
+ */
 export function replyKey(message: RunnerToHub): string | undefined {
+  if (message.type === 'subagent') {
+    const { id, type, status, output, toolUseId } = message.subagent;
+    return status === 'running' && output && (type === 'shell' || type === 'local_bash')
+      ? `${message.sessionId} command ${id} ${toolUseId ?? ''}` : undefined;
+  }
   return message.type === 'event' && message.event.kind === 'assistant' && message.event.streamId
     ? `${message.sessionId} ${message.event.streamId}` : undefined;
 }

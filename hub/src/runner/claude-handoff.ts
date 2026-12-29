@@ -89,6 +89,11 @@ export class ClaudeHandoff {
   cancelled = false;
   update?: (result?: SubagentInfo) => void;
   stop?: () => void;
+  /** What a command the old process still runs has printed; nothing once word of its end came. */
+  progress?: (info: SubagentInfo) => void;
+  printed(info: SubagentInfo) {
+    if (!this.disposed && this.tasks.some(t=>t.id===info.id) && !this.results.has(info.id) && !this.terminalWait.has(info.id)) this.progress?.(info);
+  }
   tasks: BackgroundTask[] = [];
   get pendingStart() {
     return !this.disposed && !this.draining && [...this.starting.values()].some(t=>t.is_backgrounded);
@@ -277,7 +282,7 @@ export class ClaudeHandoff {
     for (const id of this.terminalWait.keys()) this.clearWait(id);
     clearTimeout(this.gone);
     clearTimeout(this.batch);
-    this.flush=undefined;
+    this.flush=this.progress=undefined;
     const stop=this.stop;
     this.stop=undefined;
     try { stop?.(); } catch { this.missing=true; }

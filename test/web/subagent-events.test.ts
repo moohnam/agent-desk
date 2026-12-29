@@ -113,13 +113,17 @@ test('subagent list retains SSE on failed initial load and merges it into a late
   }finally{await act(()=>root.unmount());api.subagents=original;(globalThis as any).window=priorWindow;}
 });
 
-test('snapshot counts and post links exclude foreground, unproven and ended commands',()=>{
+test('snapshot counts exclude ended commands, and post links exclude foreground and unproven ones',()=>{
   const item=(type:string,extra:object={})=>({type,id:type,description:type,...extra});
   assert.equal(backgroundRunningCount([item('tool'),item('status'),item('shell'),item('local_bash')]),0);
   assert.equal(backgroundRunningCount([item('tool'),item('shell',{backgroundEvidence:'native'}),item('local_agent')]),2);
   assert.equal(hasSubagentPaneTarget(item('shell',{status:'running',backgroundEvidence:'native'})),true);
   assert.equal(hasSubagentPaneTarget(item('shell',{status:'completed',backgroundEvidence:'native'})),false);
+  for(const status of ['completed','failed','stopped','ended'])
+    assert.equal(hasSubagentPaneTarget(item('local_bash',{status,detailed:true,background:true})),true);
   assert.equal(hasSubagentPaneTarget(item('local_bash',{status:'running',detailed:true,background:false})),false);
+  assert.equal(hasSubagentPaneTarget(item('local_bash',{status:'completed',detailed:true,background:false})),false);
+  assert.equal(hasSubagentPaneTarget(item('local_bash',{status:'completed',detailed:true})),false);
   assert.equal(hasSubagentPaneTarget(item('local_agent',{status:'completed'})),true);
 });
 
