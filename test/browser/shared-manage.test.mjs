@@ -33,13 +33,11 @@ const closeMenu=async page=>{await page.keyboard.press('Escape');await page.wait
 const closeDialog=async page=>{await page.keyboard.press('Escape');await page.waitForSelector(dialog,{hidden:true});};
 const answers=page=>{const asked=[];page.on('dialog',x=>{asked.push(x.message());void x.accept();});return asked;};
 
-test('인수는 내용을 확인한 뒤 읽기 전용으로 시작하고, 거기서 고른 쓰기는 기억하지 않는다',{timeout:90_000},async t=>{
+test('인수는 내용을 확인한 뒤 보내고, 쓰기는 글 맨 앞의 #write가 있을 때만 요청한다',{timeout:90_000},async t=>{
   engine(t,`fs.writeFileSync(dir+'/input',input);answer('이어서 끝냈습니다');`);
   const d=await desk(t,f=>f.run(f.me,'질문','답변')),page=await d.open(column(d)),right='.thread .shared-right',box='.thread .shared-reply textarea';
   hello(d);
   await openThread(page,'답변');
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');
-  await shows(page,right,'쓰기');
   const {seq}=d.s.submit(other,d.project,{thread:d.thread,key:randomUUID(),engine:'claude',text:'동료가 하던 작업'}),{lease}=d.s.claim(other,d.project,d.thread,0,seq);
   // A viewer is offered none: checked while the button would otherwise be there.
   await shows(page,'.thread .queued','인수…');
@@ -47,14 +45,12 @@ test('인수는 내용을 확인한 뒤 읽기 전용으로 시작하고, 거기
   await shows(page,'.thread .queued','인수…',false);await shows(page,'.thread .queued','#'+seq);
   d.s.change(other,d.project,d.me.id,'','Editor');d.s.change(other,d.project,d.me.id,'','Owner');
   await shows(page,'.thread .queued','인수…');
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
   await press(page,'.thread .queued','인수…');
   await shows(page,'.shared-takeover','동료가 하던 작업');
   await shows(page,'.shared-takeover','대기열 끝에 들어갑니다');
   assert.equal(d.s.state(d.me,d.project,d.thread).turns.at(-1).state,'running','확인하는 동안에는 멈추지 않는다');
   await shows(page,right,'읽기 전용');
-  // Giving it up brings back what was chosen for the thread.
-  await press(page,'.shared-takeover','인수 취소');await shows(page,right,'쓰기');
+  await press(page,'.shared-takeover','인수 취소');
   await press(page,'.thread .queued','인수…');await shows(page,right,'읽기 전용');
   await page.focus(box);await page.keyboard.type('마저 해 주세요');
   await shot(page,'takeover');
@@ -64,19 +60,18 @@ test('인수는 내용을 확인한 뒤 읽기 전용으로 시작하고, 거기
   assert.equal(await page.$eval('.thread .shared-reply .btn.primary',e=>e.disabled),true);
   d.s.change(other,d.project,d.me.id,'','Editor');
   await shows(page,'.shared-takeover','뷰어는',false);
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','read');
   await press(page,'.thread .shared-reply','중단하고 인수');
   await until(()=>d.s.state(d.me,d.project,d.thread).turns.at(-1).takeover===seq);
   assert.equal(d.s.state(d.me,d.project,d.thread).turns.at(-1).write,false);
   await page.waitForSelector('.shared-takeover',{hidden:true});
   d.s.stopped(other,seq,lease);
   await d.text(page,'이어서 끝냈습니다');
-  // The epoch moved with the role above, so choose again, then take over with writing.
+  // Then one with writing, which ends with that request.
   await shows(page,right,'읽기 전용');
   const next=d.s.submit(other,d.project,{thread:d.thread,key:randomUUID(),engine:'claude',text:'또 다른 작업'}),claim=d.s.claim(other,d.project,d.thread,0,next.seq);
   await press(page,'.thread .queued','인수…');await shows(page,'.shared-takeover','또 다른 작업');
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
-  await page.focus(box);await page.keyboard.type('고쳐 주세요');
+  await page.click(right);await shows(page,right,'쓰기');
+  await page.keyboard.type('고쳐 주세요');assert.equal(await page.$eval(box,e=>e.value),'#write 고쳐 주세요');
   await press(page,'.thread .shared-reply','중단하고 인수');
   await until(()=>d.s.state(d.me,d.project,d.thread).turns.at(-1).write===true);
   await shows(page,right,'읽기 전용');
@@ -259,20 +254,19 @@ test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사
   const d=await desk(t,f=>{f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);}),page=await d.open(column(d));
   hello(d);
   await openThread(page,'첫 답변');
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
   // Another window shows the same text, so it has to say what that is for.
-  const twin=await d.open();await openThread(twin,'첫 답변');await shows(twin,right,'쓰기');
+  const twin=await d.open();await openThread(twin,'첫 답변');
   await page.bringToFront();
   const work=running(d,'동료의 비밀 작업');
-  await press(page,'.thread .queued','인수…');await shows(page,right,'읽기 전용');
-  await page.focus(box);await page.keyboard.type('마저 해 주세요');
+  await press(page,'.thread .queued','인수…');await shows(page,'.shared-takeover','동료의 비밀 작업');
+  await page.click(right);await page.keyboard.type('마저 해 주세요');
   const kept=async()=>{
-    await shows(page,'.shared-takeover','동료의 비밀 작업');await shows(page,right,'읽기 전용');
-    assert.equal(await page.$eval(box,e=>e.value),'마저 해 주세요');
+    await shows(page,'.shared-takeover','동료의 비밀 작업');await shows(page,right,'쓰기');
+    assert.equal(await page.$eval(box,e=>e.value),'#write 마저 해 주세요');
     await page.waitForFunction(at=>document.querySelector(at)?.innerText.includes('중단하고 인수')&&!document.querySelector(at).disabled,{polling:100},reply+' .btn.primary');
   };
-  await shows(twin,'.shared-takeover','동료의 비밀 작업');await shows(twin,right,'읽기 전용');
-  await twin.waitForFunction((box,wanted)=>document.querySelector(box)?.value===wanted,{polling:100},box,'마저 해 주세요');
+  await shows(twin,'.shared-takeover','동료의 비밀 작업');await shows(twin,right,'쓰기');
+  await twin.waitForFunction((box,wanted)=>document.querySelector(box)?.value===wanted,{polling:100},box,'#write 마저 해 주세요');
   await twin.close();
   await openThread(page,'둘째 답변');
   assert.equal(await page.$('.shared-takeover'),null);
@@ -285,23 +279,22 @@ test('쓰던 인수는 스레드를 옮기거나 새로 고쳐도 남고, 그사
   d.s.finish(other,work.seq,work.lease,'먼저 끝냈습니다');
   await openThread(page,'첫 답변');
   await shows(page,'.shared-takeover','인수할 실행이 이미 끝났습니다');
-  await shows(page,right,'읽기 전용');
+  await shows(page,right,'쓰기');
   assert.equal(await page.$eval(reply+' .btn.primary',e=>e.disabled),true);
   await shot(page,'takeover-ended');
   // Only the user makes it an ordinary reply, with the right shown beside it.
   await press(page,'.shared-takeover','인수 취소');
   await shows(page,right,'쓰기');
-  assert.equal(await page.$eval(box,e=>e.value),'마저 해 주세요');
+  assert.equal(await page.$eval(box,e=>e.value),'#write 마저 해 주세요');
   assert.deepEqual(d.errors,[]);
 });
 
-test('인수를 보내는 동안 이어 쓴 글은 읽기 전용으로 남고, 직접 고를 때만 쓰기가 된다',{timeout:90_000},async t=>{
+test('인수를 보내는 동안 이어 쓴 글은 일반 답장으로 남고, 권한은 그 글이 말하는 대로다',{timeout:90_000},async t=>{
   engine(t,`answer('이어서 끝냈습니다');`);
   let second;
   const d=await desk(t,f=>{f.run(f.me,'질문','첫 답변');second=f.s.fork(other,f.project,'둘째');f.run(other,'둘째 질문','둘째 답변',second);}),page=await d.open(column(d));
   hello(d);
   await openThread(page,'첫 답변');
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
   let held;
   await page.setRequestInterception(true);
   page.on('request',async r=>{
@@ -311,7 +304,6 @@ test('인수를 보내는 동안 이어 쓴 글은 읽기 전용으로 남고, �
   });
   for(const away of [false,true]){
     const work=running(d,'동료 작업');held=undefined;
-    await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
     await press(page,'.thread .queued','인수…');await shows(page,'.shared-takeover','동료 작업');
     await page.focus(box);await page.$eval(box,e=>e.select());await page.keyboard.type('이어받기');
     await press(page,reply,'중단하고 인수');await until(()=>held);
@@ -331,7 +323,8 @@ test('인수를 보내는 동안 이어 쓴 글은 읽기 전용으로 남고, �
   await page.reload({waitUntil:'domcontentloaded'});await openThread(page,'첫 답변');
   await shows(page,right,'읽기 전용');assert.equal(await page.$eval(box,e=>e.value),'이어받기 그리고 더');
   await page.waitForFunction(at=>document.querySelector(at)&&!document.querySelector(at).disabled,{polling:100},reply+' .btn.primary');
-  await chooseSelect(page,'.thread select[aria-label="쓰기 권한"]','write');await shows(page,right,'쓰기');
+  await page.click(right);await shows(page,right,'쓰기');
+  assert.equal(await page.$eval(box,e=>e.value),'#write 이어받기 그리고 더');
   assert.deepEqual(d.errors,[]);
 });
 

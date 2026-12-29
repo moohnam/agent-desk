@@ -22,6 +22,18 @@ export const deskInputSelector = 'textarea, [data-desk-input]';
 export const inputElement = (input: DeskInput | null) => input && ('element' in input ? input.element : input);
 export const editorText = (text: string) => text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text;
 
+/** Makes the edit as typing would, so it can be undone, and leaves the caret by the same letters and in the editor. */
+export function editInput(input: DeskInput, { from, to, insert }: { from: number; to: number; insert: string }) {
+  const element = inputElement(input)!;
+  // Letters still being composed are taken first; Safari leaves the editor focused when a button is pressed.
+  if (document.activeElement === element) element.blur();
+  input.focus();
+  const move = (at: number) => at >= to ? at + insert.length - (to - from) : Math.min(at, from + insert.length);
+  const start = move(input.selectionStart), end = move(input.selectionEnd);
+  if ('replaceRange' in input) { input.replaceRange(from, to, insert); input.setSelectionRange(start, end); }
+  else replaceFieldText(input, from, to, insert, { start, end });
+}
+
 export interface EditorProps {
   inputRef: RefObject<DeskInput | null>;
   id: string;

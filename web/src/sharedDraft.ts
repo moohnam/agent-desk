@@ -1,13 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import type { LineReference } from '../../shared/collaboration.ts';
 import { draftsWithPrefix, getDraft, setDraft, setSharedDraft, subscribeDraftChanges } from './drafts.ts';
-import type { SharedChoice } from './sharedPlan.ts';
 
 /**
  * A takeover being written, so that it never turns into an ordinary reply by itself.
  * Without what others asked for: that is read again, and not stored on this device. `sent`: it went out at least once.
  */
-export interface Takeover { seq: number; choice: SharedChoice; sent?: true }
+export interface Takeover { seq: number; sent?: true }
 /**
  * The unsent reply to a shared thread. Whatever gives the text its meaning is one draft with it, so a reload,
  * another thread, another window or an answer that comes late keeps or drops all of it. `line` has none of the file.
